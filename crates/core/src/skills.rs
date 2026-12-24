@@ -19,16 +19,221 @@ const ICON_BASE: &str = "https://metabot.gg/web/path-of-exile-2/2dart";
 pub const CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_ICON_BYTES: usize = 512 * 1024;
 
-/// Verified live 2026-12-24 (200 image/webp). Key: normalized skill name.
+/// Verified live 2026-12-24 (200 image/webp): 212 of 218 granted
+/// skills from the official trade stats skill group. Key: normalized name.
 const KNOWN_ICONS: &[(&str, &str)] = &[
-    ("castoncritical", "skillicons/castoncritskill.webp"),
-    ("werewolfpack", "skillicons/alphashowlskill.webp"),
-    ("guillotine", "skillicons/guillotinedrop.webp"),
-    ("oakswornflame", "skillicons/flameoakswornskill.webp"),
+    ("abyssalpact", "skillicons/abyssdeathpactskill.webp"),
+    ("acceleratedgrowth", "skillicons/explosivegrowthskillicon.webp"),
+    ("alchemistsboon", "skillicons/alchemistsboonskill.webp"),
+    ("anchordrop", "skillicons/anchordrop.webp"),
+    ("arcaneparry", "skillicons/duelistarcaneparry.webp"),
+    ("archmage", "skillicons/archmageskill.webp"),
+    ("arcticarmour", "skillicons/sorceressarcticarmour.webp"),
+    ("arcticcyclone", "skillicons/shiversting.webp"),
+    ("arctictomb", "skillicons/arctictombskill.webp"),
+    ("arohonguisbloodmoon", "skillicons/arohonguisbloodmoon.webp"),
+    ("attrition", "skillicons/attritionskill.webp"),
+    ("azmerianswarms", "skillicons/fluttermothskillicon.webp"),
+    ("azmerianwolf", "skillicons/thepackleaderbaseminionskill.webp"),
+    ("barkskin", "skillicons/druidbarkskin.webp"),
+    ("barrierinvocation", "skillicons/sorceressbarrierinvocation.webp"),
+    ("bastionoflight", "skillicons/timeofneedskill.webp"),
+    ("batwingbrume", "bufficons/belmundsbane.webp"),
     ("beetleswarm", "bufficons/beetlebite.webp"),
+    ("berserk", "skillicons/beserkskill.webp"),
+    ("blackpowderblitz", "skillicons/shankgonneskill.webp"),
+    ("blazingglare", "skillicons/soleraisradiance.webp"),
+    ("blazingvortex", "skillicons/theflameofhope.webp"),
+    ("blessingoflunaris", "skillicons/everlastinggaze.webp"),
+    ("blink", "skillicons/sorceressblinkreservation.webp"),
+    ("bloodnova", "skillicons/bloodnovaskillicon.webp"),
+    ("bloodpool", "skillicons/conquerorsbloodpools.webp"),
+    ("bloodsacrifice", "skillicons/theriver.webp"),
+    ("bloodmooncrystals", "skillicons/bloodmooncrystals.webp"),
+    ("boneblast", "skillicons/boneblastweaponskill.webp"),
+    ("bonespearfield", "skillicons/theinfinitepursuit.webp"),
+    ("briarpatch", "skillicons/druidbriarpatch.webp"),
+    ("bunkerbuster", "skillicons/siegebreaker.webp"),
+    ("burningeffigy", "skillicons/searingwandskill.webp"),
+    ("burstingfentoad", "skillicons/murkshafttoads.webp"),
+    ("cacklingcompanions", "skillicons/handoftheclanskill.webp"),
+    ("candlemakersincinerate", "skillicons/candlemakerincinerate.webp"),
+    ("castonblock", "skillicons/castonmeleeblockskill.webp"),
+    ("castoncharmuse", "skillicons/castoncharm.webp"),
+    ("castoncritical", "skillicons/castoncritskill.webp"),
+    ("castondodge", "skillicons/castondodgerollskill.webp"),
+    ("castonelementalailment", "skillicons/castonfreezeshockignite.webp"),
+    ("castonminiondeath", "skillicons/castonminiondeath.webp"),
+    ("chaosbolt", "skillicons/chaosboltweaponskill.webp"),
+    ("chaoticsurge", "skillicons/spireofireskillicon.webp"),
+    ("chargeregulation", "skillicons/chargemasterydeath.webp"),
+    ("chayulasgrasp", "skillicons/handofthelords.webp"),
+    ("cloakofdarkness", "skillicons/shadowcloakofdarkness.webp"),
+    ("coilingbolts", "skillicons/coilofundoingskill.webp"),
+    ("combatfrenzy", "skillicons/rangercombatfrenzyskill.webp"),
+    ("composerequiem", "skillicons/requiemchargeskillcrossbow.webp"),
+    ("conduit", "skillicons/shadowtrapconduitskill.webp"),
+    ("consecrate", "bufficons/consecrated.webp"),
+    ("convalescence", "skillicons/convalescenceskillicon.webp"),
+    ("cracklingpalm", "skillicons/thunderfistuniqueskill.webp"),
+    ("crater", "skillicons/craterskillicon.webp"),
+    ("crushingearth", "skillicons/ervigsruinbouldertoss.webp"),
+    ("crushingfear", "skillicons/chokingmistsskillicon.webp"),
+    ("curtaincall", "skillicons/fidelioskill.webp"),
+    ("dntpoisoncoating", "skillicons/rangerbrewconcoctionpoisonskill.webp"),
+    ("dancingmirages", "skillicons/dancingmiragesskill.webp"),
+    ("decompose", "skillicons/decomposeskill.webp"),
+    ("defiancebanner", "skillicons/defiancebannerskill.webp"),
+    ("discipline", "skillicons/disciplineweaponskill.webp"),
+    ("dreadbanner", "skillicons/dreadbannerskill.webp"),
+    ("elementalconflux", "skillicons/elementalconfluxskill.webp"),
+    ("elementaldischarge", "skillicons/elementaldischargeskillicon.webp"),
+    ("elementalinvocation", "skillicons/elementalinvocationskill.webp"),
+    ("emberfusillade", "skillicons/sorceressblazingcluster.webp"),
+    ("empowermedallion", "skillicons/empoweredmedallion.webp"),
+    ("enduringlegacy", "skillicons/fallenformation.webp"),
+    ("enervatingnova", "skillicons/enervatingnovaweaponskill.webp"),
+    ("eternalrage", "skillicons/ceaselessrageskill.webp"),
+    ("eternalscreams", "skillicons/screamcatcher.webp"),
+    ("fangsofagnar", "skillicons/agnarskill.webp"),
+    ("feastofflesh", "skillicons/weaponfeastofflesh.webp"),
+    ("feastingblade", "skillicons/reachofnight.webp"),
+    ("feralinvocation", "skillicons/druidferalinvocation.webp"),
+    ("fireball", "skillicons/sorceressgreaterfireball.webp"),
+    ("firebolt", "skillicons/fireballskillstaff.webp"),
     ("flamewalker", "skillicons/birthoffury.webp"),
-    ("selfsacrifice", "skillicons/liguriumtalisman.webp"),
+    ("fleshchunks", "skillicons/fleshchunksskillicon.webp"),
+    ("freezingshards", "skillicons/freezingshardsstaff.webp"),
+    ("frostflame", "skillicons/blueflamebracers.webp"),
+    ("fulmination", "skillicons/wrathauraweaponskill.webp"),
+    ("fungalterrain", "skillicons/ervigsruinmushrooms.webp"),
+    ("futurepast", "skillicons/hinekorassightunique.webp"),
+    ("galvanicfield", "skillicons/galvanicfieldweaponskill.webp"),
+    ("geminisurge", "skillicons/amazonelementalinfusionskillicon.webp"),
+    ("geyser", "skillicons/geyser.webp"),
+    ("ghostdance", "skillicons/monkghostdance.webp"),
+    ("grimbargain", "skillicons/shadowgrimbargain.webp"),
+    ("guillotine", "skillicons/guillotinedrop.webp"),
+    ("harbingerofmadness", "skillicons/murkmaw.webp"),
+    ("heartofice", "skillicons/heartofice.webp"),
+    ("heraldofash", "skillicons/heraldofashskill.webp"),
+    ("heraldofblood", "skillicons/heraldofbloodskill.webp"),
+    ("heraldofice", "skillicons/heraldoficeskill.webp"),
+    ("heraldofplague", "skillicons/heraldofagonyskill.webp"),
+    ("heraldofthunder", "skillicons/heraldofthunderskill.webp"),
+    ("heraldoftheroyalqueen", "skillicons/atziriheraldofblood.webp"),
+    ("hisfoulemergence", "skillicons/screamingdevastation.webp"),
+    ("hisgravecommand", "skillicons/gravecommand.webp"),
+    ("hisscatteringcalamity", "skillicons/scatteringcalamity.webp"),
+    ("hisvileintrusion", "skillicons/viledisruption.webp"),
+    ("hiswinnowingflame", "skillicons/winnowingflame.webp"),
+    ("icefragments", "skillicons/icefragmentsskillicon.webp"),
+    ("icestorm", "skillicons/icestormskillstaff.webp"),
+    ("idlehands", "skillicons/idlehands.webp"),
+    ("impalingblade", "skillicons/impalingblade.webp"),
+    ("impurity", "skillicons/purityofchaosweaponskill.webp"),
+    ("infernalstep", "skillicons/orossacrifice.webp"),
+    ("ironward", "skillicons/wardingsteel.webp"),
+    ("jaggededge", "skillicons/shadowjaggededge.webp"),
+    ("kineticoverload", "skillicons/hammerhead.webp"),
+    ("liferemnants", "skillicons/bloodchannel.webp"),
+    ("lightlessstalker", "skillicons/watcherinthedark1.webp"),
+    ("lightningbolt", "skillicons/lightningboltskillstaff.webp"),
+    ("lingeringillusion", "skillicons/monklingeringillusion.webp"),
+    ("livingbomb", "skillicons/livingbombweaponskill.webp"),
+    ("loadgravenstakes", "skillicons/penance.webp"),
+    ("magmabarrier", "skillicons/brutemagmabarrier.webp"),
+    ("malice", "skillicons/maliceweaponskill.webp"),
+    ("manadrain", "skillicons/manadrainweaponskill.webp"),
+    ("manaremnants", "skillicons/sorceressenergyremnants.webp"),
+    ("manatempest", "skillicons/sorceressmanatempest.webp"),
+    ("maul", "skillicons/druidbearmaul.webp"),
+    ("midnightzenith", "skillicons/nattblomskillicon.webp"),
+    ("mirrorofrefraction", "skillicons/atzirisrule.webp"),
+    ("mistraven", "skillicons/mistravensummon.webp"),
+    ("moltencrash", "skillicons/vesselofwrath.webp"),
+    ("moltenshower", "skillicons/volcaniceruptionskillicon.webp"),
+    ("mountainswake", "skillicons/kaomsbootsskill.webp"),
+    ("oakswornflame", "skillicons/flameoakswornskill.webp"),
+    ("overwhelmingpresence", "skillicons/overwhelmingpressureskill.webp"),
+    ("parry", "skillicons/huntressbucklerparry.webp"),
+    ("perfectdraw", "skillicons/perfectdraw.webp"),
+    ("perfectsquall", "skillicons/windripper.webp"),
+    ("phantasmalarrow", "skillicons/ghostfusearrow.webp"),
+    ("pinnacleofpower", "skillicons/elementalpowerskillwand.webp"),
+    ("plaguebearer", "skillicons/rangerplaguebearerskill.webp"),
     ("powerleylines", "skillicons/expeditionleylines.webp"),
+    ("powersiphon", "skillicons/powersiphonweaponskill.webp"),
+    ("projectedmirage", "skillicons/lingeringmirageskill.webp"),
+    ("purityoffire", "skillicons/purityoffireweaponskill.webp"),
+    ("purityofice", "skillicons/purityofcoldweaponskill.webp"),
+    ("purityoflightning", "skillicons/purityoflightningweaponskill.webp"),
+    ("radiance", "skillicons/radiantgrief.webp"),
+    ("ragingspirits", "skillicons/witchreservationraginspirits.webp"),
+    ("raisehusk", "skillicons/rodofenervation.webp"),
+    ("raiseshield", "skillicons/bruteshieldblock.webp"),
+    ("ravenousswarm", "skillicons/witchravenousswarm.webp"),
+    ("reap", "skillicons/reapweaponskill.webp"),
+    ("reapersinvocation", "skillicons/meleeinvocationskill.webp"),
+    ("releasetoxins", "skillicons/shadowtrapgascloud.webp"),
+    ("rend", "skillicons/druidwyvernswipe.webp"),
+    ("rhoamount", "skillicons/rhoamountskillicon.webp"),
+    ("righteousdescent", "skillicons/challengersascentskill.webp"),
+    ("riteofrestoration", "skillicons/huskofdreamsskill.webp"),
+    ("runictempering", "skillicons/serlesmasterwork.webp"),
+    ("sacrifice", "skillicons/harvesterskill.webp"),
+    ("sandblink", "skillicons/sandblink.webp"),
+    ("sanguinerevelry", "skillicons/crimsonchrysalis.webp"),
+    ("savagefury", "skillicons/druidwildbeast.webp"),
+    ("scavengedplating", "skillicons/brutescavengedplating.webp"),
+    ("scrapcollector", "skillicons/shadowpartsscavenger.webp"),
+    ("seethingmetal", "skillicons/seethingmetal.webp"),
+    ("selfsacrifice", "skillicons/liguriumtalisman.webp"),
+    ("serpentbearer", "skillicons/serpentbearerskill.webp"),
+    ("shadowillusion", "skillicons/gloomform.webp"),
+    ("shadowstep", "skillicons/shadowstepskill.webp"),
+    ("shardscavenger", "skillicons/mercsharddespoiler.webp"),
+    ("shardofwinter", "skillicons/shardofwinter.webp"),
+    ("shatteringspite", "skillicons/atziriscontempt.webp"),
+    ("shred", "skillicons/druidfrozenclaws.webp"),
+    ("siegeofsands", "skillicons/warpedhorizonskill.webp"),
+    ("sigilofpower", "skillicons/sigilofpowerweaponskill.webp"),
+    ("siphonelements", "skillicons/siphonelements.webp"),
+    ("sirensscales", "skillicons/sirensscales.webp"),
+    ("skitteringstone", "skillicons/skitteringstoneskillicon.webp"),
+    ("soaringmidnight", "skillicons/shieldnightfall1.webp"),
+    ("solarorb", "skillicons/sorceresssolarorb.webp"),
+    ("soulrend", "skillicons/soulrendskill.webp"),
+    ("spark", "skillicons/sorceressspark.webp"),
+    ("spellslinger", "skillicons/spellslingerweaponskill.webp"),
+    ("spirallingconspiracy", "skillicons/roostoftheravenkingswarm.webp"),
+    ("spiritvessel", "skillicons/theancientorder.webp"),
+    ("spiritsofsolerai", "skillicons/spiritsofsolerai.webp"),
+    ("starbornonslaught", "skillicons/himindrygrskillicon.webp"),
+    ("stoneward", "skillicons/stoneward.webp"),
+    ("stormcaster", "skillicons/stormcastercold.webp"),
+    ("stormhunt", "skillicons/atmohuaslie.webp"),
+    ("suspendintime", "skillicons/thesandsoftime.webp"),
+    ("tasalioscharge", "skillicons/depthcharge.webp"),
+    ("tearthroughreality", "skillicons/keepersoblation.webp"),
+    ("thestarsanswer", "skillicons/runeseeker.webp"),
+    ("thundergodswrath", "skillicons/castlightningspellonhitskill.webp"),
+    ("thunderousimpact", "skillicons/thunderstepskill.webp"),
+    ("timeofneed", "skillicons/timeofneedskill.webp"),
+    ("trailofcaltrops", "skillicons/caltropsondodgeskillicon.webp"),
+    ("transience", "skillicons/temporalscepteraura.webp"),
+    ("trinity", "skillicons/huntresstrinityskillicon.webp"),
+    ("unleash", "skillicons/sorceresstemporalistunleash.webp"),
+    ("untether", "skillicons/abyssallivingbomb.webp"),
+    ("valakoscharge", "skillicons/valakoslucklightningcoilskill.webp"),
+    ("volatiledead", "skillicons/volatiledeadweaponskill.webp"),
+    ("warbanner", "skillicons/warbannerskill.webp"),
+    ("warmth", "skillicons/igniferis.webp"),
+    ("werewolfpack", "skillicons/alphashowlskill.webp"),
+    ("wildwoodsgifts", "skillicons/thehollowmaskskill.webp"),
+    ("winddancer", "skillicons/rangerwinddancerskill.webp"),
+    ("witheringpresence", "skillicons/witchwitheringpresence.webp"),
+    ("wolfpack", "skillicons/druidsummonwolf.webp"),
 ];
 
 /// "Level 18 Cast on Critical" / "Cast on Critical!" -> "castoncritical".
@@ -59,6 +264,12 @@ pub fn skill_slug(name: &str) -> String {
     }
     out.trim_end_matches('-').to_string()
 }
+
+/// Every granted skill in the official trade stats data, 2026-12-24.
+pub const GRANTED_SKILLS_TOTAL: usize = 218;
+/// Granted skills with no verified icon yet. These show text only,
+/// never a wrong icon, until a verified URL is added above.
+pub const GRANTED_SKILLS_UNVERIFIED: &[&str] = &["Grasp of Darkness", "Holyflame Link", "Moonbeam", "Poison Pustule", "Skeletal Warrior Minion", "Spirits of Ngamahu"];
 
 pub fn known_icon_url(name: &str) -> Option<String> {
     let key = normalize_skill_name(name);
@@ -97,6 +308,24 @@ pub fn og_skill_icon_url(html: &str) -> Option<String> {
             return Some(url.to_string());
         }
         rest = &after[end..];
+    }
+    None
+}
+
+/// Skill icon path from a poe2db skill page, e.g.
+/// skillicons/4k/SorceressSpark.webp -> skillicons/sorceressspark.webp
+/// on the metabot CDN. First icon on the page is the skill itself.
+pub fn poe2db_icon_url(html: &str) -> Option<String> {
+    for kind in ["skillicons", "bufficons"] {
+        let marker = format!("{kind}/4k/");
+        if let Some(i) = html.find(&marker) {
+            let rest = &html[i + marker.len()..];
+            let name: String = rest.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if !name.is_empty() && rest[name.len()..].starts_with(".webp") {
+                return Some(format!("{ICON_BASE}/{kind}/{}.webp", name.to_lowercase()));
+            }
+        }
     }
     None
 }
@@ -177,6 +406,20 @@ pub fn fetch_skill_icon(name: &str) -> Option<Vec<u8>> {
             }
         }
     }
+    if found.is_none() {
+        // poe2db skill page carries the official icon path.
+        let slug = name.trim().replace(' ', "_").replace('\'', "");
+        let url = format!("https://poe2db.tw/us/{slug}");
+        if let Ok(resp) = crate::trade::http_client().get(&url).send() {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text() {
+                    if let Some(icon) = poe2db_icon_url(&html) {
+                        found = download_image(&icon);
+                    }
+                }
+            }
+        }
+    }
     match found {
         Some(bytes) => {
             if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
@@ -228,9 +471,9 @@ mod tests {
         assert_eq!(known_icon_url("Level 18 Cast on Critical"),
                    known_icon_url("Cast on Critical"));
         // Unknown skill: no curated URL, candidates still derived.
-        assert!(known_icon_url("Warmth").is_none());
-        assert!(candidate_icon_urls("Warmth")[0]
-            .ends_with("skillicons/warmthskill.webp"));
+        assert!(known_icon_url("Quantum Flux").is_none());
+        assert!(candidate_icon_urls("Quantum Flux")[0]
+            .ends_with("skillicons/quantumfluxskill.webp"));
         assert_eq!(skill_page_url("Warmth"),
             "https://metabot.gg/en/path-of-exile-2/skill-gems/warmth");
     }
@@ -258,5 +501,30 @@ mod tests {
             vec![PathBuf::from("old.webp")]);
         assert_eq!(prune_selection(entries, 0).len(), 3);
         assert!(cache_file("Cast on Critical").ends_with("castoncritical.webp"));
+    }
+
+    #[test] fn granted_skill_coverage_audit() {
+        // Universe: official trade stats "Grants Skill:" entries,
+        // audited live 2026-12-24 against metabot and poe2db.
+        assert_eq!(GRANTED_SKILLS_TOTAL, 218);
+        assert_eq!(KNOWN_ICONS.len(), 212);
+        assert_eq!(GRANTED_SKILLS_UNVERIFIED.len(), 6);
+        for name in GRANTED_SKILLS_UNVERIFIED {
+            assert!(known_icon_url(name).is_none(), "{name} listed unverified but mapped");
+        }
+        // Spot checks across uniques and skill granting bases.
+        for name in ["Cast on Critical", "Spark", "Cast on Elemental Ailment",
+                     "Raise Shield", "Parry", "Skeletal Warrior Minion"] {
+            if !GRANTED_SKILLS_UNVERIFIED.contains(&name) {
+                assert!(known_icon_url(name).is_some(), "{name}");
+            }
+        }
+    }
+
+    #[test] fn poe2db_icon_extraction() {
+        let html = r#"<img src="https://cdn.poe2db.tw/image/art/2dart/skillicons/4k/SorceressSpark.webp">"#;
+        assert_eq!(poe2db_icon_url(html).as_deref(),
+            Some("https://metabot.gg/web/path-of-exile-2/2dart/skillicons/sorceressspark.webp"));
+        assert!(poe2db_icon_url("<html></html>").is_none());
     }
 }

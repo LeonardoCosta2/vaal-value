@@ -23,6 +23,17 @@ pub struct Modifier {
     /// Max empty means no limit. Disabled means excluded from the search.
     #[serde(default)] pub min: Option<f64>,
     #[serde(default)] pub max: Option<f64>,
+    /// Affix name from the advanced description, e.g. Aggressor's.
+    #[serde(default)] pub affix: Option<String>,
+    /// Roll range from the advanced description, e.g. (33-38).
+    #[serde(default)] pub range: Option<(f64, f64)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Property { pub name: String, pub value: f64, pub augmented: bool }
+impl Property {
+    /// Value at 20% quality, the way Exiled Exchange 2 shows defences.
+    pub fn at_quality_20(&self) -> f64 { (self.value * 1.2).floor() }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -39,6 +50,7 @@ pub struct Item {
     pub grants_skill: Option<String>,
     pub grants_skill_level: Option<u32>,
     pub modifiers: Vec<Modifier>,
+    #[serde(default)] pub properties: Vec<Property>,
     pub raw_text: String,
 }
 impl Item {
@@ -83,20 +95,88 @@ const KNOWN: &[&str] = &["Resistance","Cast Speed","Spell Damage","Chaos Damage"
     "Intelligence","Strength","Dexterity","Life","Spirit","Critical","Movement Speed","Armour","Evasion",
     "Level of all","Freeze Buildup","Arcane Surge","Rarity","Attack Speed","Damage","Regeneration","Accuracy"];
 
-/// Parse the text the game copies with Ctrl+C (advanced description when available).
+/// Item properties/defences shown as chips, never as suffix modifiers.
+const PROPERTIES: &[&str] = &["Armour", "Evasion Rating", "Energy Shield", "Ward", "Block",
+    "Physical Damage", "Elemental Damage", "Chaos Damage", "Fire Damage", "Cold Damage",
+    "Lightning Damage", "Critical Hit Chance", "Attacks per Second", "Spirit"];
+
+struct BraceHeader { origin: Origin, affix: Option<String>, tier: Option<u8> }
+
+/// Advanced description header line, e.g.
+/// { Prefix Modifier "Aggressor's" (Tier: 2) — Life, Armour, Evasion }
+/// { Suffix Modifier "of Magma" (Tier: 2) — Elemental, Fire, Resistance }
+/// { Implicit Modifier ... } / { Fractured Prefix Modifier ... }
+fn parse_brace_header(line: &str) -> Option<BraceHeader> {
+    let inner = line.strip_prefix('{')?.strip_suffix('}')?.trim();
+    if !inner.contains("Modifier") { return None; }
+    let lower = inner.to_lowercase();
+    let origin = if lower.contains("fractured") { Origin::Fractured }
+        else if lower.contains("desecrated") { Origin::Desecrated }
+        else if lower.contains("implicit") { Origin::Implicit }
+        else if lower.contains("prefix") { Origin::Prefix }
+        else if lower.contains("suffix") { Origin::Suffix }
+        else if lower.contains("enchant") { Origin::Enchant }
+        else if lower.contains("corrupted") { Origin::Corrupted }
+        else if lower.contains("crafted") || lower.contains("essence") { Origin::Crafted }
+        else { Origin::Unknown };
+    let affix = inner.split('"').nth(1).map(|s| s.to_string());
+    let tier = inner.split("Tier:").nth(1)
+        .and_then(|rest| first_number(rest)).map(|n| n as u8);
+    Some(BraceHeader { origin, affix, tier })
+}
+
+/// Strip roll ranges and origin tags from a mod line:
+/// "33(33-38)% increased Armour and Evasion" -> ("33% increased Armour and Evasion", Some((33,38)))
+/// "+40% to Fire Resistance (suffix)" -> ("+40% to Fire Resistance", None)
+fn clean_mod_line(line: &str) -> (String, Option<(f64, f64)>) {
+    let mut out = String::new();
+    let mut range = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '(' {
+            let inner: String = chars.by_ref().take_while(|&ch| ch != ')').collect();
+            if let Some((a, b)) = inner.split_once('-') {
+                if let (Ok(lo), Ok(hi)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+                    range = Some((lo, hi));
+                }
+            }
+            // Origin tags and ranges never enter the display/search text.
+        } else {
+            out.push(c);
+        }
+    }
+    (out.split_whitespace().collect::<Vec<_>>().join(" "), range)
+}
+
+/// Default search minimum: 90% of the roll, like Exiled Exchange 2
+/// (40 Fire Resistance searches from 36, +39 Life from 35).
+fn default_min(value: Option<f64>) -> Option<f64> {
+    value.map(|v| if v > 0.0 { (v * 0.9).floor() } else { v })
+}
+
+/// Parse the text the game copies with Ctrl+C / Ctrl+Alt+C (advanced
+/// description). Brace headers carry origin, affix name and tier; the next
+/// line is the actual modifier. Defences are properties, not modifiers.
 /// Unknown modifiers are kept as raw text with Origin::Unknown, never hidden.
 pub fn parse_item(text: &str) -> Item {
     let mut item = Item { raw_text: text.to_string(), ..Default::default() };
     let sections: Vec<&str> = text.split("--------").collect();
     let mut header_lines: Vec<&str> = Vec::new();
+    let mut pending: Option<BraceHeader> = None;
     for (si, sec) in sections.iter().enumerate() {
         for line in sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
-            if let Some(v) = line.strip_prefix("Item Class:") { item.base = v.trim().into(); continue; }
+            if let Some(v) = line.strip_prefix("Item Class:") {
+                if item.base.is_empty() { item.base = v.trim().into(); }
+                continue;
+            }
             if let Some(v) = line.strip_prefix("Rarity:") { item.rarity = v.trim().into(); continue; }
             if let Some(v) = line.strip_prefix("Item Level:") { item.item_level = v.trim().parse().ok(); continue; }
-            if let Some(v) = line.strip_prefix("Quality") {
-                item.quality = first_number(v).map(|n| n as u32);
-                if let Some(open) = line.find('(') { item.quality_kind = Some(line[open+1..].trim_end_matches(')').into()); }
+            if line.starts_with("Quality") {
+                item.quality = first_number(line).map(|n| n as u32);
+                if let Some(open) = line.find('(') {
+                    let kind = line[open + 1..].trim_end_matches(')').trim();
+                    if kind != "augmented" { item.quality_kind = Some(kind.into()); }
+                }
                 continue;
             }
             if let Some(v) = line.strip_prefix("Sockets:") {
@@ -108,7 +188,6 @@ pub fn parse_item(text: &str) -> Item {
             }
             if let Some(v) = line.strip_prefix("Grants Skill:") {
                 let v = v.trim();
-                // "Level 18 Cast on Critical" or "Cast on Critical"
                 if let Some(rest) = v.strip_prefix("Level ") {
                     let mut it = rest.splitn(2, ' ');
                     item.grants_skill_level = it.next().and_then(|n| n.parse().ok());
@@ -117,21 +196,44 @@ pub fn parse_item(text: &str) -> Item {
                 continue;
             }
             if si == 0 { header_lines.push(line); continue; }
-            // Property lines with a colon that are not modifiers.
-            if line.contains(':') && !line.starts_with('+') && first_number(line).is_none() { continue; }
             if line.starts_with("Requires") || line.starts_with("Note:") { continue; }
-            let origin = origin_of(line);
-            let clean = line.split('(').next().unwrap_or(line).trim().to_string();
+            if let Some(header) = parse_brace_header(line) {
+                pending = Some(header);
+                continue;
+            }
+            // Defences and other colon properties: chips, not modifiers.
+            if let Some((name, rest)) = line.split_once(':') {
+                if PROPERTIES.contains(&name.trim()) {
+                    if let Some(value) = first_number(rest) {
+                        item.properties.push(Property {
+                            name: name.trim().into(), value,
+                            augmented: rest.contains("(augmented)"),
+                        });
+                    }
+                    continue;
+                }
+                if !line.starts_with('+') && first_number(line).is_none() { continue; }
+            }
+            let header = pending.take();
+            let (clean, range) = clean_mod_line(line);
+            if clean.is_empty() { continue; }
+            let mut origin = header.as_ref().map(|h| h.origin.clone())
+                .unwrap_or_else(|| origin_of(line));
             let known = KNOWN.iter().any(|k| clean.contains(k));
-            let origin = if origin == Origin::Unknown && known { Origin::Suffix } else { origin };
+            if origin == Origin::Unknown && known { origin = Origin::Suffix; }
             let value = first_number(&clean);
+            // Rarity is off by default, like EE2: it rarely decides price
+            // and over-constrains the search. Everything else starts on.
+            let enabled = !clean.contains("Rarity of Items");
             item.modifiers.push(Modifier {
                 raw: line.to_string(), value, name: clean,
-                origin, tier: None, enabled: true, min: value, max: None,
+                origin,
+                tier: header.as_ref().and_then(|h| h.tier),
+                enabled, min: default_min(value), max: None,
+                affix: header.and_then(|h| h.affix), range,
             });
         }
     }
-    // Header: name then base (rare/unique), or just base (normal/magic).
     if header_lines.len() >= 2 {
         item.name = header_lines[0].into();
         if item.rarity != "Normal" { item.base = header_lines[1].into(); }
@@ -139,8 +241,6 @@ pub fn parse_item(text: &str) -> Item {
         item.name = header_lines[0].into();
         if item.base.is_empty() { item.base = header_lines[0].into(); }
     }
-    // Implicit section heuristic: modifiers before any explicit marker in a
-    // non-advanced copy stay Unknown/New rather than being guessed.
     item
 }
 
@@ -181,5 +281,40 @@ mod tests {
         let it = parse_item(t);
         assert_eq!(it.modifiers[0].origin, Origin::Desecrated);
         assert_eq!(it.modifiers[1].origin, Origin::Essence);
+    }
+
+    #[test] fn dire_crown_advanced_description() {
+        // Reconstructed from Leonardo's 2026-12-24 Windows test photo.
+        let t = "Item Class: Helmets\nRarity: Rare\nDire Crown\nCryptic Helm\n--------\nArmour: 400 (augmented)\nEvasion Rating: 364 (augmented)\n--------\nRequires: Level 70, 54 Str, 54 Dex\n--------\nSockets: S \n--------\nItem Level: 79\n--------\n{ Prefix Modifier \"Aggressor's\" (Tier: 2) \u{2014} Life, Armour, Evasion }\n33(33-38)% increased Armour and Evasion\n{ Prefix Modifier \"Hero's\" (Tier: 2) \u{2014} Armour, Evasion }\n80(80-91)% increased Armour and Evasion\n{ Prefix Modifier \"Stalwart\" (Tier: 2) \u{2014} Life }\n+39(33-41) to maximum Life\n{ Suffix Modifier \"of Archaeology\" (Tier: 1) \u{2014} Rarity }\n17(15-18)% increased Rarity of Items found\n{ Suffix Modifier \"of Magma\" (Tier: 2) \u{2014} Elemental, Fire, Resistance }\n+40(36-40)% to Fire Resistance";
+        let it = parse_item(t);
+        assert_eq!(it.name, "Dire Crown"); assert_eq!(it.base, "Cryptic Helm");
+        assert_eq!(it.item_level, Some(79)); assert_eq!(it.sockets, 1);
+        // Defences are properties, never suffix modifiers.
+        assert_eq!(it.properties.len(), 2);
+        assert_eq!(it.properties[0].name, "Armour");
+        assert_eq!(it.properties[0].value, 400.0);
+        assert_eq!(it.properties[0].at_quality_20(), 480.0);
+        assert_eq!(it.properties[1].at_quality_20(), 436.0);
+        assert!(!it.modifiers.iter().any(|m| m.name.starts_with("Armour:")));
+        assert_eq!(it.modifiers.len(), 5, "{:?}", it.modifiers.iter().map(|m| &m.name).collect::<Vec<_>>());
+        let m0 = &it.modifiers[0];
+        assert_eq!(m0.name, "33% increased Armour and Evasion");
+        assert_eq!(m0.origin, Origin::Prefix); assert_eq!(m0.tier, Some(2));
+        assert_eq!(m0.affix.as_deref(), Some("Aggressor's"));
+        assert_eq!(m0.range, Some((33.0, 38.0))); assert_eq!(m0.value, Some(33.0));
+        // Combined hybrid prefixes sum to the 113% the game shows.
+        let hybrid: f64 = it.modifiers.iter()
+            .filter(|m| m.name.contains("increased Armour and Evasion"))
+            .filter_map(|m| m.value).sum();
+        assert_eq!(hybrid, 113.0);
+        let life = it.modifiers.iter().find(|m| m.name.contains("maximum Life")).unwrap();
+        assert_eq!(life.name, "+39 to maximum Life");
+        assert_eq!(life.min, Some(35.0)); assert!(life.enabled);
+        let rarity = it.modifiers.iter().find(|m| m.name.contains("Rarity")).unwrap();
+        assert_eq!(rarity.tier, Some(1)); assert!(!rarity.enabled);
+        let fire = it.modifiers.iter().find(|m| m.name.contains("Fire Resistance")).unwrap();
+        assert_eq!(fire.origin, Origin::Suffix); assert_eq!(fire.min, Some(36.0));
+        assert_eq!(it.resistance("Fire"), 40.0);
+        assert!(!it.modifiers.iter().any(|m| m.name.contains('{') || m.origin == Origin::Unknown));
     }
 }

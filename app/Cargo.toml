@@ -1,6 +1,6 @@
 [package]
 name = "vaal-value"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 [dependencies]
 vaal-core = { path = "../crates/core" }
@@ -9,6 +9,9 @@ egui = "0.29"
 arboard = "3"
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [target.'cfg(windows)'.dependencies]
 global-hotkey = "0.6"
 tray-icon = "0.19"

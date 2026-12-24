@@ -162,7 +162,10 @@ mod tests {
                 {"id":"explicit.stat_4220027924","text":"#% to Cold Resistance","type":"explicit"},
                 {"id":"explicit.stat_736967255","text":"#% increased Chaos Damage","type":"explicit"},
                 {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"},
-                {"id":"explicit.stat_1050105434","text":"+# to maximum Mana","type":"explicit"}]},
+                {"id":"explicit.stat_1050105434","text":"+# to maximum Mana","type":"explicit"},
+                {"id":"explicit.stat_3321629045","text":"#% increased Armour and Evasion","type":"explicit"},
+                {"id":"explicit.stat_3299347043","text":"+# to maximum Life","type":"explicit"},
+                {"id":"explicit.stat_3917489142","text":"#% increased Rarity of Items found","type":"explicit"}]},
             {"id":"fractured","label":"Fractured","entries":[
                 {"id":"fractured.stat_2891184298","text":"#% increased Cast Speed","type":"fractured"}]},
             {"id":"rune","label":"Augment","entries":[
@@ -223,5 +226,21 @@ mod tests {
                    normalize_template("#% to Fire Resistance"));
         assert_eq!(normalize_template("36% increased Chaos Damage"),
                    "#% increased chaos damage");
+    }
+
+    #[test] fn dire_crown_mods_all_map() {
+        let idx = fixture();
+        let t = "Item Class: Helmets\nRarity: Rare\nDire Crown\nCryptic Helm\n--------\nArmour: 400 (augmented)\nEvasion Rating: 364 (augmented)\n--------\nItem Level: 79\n--------\n{ Prefix Modifier \"Aggressor's\" (Tier: 2) \u{2014} Life, Armour, Evasion }\n33(33-38)% increased Armour and Evasion\n{ Prefix Modifier \"Hero's\" (Tier: 2) \u{2014} Armour, Evasion }\n80(80-91)% increased Armour and Evasion\n{ Prefix Modifier \"Stalwart\" (Tier: 2) \u{2014} Life }\n+39(33-41) to maximum Life\n{ Suffix Modifier \"of Archaeology\" (Tier: 1) \u{2014} Rarity }\n17(15-18)% increased Rarity of Items found\n{ Suffix Modifier \"of Magma\" (Tier: 2) \u{2014} Elemental, Fire, Resistance }\n+40(36-40)% to Fire Resistance";
+        let item = parse_item(t);
+        let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        // Rarity off by default: 4 enabled filters, like EE2 4 of 7 stats.
+        assert_eq!(filters.len(), 4);
+        let ids: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
+        assert!(ids.contains(&"explicit.stat_3299347043"), "life {ids:?}");
+        assert!(ids.contains(&"explicit.stat_3372524247"), "fire {ids:?}");
+        assert_eq!(ids.iter().filter(|i| **i == "explicit.stat_3321629045").count(), 2);
+        let life = filters.iter().find(|f| f["id"] == "explicit.stat_3299347043").unwrap();
+        assert_eq!(life["value"]["min"], 35.0);
     }
 }

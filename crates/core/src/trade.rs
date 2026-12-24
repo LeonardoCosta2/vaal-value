@@ -12,7 +12,7 @@ impl MarketState {
         match self {
             MarketState::Live => None,
             MarketState::TradeDown => Some("Trade unavailable. Showing last known price."),
-            MarketState::NinjaDown => Some("poe.ninja unavailable. Listings are live, only the rate is old."),
+            MarketState::NinjaDown => None, // rate only: header shows it discreetly, no banner
             MarketState::BothDown => Some("Market unavailable. Showing last known price."),
             MarketState::RateLimited => Some("Trade rate limit. Showing cached result."),
         }
@@ -22,7 +22,7 @@ impl MarketState {
 pub fn http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("VaalValue/0.1.0 (price check overlay)");
+        .user_agent("VaalValue/0.1.1 (price check overlay)");
     // Honour the system proxy when present (corporate networks, tests).
     if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
         if let Ok(p) = reqwest::Proxy::all(&proxy) { builder = builder.proxy(p); }
@@ -80,9 +80,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     if item.twice_corrupted {
         query["filters"]["misc_filters"]["filters"]["twice_corrupted"] = json!({ "option": "true" });
     }
-    if let Some(il) = item.item_level {
-        query["filters"]["misc_filters"]["filters"]["ilvl"] = json!({ "min": il });
-    }
+    // Item level is shown as a chip, not a hard filter: an exact ilvl
+    // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
     if let Some(idx) = stats {
         let (filters, missing) = idx.stat_filters(&item.modifiers);
@@ -213,6 +212,15 @@ mod tests {
         assert_eq!(parse_age_minutes("not-a-date", now), 60.0);
         assert_eq!(parse_age_minutes("2026-12-24T11:00:00Z", now), 0.0);
     }
+    #[test] fn divine_rate_poe2_shape() {
+        let v = json!({"core":{"primary":"divine","rates":{"exalted":292.1,"chaos":23.57}},
+            "lines":[{"id":"exalted","primaryValue":0.003424}]});
+        assert_eq!(parse_divine_rate(&v), Some(292.1));
+        let lines_only = json!({"lines":[{"id":"exalted","primaryValue":0.004}]});
+        assert_eq!(parse_divine_rate(&lines_only), Some(250.0));
+        assert_eq!(parse_divine_rate(&json!({})), None);
+        assert!(MarketState::NinjaDown.banner().is_none());
+    }
     #[test] fn leagues_parse_and_fallback() {
         let v = json!({"result":[{"id":"Conquerors of Wraeclast"},{"id":"Standard"}]});
         assert_eq!(parse_leagues(&v), vec!["Conquerors of Wraeclast", "Standard"]);
@@ -221,15 +229,27 @@ mod tests {
     }
 }
 
-/// Divine rate in Exalted from poe.ninja. Returns None when unreachable,
-/// caller keeps the cached rate and marks it old. Never invents a rate.
-pub fn fetch_divine_rate(league: &str) -> Option<f64> {
-    let url = format!("https://poe.ninja/api/data/currencyoverview?league={}&type=Currency", urlencode(league));
-    let v: Value = agent().get(&url).send().ok()?.json().ok()?;
+/// Divine rate in Exalted from poe.ninja PoE2 economy API.
+/// Shape: { "core": { "primary": "divine", "rates": { "exalted": 292.1 } } }
+/// meaning 1 Divine = 292.1 Exalted. The old PoE1 currencyoverview
+/// endpoint 404s for PoE2 leagues, which is why the rate was unavailable.
+/// Returns None when unreachable; caller keeps the cached rate and marks
+/// it old in the header. Never invents a rate.
+pub fn parse_divine_rate(v: &Value) -> Option<f64> {
+    if let Some(rate) = v["core"]["rates"]["exalted"].as_f64() {
+        if rate > 0.0 { return Some(rate); }
+    }
+    // Fallback: lines carry primaryValue in Divine per unit.
     let lines = v["lines"].as_array()?;
-    let divine = lines.iter().find(|l| l["currencyTypeName"].as_str() == Some("Divine Orb"))?;
-    let exalted = lines.iter().find(|l| l["currencyTypeName"].as_str() == Some("Exalted Orb"))?;
-    let d = divine["chaosEquivalent"].as_f64()?;
-    let e = exalted["chaosEquivalent"].as_f64()?;
-    if e > 0.0 { Some(d / e) } else { None }
+    let exalted = lines.iter().find(|l| l["id"].as_str() == Some("exalted"))?;
+    let per_divine = exalted["primaryValue"].as_f64()?;
+    if per_divine > 0.0 { Some(1.0 / per_divine) } else { None }
+}
+
+pub fn fetch_divine_rate(league: &str) -> Option<f64> {
+    let url = format!(
+        "https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency",
+        urlencode(league));
+    let v: Value = agent().get(&url).send().ok()?.json().ok()?;
+    parse_divine_rate(&v)
 }

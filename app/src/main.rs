@@ -16,8 +16,12 @@ use vaal_core::update;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GOLD: egui::Color32 = egui::Color32::from_rgb(227, 188, 94);
-const BG: egui::Color32 = egui::Color32::from_rgb(43, 46, 54);
-const PANEL: egui::Color32 = egui::Color32::from_rgb(48, 50, 58);
+const BG: egui::Color32 = egui::Color32::from_rgb(43, 46, 54);      // #2b2e36 approved
+const PANEL: egui::Color32 = egui::Color32::from_rgb(45, 47, 55);   // #2d2f37 approved
+const HEADER_BG: egui::Color32 = egui::Color32::from_rgb(51, 53, 62);
+const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
+const OVERLAY_SIZE: [f32; 2] = [440.0, 660.0];
+const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
 const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 226, 214);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(179, 175, 163);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(158, 230, 174);
@@ -53,6 +57,9 @@ struct App {
     exalted_icon: Option<egui::TextureHandle>,
     item_tex: Option<(usize, egui::TextureHandle)>,
     hotkey_actions: std::collections::HashMap<u32, Action>,
+    visible: bool,
+    quit: bool,
+    shown_at: std::time::Instant,
     #[cfg(windows)] _tray: Option<tray_icon::TrayIcon>,
     #[cfg(windows)] _hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
 }
@@ -186,8 +193,18 @@ fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::T
 }
 
 fn decode_rgba(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let img = image::load_from_memory(bytes).ok()?;
-    let img = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).to_rgba8();
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    // Crop transparent padding so the orb fills the whole tray slot
+    // instead of rendering as a small dot in the middle.
+    let (mut x0, mut y0, mut x1, mut y1) = (img.width(), img.height(), 0u32, 0u32);
+    for (x, y, px) in img.enumerate_pixels() {
+        if px[3] > 16 { x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y); }
+    }
+    let img = if x1 > x0 && y1 > y0 {
+        image::imageops::crop_imm(&img, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image()
+    } else { img };
+    let img = image::DynamicImage::ImageRgba8(img)
+        .resize_exact(size, size, image::imageops::FilterType::Lanczos3).to_rgba8();
     Some((img.as_raw().clone(), size, size))
 }
 
@@ -249,26 +266,53 @@ fn send_chat_command(text: &str) {
 }
 
 impl App {
+    fn show_overlay(&mut self, ctx: &egui::Context) {
+        self.visible = true;
+        self.shown_at = std::time::Instant::now();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+    fn hide_overlay(&mut self, ctx: &egui::Context) {
+        self.visible = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
     fn header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if let Some(tex) = &self.icon {
-                ui.image((tex.id(), egui::vec2(26.0, 26.0)));
-            }
-            ui.label(egui::RichText::new(&self.settings.league).color(GOLD).strong().size(13.0));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.settings.divine_rate_exalted > 0.0 {
-                    let age = ((now_unix() - self.settings.divine_rate_updated_unix) / 60).max(0);
-                    ui.label(egui::RichText::new(format!("updated {}m ago", age)).color(MUTED).size(11.0));
-                    if let Some(tex) = &self.exalted_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
-                    ui.label(egui::RichText::new(format!("{:.0}", self.settings.divine_rate_exalted)).color(TEXT).strong().size(11.0));
-                    ui.label(egui::RichText::new("=").color(MUTED).size(11.0));
-                    if let Some(tex) = &self.divine_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
-                } else {
-                    ui.label(egui::RichText::new("Divine rate unavailable").color(MUTED).size(11.0));
+        // Frameless overlay: this bar is the title bar. Drag to move,
+        // own X hides to tray (never exits).
+        let bar = egui::Frame::none().fill(HEADER_BG)
+            .inner_margin(egui::Margin::symmetric(10.0, 7.0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(tex) = &self.icon {
+                    ui.image((tex.id(), egui::vec2(30.0, 30.0)));
                 }
+                ui.label(egui::RichText::new(&self.settings.league).color(GOLD).strong().size(13.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close = ui.add(egui::Button::new(
+                        egui::RichText::new("\u{2715}").color(MUTED).size(13.0))
+                        .frame(false));
+                    if close.clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.hide_overlay(&ctx);
+                    }
+                    if self.settings.divine_rate_exalted > 0.0 {
+                        let age = ((now_unix() - self.settings.divine_rate_updated_unix) / 60).max(0);
+                        ui.label(egui::RichText::new(format!("updated {}m ago", age)).color(MUTED).size(10.0));
+                        if let Some(tex) = &self.exalted_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
+                        ui.label(egui::RichText::new(format!("{:.0}", self.settings.divine_rate_exalted)).color(TEXT).strong().size(11.0));
+                        ui.label(egui::RichText::new("=").color(MUTED).size(11.0));
+                        if let Some(tex) = &self.divine_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
+                    } else {
+                        ui.label(egui::RichText::new("rate loading").color(MUTED).size(10.0));
+                    }
+                });
             });
         });
-        ui.separator();
+        if bar.response.interact(egui::Sense::drag()).drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
     }
 
     fn overlay(&mut self, ui: &mut egui::Ui) {
@@ -276,9 +320,23 @@ impl App {
         let state = self.state.lock().unwrap().clone();
         if let Some(market) = &state.market {
             if let Some(banner) = market.banner() {
-                egui::Frame::none().fill(egui::Color32::from_rgb(74, 42, 42))
-                    .inner_margin(egui::Margin::symmetric(10.0, 7.0)).show(ui, |ui| {
-                        ui.label(egui::RichText::new(banner).color(egui::Color32::from_rgb(255, 184, 140)).size(11.5));
+                egui::Frame::none().fill(egui::Color32::from_rgb(58, 38, 38))
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 16.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(192, 80, 70));
+                            ui.label(egui::RichText::new(banner)
+                                .color(egui::Color32::from_rgb(240, 190, 150)).size(11.0));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(egui::Button::new(
+                                    egui::RichText::new("\u{21bb}").color(MUTED).size(13.0))
+                                    .frame(false)).clicked() {
+                                    if let Some(it) = state.item.clone() {
+                                        run_research(self.state.clone(), self.settings.clone(), it);
+                                    }
+                                }
+                            });
+                        });
                     });
             }
         }
@@ -331,6 +389,9 @@ impl App {
             if item.sockets > 0 { chip(ui, &format!("Sockets: {}", item.sockets), TEXT); }
             if item.twice_corrupted { chip(ui, "Twice Corrupted", egui::Color32::from_rgb(255, 154, 154)); }
             else if item.corrupted { chip(ui, "Corrupted", egui::Color32::from_rgb(255, 154, 154)); }
+            for prop in &item.properties {
+                chip(ui, &format!("{}: {:.0} (Q20% {:.0})", prop.name, prop.value, prop.at_quality_20()), TEXT);
+            }
             for (kind, value) in item.resistances() {
                 if value != 0.0 { chip(ui, &format!("{kind} Resistance: {value:.0}%"), TEXT); }
             }
@@ -360,8 +421,8 @@ impl App {
             ui.label(egui::RichText::new(&state.status).color(MUTED));
         }
         if !state.unmapped.is_empty() {
-            ui.label(egui::RichText::new(format!("New modifier not in search yet: {}",
-                state.unmapped.join(" · "))).color(egui::Color32::from_rgb(255, 184, 140)).size(10.5));
+            ui.label(egui::RichText::new(format!("{} new modifier(s) not in search yet, marked New below.",
+                state.unmapped.len())).color(MUTED).size(10.5));
         }
         // Why this price sliding switch
         let mut why = state.why_open;
@@ -375,12 +436,12 @@ impl App {
         }
         ui.separator();
         let mut edited_item: Option<Item> = None;
-        ui.columns(2, |cols| {
-            cols[0].label(egui::RichText::new("ITEM MODIFIERS").color(MUTED).size(10.0).strong());
+        {
+            ui.label(egui::RichText::new("ITEM MODIFIERS").color(MUTED).size(10.0).strong());
             let mut item_edit = item.clone();
             let mut dirty = false;
             for m in item_edit.modifiers.iter_mut() {
-                cols[0].horizontal(|ui| {
+                ui.horizontal(|ui| {
                     // Disabled means excluded from the search.
                     if ui.checkbox(&mut m.enabled, "").changed() { dirty = true; }
                     let color = if m.enabled { TEXT } else { MUTED };
@@ -389,9 +450,17 @@ impl App {
                         ui.label(egui::RichText::new(format!("T{t}")).color(egui::Color32::WHITE)
                             .background_color(egui::Color32::from_rgb(201, 151, 28)).size(10.0).strong());
                     }
-                    ui.label(egui::RichText::new(m.origin.label()).color(MUTED).size(10.5));
+                    let origin_text = match &m.affix {
+                        Some(a) => format!("{} \u{b7} {}", m.origin.label(), a),
+                        None => m.origin.label().to_string(),
+                    };
+                    ui.label(egui::RichText::new(origin_text).color(MUTED).size(10.5));
+                    if let Some((lo, hi)) = m.range {
+                        ui.label(egui::RichText::new(format!("range {lo:.0} to {hi:.0}"))
+                            .color(MUTED).size(10.0));
+                    }
                 });
-                cols[0].horizontal(|ui| {
+                ui.horizontal(|ui| {
                     ui.add_space(24.0);
                     let mut min_s = m.min.map(|v| format!("{v:.0}")).unwrap_or_default();
                     let mut max_s = m.max.map(|v| format!("{v:.0}")).unwrap_or_default();
@@ -406,14 +475,15 @@ impl App {
                 });
             }
             if dirty { edited_item = Some(item_edit); }
-            cols[1].horizontal(|ui| {
+            ui.separator();
+            ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("SIMILAR LISTINGS").color(MUTED).size(10.0).strong());
                 if ui.button("Open in Trade").clicked() && !state.search_id.is_empty() {
                     open_url(&trade::open_in_trade_url(&self.settings.league, &state.search_id));
                 }
             });
             for l in state.listings.iter().take(10) {
-                cols[1].horizontal(|ui| {
+                ui.horizontal(|ui| {
                     // Lucide eye left, currency image, price, age, status,
                     // discreet Lucide arrow opening that listing.
                     let eye = lucide_eye(ui, 16.0, MUTED);
@@ -441,7 +511,7 @@ impl App {
                     }
                 });
             }
-        });
+        }
         if let Some(edited) = edited_item {
             self.state.lock().unwrap().item = Some(edited.clone());
             if ui.button("Re-search with these filters").clicked() {
@@ -451,7 +521,7 @@ impl App {
         self.footer(ui);
     }
 
-    fn footer(&self, ui: &mut egui::Ui) {
+    fn footer(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             for (k, v) in [("Ctrl+D", "Price check"), ("Ctrl+Alt+D", "Pin window"),
@@ -460,6 +530,10 @@ impl App {
                 ui.label(egui::RichText::new(v).color(MUTED).size(11.0));
             }
             ui.label(egui::RichText::new("Ready in tray").color(GREEN).size(11.0));
+            if ui.small_button("Settings").clicked() {
+                self.show_settings = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(SETTINGS_SIZE.into()));
+            }
         });
     }
 
@@ -580,7 +654,10 @@ impl App {
                 if changed { let _ = self.settings.save(); }
             });
         });
-        if ui.button("Back to price check").clicked() { self.show_settings = false; }
+        if ui.button("Back to price check").clicked() {
+            self.show_settings = false;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(OVERLAY_SIZE.into()));
+        }
     }
 }
 
@@ -675,6 +752,9 @@ impl eframe::App for App {
             if event.state == global_hotkey::HotKeyState::Pressed {
                 match self.hotkey_actions.get(&event.id) {
                     Some(Action::PriceCheck) => {
+                        self.show_settings = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(OVERLAY_SIZE.into()));
+                        self.show_overlay(ctx);
                         run_check(self.state.clone(), self.settings.clone());
                     }
                     Some(Action::PinToggle) => {
@@ -685,7 +765,7 @@ impl eframe::App for App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                             if pinned { egui::WindowLevel::AlwaysOnTop }
                             else { egui::WindowLevel::Normal }));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        self.show_overlay(ctx);
                     }
                     Some(Action::Wiki) => {
                         let name = self.state.lock().unwrap().item.as_ref()
@@ -695,7 +775,9 @@ impl eframe::App for App {
                     }
                     Some(Action::Menu) => {
                         self.show_settings = !self.show_settings;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        let size = if self.show_settings { SETTINGS_SIZE } else { OVERLAY_SIZE };
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size.into()));
+                        self.show_overlay(ctx);
                     }
                     Some(Action::ChatCommand(text)) => {
                         let text = text.clone();
@@ -706,15 +788,54 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
         }
+        // Tray: left click reopens, menu Open / Settings / Quit.
+        // Quit is the only exit; closing the window hides to tray.
+        #[cfg(windows)]
+        {
+            while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
+                if let tray_icon::TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    button_state: tray_icon::MouseButtonState::Up, ..
+                } = event {
+                    self.show_overlay(ctx);
+                }
+            }
+            while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+                match event.id.as_ref() {
+                    "open" => { self.show_settings = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(OVERLAY_SIZE.into()));
+                        self.show_overlay(ctx); }
+                    "settings" => { self.show_settings = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(SETTINGS_SIZE.into()));
+                        self.show_overlay(ctx); }
+                    "quit" => { self.quit = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+                    _ => {}
+                }
+            }
+        }
+        // Close button hides to tray, app and hotkeys stay alive.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_overlay(ctx);
+        }
+        let pinned = self.state.lock().unwrap().pinned;
+        if self.visible && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !pinned {
+            self.hide_overlay(ctx);
+        }
+        // Focus loss hides like EE2, unless pinned. Grace period after
+        // showing so the game focus handoff does not hide it instantly.
+        if self.visible && !pinned && !self.show_settings
+            && self.shown_at.elapsed() > std::time::Duration::from_millis(1200)
+            && ctx.input(|i| i.viewport().focused) == Some(false) {
+            self.hide_overlay(ctx);
+        }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)
+            .stroke(egui::Stroke::new(1.0_f32, BORDER))
             .inner_margin(egui::Margin::same(0.0))).show(ctx, |ui| {
-            egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
-                if self.show_settings { self.settings_ui(ui); } else { self.overlay(ui); }
-                ui.horizontal(|ui| {
-                    if ui.small_button("Settings").clicked() { self.show_settings = !self.show_settings; }
-                    if ui.small_button("Check clipboard item").clicked() {
-                        run_check(self.state.clone(), self.settings.clone());
-                    }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                    if self.show_settings { self.settings_ui(ui); } else { self.overlay(ui); }
                 });
             });
         });
@@ -780,19 +901,37 @@ fn main() -> eframe::Result {
     }
     // Tray icon: the decoded Vaal Cultivation Orb art, 32x32 RGBA.
     #[cfg(windows)]
-    let tray = decode_rgba(include_bytes!("../../assets/icon.png"), 32)
+    let tray = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
         .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok())
-        .and_then(|icon| tray_icon::TrayIconBuilder::new().with_icon(icon)
-            .with_tooltip("Vaal Value").build().ok());
+        .and_then(|icon| {
+            use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
+            let menu = Menu::new();
+            let _ = menu.append_items(&[
+                &MenuItem::with_id("open", "Open Vaal Value", true, None),
+                &MenuItem::with_id("settings", "Settings", true, None),
+                &PredefinedMenuItem::separator(),
+                &MenuItem::with_id("quit", "Quit", true, None),
+            ]);
+            tray_icon::TrayIconBuilder::new().with_icon(icon)
+                .with_tooltip("Vaal Value")
+                .with_menu(Box::new(menu))
+                .with_menu_on_left_click(false)
+                .build().ok()
+        });
     let update_release = if settings.check_updates_on_open {
         update::check_github(&settings.github_repo, VERSION)
     } else { None };
     // Window icon from the same Cultivation Orb art.
     let window_icon = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
         .map(|(rgba, w, h)| egui::IconData { rgba, width: w, height: h });
+    let start_in_tray = std::env::args().any(|a| a == "--tray");
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([760.0, 560.0])
+        .with_inner_size(OVERLAY_SIZE)
+        .with_position([12.0, 12.0])
+        .with_decorations(false)
+        .with_resizable(false)
         .with_always_on_top()
+        .with_visible(!start_in_tray)
         .with_title("Vaal Value");
     if let Some(icon) = window_icon { viewport = viewport.with_icon(icon); }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
@@ -810,6 +949,7 @@ fn main() -> eframe::Result {
     let _ = &mut settings;
     let app = App { settings, state, show_settings: false, settings_tab: "General".into(),
         update_release, icon: None, skill_icon: None,
+        visible: !start_in_tray, quit: false, shown_at: std::time::Instant::now(),
         divine_icon: None, exalted_icon: None, item_tex: None, hotkey_actions,
         #[cfg(windows)] _tray: tray,
         #[cfg(windows)] _hotkeys: hotkeys_manager };

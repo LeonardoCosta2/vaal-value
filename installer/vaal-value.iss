@@ -1,16 +1,17 @@
 [Setup]
 AppId={{7A1B2C3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}
 AppName=Vaal Value
-AppVersion=0.1.0
+AppVersion=0.1.1
 AppPublisher=Leonardo Costa
 DefaultDirName={autopf}\Vaal Value
 DefaultGroupName=Vaal Value
-OutputBaseFilename=VaalValue-Setup-0.1.0
+OutputBaseFilename=VaalValue-Setup-0.1.1
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=..\assets\icon.ico
-UninstallDisplayIcon={app}\vaal-value.exe
+UninstallDisplayIcon={app}\vaal-value.exe,0
+UninstallDisplayName=Vaal Value
 
 [Files]
 Source: "..\target\release\vaal-value.exe"; DestDir: "{app}"; Flags: ignoreversion
