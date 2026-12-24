@@ -271,6 +271,23 @@ pub const GRANTED_SKILLS_TOTAL: usize = 218;
 /// never a wrong icon, until a verified URL is added above.
 pub const GRANTED_SKILLS_UNVERIFIED: &[&str] = &["Grasp of Darkness", "Holyflame Link", "Moonbeam", "Poison Pustule", "Skeletal Warrior Minion", "Spirits of Ngamahu"];
 
+/// True for every known granted skill (212 verified + 6 unverified).
+/// Sigil of Power etc. are skills, never rune sockets, even when
+/// trade socketedItems carries them (Leonardo v0.1.42).
+pub fn is_granted_skill_name(name: &str) -> bool {
+    let key = normalize_skill_name(name);
+    KNOWN_ICONS.iter().any(|(k, _)| *k == key)
+        || GRANTED_SKILLS_UNVERIFIED.iter()
+            .any(|n| normalize_skill_name(n) == key)
+}
+/// "Grants Skill: Level 18 Sigil of Power" -> "Sigil of Power".
+pub fn granted_skill_name_from_line(line: &str) -> Option<String> {
+    let v = line.trim().strip_prefix("Grants Skill:")?.trim();
+    let v = if let Some(rest) = v.strip_prefix("Level ") {
+        rest.splitn(2, ' ').nth(1).unwrap_or(rest).trim()
+    } else { v };
+    if v.is_empty() { None } else { Some(v.to_string()) }
+}
 pub fn known_icon_url(name: &str) -> Option<String> {
     let key = normalize_skill_name(name);
     KNOWN_ICONS.iter().find(|(k, _)| *k == key)

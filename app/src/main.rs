@@ -418,7 +418,10 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 if let Some(skill) = &item_icons.grants_skill {
                     if let Some(bytes) = skills::fetch_skill_icon(skill) {
                         let mut s = lock_state(&state_icons);
-                        if s.skill_image_for == *skill { s.skill_image = Some(bytes); }
+                        if s.skill_image_for == *skill {
+                            s.socketable_images.insert(skill.clone(), bytes.clone());
+                            s.skill_image = Some(bytes);
+                        }
                     }
                 }
                 let mut names: Vec<String> = Vec::new();
@@ -565,6 +568,11 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 {
                     let mut names: Vec<String> = Vec::new();
                     for l in lock_state(&state).listings.iter() {
+                        for g in &l.item.grants {
+                            if let Some(n) = skills::granted_skill_name_from_line(g) {
+                                if !names.contains(&n) { names.push(n); }
+                            }
+                        }
                         for n in &l.item.socketed {
                             let n = socketables::canonical_socketable_name(n);
                             if !names.contains(&n) { names.push(n); }
@@ -572,7 +580,10 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     }
                     for name in names {
                         if lock_state(&state).socketable_images.contains_key(&name) { continue; }
-                        if let Some(bytes) = socketables::fetch_socketable_icon(&name) {
+                        let bytes = if skills::is_granted_skill_name(&name) {
+                            skills::fetch_skill_icon(&name)
+                        } else { socketables::fetch_socketable_icon(&name) };
+                        if let Some(bytes) = bytes {
                             lock_state(&state).socketable_images.insert(name, bytes);
                         }
                     }
@@ -2469,8 +2480,17 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         ui.add(egui::Label::new(txt(&sub,
                             d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR))).truncate());
                         if let Some(g) = &grants {
-                            ui.add(egui::Label::new(txt(g, d::GRANTS_FONT_SIZE,
-                                col(d::GRANTS_COLOR))).truncate());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                if let Some(n) = vaal_core::skills::granted_skill_name_from_line(g) {
+                                    if let Some(tex) = socketable_texes_h.get(&n) {
+                                        image_fit(ui, 18.0, tex);
+                                        ui.add_space(5.0);
+                                    }
+                                }
+                                ui.add(egui::Label::new(txt(g, d::GRANTS_FONT_SIZE,
+                                    col(d::GRANTS_COLOR))).truncate());
+                            });
                         }
                         if corrupted {
                             ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,

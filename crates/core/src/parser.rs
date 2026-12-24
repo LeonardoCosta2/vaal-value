@@ -287,6 +287,7 @@ fn is_phrase_line(line: &str) -> bool {
 /// never an Unknown modifier. Stat lines carry a number or a verb
 /// phrase and never match.
 fn bare_socketable_name(line: &str) -> Option<String> {
+    if crate::skills::is_granted_skill_name(line) { return None; }
     if first_number(line).is_some() || line.split_whitespace().count() > 6 { return None; }
     let l = line.to_lowercase();
     if l.ends_with(" rune") || l.contains(" soul core") || l.ends_with(" idol")
@@ -381,6 +382,14 @@ pub fn parse_item(text: &str) -> Item {
                 flavour_section = true; pending = None; continue;
             }
             if is_phrase_line(line) { pending = None; continue; }
+            // Bare granted skill name (Sigil of Power) is a skill,
+            // never a rune socket or modifier.
+            if pending.is_none() && crate::skills::is_granted_skill_name(line) {
+                if item.grants_skill.is_none() {
+                    item.grants_skill = Some(line.to_string());
+                }
+                continue;
+            }
             if pending.is_none() {
                 if let Some(name) = bare_socketable_name(line) {
                     item.modifiers.push(Modifier {
@@ -626,6 +635,14 @@ mod tests {
         let it = parse_item(t);
         assert_eq!(it.modifiers[0].origin, Origin::Essence);
         assert_eq!(it.modifiers[0].essence.as_deref(), Some("Essence of Flames"));
+    }
+    #[test] fn sigil_of_power_is_skill_not_rune_socket() {
+        let t = "Item Class: Staves\nRarity: Rare\nGrim Branch\nChiming Staff\n--------\nSockets: S S\n--------\nItem Level: 79\n--------\nGrants Skill: Level 18 Sigil of Power\n--------\nSigil of Power\n+40% to Fire Resistance";
+        let it = parse_item(t);
+        assert_eq!(it.grants_skill.as_deref(), Some("Sigil of Power"));
+        assert_eq!(it.sockets, 2);
+        assert!(!it.modifiers.iter().any(|m| m.socketable.as_deref() == Some("Sigil of Power")));
+        assert!(!it.modifiers.iter().any(|m| m.name == "Sigil of Power"));
     }
     #[test] fn unique_grants_skill() {
         let t = "Item Class: Amulets\nRarity: Unique\nAbsent Amulet\nAbsent Amulet\n--------\nItem Level: 82\n--------\nGrants Skill: Level 18 Cast on Critical\n--------\n+50 to Spirit\n--------\nCorrupted";

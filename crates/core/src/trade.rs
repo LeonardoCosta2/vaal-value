@@ -415,19 +415,39 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             grants.push(prop.clone());
         }
     }
-    let socketed: Vec<String> = item["socketedItems"].as_array()
-        .map(|a| a.iter().filter_map(|si| {
+    // socketedItems can carry the granted skill (Sigil of Power):
+    // it is a skill with icon, never a rune socket (v0.1.42).
+    let mut socketed: Vec<String> = Vec::new();
+    let mut skill_socketed = 0u32;
+    if let Some(a) = item["socketedItems"].as_array() {
+        for si in a {
             let n = strip_trade_markup(si["name"].as_str().unwrap_or(""));
             let t = strip_trade_markup(si["typeLine"].as_str()
                 .or_else(|| si["baseType"].as_str()).unwrap_or(""));
             let v = if !n.is_empty() { n } else { t };
-            if v.is_empty() { None } else { Some(v) }
-        }).collect()).unwrap_or_default();
-    let sockets = item["sockets"].as_array().map(|a| a.len() as u32)
-        .filter(|n| *n > 0)
-        .or_else(|| properties.iter().find(|p| p.to_lowercase().starts_with("sockets"))
-            .and_then(|p| p.split(':').nth(1))
-            .map(|v| v.matches('S').count() as u32).filter(|n| *n > 0))
+            if v.is_empty() { continue; }
+            if crate::skills::is_granted_skill_name(&v) {
+                skill_socketed += 1;
+                let line = format!("Grants Skill: {v}");
+                if !grants.iter().any(|g| g.contains(&v)) { grants.push(line); }
+            } else { socketed.push(v); }
+        }
+    }
+    // Rune mods naming a granted skill move to grants too.
+    let mut rune_mods = parse_mod_array(&item["runeMods"]);
+    rune_mods.retain(|line| {
+        if crate::skills::is_granted_skill_name(line)
+            || line.to_lowercase().starts_with("grants skill") {
+            if !grants.contains(line) { grants.push(line.clone()); }
+            false
+        } else { true }
+    });
+    let sockets = properties.iter().find(|p| p.to_lowercase().starts_with("sockets"))
+        .and_then(|p| p.split(':').nth(1))
+        .map(|v| v.matches('S').count() as u32).filter(|n| *n > 0)
+        .or_else(|| item["sockets"].as_array()
+            .map(|a| (a.len() as u32).saturating_sub(skill_socketed))
+            .filter(|n| *n > 0))
         .unwrap_or(socketed.len() as u32);
     ListingItem {
         sockets, socketed,
@@ -445,7 +465,7 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
         desecrated_mods: parse_mod_array(&item["desecratedMods"]),
         crafted_mods: parse_mod_array(&item["craftedMods"]),
         enchant_mods: parse_mod_array(&item["enchantMods"]),
-        rune_mods: parse_mod_array(&item["runeMods"]),
+        rune_mods,
         properties,
         requirements: parse_named_values(&item["requirements"]),
         grants,
@@ -1572,6 +1592,18 @@ mod fetch_fixture_tests {
         assert_eq!(li.origin_of("+2 to Level of all Spell Skills"), Some("Desecrated"));
         assert_eq!(li.origin_of("+18% to Cold Resistance"), Some("Rune"));
         assert_eq!(li.origin_of("+38 to Spirit"), None);
+        // Sigil of Power in socketedItems is granted skill, not rune.
+        let sigil = parse_listing_item(&json!({"name":"Grim Branch","typeLine":"Chiming Staff",
+            "sockets":[{},{},{}],
+            "socketedItems":[{"name":"","typeLine":"Sigil of Power"},
+                             {"name":"","typeLine":"Astrid's Creativity"},
+                             {"name":"","typeLine":"Hedgewitch Assandra's Rune of Wisdom"}],
+            "runeMods":["Sigil of Power","+1 to Level of all Spell Skills"]}));
+        assert_eq!(sigil.socketed.len(), 2);
+        assert!(!sigil.socketed.iter().any(|n| n.contains("Sigil")));
+        assert_eq!(sigil.sockets, 2, "only real rune sockets");
+        assert!(sigil.grants.iter().any(|g| g.contains("Sigil of Power")));
+        assert_eq!(sigil.rune_mods, vec!["+1 to Level of all Spell Skills"]);
         assert_eq!(strip_trade_markup("<<set:S>>Widowhail"), "Widowhail");
         assert_eq!(strip_trade_markup("+20% to Maximum [Quality]"), "+20% to Maximum Quality");
         assert_eq!(strip_trade_markup("36% increased [Chaos] Damage"), "36% increased Chaos Damage");
