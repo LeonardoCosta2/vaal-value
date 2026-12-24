@@ -784,13 +784,17 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
         let out = std::process::Command::new(exe)
             .arg(LOGIN_CHILD_ARG)
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .output();
         let out = match out {
             Ok(o) => o,
             Err(e) => { log(&format!("poe login child spawn failed: {e}"));
                 let _ = tx.send(Err(LOGIN_FAIL_UI.into())); return; }
         };
+        let err_text = String::from_utf8_lossy(&out.stderr);
+        if !err_text.trim().is_empty() {
+            log(&format!("poe login child stderr: {}", err_text.trim()));
+        }
         let text = String::from_utf8_lossy(&out.stdout);
         let line = text.lines().next().unwrap_or("").trim().to_string();
         log(&format!("poe login child exited status={} result={}",
@@ -866,7 +870,18 @@ fn login_window_blocking() -> Result<(String, String), &'static str> {
         .with_always_on_top(true)
         .build(&event_loop)
         .map_err(|e| { log(&format!("poe login window failed: {e}")); "failed" })?;
-    let webview = wry::WebViewBuilder::new()
+    // WebView2 default user-data folder sits beside the exe.
+    // Installed under Program Files that folder is read-only and
+    // creation fails instantly (Leonardo v0.1.52: click, immediate
+    // "could not open"). Force the profile into AppData Roaming,
+    // which also persists the PoE session between logins.
+    let data_dir = std::env::var_os("APPDATA")
+        .map(|a| std::path::PathBuf::from(a).join("VaalValue").join("webview2"))
+        .unwrap_or_else(|| std::env::temp_dir().join("VaalValue-webview2"));
+    let _ = std::fs::create_dir_all(&data_dir);
+    log(&format!("poe login webview2 data dir {}", data_dir.display()));
+    let mut web_context = wry::WebContext::new(Some(data_dir));
+    let webview = wry::WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url("https://www.pathofexile.com/login")
         .build(&window)
         .map_err(|e| { log(&format!("poe login webview failed: {e}")); "failed" })?;
@@ -2180,7 +2195,17 @@ impl App {
                         if resp.clicked() { self.settings_tab = tab.into(); }
                         ui.add_space(4.0);
                     }
-                    ui.add_space(70.0);
+                    ui.add_space(40.0);
+                    if secondary_button(ui, "Open log folder").clicked() {
+                        open_log_folder();
+                    }
+                    ui.add_space(6.0);
+                    if secondary_button(ui, "Quit Vaal Value").clicked() {
+                        log("quit requested from settings sidebar");
+                        let _ = self.settings.save();
+                        std::process::exit(0);
+                    }
+                    ui.add_space(10.0);
                     ui.label(txt(&format!("Ready in tray · v{VERSION}"), 11.0, MUTED));
                 });
             });
@@ -4206,19 +4231,14 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
         let tray = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
             .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok())
             .and_then(|icon| {
-                use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
-                let menu = Menu::new();
-                let _ = menu.append_items(&[
-                    &MenuItem::with_id("open", "Open Vaal Value", true, None),
-                    &MenuItem::with_id("settings", "Settings", true, None),
-                    &MenuItem::with_id("logfolder", "Open log folder", true, None),
-                    &PredefinedMenuItem::separator(),
-                    &MenuItem::with_id("quit", "Quit", true, None),
-                ]);
+                // No native muda menu: on Leonardo's Windows the
+                // menu opened but its items never delivered clicks
+                // (v0.1.52), Settings unreachable from tray. Tray
+                // clicks are ours instead: left opens overlay,
+                // right opens Settings, Quit and log folder live
+                // in the settings sidebar. Tooltip says so.
                 tray_icon::TrayIconBuilder::new().with_icon(icon)
-                    .with_tooltip("Vaal Value")
-                    .with_menu(Box::new(menu))
-                    .with_menu_on_left_click(false)
+                    .with_tooltip("Vaal Value - left click: open, right click: settings")
                     .build().map_err(|e| log(&format!("tray build failed: {e}"))).ok()
             });
         log(if tray.is_some() { "tray icon created on input thread" }
@@ -4251,8 +4271,13 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             let mut sent = false;
             while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
                 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-                if matches!(event, TrayIconEvent::Click { button: MouseButton::Right, .. }) {
+                if matches!(event, TrayIconEvent::Click { button: MouseButton::Right,
+                        button_state: MouseButtonState::Up, .. }) {
                     last_tray_menu_ms = now_ms();
+                    log("tray right click: opening settings");
+                    SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                    win32_show("tray menu settings", SETTINGS_SIZE, true);
+                    let _ = tx.send(AppEvent::TraySettings); sent = true;
                 }
                 let mut open = matches!(event,
                     TrayIconEvent::Click { button: MouseButton::Left,
