@@ -90,6 +90,12 @@ struct CheckState {
     /// Specific socketable icon bytes by exact name (Betrayal of
     /// Aldur etc.), never the generic rune art for a named rune.
     socketable_images: std::collections::HashMap<String, Vec<u8>>,
+    /// Item icon bytes by base (unique: by name). A zero-result
+    /// search or a failed icon fallback keeps the known correct
+    /// art instead of an empty error-looking box.
+    item_icon_cache: std::collections::HashMap<String, Vec<u8>>,
+    /// Listings fetched for the estimate sample (up to 20).
+    sample_fetched: usize,
 }
 
 struct App {
@@ -105,6 +111,7 @@ struct App {
     exalted_icon: Option<egui::TextureHandle>,
     currency_icons: std::collections::HashMap<String, egui::TextureHandle>,
     origin_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    essence_icons: std::collections::HashMap<String, egui::TextureHandle>,
     item_tex: Option<(usize, egui::TextureHandle)>,
     events: Receiver<AppEvent>,
     overlay: OverlayState,
@@ -126,6 +133,10 @@ struct App {
     editing_filter: bool,
     frame_count: u64,
     frame_window_start_ms: u64,
+    /// Open in Trade hold: overlay stays pinned until PoE is
+    /// foreground again. saw_away arms the release, so the
+    /// browser still opening does not release it instantly.
+    trade_hold: vaal_core::overlay::TradeHold,
 }
 
 fn now_unix() -> i64 {
@@ -215,7 +226,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.item = None; s.estimate = None; s.listings.clear(); s.search_total = 0;
     s.listing_images.clear();
     s.search_id.clear(); s.market = None; s.unmapped.clear();
-    s.item_image = None; s.skill_image = None; s.skill_image_for.clear();
+    s.skill_image = None; s.skill_image_for.clear(); s.sample_fetched = 0;
     s.status = "Checking...".into();
     s.generation
 }
@@ -274,7 +285,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
     let generation = {
         let mut s = lock_state(&state);
         s.generation += 1; s.checking = true; s.checked_at_unix = 0;
-        s.estimate = None; s.listings.clear(); s.search_total = 0; s.search_id.clear();
+        s.estimate = None; s.listings.clear(); s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0;
         s.status = "Checking live trade...".into(); s.generation
     };
     std::thread::spawn(move || {
@@ -293,6 +304,16 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             let mut s = lock_state(&state);
             s.status = format!("Checking {} live in {}...", item.name, settings.league);
             s.item = Some(item.clone());
+            // Keep the known correct art for this base/name while
+            // searching and if the icon fallback later fails.
+            // Zero results is a normal state, never an error box.
+            let icon_key = if item.rarity == "Unique" && !item.name.is_empty() {
+                item.name.clone() } else { item.base.clone() };
+            if let Some(bytes) = s.item_icon_cache.get(&icon_key) {
+                s.item_image = Some(bytes.clone());
+            } else if s.item.as_ref().map(|i| i.base != item.base).unwrap_or(false) {
+                s.item_image = None;
+            }
             // Never show the previous item's skill icon on this one.
             s.skill_image = None;
             s.skill_image_for = item.grants_skill.clone().unwrap_or_default();
@@ -361,6 +382,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 let currencies: Vec<String> = result.listings.iter().map(|l| l.currency.clone()).collect();
                 let result_total = result.total;
                 let result_generic = result.generic;
+                s.sample_fetched = result.listings.len();
                 s.listings = result.listings;
                 s.search_total = result_total;
                 // Price is ready NOW; icons fill in after. Waiting
@@ -378,20 +400,38 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     "No similar listings with these modifiers. No suggested price from generic listings.".into()
                 } else if est.is_some() { "Live".into() }
                     else { "No valid instant buyout listings. No price invented.".into() };
-                log(&format!("timing phase=price_ready ms={} total={result_total} listings={}",
-                    t_search.elapsed().as_millis(), s.listings.len()));
+                log(&format!("timing phase=price_ready ms={} total={result_total} sample_fetched={} suggested={:?} valid={} ignored={}",
+                    t_search.elapsed().as_millis(), s.sample_fetched,
+                    est.as_ref().map(|e| e.suggested), est.as_ref().map(|e| e.valid).unwrap_or(0),
+                    est.as_ref().map(|e| e.ignored).unwrap_or(0)));
                 drop(s);
                 let mut got_icon = false;
                 if let Some(url) = icon_url {
                     log(&format!("item icon from fetch listing url={url}"));
                     if let Some(bytes) = trade::fetch_image_bytes(&url) {
-                        lock_state(&state).item_image = Some(bytes); got_icon = true;
+                        if is_current(&state, generation) {
+                            let mut st = lock_state(&state);
+                            let key = if item.rarity == "Unique" && !item.name.is_empty() {
+                                item.name.clone() } else { item.base.clone() };
+                            st.item_icon_cache.insert(key, bytes.clone());
+                            st.item_image = Some(bytes); got_icon = true;
+                        }
                     }
                 }
                 if !got_icon {
                     if let Some(bytes) = trade::fetch_item_icon_fallback(&item) {
-                        lock_state(&state).item_image = Some(bytes);
-                    } else { log(&format!("item icon fallback FAILED item={} base={}", item.name, item.base)); }
+                        if is_current(&state, generation) {
+                            let mut st = lock_state(&state);
+                            let key = if item.rarity == "Unique" && !item.name.is_empty() {
+                                item.name.clone() } else { item.base.clone() };
+                            st.item_icon_cache.insert(key, bytes.clone());
+                            st.item_image = Some(bytes);
+                        }
+                    } else {
+                        // Silent: previous/base art stays, zero or a
+                        // missing icon is never shown as an error.
+                        log(&format!("item icon fallback unavailable item={} base={}, keeping known art", item.name, item.base));
+                    }
                 }
                 // Currency icons for every listing currency, cached in state.
                 for cur in currencies {
@@ -430,7 +470,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 if !is_current(&state, generation) { return; }
                 // Search failed: item image and parsed mods still show.
                 if let Some(bytes) = trade::fetch_item_icon_fallback(&item) {
-                    lock_state(&state).item_image = Some(bytes);
+                    if is_current(&state, generation) {
+                        lock_state(&state).item_image = Some(bytes);
+                    }
                 }
                 let mut s = lock_state(&state);
                 s.checking = false;
@@ -905,7 +947,11 @@ impl App {
                     chip(ui, Some("Waystone Tier: "), &t.to_string(), col(d::CHIP_HOT_COLOR));
                 }
                 if let Some(q) = item.quality {
-                    chip(ui, Some("Quality: "), &format!("+{q}%"), col(d::CHIP_HOT_COLOR));
+                    let label = match &item.quality_kind {
+                        Some(kind) => format!("Quality ({kind}): "),
+                        None => "Quality: ".to_string(),
+                    };
+                    chip(ui, Some(&label), &format!("+{q}%"), col(d::CHIP_HOT_COLOR));
                 }
                 if item.sockets > 0 {
                     chip(ui, Some("Sockets: "), &item.sockets.to_string(), col(d::CHIP_COLOR));
@@ -1021,8 +1067,9 @@ impl App {
                         self.money(ui, e.suggested_amount, &e.currency, 14.0, 14.0,
                             col(d::PRICE_MAIN_COLOR), d::PRICE_ALT_GAP);
                         ui.add_space(8.0);
-                        ui.label(txt(&format!("{} valid · {} ignored · confidence {} · checked live, no cached listings",
-                            e.valid, e.ignored, e.confidence), 11.0, col(d::TOP_TEXT)));
+                        ui.label(txt(&format!("{} valid of {} fetched ({} total) · {} ignored · confidence {} · computed once from the full sample, checked live",
+                            e.valid, state.sample_fetched.max(state.listings.len()),
+                            state.search_total, e.ignored, e.confidence), 11.0, col(d::TOP_TEXT)));
                     });
                     ui.add_space(4.0);
                 }
@@ -1060,8 +1107,14 @@ impl App {
                     Some(name) => self.socketable_icons
                         .get(&socketables::canonical_socketable_name(name))
                         .into_iter().collect(),
-                    None => m.all_origins().iter()
-                        .filter_map(|o| self.origin_icons.get(o.label())).collect(),
+                    None => m.all_origins().iter().filter_map(|o| {
+                        if *o == Origin::Essence {
+                            // Respective essence art, generic only
+                            // when identity is unknown.
+                            m.essence.as_ref().and_then(|e| self.essence_icons.get(e))
+                                .or_else(|| self.origin_icons.get(o.label()))
+                        } else { self.origin_icons.get(o.label()) }
+                    }).collect(),
                 };
                 mod_row(ui, total, m, &mut dirty, &mut editing_filter, &texes);
             }
@@ -1115,6 +1168,11 @@ impl App {
                 cell(ui, 104.0, d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if trade_link(ui, "Open in Trade").clicked() && !state.search_id.is_empty() {
+                        // Hold pinned until PoE foreground again:
+                        // browser focus and mouse leave must not
+                        // close the overlay (Leonardo v0.1.23).
+                        self.trade_hold.start();
+                        log("open in trade: overlay held until PoE foreground");
                         open_url(&trade::open_in_trade_url(&self.settings.league, &state.search_id));
                     }
                 });
@@ -1765,7 +1823,10 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                         Some(name) => col(socketables::socketable_color(name)),
                         None => col(d::origin_color(o.label())),
                     };
-                    ui.label(txt(o.label(), d::ORIGIN_SIZE, c));
+                    let label = if *o == Origin::Essence {
+                        m.essence.as_deref().unwrap_or(o.label())
+                    } else { o.label() };
+                    ui.label(txt(label, d::ORIGIN_SIZE, c));
                 }
                 if let Some(name) = &m.socketable {
                     ui.label(txt(&format!(" · {name}"), d::ORIGIN_SIZE,
@@ -1858,25 +1919,22 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
         }
     });
 }
-/// Compare panel content: two cards, aligned rows, price footer.
+/// Compare panel: simple two-column table, exact alignment.
+/// Your item left, listing right, one row per aligned modifier,
+/// full text wrapped inside its cell, never truncated. Tier is
+/// read from your modifier by exact name, diff appended on the
+/// listing side. No value/name/tier sub-columns.
 #[allow(clippy::too_many_arguments)]
 fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  rows_implicit: &[vaal_core::pricing::CompareRow],
                  rows_explicit: &[vaal_core::pricing::CompareRow],
-                 tiers: &[Option<u8>],
+                 _tiers: &[Option<u8>],
                  your_tex: &Option<egui::TextureHandle>,
                  listing_tex: &Option<egui::TextureHandle>,
                  currency_tex: &Option<egui::TextureHandle>) {
     use vaal_core::pricing::CompareVerdict;
-    // Fixed geometry, Leonardo: both cards same width, every row
-    // same height on both sides, value right aligned in a fixed
-    // column, tier/diff in a fixed column, footer one line.
-    // Solved from actual available width (scrollbar included):
-    // fixed-width math overflowed every row by the card padding.
     let total_w = ui.available_width();
-    let layout = d::compare_layout(total_w);
-    let card_w = layout.card_w;
-    let inner_w = layout.inner_w;
+    let col_w = ((total_w - d::COMPARE_CARD_GAP) / 2.0).max(120.0);
     let listing = &compare.listing;
     let li = &listing.item;
     let listing_name = if !li.name.is_empty() { li.name.clone() }
@@ -1893,180 +1951,120 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         ("Listing", listing_tex, listing_name, listing_base, li.item_level,
          li.grants.first().cloned(), li.corrupted),
     ];
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        for (i, (title, tex, name, base, ilvl, grants, corrupted)) in headers.iter().enumerate() {
-            if i == 1 { ui.add_space(d::COMPARE_CARD_GAP); }
-            cell(ui, card_w, d::COMPARE_HEADER_H, egui::Layout::top_down(egui::Align::Min), |ui| {
-                let rect = ui.max_rect();
-                ui.painter().rect_filled(rect, 0.0, col(d::COMPARE_CARD_BG));
-                ui.painter().rect_stroke(rect, 0.0,
-                    egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)));
-                cell(ui, inner_w, 16.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add_space(d::COMPARE_CARD_PADDING);
-                    ui.label(small_caps(title, d::PANEL_H3_SIZE, col(d::PANEL_H3_COLOR),
-                        d::PANEL_H3_LETTER_SPACING_EM, true));
-                });
-                ui.horizontal_top(|ui| {
+    egui::Grid::new("compare-table").num_columns(2)
+        .spacing([d::COMPARE_CARD_GAP, 0.0])
+        .min_col_width(col_w).max_col_width(col_w)
+        .show(ui, |ui| {
+            // Header row.
+            for (title, tex, name, base, ilvl, grants, corrupted) in &headers {
+                ui.vertical(|ui| {
+                    ui.set_width(col_w);
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.add_space(d::COMPARE_CARD_PADDING);
-                    cell(ui, d::ITEM_IMG_BOX, d::ITEM_IMG_BOX,
-                        egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                        let r = ui.max_rect();
-                        ui.painter().rect_filled(r, 0.0, col(d::ITEM_IMG_BG));
-                        ui.painter().rect_stroke(r, 0.0,
-                            egui::Stroke::new(1.0_f32, col(d::ITEM_IMG_BORDER)));
-                        if let Some(tex) = tex {
-                            draw_image_fit(ui, egui::Rect::from_center_size(r.center(),
-                                egui::vec2(d::ITEM_IMG_MAX, d::ITEM_IMG_MAX)), tex);
-                        }
-                    });
-                    ui.add_space(d::ITEM_GRID_GAP);
-                    let text_w = layout.header_text_w;
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        // Reserved fixed lines: name, base/ilvl,
-                        // grants, corrupted. Empty stays empty.
-                        cell(ui, text_w, 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(bold(name, d::ITEM_NAME_SIZE,
-                                col(d::ITEM_NAME_COLOR))).truncate());
-                        });
-                        cell(ui, text_w, 28.0, egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.label(txt(&format!("{base} · Item Level {}",
-                                ilvl.map(|v| v.to_string()).unwrap_or_else(|| "?".into())),
-                                d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)));
-                        });
-                        cell(ui, text_w, 16.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if let Some(g) = grants {
-                                ui.add(egui::Label::new(txt(g, d::GRANTS_FONT_SIZE,
-                                    col(d::GRANTS_COLOR))).truncate());
-                            }
-                        });
-                        cell(ui, text_w, 16.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if *corrupted {
-                                ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,
-                                    col(d::CHIP_CORRUPT_COLOR)));
-                            }
-                        });
-                    });
-                });
-            });
-        }
-    });
-    let mut tier_iter = tiers.iter();
-    for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
-        if rows.is_empty() { continue; }
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            for i in 0..2 {
-                if i == 1 { ui.add_space(d::COMPARE_CARD_GAP); }
-                cell(ui, card_w, d::COMPARE_GROUP_H, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add_space(d::COMPARE_CARD_PADDING);
-                    ui.label(small_caps(group, d::PANEL_H3_SIZE, col(d::PANEL_H3_COLOR),
-                        d::PANEL_H3_LETTER_SPACING_EM, true));
+                    ui.label(small_caps(title, d::PANEL_H3_SIZE,
+                        col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
+                    ui.add_space(4.0);
+                    if let Some(tex) = tex { image_fit(ui, 48.0, tex); }
+                    ui.add(egui::Label::new(bold(name, d::ITEM_NAME_SIZE,
+                        col(d::ITEM_NAME_COLOR))).wrap_mode(egui::TextWrapMode::Wrap));
+                    ui.add(egui::Label::new(txt(&format!("{base} · Item Level {}",
+                        ilvl.map(|v| v.to_string()).unwrap_or_else(|| "?".into())),
+                        d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
+                        .wrap_mode(egui::TextWrapMode::Wrap));
+                    if let Some(g) = grants {
+                        ui.add(egui::Label::new(txt(g, d::GRANTS_FONT_SIZE,
+                            col(d::GRANTS_COLOR))).wrap_mode(egui::TextWrapMode::Wrap));
+                    }
+                    if *corrupted {
+                        ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,
+                            col(d::CHIP_CORRUPT_COLOR)));
+                    }
                 });
             }
-        });
-        for row in rows {
-            let tier = if group == "Modifiers" && row.ours.is_some() {
-                tier_iter.next().copied().flatten()
-            } else { None };
-            // One fixed height for both sides from the longer line.
-            let row_h = d::compare_row_height(row.ours.as_deref(),
-                row.theirs.as_deref(), layout.name_w);
-            let diff = match (&row.ours, &row.theirs) {
-                (Some(a), Some(b)) => {
-                    let na = split_mod_value(a).1.trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
-                        .parse::<f64>().ok();
-                    let nb = split_mod_value(b).1.trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
-                        .parse::<f64>().ok();
-                    match (na, nb) { (Some(x), Some(y)) if (y - x).abs() > f64::EPSILON =>
-                        Some(format!("{:+.0}", y - x)), _ => None }
-                }
-                _ => None,
-            };
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                for side in 0..2 {
-                    if side == 1 { ui.add_space(d::COMPARE_CARD_GAP); }
-                    let line = if side == 0 { &row.ours } else { &row.theirs };
-                    let value_color = if side == 0 { col(d::MOD_VAL_COLOR) } else {
-                        match row.verdict {
-                            CompareVerdict::BetterOrEqual => col(d::COMPARE_BETTER_COLOR),
-                            CompareVerdict::Worse => col(d::COMPARE_WORSE_COLOR),
-                            CompareVerdict::Neutral => col(d::MOD_VAL_COLOR),
-                        }
-                    };
-                    cell(ui, card_w, row_h, egui::Layout::top_down(egui::Align::Min), |ui| {
-                        let rect = ui.max_rect();
-                        ui.painter().rect_filled(rect, 0.0, col(d::COMPARE_CARD_BG));
-                        ui.painter().hline(rect.x_range(), rect.top() + 0.5,
-                            egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP)));
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            ui.add_space(d::COMPARE_CARD_PADDING);
-                            match line {
-                                Some(line) => {
-                                    let (prefix, value, suffix) = split_mod_value(line);
-                                    // Value column fixed, right aligned.
-                                    // Value column holds ONLY the
-                                    // number. Old code put prefix+value
-                                    // ("Gain 49%") in 52px and truncated
-                                    // long mods: the broken compare.
-                                    cell(ui, d::COMPARE_VALUE_COL, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                        ui.add_space(4.0);
-                                        ui.add(egui::Label::new(xbold(
-                                            &value,
-                                            d::COMPARE_MOD_SIZE + 1.0, value_color)).truncate());
-                                    });
-                                    cell(ui, layout.name_w, row_h, egui::Layout::top_down(egui::Align::Min), |ui| {
-                                        ui.add_space(4.0);
-                                        let name_text = format!("{}{}", prefix.trim(),
-                                            if prefix.trim().is_empty() { suffix.trim_start().to_string() }
-                                            else { format!(" {}", suffix.trim()) });
-                                        ui.add(egui::Label::new(txt(&name_text,
-                                            d::COMPARE_MOD_SIZE, col(d::MOD_LINE_COLOR)))
-                                            .wrap_mode(egui::TextWrapMode::Wrap));
-                                    });
-                                    // Tier / diff column fixed, right aligned.
-                                    cell(ui, d::COMPARE_TIER_COL, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                        ui.add_space(4.0);
-                                        if side == 0 {
-                                            if let Some(t) = tier { tier_chip(ui, t); }
-                                        } else if let Some(dtxt) = &diff {
-                                            ui.label(bold(dtxt, d::COMPARE_MOD_SIZE, value_color));
-                                        }
-                                    });
-                                }
-                                None => {
-                                    cell(ui, inner_w, row_h, egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                                        ui.add_space(4.0);
-                                        ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR)));
-                                    });
-                                }
-                            }
-                        });
+            ui.end_row();
+            for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
+                if rows.is_empty() { continue; }
+                for _ in 0..2 {
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        ui.add_space(8.0);
+                        ui.label(small_caps(group, d::PANEL_H3_SIZE,
+                            col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
                     });
                 }
-            });
-        }
-    }
-    if li.is_empty() {
-        cell(ui, total_w, 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.label(txt("No modifier data in this listing.", 11.0, col(d::TOP_TEXT)));
+                ui.end_row();
+                for row in rows {
+                    // Your cell: full mod text plus tier by name.
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        ui.add_space(d::COMPARE_ROW_PADDING_Y);
+                        match &row.ours {
+                            Some(line) => {
+                                let tier = compare.item.modifiers.iter()
+                                    .find(|m| &m.name == line).and_then(|m| m.tier);
+                                let text = match tier {
+                                    Some(t) => format!("{line}  T{t}"),
+                                    None => line.clone(),
+                                };
+                                ui.add(egui::Label::new(txt(&text,
+                                    d::COMPARE_MOD_SIZE, col(d::MOD_LINE_COLOR)))
+                                    .wrap_mode(egui::TextWrapMode::Wrap));
+                            }
+                            None => { ui.label(txt("-", d::COMPARE_MOD_SIZE,
+                                col(d::ORIGIN_COLOR))); }
+                        }
+                        ui.add_space(d::COMPARE_ROW_PADDING_Y);
+                    });
+                    // Listing cell: full text, verdict color, diff.
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        ui.add_space(d::COMPARE_ROW_PADDING_Y);
+                        match &row.theirs {
+                            Some(line) => {
+                                let color = match row.verdict {
+                                    CompareVerdict::BetterOrEqual => col(d::COMPARE_BETTER_COLOR),
+                                    CompareVerdict::Worse => col(d::COMPARE_WORSE_COLOR),
+                                    CompareVerdict::Neutral => col(d::MOD_LINE_COLOR),
+                                };
+                                let diff = match &row.ours {
+                                    Some(a) => {
+                                        let na = vaal_core::pricing::mod_numbers(a);
+                                        let nb = vaal_core::pricing::mod_numbers(line);
+                                        match (na.first(), nb.first()) {
+                                            (Some(x), Some(y)) if (y - x).abs() > f64::EPSILON =>
+                                                format!("  ({:+.0})", y - x),
+                                            _ => String::new(),
+                                        }
+                                    }
+                                    None => String::new(),
+                                };
+                                ui.add(egui::Label::new(txt(&format!("{line}{diff}"),
+                                    d::COMPARE_MOD_SIZE, color))
+                                    .wrap_mode(egui::TextWrapMode::Wrap));
+                            }
+                            None => { ui.label(txt("-", d::COMPARE_MOD_SIZE,
+                                col(d::ORIGIN_COLOR))); }
+                        }
+                        ui.add_space(d::COMPARE_ROW_PADDING_Y);
+                    });
+                    ui.end_row();
+                }
+            }
         });
+    if li.is_empty() {
+        ui.label(txt("No modifier data in this listing.", 11.0, col(d::TOP_TEXT)));
     }
-    // Price/status/seller: one fixed line, bottom, truncated.
+    // Price, status, seller on one wrapped line, never truncated.
     let status = if listing.in_demand { "in demand" }
         else if listing.gone { "gone" }
         else if listing.instant_buyout { "instant buyout" }
         else { "online" };
-    cell(ui, total_w, d::COMPARE_FOOTER_H, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        let rect = ui.max_rect();
-        ui.painter().hline(rect.x_range(), rect.top() + 0.5,
-            egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP)));
-        ui.label(small_caps("Listing price", d::PANEL_H3_SIZE, col(d::PANEL_H3_COLOR),
-            d::PANEL_H3_LETTER_SPACING_EM, true));
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        ui.label(small_caps("Listing price", d::PANEL_H3_SIZE,
+            col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
         ui.add_space(9.0);
         money_row(ui, currency_tex.as_ref(), listing.amount, &listing.currency,
             d::LISTING_ICON_SIZE, d::LISTING_FONT_SIZE,
@@ -2074,7 +2072,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         ui.add_space(d::FOOT_GAP);
         ui.add(egui::Label::new(txt(&format!("{} ago · {} · {}",
             age_text(listing.age_minutes), status, listing.seller),
-            11.0, col(d::TOP_TEXT))).truncate());
+            11.0, col(d::TOP_TEXT))).wrap_mode(egui::TextWrapMode::Wrap));
     });
 }
 fn install_fonts(ctx: &egui::Context) {
@@ -2253,8 +2251,14 @@ impl eframe::App for App {
                     None => log(&format!("embedded origin icon decode FAILED id={id}")),
                 }
             }
-            log(&format!("embedded icons loaded currency={} origin={} origin_keys={:?}",
-                self.currency_icons.len(), self.origin_icons.len(),
+            for e in vaal_core::essences::all_essences() {
+                match load_texture(ctx, &format!("essence-{}", e.label), e.icon) {
+                    Some(tex) => { self.essence_icons.insert(e.label.into(), tex); }
+                    None => log(&format!("embedded essence icon decode FAILED {}", e.label)),
+                }
+            }
+            log(&format!("embedded icons loaded currency={} origin={} essence={} origin_keys={:?}",
+                self.currency_icons.len(), self.origin_icons.len(), self.essence_icons.len(),
                 self.origin_icons.keys().collect::<Vec<_>>()));
             if self.divine_icon.is_none() { self.divine_icon = self.currency_icons.get("divine").cloned(); }
             if self.exalted_icon.is_none() { self.exalted_icon = self.currency_icons.get("exalted").cloned(); }
@@ -2302,7 +2306,7 @@ impl eframe::App for App {
         }
         {
             let bytes = lock_state(&self.state).item_image.clone();
-            if bytes.is_none() { self.item_tex = None; }
+            // Keep previous texture while searching: no empty error box.
             if let Some(bytes) = bytes {
                 let key = bytes.len();
                 let fail_key = format!("item:{key}");
@@ -2425,12 +2429,28 @@ impl eframe::App for App {
         // Focus loss hides only if the overlay really had focus since
         // it was shown. If Windows kept focus on the game, staying up
         // is correct; hiding made Ctrl+D look like a crash in v0.1.1.
+        // Open in Trade hold release: once foreground left PoE
+        // (browser) and PoE is foreground again, release and
+        // reset mouse tracking so it does not close at once.
+        if self.trade_hold.active {
+            #[cfg(windows)]
+            {
+                let (exe, title, _) = foreground_snapshot();
+                let poe = hotkeys::classify_foreground(exe.as_deref(), title.as_deref(), None, 0)
+                    == hotkeys::Foreground::Poe2;
+                if self.trade_hold.on_foreground(poe) {
+                    self.mouse_leave.reset();
+                    log("open in trade hold released, PoE foreground again");
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
         if let Some(focused) = ctx.input(|i| i.viewport().focused) {
             let in_win32_grace = {
                 #[cfg(windows)] { now_ms().saturating_sub(LAST_WIN32_SHOW_MS.load(std::sync::atomic::Ordering::SeqCst)) <= vaal_core::overlay::FOCUS_GRACE_MS }
                 #[cfg(not(windows))] { false }
             };
-            if !in_win32_grace && self.overlay.on_focus(focused, now_ms()) {
+            if !self.trade_hold.suppresses_hide() && !in_win32_grace && self.overlay.on_focus(focused, now_ms()) {
                 log("focus loss hide");
                 #[cfg(windows)] win32_hide("focus loss");
                 #[cfg(not(windows))]
@@ -2482,7 +2502,8 @@ impl eframe::App for App {
                 && !ctx.input(|i| i.pointer.primary_down()) {
                 self.dragging_header = false;
             }
-            let exempt = self.overlay.pinned
+            let exempt = self.trade_hold.suppresses_hide()
+                || self.overlay.pinned
                 || self.show_settings
                 || self.compare_panel_hovered
                 || self.compare.is_some()
@@ -3177,12 +3198,12 @@ fn main() -> eframe::Result {
     let app = App { settings, state, show_settings: false, settings_tab: "General".into(),
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
-        divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), item_tex: None,
+        divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
         texture_failures: Default::default(), filters_dirty: false, filter_changes: Vec::new(), frame_count: 0, frame_window_start_ms: now_ms(),
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0,
         mouse_leave: MouseLeaveTracker::default(),
-        dragging_header: false, editing_filter: false,
+        dragging_header: false, editing_filter: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         install_fonts(&cc.egui_ctx);

@@ -83,6 +83,27 @@ impl OverlayState {
 /// dragging, editing Min/Max) hold it open and reset the timer.
 pub const MOUSE_LEAVE_GRACE_MS: u64 = 350;
 
+/// Open in Trade hold (Leonardo v0.1.23): clicking Open in Trade
+/// pins the overlay until PoE is foreground again. Browser focus
+/// loss and mouse leave are suppressed while held. Release only
+/// after foreground actually left PoE and came back, so the
+/// browser still opening does not release it instantly.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TradeHold { pub active: bool, pub saw_away: bool }
+impl TradeHold {
+    pub fn start(&mut self) { self.active = true; self.saw_away = false; }
+    pub fn suppresses_hide(&self) -> bool { self.active }
+    /// Feed foreground state. Returns true on the release frame.
+    pub fn on_foreground(&mut self, poe_foreground: bool) -> bool {
+        if !self.active { return false; }
+        if !poe_foreground { self.saw_away = true; return false; }
+        if self.saw_away {
+            self.active = false; self.saw_away = false; return true;
+        }
+        false
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MouseLeaveTracker {
     pub entered: bool,
@@ -157,6 +178,22 @@ mod tests {
         assert!(header_fits(512.0), "640 physical at DPI 125 percent = 512 logical");
         // Close slot starts well inside the window, never clipped.
         assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 540.0);
+    }
+    #[test] fn trade_hold_until_poe_foreground_again() {
+        let mut h = TradeHold::default();
+        assert!(!h.suppresses_hide());
+        h.start();
+        assert!(h.suppresses_hide());
+        // Browser still opening, PoE still foreground: no release.
+        assert!(!h.on_foreground(true));
+        assert!(h.suppresses_hide());
+        // Browser foreground: held through focus loss/mouse leave.
+        assert!(!h.on_foreground(false));
+        assert!(h.suppresses_hide());
+        // Back to PoE: release once.
+        assert!(h.on_foreground(true));
+        assert!(!h.suppresses_hide());
+        assert!(!h.on_foreground(true));
     }
     #[test] fn mouse_leave_hides_only_after_entering() {
         let mut t = MouseLeaveTracker::default();

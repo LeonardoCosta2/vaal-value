@@ -179,9 +179,9 @@ pub const MOD_PADDING_Y: f32 = 7.0;
 /// on top of the row padding, so mods breathe without gaps.
 pub const MOD_MARGIN_BOTTOM: f32 = 4.0;
 /// Range text ("range 33 to 40") sits after Prefix/Suffix, whose
-/// colors stay as agreed; the range itself gets a slightly
-/// different, warmer highlight color only (Leonardo v0.1.15).
-pub const RANGE_COLOR: Rgb = (0xd9, 0xb4, 0x5f);
+/// colors stay as agreed; the range itself is white-ish, never
+/// yellow (Leonardo v0.1.23, Divine value area).
+pub const RANGE_COLOR: Rgb = (0xe9, 0xe5, 0xda);
 pub const MOD_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
 pub const CHECK_SIZE: f32 = 15.0;
 pub const CHECK_MARGIN_TOP: f32 = 2.0;
@@ -300,9 +300,11 @@ pub fn compare_layout(available: f32) -> CompareLayout {
     let inner_w = card_w - COMPARE_CARD_PADDING * 2.0;
     // Both paddings reserved: old math left the tier column
     // flush against the card edge with no right padding.
-    let name_w = (card_w - COMPARE_CARD_PADDING * 2.0
-        - COMPARE_VALUE_COL - COMPARE_TIER_COL).max(40.0);
-    let header_text_w = (inner_w - ITEM_IMG_BOX - ITEM_GRID_GAP).max(40.0);
+    // Simple two-column table (Leonardo v0.1.23): each cell is
+    // the full inner width, mod text wraps whole, no value/name/
+    // tier sub-columns to truncate or misalign.
+    let name_w = inner_w.max(40.0);
+    let header_text_w = inner_w.max(40.0);
     CompareLayout { card_w, inner_w, name_w, header_text_w }
 }
 /// One row height for both sides, from the longer line, shared by
@@ -330,7 +332,7 @@ pub fn compare_row_height(ours: Option<&str>, theirs: Option<&str>,
     }
     let lines = ours.map(|t| wrapped_lines(t, name_w)).unwrap_or(1.0)
         .max(theirs.map(|t| wrapped_lines(t, name_w)).unwrap_or(1.0))
-        .clamp(1.0, 4.0);
+        .max(1.0);
     lines * 15.0 + COMPARE_ROW_PADDING_Y * 2.0
 }
 
@@ -381,14 +383,18 @@ mod tests {
         assert!(groups + FOOT_GAP * 4.0 + 72.0 <= w - FOOT_PADDING_X * 2.0 + 8.0,
             "footer {groups}");
     }
+    #[test] fn range_color_is_whiteish_not_yellow() {
+        let (r, g, b) = RANGE_COLOR;
+        assert!(r > 220 && g > 210 && b > 190, "range {RANGE_COLOR:?}");
+        assert!(r - b < 40, "range must not read yellow {RANGE_COLOR:?}");
+    }
     #[test] fn compare_geometry_solves_exactly() {
         // Screenshot-test logic: at panel width and narrower
         // (scrollbar stolen), columns sum exact, no overflow.
         for available in [536.0, 524.0, 488.0] {
             let l = compare_layout(available);
             assert_eq!(l.card_w * 2.0 + COMPARE_CARD_GAP, available);
-            assert_eq!(COMPARE_CARD_PADDING * 2.0 + COMPARE_VALUE_COL
-                + l.name_w + COMPARE_TIER_COL, l.card_w);
+            assert_eq!(COMPARE_CARD_PADDING * 2.0 + l.name_w, l.card_w);
             assert_eq!(l.inner_w + COMPARE_CARD_PADDING * 2.0, l.card_w);
             assert!(l.header_text_w > 40.0);
             // Same height both sides regardless of which is longer.
@@ -408,11 +414,10 @@ mod tests {
         let longer = "+2 to Level of all Spell Skills and 38% increased Cast Speed with Minions";
         let h_long = compare_row_height(Some(long), Some("+38% to Cold Resistance"), l.name_w);
         let h_longer = compare_row_height(Some(longer), Some(long), l.name_w);
-        assert!(h_long >= 40.0, "long mod row {h_long}");
+        assert!(h_long >= 25.0, "long mod row {h_long}");
         assert!(h_longer > h_long, "{h_longer} vs {h_long}");
         assert_eq!(h_longer, compare_row_height(Some(long), Some(longer), l.name_w));
-        assert!(COMPARE_CARD_PADDING + ITEM_IMG_BOX + ITEM_GRID_GAP
-            + l.header_text_w + COMPARE_CARD_PADDING <= l.card_w + 0.01);
+        assert_eq!(COMPARE_CARD_PADDING * 2.0 + l.header_text_w, l.card_w);
         assert!(l.name_w >= 120.0, "name column usable: {}", l.name_w);
     }
     #[test] fn reference_values_pinned() {

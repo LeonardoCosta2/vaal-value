@@ -41,6 +41,10 @@ pub struct Modifier {
     /// "Forged by the Betrayal of Aldur" -> "Betrayal of Aldur".
     /// Drives its own official icon and color, never generic rune.
     #[serde(default)] pub socketable: Option<String>,
+    /// Respective essence identity for essence-origin mods,
+    /// inferred from the guaranteed mod text, e.g.
+    /// "Essence of Flames". Drives its own icon and label.
+    #[serde(default)] pub essence: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,11 +269,24 @@ pub fn parse_item(text: &str) -> Item {
             if line.starts_with("Tier:") && (item.base.contains("Waystone") || item.name.contains("Waystone")) {
                 item.waystone_tier = first_number(line).map(|n| n as u32); continue;
             }
-            if line.starts_with("Quality") {
-                item.quality = first_number(line).map(|n| n as u32);
-                if let Some(open) = line.find('(') {
-                    let kind = line[open + 1..].trim_end_matches(')').trim();
-                    if kind != "augmented" { item.quality_kind = Some(kind.into()); }
+            if line.starts_with("Quality") && line.contains(':') {
+                // Quality only exists when the item text carries a
+                // real Quality line. Catalyst quality on jewellery
+                // always names its type, "Quality (Caster
+                // Modifiers): +20%"; a bare generic Quality line on
+                // a ring (Fate Nail) is not caster quality applied
+                // and must not show or filter. Armour and weapons
+                // carry plain "Quality: +20% (augmented)".
+                let (head, value) = line.split_once(':').unwrap();
+                let kind = head.find('(').and_then(|open| {
+                    head[open + 1..].find(')').map(|close| head[open + 1..open + 1 + close].trim().to_string())
+                }).filter(|k| !k.is_empty() && k != "augmented");
+                let jewellery = matches!(item.item_class.as_str(),
+                    "Rings" | "Amulets" | "Belts" | "Jewels" | "Abyss Jewels");
+                let q = first_number(value).map(|n| n as u32).filter(|n| *n > 0);
+                if q.is_some() && (!jewellery || kind.is_some()) {
+                    item.quality = q;
+                    item.quality_kind = kind;
                 }
                 continue;
             }
@@ -307,7 +324,7 @@ pub fn parse_item(text: &str) -> Item {
                         raw: line.to_string(), value: None, name: line.to_string(),
                         origin: Origin::Rune, origins: vec![Origin::Rune], tier: None, enabled: false,
                         min: None, max: None, affix: None, range: None,
-                        socketable: Some(name),
+                        socketable: Some(name), essence: None,
                     });
                     continue;
                 }
@@ -322,7 +339,7 @@ pub fn parse_item(text: &str) -> Item {
                     raw: line.to_string(), value: None, name: line.to_string(),
                     origin: Origin::Rune, origins: vec![Origin::Rune], tier: None, enabled: false,
                     min: None, max: None, affix: None, range: None,
-                    socketable: Some(socketable),
+                    socketable: Some(socketable), essence: None,
                 });
                 continue;
             }
@@ -386,13 +403,17 @@ pub fn parse_item(text: &str) -> Item {
                     Origin::Prefix | Origin::Suffix => tier.map(|t| t <= 2).unwrap_or(true),
                     _ => true,
                 };
+            let essence = if origins.contains(&Origin::Essence) {
+                crate::essences::essence_for_mod(&clean).map(String::from)
+            } else { None };
             item.modifiers.push(Modifier {
-                raw: line.to_string(), value, name: clean,
+                raw: line.to_string(), value, name: clean.clone(),
                 origin, origins,
                 tier,
                 enabled, min: default_min(value), max: None,
                 affix: header.and_then(|h| h.affix), range,
                 socketable: None,
+                essence,
             });
         }
     }
@@ -456,6 +477,30 @@ mod tests {
         assert_eq!(it.resistance("Lightning"), 0.0);
         assert_eq!(it.quality, Some(20));
         assert!(it.modifiers.iter().any(|m| m.origin == Origin::Fractured));
+    }
+    #[test] fn fate_nail_ring_has_no_quality() {
+        // Leonardo v0.1.23: Fate Nail has no caster quality
+        // applied, yet quality showed. No Quality line in the
+        // text means no quality, and a bare generic Quality line
+        // on a ring is not catalyst quality without its type.
+        let t = "Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n10(8-12)% increased Cast Speed\n{ Prefix Modifier \"Chaotic\" (Tier: 1) }\n36(33-40)% increased Chaos Damage (desecrated)\n{ Suffix Modifier \"of the Skilled\" (Tier: 1) }\n20(17-20)% increased Cast Speed\n{ Suffix Modifier \"of the Ice\" (Tier: 2) }\n+24(21-25)% to Cold Resistance\n{ Suffix Modifier \"of the Storm\" (Tier: 2) }\n+34(31-35)% to Lightning Resistance";
+        let it = parse_item(t);
+        assert_eq!(it.quality, None);
+        assert_eq!(it.quality_kind, None);
+        let generic = t.replace("Item Level: 82", "Quality: +20%\n--------\nItem Level: 82");
+        let it = parse_item(&generic);
+        assert_eq!(it.quality, None, "generic quality on ring must not show");
+        let typed = t.replace("Item Level: 82",
+            "Quality (Caster Modifiers): +20% (augmented)\n--------\nItem Level: 82");
+        let it = parse_item(&typed);
+        assert_eq!(it.quality, Some(20));
+        assert_eq!(it.quality_kind.as_deref(), Some("Caster Modifiers"));
+    }
+    #[test] fn essence_mod_carries_respective_essence() {
+        let t = "Item Class: Bows\nRarity: Rare\nX\nGemini Bow\n--------\nItem Level: 82\n--------\n{ Prefix Modifier \"Essence\" }\nGain 18(15-20)% of Damage as Extra Fire Damage (essence)";
+        let it = parse_item(t);
+        assert_eq!(it.modifiers[0].origin, Origin::Essence);
+        assert_eq!(it.modifiers[0].essence.as_deref(), Some("Essence of Flames"));
     }
     #[test] fn unique_grants_skill() {
         let t = "Item Class: Amulets\nRarity: Unique\nAbsent Amulet\nAbsent Amulet\n--------\nItem Level: 82\n--------\nGrants Skill: Level 18 Cast on Critical\n--------\n+50 to Spirit\n--------\nCorrupted";

@@ -163,6 +163,10 @@ pub fn exchange_url(league: &str) -> String {
     format!("{TRADE_BASE}/api/trade2/exchange/poe2/{}", urlencode(league))
 }
 pub const FETCH_MAX_IDS: usize = 10;
+/// Sample size for pricing: up to 20 listings fetched in two
+/// chunks of 10, so Suggested rests on a wider sample and does
+/// not jump between checks (Leonardo v0.1.23).
+pub const FETCH_SAMPLE_IDS: usize = 20;
 pub fn fetch_url(ids: &[String], query_id: &str) -> String {
     let ids = &ids[..ids.len().min(FETCH_MAX_IDS)];
     format!("{TRADE_BASE}/api/trade2/fetch/{}?query={}&realm=poe2", ids.join(","), query_id)
@@ -582,7 +586,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     }
     let id = v["id"].as_str().unwrap_or_default().to_string();
     let total = v["total"].as_u64().unwrap_or(0);
-    let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(FETCH_MAX_IDS)
+    let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(FETCH_SAMPLE_IDS)
         .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     crate::log::log(&format!("trade search http={status} total={total} result_ids={} unmapped={}",
         ids.len(), unmapped.len()));
@@ -594,15 +598,25 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64).unwrap_or(0);
     crate::log::log(&format!(
-        "trade fetch path=/api/trade2/fetch/<{} ids>?query={}&realm=poe2", ids.len(), id));
+        "trade fetch sample={} of total={total} in chunks of {FETCH_MAX_IDS} path=/api/trade2/fetch/<ids>?query={}&realm=poe2", ids.len(), id));
     let t_fetch = std::time::Instant::now();
-    let (fstatus, fv) = trade_get_json(&fetch_url(&ids, &id))?;
-    crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={}",
-        t_fetch.elapsed().as_millis(), t0.elapsed().as_millis()));
-    if !(200..300).contains(&fstatus) {
-        return Err(http_error_status(fstatus, &fv, "fetch"));
+    // Two chunks of 10 when the sample is bigger than one chunk.
+    // The estimate is computed once from the full sample, never
+    // from the first chunk and then revised as more arrives.
+    let mut listings = Vec::new();
+    let mut skipped = 0usize;
+    let mut fstatus = 200u16;
+    for chunk in ids.chunks(FETCH_MAX_IDS) {
+        let (status, fv) = trade_get_json(&fetch_url(chunk, &id))?;
+        fstatus = status;
+        if !(200..300).contains(&status) {
+            return Err(http_error_status(status, &fv, "fetch"));
+        }
+        let (rows, skip) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
+        listings.extend(rows); skipped += skip;
     }
-    let (listings, skipped) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
+    crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={} sample_rows={}",
+        t_fetch.elapsed().as_millis(), t0.elapsed().as_millis(), listings.len()));
     crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
     crate::log::log(&format!("trade search done listings={} skipped_currency={skipped}", listings.len()));
     Ok(SearchResult { id, listings, total, unmapped, relaxed: 0,

@@ -1,3 +1,15 @@
+## v0.1.23
+- Live searching state audit: zero listings is a normal state, never an error. Item art is cached by base (unique by name) and kept while searching and when the icon fallback is unavailable, no empty error box, stale icon writes discarded by generation.
+- Fractured mods use the current Fracturing Orb art, verified against official 2D art and embedded. Essence mods show the respective essence: identity inferred from the guaranteed mod text, 25 essence types with distinct embedded official art and label, generic only when unknown.
+- Eye compare rebuilt as a simple two-column table: your item left, listing right, full mod text wrapped in its cell, exact alignment, no truncation, tier by exact mod name, diff on the listing side.
+- Price precision: sample fetched up to 20 listings in two chunks of 10, Suggested computed once from the full sample and never revised as icons load. Why this price explains valid of fetched and total.
+- Range color white-ish, never yellow. Divine value area stays clean.
+- Open in Trade holds the overlay pinned until PoE is foreground again, suppressing mouse leave and focus loss, releasing only after foreground left and returned.
+- Quality only when the item text carries a real Quality line with its type on jewellery: Fate Nail ring with no caster quality applied shows no quality chip and no quality filter. Typed catalyst quality shows with its type.
+
+## v0.1.22
+- Search exactly like Exiled Exchange: one query with the shown default filters, no automatic relaxation, plain total label, long compare mods without truncation.
+
 ## v0.1.21
 - Expedition Aldur rune icons embedded offline (Betrayal/Breath/Passion/Ire, verified WebP art): "Betrayal of Aldur (rune)" tag stripped from the lookup name, no network on the check path.
 - Search speed: adaptive spacing from X-Rate-Limit headers (5 searches/10s), ample budget waits 0ms, near cap at most 2.1s, never the old flat 5s. One pooled HTTP client (no TLS handshake per request), skill/socketable icons load in parallel, price shows before listing icons finish.
