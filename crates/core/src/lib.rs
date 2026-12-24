@@ -1,4 +1,6 @@
 pub mod hotkeys;
+pub mod log;
+pub mod overlay;
 pub mod parser;
 pub mod pricing;
 pub mod settings;

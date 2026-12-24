@@ -1,4 +1,9 @@
 # Changelog
+## 0.1.2
+- Crash/dead-overlay fix: hotkey and tray events now run on a background pump thread that wakes the UI, so a hidden tray window can never starve Ctrl+D or tray clicks. Tray left click and double click both reopen.
+- Focus-loss hide only after the overlay really had focus; if Windows keeps focus on the game the overlay stays up instead of vanishing like a crash.
+- Hotkey registration failure (another app owning Ctrl+D) is logged, shown in the overlay, and retried every 5 seconds until it succeeds.
+- Panic hook and diagnostic log at %APPDATA%\VaalValue\logs\vaal-value.log, poisoned-lock recovery, catch_unwind around price checks, clipboard retries, single instance, update check moved off the startup thread with a timeout.
 ## 0.1.1
 - Frameless compact overlay anchored left, dark approved palette, own close X. Close/Esc/focus loss hide to tray, tray click reopens, Quit only in tray menu. Tray orb cropped to fill the slot.
 - Advanced description parser: brace headers give origin, affix and tier, roll ranges stripped, defences are property chips at Q20, rarity off by default, search minimums at 90% of roll.

@@ -21,7 +21,9 @@ pub struct Release { pub version: String, pub changelog: String, pub url: String
 pub fn check_github(repo: &str, current: &str) -> Option<Release> {
     if repo.trim().is_empty() { return None; }
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo.trim());
-    let v: Value = reqwest::blocking::Client::new().get(&url)
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(8)).build().ok()?;
+    let v: Value = client.get(&url)
         .header("User-Agent", "VaalValue").send().ok()?.json().ok()?;
     let tag = v["tag_name"].as_str()?.to_string();
     if !is_newer(&tag, current) { return None; }
