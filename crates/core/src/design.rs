@@ -17,8 +17,8 @@
 pub type Rgb = (u8, u8, u8);
 
 // .app
-pub const APP_BG: Rgb = (0x2b, 0x2e, 0x36);
-pub const APP_TEXT: Rgb = (0xe6, 0xe2, 0xd6);
+pub const APP_BG: Rgb = (0x23, 0x2b, 0x3a);
+pub const APP_TEXT: Rgb = (0xe6, 0xed, 0xf7);
 pub const APP_BORDER: Rgb = (0x55, 0x51, 0x45);
 pub const APP_BORDER_WIDTH: f32 = 1.0;
 pub const APP_RADIUS: f32 = 0.0; // square corners
@@ -37,14 +37,14 @@ pub const DESIGN_WIDTH: f32 = 660.0;
 // .top
 pub const TOP_PADDING_Y: f32 = 10.0;
 pub const TOP_PADDING_X: f32 = 12.0;
-pub const TOP_BG: Rgb = (0x33, 0x35, 0x3e);
+pub const TOP_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const TOP_BORDER_BOTTOM: Rgb = (0x48, 0x4a, 0x54);
 pub const TOP_FONT_SIZE: f32 = 11.0;
-pub const TOP_TEXT: Rgb = (0xb3, 0xaf, 0xa3);
+pub const TOP_TEXT: Rgb = (0x93, 0xa5, 0xbb);
 pub const TOP_GAP: f32 = 14.0;
 pub const TOP_LEFT_GAP: f32 = 9.0;
-pub const TOP_ORB_SIZE: f32 = 26.0;
-pub const LEAGUE_COLOR: Rgb = (0xe3, 0xbc, 0x5e);
+pub const TOP_ORB_SIZE: f32 = 28.0;
+pub const LEAGUE_COLOR: Rgb = (0xd8, 0xb4, 0x5a);
 pub const LEAGUE_FONT_SIZE: f32 = 12.0; // weight 800
 pub const RATE_GAP: f32 = 6.0;
 pub const RATE_ICON_SIZE: f32 = 20.0;
@@ -57,14 +57,14 @@ pub const HEADER_CLOSE_HEIGHT: f32 = 26.0;
 pub const HEADER_CLOSE_GAP: f32 = 8.0;
 
 // .item
-pub const ITEM_PADDING: f32 = 12.0;
-pub const ITEM_BG: Rgb = (0x30, 0x32, 0x3a);
-pub const ITEM_GRID_GAP: f32 = 12.0;
-pub const ITEM_IMG_BOX: f32 = 64.0;
+pub const ITEM_PADDING: f32 = 18.0;
+pub const ITEM_BG: Rgb = (0x23, 0x2b, 0x3a);
+pub const ITEM_GRID_GAP: f32 = 16.0;
+pub const ITEM_IMG_BOX: f32 = 76.0;
 pub const ITEM_IMG_MAX: f32 = 60.0;
 pub const ITEM_IMG_BG: Rgb = (0x23, 0x24, 0x2a);
 pub const ITEM_IMG_BORDER: Rgb = (0x48, 0x4c, 0x58);
-pub const ITEM_NAME_SIZE: f32 = 16.0; // h2, weight 700
+pub const ITEM_NAME_SIZE: f32 = 22.0; // h2, weight 700
 pub const ITEM_NAME_COLOR: Rgb = (0xf0, 0xd4, 0x8a);
 pub const GRANTS_MARGIN_TOP: f32 = 4.0;
 pub const GRANTS_FONT_SIZE: f32 = 11.5;
@@ -85,9 +85,9 @@ pub const META_WIDTH: f32 = 154.0;
 pub const PROPS_GAP: f32 = 7.0;
 pub const PROPS_PADDING_Y: f32 = 9.0;
 pub const PROPS_PADDING_X: f32 = 12.0;
-pub const PROPS_BG: Rgb = (0x2d, 0x2f, 0x37);
+pub const PROPS_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const PROPS_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
-pub const CHIP_BG: Rgb = (0x17, 0x18, 0x1d);
+pub const CHIP_BG: Rgb = (0x15, 0x1d, 0x2b);
 pub const CHIP_RADIUS: f32 = 4.0;
 pub const CHIP_PADDING_Y: f32 = 4.0;
 pub const CHIP_PADDING_X: f32 = 8.0;
@@ -100,17 +100,17 @@ pub const CHIP_CORRUPT_COLOR: Rgb = (0xff, 0x9a, 0x9a);
 // .price
 pub const PRICE_PADDING_Y: f32 = 12.0;
 pub const PRICE_PADDING_X: f32 = 14.0;
-pub const PRICE_BG: Rgb = (0x32, 0x30, 0x2c);
+pub const PRICE_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const PRICE_BORDER_TOP: Rgb = (0x52, 0x48, 0x3a);
 pub const PRICE_GRID_GAP: f32 = 22.0;
 pub const PRICE_SMALL_SIZE: f32 = 9.5;
 pub const PRICE_SMALL_LETTER_SPACING_EM: f32 = 0.11;
 pub const PRICE_SMALL_COLOR: Rgb = (0xa9, 0xa4, 0x99);
 pub const PRICE_SMALL_MARGIN_BOTTOM: f32 = 3.0;
-pub const PRICE_MAIN_SIZE: f32 = 23.0; // weight 900
+pub const PRICE_MAIN_SIZE: f32 = 30.0; // weight 900
 pub const PRICE_MAIN_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const PRICE_MAIN_GAP: f32 = 7.0;
-pub const PRICE_MAIN_ICON: f32 = 25.0;
+pub const PRICE_MAIN_ICON: f32 = 30.0;
 pub const PRICE_SUB_SIZE: f32 = 11.0;
 pub const PRICE_SUB_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 pub const PRICE_SUB_MARGIN_TOP: f32 = 5.0;
@@ -137,7 +137,7 @@ pub const PRICE_BLOCK_H: f32 = PRICE_LABEL_ROW_H + PRICE_SMALL_MARGIN_BOTTOM
 // .togglebar / .switchrow / .switch
 pub const TOGGLE_PADDING_Y: f32 = 10.0;
 pub const TOGGLE_PADDING_X: f32 = 14.0;
-pub const TOGGLE_BG: Rgb = (0x2d, 0x2f, 0x37);
+pub const TOGGLE_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const TOGGLE_BORDER_BOTTOM: Rgb = (0x41, 0x43, 0x4d);
 pub const SWITCHROW_GAP: f32 = 9.0;
 pub const SWITCHROW_FONT_SIZE: f32 = 12.0;
@@ -156,7 +156,7 @@ pub const SWITCH_KNOB_COLOR: Rgb = (0xd8, 0xd2, 0xc2);
 // .panel (single column per Leonardo later rule, listings below)
 pub const PANEL_PADDING_Y: f32 = 11.0;
 pub const PANEL_PADDING_X: f32 = 12.0;
-pub const PANEL_BG: Rgb = (0x2d, 0x2f, 0x37);
+pub const PANEL_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const PANEL_BORDER: Rgb = (0x41, 0x43, 0x4d);
 pub const PANEL_HEAD_MIN_HEIGHT: f32 = 26.0;
 pub const PANEL_HEAD_MARGIN_BOTTOM: f32 = 6.0;
@@ -171,11 +171,11 @@ pub const TRADE_LINK_PADDING_X: f32 = 9.0;
 pub const TRADE_LINK_FONT_SIZE: f32 = 11.0; // weight 700
 
 // .mod
-pub const MOD_GRID_CHECK_COL: f32 = 18.0;
-pub const MOD_GRID_INPUT_COL: f32 = 52.0;
+pub const MOD_GRID_CHECK_COL: f32 = 24.0;
+pub const MOD_GRID_INPUT_COL: f32 = 38.0;
 pub const MOD_GRID_GAP: f32 = 8.0;
 /// Fixed roomy tier column, long mod names never squeeze T1.
-pub const MOD_TIER_COL: f32 = 46.0;
+pub const MOD_TIER_COL: f32 = 0.0;
 pub const MOD_PADDING_Y: f32 = 7.0;
 /// Light margin-bottom between modifier items (Leonardo v0.1.15),
 /// on top of the row padding, so mods breathe without gaps.
@@ -185,10 +185,10 @@ pub const MOD_MARGIN_BOTTOM: f32 = 4.0;
 /// yellow (Leonardo v0.1.23, Divine value area).
 pub const RANGE_COLOR: Rgb = (0xe9, 0xe5, 0xda);
 pub const MOD_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
-pub const CHECK_SIZE: f32 = 15.0;
+pub const CHECK_SIZE: f32 = 21.0;
 pub const CHECK_MARGIN_TOP: f32 = 2.0;
-pub const CHECK_BG: Rgb = (0xd8, 0xb9, 0x6a);
-pub const CHECK_COLOR: Rgb = (0x1c, 0x1a, 0x14);
+pub const CHECK_BG: Rgb = (0x2c, 0x36, 0x48);
+pub const CHECK_COLOR: Rgb = (0xe8, 0xc1, 0x5a);
 pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
 pub const MOD_LINE_SIZE: f32 = 10.5;
 pub const MOD_LINE_COLOR: Rgb = (0xc7, 0xc3, 0xb7);
@@ -198,9 +198,9 @@ pub const ORIGIN_SIZE: f32 = 10.0;
 pub const ORIGIN_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const ORIGIN_MARGIN_TOP: f32 = 2.0;
 pub const TIER_MARGIN_LEFT: f32 = 7.0;
-pub const TIER_FONT_SIZE: f32 = 10.0; // weight 900
-pub const TIER_PADDING_Y: f32 = 4.0;
-pub const TIER_PADDING_X: f32 = 7.0;
+pub const TIER_FONT_SIZE: f32 = 11.0; // weight 900
+pub const TIER_PADDING_Y: f32 = 2.0;
+pub const TIER_PADDING_X: f32 = 6.0;
 pub const TIER_BG: Rgb = (0xc9, 0x97, 0x1c);
 pub const TIER_COLOR: Rgb = (0xff, 0xff, 0xff);
 /// Tier labels as agreed: T1 amber filled white text, T2 gold
@@ -218,19 +218,19 @@ pub fn tier_style(tier: u8) -> (Option<Rgb>, Rgb, Option<Rgb>) {
 /// Essence purple, Corrupted red, Rune blue, crafted blue.
 pub fn origin_color(origin: &str) -> Rgb {
     match origin {
-        "Fractured" => (0xe0, 0x5a, 0x4e),
-        "Desecrated" => (0x7f, 0xc8, 0x6a),
-        "Essence" => (0xb4, 0x8a, 0xd9),
+        "Fractured" => (0xff, 0x8a, 0x8a),
+        "Desecrated" => (0x7e, 0xe2, 0xa0),
+        "Essence" => (0xc9, 0xa7, 0xff),
         "Corrupted" => (0xe0, 0x5a, 0x4e),
         "Rune" => (0x7a, 0xb8, 0xd9),
-        "Crafted" => (0x7a, 0xb8, 0xd9),
+        "Crafted" => (0xc9, 0xa7, 0xff),
         "Enchant" => (0xb4, 0x8a, 0xd9),
         _ => ORIGIN_COLOR,
     }
 }
-pub const MOD_INPUT_WIDTH: f32 = 52.0;
+pub const MOD_INPUT_WIDTH: f32 = 38.0;
 pub const MOD_INPUT_HEIGHT: f32 = 28.0;
-pub const MOD_INPUT_BG: Rgb = (0x21, 0x22, 0x28);
+pub const MOD_INPUT_BG: Rgb = (0x15, 0x1d, 0x2b);
 pub const MOD_INPUT_BORDER: Rgb = (0x50, 0x52, 0x5e);
 pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const MOD_INPUT_PADDING_Y: f32 = 5.0;
@@ -238,8 +238,8 @@ pub const MOD_INPUT_PADDING_X: f32 = 6.0;
 pub const MOD_INPUT_FONT_SIZE: f32 = 12.0;
 
 // .listing
-pub const LISTING_GRID_AGE_COL: f32 = 42.0;
-pub const LISTING_GRID_STATUS_COL: f32 = 82.0;
+pub const LISTING_GRID_AGE_COL: f32 = 70.0;
+pub const LISTING_GRID_STATUS_COL: f32 = 80.0;
 pub const LISTING_GRID_GAP: f32 = 7.0;
 pub const LISTING_PADDING_Y: f32 = 7.0;
 pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
@@ -259,7 +259,7 @@ pub const STATUS_LABEL_COLOR: Rgb = (0xd9, 0xb4, 0x5f);
 pub const FOOT_GAP: f32 = 14.0;
 pub const FOOT_PADDING_Y: f32 = 9.0;
 pub const FOOT_PADDING_X: f32 = 12.0;
-pub const FOOT_BG: Rgb = (0x30, 0x32, 0x3a);
+pub const FOOT_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const FOOT_BORDER_TOP: Rgb = (0x41, 0x43, 0x4d);
 pub const FOOT_FONT_SIZE: f32 = 11.0;
 pub const FOOT_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
@@ -274,7 +274,7 @@ pub const COMPARE_WIDTH: f32 = 560.0;
 pub const COMPARE_GAP_FROM_OVERLAY: f32 = 8.0;
 pub const COMPARE_PADDING: f32 = 12.0;
 pub const COMPARE_CARD_GAP: f32 = 8.0;
-pub const COMPARE_CARD_BG: Rgb = (0x30, 0x32, 0x3a);
+pub const COMPARE_CARD_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const COMPARE_CARD_BORDER: Rgb = (0x48, 0x4c, 0x58);
 pub const COMPARE_CARD_PADDING: f32 = 10.0;
 pub const COMPARE_ROW_PADDING_Y: f32 = 5.0;
@@ -341,7 +341,7 @@ pub fn compare_row_height(ours: Option<&str>, theirs: Option<&str>,
 /// .item grid 1fr column: 64px img, auto meta, two 12px gaps,
 /// 12px padding each side.
 pub fn item_text_width(total: f32) -> f32 {
-    (total - ITEM_PADDING * 2.0 - ITEM_IMG_BOX - META_WIDTH - ITEM_GRID_GAP * 2.0).max(80.0)
+    (total - ITEM_PADDING * 2.0 - ITEM_IMG_BOX - (META_WIDTH + 40.0) - ITEM_GRID_GAP * 2.0).max(80.0)
 }
 /// .price grid 1fr column: three auto alt columns, three 22px
 /// gaps, 14px padding each side.
@@ -351,7 +351,7 @@ pub fn price_main_width(total: f32) -> f32 {
 /// .mod grid 1fr column inside panel padding.
 pub fn mod_text_width(total: f32) -> f32 {
     (total - PANEL_PADDING_X * 2.0 - MOD_GRID_CHECK_COL
-        - MOD_TIER_COL - MOD_GRID_INPUT_COL * 2.0 - MOD_GRID_GAP * 4.0).max(80.0)
+        - MOD_TIER_COL - MOD_GRID_INPUT_COL * 2.0 - MOD_GRID_GAP * 3.0).max(80.0)
 }
 /// .listing grid 1fr price column inside panel padding.
 pub fn listing_price_width(total: f32) -> f32 {
@@ -372,11 +372,11 @@ mod tests {
     #[test] fn grids_solve_exactly_at_design_width() {
         let w = DESIGN_WIDTH;
         assert_eq!(ITEM_PADDING * 2.0 + ITEM_IMG_BOX + item_text_width(w)
-            + META_WIDTH + ITEM_GRID_GAP * 2.0, w);
+            + (META_WIDTH + 40.0) + ITEM_GRID_GAP * 2.0, w);
         assert_eq!(PRICE_PADDING_X * 2.0 + price_main_width(w)
             + PRICE_ALT_WIDTH * 3.0 + PRICE_GRID_GAP * 3.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + MOD_GRID_CHECK_COL + mod_text_width(w)
-            + MOD_TIER_COL + MOD_GRID_INPUT_COL * 2.0 + MOD_GRID_GAP * 4.0, w);
+            + MOD_TIER_COL + MOD_GRID_INPUT_COL * 2.0 + MOD_GRID_GAP * 3.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + listing_price_width(w)
             + LISTING_GRID_AGE_COL + LISTING_GRID_STATUS_COL
             + LISTING_GRID_GAP * 2.0, w);
@@ -423,11 +423,11 @@ mod tests {
         assert!(l.name_w >= 120.0, "name column usable: {}", l.name_w);
     }
     #[test] fn reference_values_pinned() {
-        assert_eq!(APP_BG, (43, 46, 54));
+        assert_eq!(APP_BG, (0x23, 0x2b, 0x3a));
         assert_eq!(SWITCH_WIDTH, 42.0); assert_eq!(SWITCH_HEIGHT, 23.0);
         assert_eq!(SWITCH_KNOB_OFFSET + SWITCH_KNOB_SIZE + SWITCH_KNOB_OFFSET, 21.0);
-        assert_eq!(CHECK_SIZE, 15.0); assert_eq!(TIER_BG, (201, 151, 28));
+        assert_eq!(CHECK_SIZE, 21.0); assert_eq!(TIER_BG, (201, 151, 28));
         assert_eq!(META_LINE_HEIGHT, 1.5);
-        assert_eq!(PRICE_MAIN_SIZE, 23.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
+        assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
     }
 }

@@ -43,8 +43,8 @@ enum AppEvent {
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 // Colors come from vaal_core::design, extracted from the approved
 // reference HTML. These aliases are only for settings and chrome.
-const BG: egui::Color32 = egui::Color32::from_rgb(43, 46, 54);
-const PANEL: egui::Color32 = egui::Color32::from_rgb(45, 47, 55);
+const BG: egui::Color32 = egui::Color32::from_rgb(0x23, 0x2b, 0x3a);
+const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
 const OVERLAY_SIZE: [f32; 2] = [660.0, 1100.0];
 const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
@@ -753,8 +753,7 @@ impl App {
         let rect = band(ui, col(d::TOP_BG), d::TOP_PADDING_X, d::TOP_PADDING_Y, None, |ui| {
             let rate_w = if self.settings.divine_rate_exalted > 0.0 {
                 // icon = value icon, plus updated text budget
-                d::RATE_ICON_SIZE + d::RATE_GAP + 10.0 + d::RATE_GAP + 34.0
-                    + d::RATE_GAP + d::RATE_ICON_SIZE + d::RATE_GAP + 88.0
+                d::RATE_ICON_SIZE + d::RATE_GAP + 24.0 + d::RATE_GAP + 34.0 + d::RATE_GAP + d::RATE_ICON_SIZE + 20.0
             } else { 76.0 };
             let league_w = d::header_league_width(total, rate_w);
             ui.horizontal(|ui| {
@@ -776,22 +775,16 @@ impl App {
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     if self.settings.divine_rate_exalted > 0.0 {
-                        let age = ((now_unix() - self.settings.divine_rate_updated_unix) / 60).max(0);
-                        ui.add(egui::Label::new(txt(&format!("updated {age}m ago"),
-                            d::TOP_FONT_SIZE, col(d::TOP_TEXT))).truncate());
+                        // Conversion pill: Divine img 1 = 298 Exalted img.
+                        let pill = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(rate_w, 32.0));
+                        ui.painter().rect_filled(pill, 0.0, egui::Color32::from_rgb(0x15,0x1d,0x2b));
+                        if let Some(tex) = &self.exalted_icon { image_fit(ui, d::RATE_ICON_SIZE, tex); }
                         ui.add_space(d::RATE_GAP);
-                        if let Some(tex) = &self.exalted_icon {
-                            image_fit(ui, d::RATE_ICON_SIZE, tex);
-                        }
+                        ui.label(bold(&format!("{:.0}", self.settings.divine_rate_exalted), d::TOP_FONT_SIZE, col(d::RATE_VALUE_COLOR)));
                         ui.add_space(d::RATE_GAP);
-                        ui.label(bold(&format!("{:.0}", self.settings.divine_rate_exalted),
-                            d::TOP_FONT_SIZE, col(d::RATE_VALUE_COLOR)));
+                        ui.label(txt("= 1", d::TOP_FONT_SIZE, col(d::TOP_TEXT)));
                         ui.add_space(d::RATE_GAP);
-                        ui.label(txt("=", d::TOP_FONT_SIZE, col(d::TOP_TEXT)));
-                        ui.add_space(d::RATE_GAP);
-                        if let Some(tex) = &self.divine_icon {
-                            image_fit(ui, d::RATE_ICON_SIZE, tex);
-                        }
+                        if let Some(tex) = &self.divine_icon { image_fit(ui, d::RATE_ICON_SIZE, tex); }
                     } else {
                         ui.label(txt("rate loading", d::TOP_FONT_SIZE, col(d::TOP_TEXT)));
                     }
@@ -938,17 +931,28 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 // .itemimg 64x64, image max 60, centered in the row.
-                let (row_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(d::ITEM_IMG_BOX, item_row_h), egui::Sense::hover());
-                let rect = egui::Rect::from_center_size(row_rect.center(),
-                    egui::vec2(d::ITEM_IMG_BOX, d::ITEM_IMG_BOX));
-                ui.painter().rect_filled(rect, 0.0, col(d::ITEM_IMG_BG));
-                ui.painter().rect_stroke(rect, 0.0,
-                    egui::Stroke::new(1.0_f32, col(d::ITEM_IMG_BORDER)));
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(d::ITEM_IMG_BOX, 110.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
                 if let Some((_, tex)) = &self.item_tex {
                     let img_box = egui::Rect::from_center_size(rect.center(),
-                        egui::vec2(d::ITEM_IMG_MAX, d::ITEM_IMG_MAX));
+                        egui::vec2(64.0, 100.0));
                     draw_image_fit(ui, img_box, tex);
+                }
+                // Sockets overlay at bottom: rune images in socket circles.
+                let rune_texes: Vec<&egui::TextureHandle> = item.modifiers.iter()
+                    .filter_map(|m| m.socketable.as_ref())
+                    .filter_map(|n| self.socketable_icons.get(&socketables::canonical_socketable_name(n)))
+                    .collect();
+                if !rune_texes.is_empty() {
+                    let n = rune_texes.len() as f32;
+                    let start_x = rect.center().x - (n * 24.0 + (n - 1.0) * 4.0) / 2.0;
+                    for (i, tex) in rune_texes.iter().enumerate() {
+                        let c = egui::pos2(start_x + 12.0 + i as f32 * 28.0, rect.bottom() - 18.0);
+                        ui.painter().circle_filled(c, 12.0, egui::Color32::from_rgb(0x11,0x18,0x27));
+                        ui.painter().circle_stroke(c, 12.0, egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0x6f,0x81,0x99)));
+                        draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(18.0,18.0)), tex);
+                    }
                 }
                 ui.add_space(d::ITEM_GRID_GAP);
                 cell(ui, d::item_text_width(total), item_row_h,
@@ -982,30 +986,37 @@ impl App {
                     };
                     ui.add(egui::Label::new(txt(&sub,
                         d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR))).truncate());
+                    ui.add_space(6.0);
+                    let cat = trade::category_label(&item.item_class);
+                    let mut parts = vec![format!("Category {cat}")];
+                    if item.sockets > 0 { parts.push(format!("Sockets {}", item.sockets)); }
+                    if let Some(q) = item.quality { parts.push(format!("Quality +{q}%")); }
+                    if item.fractured_item { parts.push("Fractured".into()); }
+                    if item.twice_corrupted { parts.push("Twice Corrupted".into()); } else if item.corrupted { parts.push("Corrupted".into()); }
+                    ui.add(egui::Label::new(txt(&parts.join(" · "), 12.0, col(d::TOP_TEXT))).truncate());
                 });
                 ui.add_space(d::ITEM_GRID_GAP);
-                // .meta right, 11px, line-height 1.5.
-                cell(ui, d::META_WIDTH, item_row_h,
+                // Suggested right: currency img+number only, Quick/Fair one line.
+                cell(ui, d::META_WIDTH + 40.0, item_row_h,
                     egui::Layout::top_down(egui::Align::Max), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.add_space(((item_row_h - meta_h) / 2.0).max(0.0));
-                    ui.label(meta_text("Instant Buyout", col(d::APP_TEXT), true));
                     if let Some(e) = &state.estimate {
-                        ui.label(meta_text(&format!("{} valid listings · {} ignored",
-                            e.valid, e.ignored), col(d::META_COLOR), false));
-                    }
-                    if state.checked_at_unix > 0 {
-                        let age = (now_unix() - state.checked_at_unix).max(0);
-                        ui.label(meta_text(&format!("checked {age}s ago · live"),
-                            col(d::PRICE_SUB_STRONG_COLOR), false));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            self.money(ui, e.suggested_amount, &e.currency, 30.0, 30.0, col(d::PRICE_MAIN_COLOR), 6.0);
+                        });
+                        ui.add_space(4.0);
+                        ui.label(txt(&format!("Quick {:.0} · Fair {:.0}", e.quick_amount, e.fair_amount), 12.0, col(d::TOP_TEXT)));
                     } else if state.checking {
-                        ui.label(meta_text("checking live...", col(d::LEAGUE_COLOR), false));
+                        ui.label(txt("checking live...", 12.0, col(d::LEAGUE_COLOR)));
+                    } else {
+                        ui.label(txt(&state.status, 12.0, col(d::TOP_TEXT)));
                     }
                 });
             });
         });
-        // .props chips, gap 7, padding 9/12, border-top.
-        band(ui, col(d::PROPS_BG), d::PROPS_PADDING_X, d::PROPS_PADDING_Y,
+        // .props chips only for extra properties; category line covers the rest.
+        if !item.properties.is_empty() { band(ui, col(d::PROPS_BG), d::PROPS_PADDING_X, d::PROPS_PADDING_Y,
              Some(col(d::PROPS_BORDER_TOP)), |ui| {
             ui.set_width(total - d::PROPS_PADDING_X * 2.0);
             ui.horizontal_wrapped(|ui| {
@@ -1043,7 +1054,7 @@ impl App {
                          col(d::CHIP_COLOR));
                 }
             });
-        });
+        }); }
         if trade::is_currency_item(item) {
             // Dedicated currency layout: approx poe.ninja price,
             // stack total, no mods/listings forced (Leonardo).
@@ -1080,122 +1091,6 @@ impl App {
             self.footer(ui);
             return;
         }
-        // .price grid 1fr auto auto auto, gap 22, padding 12/14.
-        band(ui, col(d::PRICE_BG), d::PRICE_PADDING_X, d::PRICE_PADDING_Y,
-             Some(col(d::PRICE_BORDER_TOP)), |ui| {
-            if let Some(e) = &state.estimate {
-                // Non-Divine name needs room: widen alt columns,
-                // shrink main, tighter gap. Fixed 70px bugged it.
-                let name_len = currency_label(&e.currency).map(|n| n.len()).unwrap_or(0) as f32;
-                let alt_w = (d::PRICE_ALT_WIDTH + name_len * 5.5).min(128.0);
-                let gap = if name_len > 0.0 { 12.0 } else { d::PRICE_GRID_GAP };
-                let main_w = (total - d::PRICE_PADDING_X * 2.0
-                    - alt_w * 3.0 - gap * 3.0).max(110.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    // One baseline grid for all four columns:
-                    // label/value/sub rows fixed height, nothing
-                    // offset below the main suggested block.
-                    cell(ui, main_w, d::PRICE_BLOCK_H,
-                        egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        cell(ui, main_w, d::PRICE_LABEL_ROW_H,
-                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(small_caps("Suggested",
-                                d::PRICE_SMALL_SIZE, col(d::PRICE_SMALL_COLOR),
-                                d::PRICE_SMALL_LETTER_SPACING_EM, false));
-                        });
-                        ui.add_space(d::PRICE_SMALL_MARGIN_BOTTOM);
-                        cell(ui, main_w, d::PRICE_VALUE_ROW_H,
-                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            self.money(ui, e.suggested_amount, &e.currency,
-                                d::PRICE_MAIN_ICON, d::PRICE_MAIN_SIZE,
-                                col(d::PRICE_MAIN_COLOR), d::PRICE_MAIN_GAP);
-                        });
-                        ui.add_space(d::PRICE_SUB_MARGIN_TOP);
-                        cell(ui, main_w, d::PRICE_SUB_ROW_H,
-                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            ui.label(txt(&format!("{}% · {}", e.sell_chance, e.expected),
-                                d::PRICE_SUB_SIZE, col(d::PRICE_SUB_COLOR)));
-                        });
-                    });
-                    for (label, value, color, sub) in [
-                        ("Quick", e.quick_amount, col(d::PRICE_ALT_QUICK_COLOR), ""),
-                        ("Fair", e.fair_amount, col(d::PRICE_MAIN_COLOR), ""),
-                        ("Patient", e.patient_amount, col(d::PRICE_MAIN_COLOR), "")] {
-                        ui.add_space(gap);
-                        cell(ui, alt_w, d::PRICE_BLOCK_H,
-                            egui::Layout::top_down(egui::Align::Max), |ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            cell(ui, alt_w, d::PRICE_LABEL_ROW_H,
-                                egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(small_caps(label, d::PRICE_SMALL_SIZE,
-                                    col(d::PRICE_SMALL_COLOR),
-                                    d::PRICE_SMALL_LETTER_SPACING_EM, false));
-                            });
-                            ui.add_space(d::PRICE_SMALL_MARGIN_BOTTOM);
-                            cell(ui, alt_w, d::PRICE_VALUE_ROW_H,
-                                egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                                self.money(ui, value, &e.currency, d::PRICE_ALT_ICON,
-                                    d::PRICE_ALT_SIZE, color, d::PRICE_ALT_GAP);
-                            });
-                            ui.add_space(d::PRICE_SUB_MARGIN_TOP);
-                            cell(ui, alt_w, d::PRICE_SUB_ROW_H,
-                                egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(txt(sub, d::PRICE_ALT_SPAN_SIZE,
-                                    col(d::PRICE_ALT_SPAN_COLOR)));
-                            });
-                        });
-                    }
-                });
-            } else {
-                ui.set_width(total - d::PRICE_PADDING_X * 2.0);
-                ui.label(txt(&state.status, 12.0, col(d::TOP_TEXT)));
-            }
-        });
-        // .togglebar Why this price switch.
-        let mut why = state.why_open;
-        let toggle_rect = band(ui, col(d::TOGGLE_BG), d::TOGGLE_PADDING_X,
-             d::TOGGLE_PADDING_Y, None, |ui| {
-            ui.set_width(total - d::TOGGLE_PADDING_X * 2.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                if switch(ui, &mut why) { lock_state(&self.state).why_open = why; }
-                ui.add_space(d::SWITCHROW_GAP);
-                ui.label(bold("Why this price?", d::SWITCHROW_FONT_SIZE, col(d::APP_TEXT)));
-                ui.add_space(d::SWITCHROW_GAP);
-                ui.label(txt("",
-                    d::SWITCHROW_SMALL_SIZE, col(d::SWITCHROW_SMALL_COLOR)));
-            });
-            if why {
-                ui.add_space(d::TOGGLE_PADDING_Y);
-                if let Some(e) = &state.estimate {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        ui.label(txt("Suggested: ", 11.0, col(d::TOP_TEXT)));
-                        self.money(ui, e.suggested_amount, &e.currency, 14.0, 14.0,
-                            col(d::PRICE_MAIN_COLOR), d::PRICE_ALT_GAP);
-                        ui.add_space(8.0);
-                        ui.label(txt(&format!("{} valid of {} fetched ({} total) · {} ignored · confidence {} · computed once from the full sample, checked live",
-                            e.valid, state.sample_fetched.max(state.listings.len()),
-                            state.search_total, e.ignored, e.confidence), 11.0, col(d::TOP_TEXT)));
-                    });
-                    ui.add_space(4.0);
-                }
-                if let Some(e) = &state.estimate {
-                    if !e.note.is_empty() {
-                        ui.label(txt(&e.note, 11.0, col(d::TOP_TEXT)));
-                        ui.add_space(4.0);
-                    }
-                }
-                ui.label(txt("Fresh listings, instant buyout weighted most, asking price included. Inflated, duplicate and stale listings removed. Exact resistances by type. Chance and time are estimates, never a guarantee.",
-                    11.0, col(d::TOP_TEXT)));
-            }
-        });
-        ui.painter().hline(toggle_rect.x_range(), toggle_rect.bottom() - 0.5,
-            egui::Stroke::new(1.0_f32, col(d::TOGGLE_BORDER_BOTTOM)));
         // .panel Item modifiers, single column full width.
         let mut edited_item: Option<Item> = None;
         let mut editing_filter = false;
@@ -1220,20 +1115,19 @@ impl App {
                         let m = &mut item_edit.modifiers[*i];
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            if socket_check(ui, &mut m.enabled) { dirty = true; }
-                            ui.add_space(5.0);
                             let tex = m.socketable.as_ref().and_then(|n|
                                 self.socketable_icons.get(&socketables::canonical_socketable_name(n)))
                                 .or_else(|| self.origin_icons.get("Rune"));
-                            if let Some(tex) = tex { image_fit(ui, 20.0, tex); ui.add_space(5.0); }
+                            if socket_rune(ui, &mut m.enabled, tex) { dirty = true; }
+                            ui.add_space(6.0);
                             let label = m.socketable.clone().unwrap_or_else(|| m.name.clone());
-                            ui.label(txt(&label, d::MOD_LINE_SIZE, col(d::MOD_LINE_COLOR)));
+                            let c = m.socketable.as_ref().map(|n| col(socketables::socketable_color(n))).unwrap_or(col(d::MOD_LINE_COLOR));
+                            ui.label(txt(&label, d::MOD_LINE_SIZE, c));
                         });
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(22.0);
             }
-            panel_head(ui, total, "Item modifiers", None);
             for m in item_edit.modifiers.iter_mut()
                 .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune)) {
                 // Named socketable: its own icon only. Generic
@@ -1295,12 +1189,11 @@ impl App {
                 cell(ui, total - d::PANEL_PADDING_X * 2.0 - 104.0,
                     d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(small_caps(if state.similar { "Similar items" } else { "Similar listings" }, d::PANEL_H3_SIZE,
-                        col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
-                });
+                    ui.label(txt(&format!("{} matched{}", state.search_total, if state.listings.iter().any(|l| l.instant_buyout) { " · Instant" } else { "" }), 12.0, col(d::APP_TEXT))); if false { ui.label(small_caps(if state.similar { "Similar items" } else { "Similar listings" }, d::PANEL_H3_SIZE,
+                        col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true)); } });
                 cell(ui, 104.0, d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if trade_link(ui, "Open in Trade").clicked() && !state.search_id.is_empty() {
+                    if trade_link(ui, "Trade").clicked() && !state.search_id.is_empty() {
                         // Hold pinned until PoE foreground again:
                         // browser focus and mouse leave must not
                         // close the overlay (Leonardo v0.1.23).
@@ -1316,8 +1209,25 @@ impl App {
                     state.listings.len().min(10)), 11.0, col(d::TOP_TEXT)));
                 ui.add_space(4.0);
             }
-            for l in state.listings.iter().take(10) {
-                if let Some(rect) = self.listing_row(ui, total, l) {
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                cell(ui, d::listing_price_width(total), 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(small_caps("Price", 11.0, col(d::TOP_TEXT), 0.0, false));
+                });
+                ui.add_space(d::LISTING_GRID_GAP);
+                cell(ui, d::LISTING_GRID_AGE_COL, 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(small_caps("Ilvl", 11.0, col(d::TOP_TEXT), 0.0, false));
+                });
+                ui.add_space(d::LISTING_GRID_GAP);
+                cell(ui, d::LISTING_GRID_STATUS_COL, 14.0, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(small_caps("Listed", 11.0, col(d::TOP_TEXT), 0.0, false));
+                });
+            });
+            ui.add_space(4.0);
+            for (idx, l) in state.listings.iter().take(10).enumerate() {
+                let _ = idx;
+                if let Some(rect) = self.listing_row(ui, total, l, idx) {
                     hovered_eye = Some((l.clone(), rect));
                 }
             }
@@ -1325,6 +1235,39 @@ impl App {
                 ui.label(txt("No live listings.", 11.0, col(d::TOP_TEXT)));
             }
         });
+        // Bottom buttons Wiki / PoEDB / Why this price?
+        band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 10.0, None, |ui| {
+            ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+            let bw = (total - d::PANEL_PADDING_X * 2.0 - 16.0) / 3.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                for (i, label) in ["Wiki", "PoEDB", "Why this price?"].iter().enumerate() {
+                    if i > 0 { ui.add_space(8.0); }
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 38.0), egui::Sense::click());
+                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x3a,0x4a,0x63));
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
+                        inter(13.0), egui::Color32::WHITE);
+                    if resp.clicked() {
+                        match *label {
+                            "Wiki" => open_url(&hotkeys::wiki_url(&item.base)),
+                            "PoEDB" => open_url(&format!("https://poe2db.tw/us/{}", item.base.replace(' ', "_"))),
+                            _ => { let v = !lock_state(&self.state).why_open; lock_state(&self.state).why_open = v; }
+                        }
+                    }
+                }
+            });
+        });
+        if state.why_open {
+            band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 10.0, None, |ui| {
+                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+                if let Some(e) = &state.estimate {
+                    ui.label(txt(&format!("Patient {:.0} · {}% sell chance · {} · {} valid, {} ignored · confidence {}", e.patient_amount, e.sell_chance, e.expected, e.valid, e.ignored, e.confidence), 11.0, col(d::TOP_TEXT)));
+                    ui.add_space(4.0);
+                    if !e.note.is_empty() { ui.label(txt(&e.note, 11.0, col(d::TOP_TEXT))); ui.add_space(4.0); }
+                }
+                ui.label(txt("Fresh listings, instant buyout weighted most, asking price included. Inflated, duplicate and stale listings removed. Exact resistances by type. Chance and time are estimates, never a guarantee.", 11.0, col(d::TOP_TEXT)));
+            });
+        }
         // Eye hover compare state: show while eye or panel hovered,
         // 300ms grace across the gap, one scheduled wake to close.
         let now = now_ms();
@@ -1354,9 +1297,13 @@ impl App {
 
     /// .listing grid 1fr 42px 82px gap 7, padding 7/0, no per-listing arrow link (only Open in Trade full search),
     /// border-top. Returns the eye rect while hovered.
-    fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing)
+    fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing, idx: usize)
                    -> Option<egui::Rect> {
         let mut eye_hover = None;
+        if idx % 2 == 0 {
+            let r = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(total - d::PANEL_PADDING_X * 2.0, d::LISTING_ICON_SIZE + d::LISTING_PADDING_Y * 2.0));
+            ui.painter().rect_filled(r, 0.0, egui::Color32::from_rgb(0x28,0x34,0x49));
+        }
         ui.add_space(d::LISTING_PADDING_Y);
         let row_rect = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -1371,18 +1318,20 @@ impl App {
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_AGE_COL, d::LISTING_ICON_SIZE,
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(txt(&age_text(l.age_minutes),
+                ui.label(txt(&l.item.item_level.map(|v| v.to_string()).unwrap_or_default(),
                     d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
             });
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_STATUS_COL, d::LISTING_ICON_SIZE,
                 egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                ui.label(txt(&age_text(l.age_minutes), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+                ui.add_space(6.0);
                 if l.in_demand {
-                    ui.label(bold("● in demand", d::STATUS_LABEL_SIZE,
+                    ui.label(bold("in demand", d::STATUS_LABEL_SIZE,
                         col(d::STATUS_LABEL_COLOR)));
                 } else if l.gone {
-                    ui.label(bold("● gone", d::STATUS_LABEL_SIZE, col(d::AGE_COLOR)));
+                    ui.label(bold("gone", d::STATUS_LABEL_SIZE, col(d::AGE_COLOR)));
                 } else if l.instant_buyout {
                     let (rect, _) = ui.allocate_exact_size(
                         egui::vec2(d::STATUS_DOT_SIZE, d::STATUS_DOT_SIZE),
@@ -1752,15 +1701,26 @@ fn panel_head(ui: &mut egui::Ui, total: f32, title: &str, _right: Option<()>) {
 }
 /// .trade-link: border #50525e, bg #373943, padding 5/9, 11px 700.
 fn trade_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let width = text.chars().count() as f32 * 6.1 + d::TRADE_LINK_PADDING_X * 2.0;
+    let width = text.chars().count() as f32 * 6.1 + d::TRADE_LINK_PADDING_X * 2.0 + if text == "Trade" { 16.0 } else { 0.0 };
     let height = d::TRADE_LINK_FONT_SIZE * d::LINE_HEIGHT_NORMAL
         + d::TRADE_LINK_PADDING_Y * 2.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
     ui.painter().rect_filled(rect, 0.0, col(d::TRADE_LINK_BG));
     ui.painter().rect_stroke(rect, 0.0,
         egui::Stroke::new(1.0_f32, col(d::TRADE_LINK_BORDER)));
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text,
-        inter_bold(d::TRADE_LINK_FONT_SIZE), col(d::TRADE_LINK_COLOR));
+    if text == "Trade" {
+        // Lucide ArrowUpRight: M7 17 17 7, M8 7h9v9.
+        let c = egui::pos2(rect.left() + 12.0, rect.center().y);
+        let stroke = egui::Stroke::new(1.8_f32, col(d::TRADE_LINK_COLOR));
+        ui.painter().line_segment([egui::pos2(c.x-4.0,c.y+4.0), egui::pos2(c.x+4.0,c.y-4.0)], stroke);
+        ui.painter().line_segment([egui::pos2(c.x-1.0,c.y-4.0), egui::pos2(c.x+4.0,c.y-4.0)], stroke);
+        ui.painter().line_segment([egui::pos2(c.x+4.0,c.y-4.0), egui::pos2(c.x+4.0,c.y+1.0)], stroke);
+        ui.painter().text(egui::pos2(rect.center().x + 8.0, rect.center().y), egui::Align2::CENTER_CENTER, text,
+            inter_bold(d::TRADE_LINK_FONT_SIZE), col(d::TRADE_LINK_COLOR));
+    } else {
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text,
+            inter_bold(d::TRADE_LINK_FONT_SIZE), col(d::TRADE_LINK_COLOR));
+    }
     resp
 }
 /// Trade link button, optionally disabled (rate limit countdown):
@@ -1824,16 +1784,28 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(d::CHECK_SIZE, d::CHECK_SIZE), egui::Sense::click());
     if resp.clicked() { *enabled = !*enabled; }
+    ui.painter().rect_filled(rect, 5.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
+    ui.painter().rect_stroke(rect, 5.0, egui::Stroke::new(1.5_f32,
+        if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) } else { egui::Color32::from_rgb(0x6f,0x81,0x99) }));
     if *enabled {
-        ui.painter().rect_filled(rect, 0.0, col(d::CHECK_BG));
-        let stroke = egui::Stroke::new(2.0_f32, col(d::CHECK_COLOR));
-        let p = |x: f32, y: f32| egui::pos2(rect.left() + x, rect.top() + y);
-        ui.painter().line_segment([p(3.0, 8.0), p(6.0, 11.0)], stroke);
-        ui.painter().line_segment([p(6.0, 11.0), p(12.0, 4.0)], stroke);
-    } else {
-        ui.painter().rect_filled(rect, 0.0, col(d::MOD_INPUT_BG));
-        ui.painter().rect_stroke(rect, 0.0,
-            egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER)));
+        // Lucide check path M20 6 9 17l-5-5 scaled into 21px box.
+        let stroke = egui::Stroke::new(2.6_f32, egui::Color32::from_rgb(0xe8,0xc1,0x5a));
+        let p = |x: f32, y: f32| egui::pos2(rect.left() + x / 24.0 * 21.0, rect.top() + y / 24.0 * 21.0);
+        ui.painter().line_segment([p(20.0,6.0), p(9.0,17.0)], stroke);
+        ui.painter().line_segment([p(9.0,17.0), p(4.0,12.0)], stroke);
+    }
+    resp.clicked()
+}
+/// Socket circle containing the real rune image; click toggles.
+fn socket_rune(ui: &mut egui::Ui, enabled: &mut bool, tex: Option<&egui::TextureHandle>) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0,30.0), egui::Sense::click());
+    if resp.clicked() { *enabled = !*enabled; }
+    let c = rect.center();
+    ui.painter().circle_filled(c, 15.0, egui::Color32::from_rgb(0x11,0x18,0x27));
+    ui.painter().circle_stroke(c, 15.0, egui::Stroke::new(2.0_f32,
+        if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) } else { egui::Color32::from_rgb(0x6f,0x81,0x99) }));
+    if let Some(tex) = tex {
+        draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(22.0,22.0)), tex);
     }
     resp.clicked()
 }
@@ -1852,7 +1824,7 @@ fn socket_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
 /// white 10px 900, square.
 fn tier_chip(ui: &mut egui::Ui, tier: u8) {
     let (fill, text, outline) = d::tier_style(tier);
-    let mut frame = egui::Frame::none()
+    let mut frame = egui::Frame::none().rounding(3.0)
         .inner_margin(egui::Margin::symmetric(d::TIER_PADDING_X, d::TIER_PADDING_Y));
     if let Some(bg) = fill { frame = frame.fill(col(bg)); }
     if let Some(line) = outline {
@@ -1860,7 +1832,7 @@ fn tier_chip(ui: &mut egui::Ui, tier: u8) {
     }
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        ui.label(xbold(&format!("T{tier}"), d::TIER_FONT_SIZE, col(text)));
+        ui.label(bold(&format!("T{tier}"), d::TIER_FONT_SIZE, col(text)));
     });
 }
 /// Split a modifier line around its first number, sign and percent
@@ -1943,6 +1915,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     else if special { col(d::origin_color(m.origin.label())) }
                     else { col(d::MOD_LINE_COLOR) };
                 ui.label(mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest));
+                if let Some(tier) = m.tier { ui.add_space(6.0); tier_chip(ui, tier); }
             });
             ui.add_space(d::ORIGIN_MARGIN_TOP);
             ui.horizontal(|ui| {
@@ -1976,12 +1949,6 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                         d::ORIGIN_SIZE, col(d::RANGE_COLOR)));
                 }
             });
-        });
-        ui.add_space(d::MOD_GRID_GAP);
-        // Fixed roomy tier column.
-        cell(ui, d::MOD_TIER_COL, d::MOD_INPUT_HEIGHT,
-            egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            if let Some(tier) = m.tier { tier_chip(ui, tier); }
         });
         ui.add_space(d::MOD_GRID_GAP);
         if m.value.is_none() {

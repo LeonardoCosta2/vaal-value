@@ -451,6 +451,20 @@ pub fn category_trade_id(item_class: &str) -> Option<&'static str> {
     })
 }
 
+/// Display category like EE2 (Staves -> Staff).
+pub fn category_label(item_class: &str) -> String {
+    match item_class.trim() {
+        "Staves" => "Staff".into(), "Warstaves" => "Warstaff".into(),
+        "Rings" => "Ring".into(), "Amulets" => "Amulet".into(),
+        "Belts" => "Belt".into(), "Helmets" => "Helmet".into(),
+        "Body Armours" => "Body Armour".into(), "Gloves" => "Gloves".into(),
+        "Boots" => "Boots".into(), "Wands" => "Wand".into(),
+        "Sceptres" => "Sceptre".into(), "Bows" => "Bow".into(),
+        "Crossbows" => "Crossbow".into(), "Spears" => "Spear".into(),
+        "Waystones" => "Waystone".into(),
+        other => other.trim_end_matches('s').to_string(),
+    }
+}
 pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 }
 
 /// Search body with per-modifier stat filters when a stat index is
