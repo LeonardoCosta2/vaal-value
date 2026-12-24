@@ -167,6 +167,13 @@ pub const MOD_GRID_CHECK_COL: f32 = 18.0;
 pub const MOD_GRID_INPUT_COL: f32 = 52.0;
 pub const MOD_GRID_GAP: f32 = 8.0;
 pub const MOD_PADDING_Y: f32 = 7.0;
+/// Light margin-bottom between modifier items (Leonardo v0.1.15),
+/// on top of the row padding, so mods breathe without gaps.
+pub const MOD_MARGIN_BOTTOM: f32 = 4.0;
+/// Range text ("range 33 to 40") sits after Prefix/Suffix, whose
+/// colors stay as agreed; the range itself gets a slightly
+/// different, warmer highlight color only (Leonardo v0.1.15).
+pub const RANGE_COLOR: Rgb = (0xd9, 0xb4, 0x5f);
 pub const MOD_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
 pub const CHECK_SIZE: f32 = 15.0;
 pub const CHECK_MARGIN_TOP: f32 = 2.0;

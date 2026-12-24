@@ -4,6 +4,8 @@ pub mod log;
 pub mod overlay;
 pub mod parser;
 pub mod pricing;
+pub mod ratelimit;
+pub mod socketables;
 pub mod settings;
 pub mod skills;
 pub mod stats;

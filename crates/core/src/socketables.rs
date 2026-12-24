@@ -1,0 +1,199 @@
+//! Socketable (rune / soul core / idol) identity: exact name from
+//! the item text, its own official icon, and its own color.
+//! Leonardo: the Betrayal of Aldur rune showed no image and no
+//! rune color. A named socketable must never fall back to the
+//! generic rune icon when its specific art exists.
+
+use std::path::PathBuf;
+
+/// Exact socketable name from a provenance line:
+/// "Forged by the Betrayal of Aldur" -> "Betrayal of Aldur",
+/// "Forged by Breath of Aldur" -> "Breath of Aldur".
+/// Also accepts a bare "Socketed: X" shape. None otherwise.
+pub fn socketable_name_from_line(line: &str) -> Option<String> {
+    let line = line.trim().trim_end_matches('.');
+    for prefix in ["Forged by the ", "Forged by ", "Socketed: ", "Socketed "] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            let name = rest.trim();
+            if !name.is_empty() && name.chars().count() <= 60 {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn normalize_socketable_name(name: &str) -> String {
+    name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
+/// Verified live 2026-12-24 (200 image/webp): the four Aldur
+/// conversion runes, art path ElementalConversionRune<element>
+/// from poe2db metadata, served by the metabot CDN.
+const KNOWN_ICONS: &[(&str, &str)] = &[
+    ("betrayalofaldur",
+     "https://metabot.gg/web/path-of-exile-2/2ditems/currency/expedition2/elementalconversionrunechaos.webp"),
+    ("breathofaldur",
+     "https://metabot.gg/web/path-of-exile-2/2ditems/currency/expedition2/elementalconversionrunecold.webp"),
+    ("passionofaldur",
+     "https://metabot.gg/web/path-of-exile-2/2ditems/currency/expedition2/elementalconversionrunefire.webp"),
+    ("ireofaldur",
+     "https://metabot.gg/web/path-of-exile-2/2ditems/currency/expedition2/elementalconversionrunelightning.webp"),
+];
+
+pub fn known_icon_url(name: &str) -> Option<&'static str> {
+    let key = normalize_socketable_name(name);
+    KNOWN_ICONS.iter().find(|(k, _)| *k == key).map(|(_, u)| *u)
+}
+
+/// The socketable's own color, by what it is: Betrayal converts to
+/// chaos (purple), Breath to cold (blue), Passion to fire (orange),
+/// Ire to lightning (yellow). Elemental rune families by name,
+/// life red, mana blue, iron/stone gray. Default rune blue.
+pub fn socketable_color(name: &str) -> (u8, u8, u8) {
+    let n = name.to_lowercase();
+    if n.contains("betrayal") || n.contains("chaos") || n.contains("toxic")
+        || n.contains("amanamu") {
+        (0xb4, 0x8a, 0xd9) // chaos purple
+    } else if n.contains("breath") || n.contains("glacial") || n.contains("cold")
+        || n.contains("frost") || n.contains("winter") {
+        (0x7a, 0xb8, 0xd9) // cold blue
+    } else if n.contains("passion") || n.contains("desert") || n.contains("fire")
+        || n.contains("flame") || n.contains("ember") || n.contains("volcanic") {
+        (0xe0, 0x8a, 0x4e) // fire orange
+    } else if n.contains("ire of aldur") || n.contains("storm")
+        || n.contains("lightning") || n.contains("thunder") {
+        (0xd9, 0xc0, 0x5f) // lightning yellow
+    } else if n.contains("body") || n.contains("life") || n.contains("blood") {
+        (0xe0, 0x6a, 0x5e) // life red
+    } else if n.contains("mind") || n.contains("mana") || n.contains("soul") {
+        (0x6a, 0x9a, 0xd9) // mana blue
+    } else if n.contains("iron") || n.contains("stone") || n.contains("earth") {
+        (0xa8, 0xa2, 0x92) // iron gray
+    } else {
+        (0x7a, 0xb8, 0xd9) // rune blue
+    }
+}
+
+const MAX_ICON_BYTES: usize = 512 * 1024;
+const CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024;
+
+pub fn cache_dir() -> PathBuf {
+    let base = std::env::var("APPDATA").map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::var("HOME")
+            .map(|h| PathBuf::from(h).join(".config"))
+            .unwrap_or_else(|_| PathBuf::from(".")));
+    base.join("VaalValue").join("socketable-icons")
+}
+fn cache_file(name: &str) -> PathBuf {
+    cache_dir().join(format!("{}.webp", normalize_socketable_name(name)))
+}
+
+fn download_image(url: &str) -> Option<Vec<u8>> {
+    let resp = crate::trade::http_client().get(url).send().ok()?;
+    if !resp.status().is_success() { return None; }
+    let is_image = resp.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.starts_with("image/")).unwrap_or(false);
+    if !is_image { return None; }
+    let bytes = resp.bytes().ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES { return None; }
+    Some(bytes.to_vec())
+}
+
+fn prune_cache() {
+    let dir = cache_dir();
+    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    let mut entries: Vec<(PathBuf, u64, i64)> = read.flatten().filter_map(|e| {
+        let meta = e.metadata().ok()?;
+        let modified = meta.modified().ok()?
+            .duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+        Some((e.path(), meta.len(), modified))
+    }).collect();
+    let mut total: u64 = entries.iter().map(|e| e.1).sum();
+    entries.sort_by_key(|e| e.2);
+    for (path, size, _) in entries {
+        if total <= CACHE_LIMIT_BYTES { break; }
+        total = total.saturating_sub(size);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Official icon bytes for one exact socketable name. Cache first,
+/// then the verified map, then the poe2db page og:image (official
+/// item art). None = unresolved: caller shows text only, never the
+/// generic rune icon in place of a named socketable.
+pub fn fetch_socketable_icon(name: &str) -> Option<Vec<u8>> {
+    if normalize_socketable_name(name).is_empty() { return None; }
+    let file = cache_file(name);
+    if let Ok(bytes) = std::fs::read(&file) {
+        if !bytes.is_empty() && bytes.len() <= MAX_ICON_BYTES {
+            crate::log::log(&format!("socketable icon cache hit name={name} bytes={}", bytes.len()));
+            return Some(bytes);
+        }
+    }
+    let mut found = known_icon_url(name).and_then(|url| {
+        let bytes = download_image(url);
+        crate::log::log(&format!("socketable icon known name={name} url={url} ok={}", bytes.is_some()));
+        bytes
+    });
+    if found.is_none() {
+        // poe2db page for the exact name carries the official art
+        // as og:image, same fallback as item icons.
+        let slug = name.trim().replace(' ', "_").replace('\'', "");
+        let page = format!("https://poe2db.tw/{slug}");
+        if let Ok(resp) = crate::trade::http_client().get(&page).send() {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text() {
+                    if let Some(url) = crate::trade::parse_og_image(&html) {
+                        found = download_image(&url);
+                        crate::log::log(&format!(
+                            "socketable icon poe2db name={name} page={page} url={url} ok={}",
+                            found.is_some()));
+                    }
+                }
+            }
+        }
+    }
+    match found {
+        Some(bytes) => {
+            if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+            let _ = std::fs::write(&file, &bytes);
+            prune_cache();
+            Some(bytes)
+        }
+        None => {
+            crate::log::log(&format!("socketable icon UNRESOLVED name={name}, text only"));
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn forged_by_line_gives_exact_rune_name() {
+        assert_eq!(socketable_name_from_line("Forged by the Betrayal of Aldur").as_deref(),
+                   Some("Betrayal of Aldur"));
+        assert_eq!(socketable_name_from_line("Forged by Breath of Aldur").as_deref(),
+                   Some("Breath of Aldur"));
+        assert_eq!(socketable_name_from_line("+40% to Fire Resistance"), None);
+        assert_eq!(socketable_name_from_line("Fractured Item"), None);
+    }
+    #[test] fn aldur_runes_have_verified_icons_and_own_colors() {
+        for name in ["Betrayal of Aldur", "Breath of Aldur",
+                     "Passion of Aldur", "Ire of Aldur"] {
+            assert!(known_icon_url(name).is_some(), "{name}");
+        }
+        assert!(known_icon_url("Betrayal of Aldur").unwrap().contains("runechaos"));
+        // Each Aldur rune its own color, chaos purple for Betrayal.
+        assert_eq!(socketable_color("Betrayal of Aldur"), (0xb4, 0x8a, 0xd9));
+        assert_ne!(socketable_color("Betrayal of Aldur"),
+                   socketable_color("Breath of Aldur"));
+        assert_ne!(socketable_color("Passion of Aldur"),
+                   socketable_color("Ire of Aldur"));
+        assert_eq!(socketable_color("Greater Desert Rune"), (0xe0, 0x8a, 0x4e));
+        assert_eq!(socketable_color("Greater Glacial Rune"), (0x7a, 0xb8, 0xd9));
+        assert_eq!(socketable_color("Perfect Iron Rune"), (0xa8, 0xa2, 0x92));
+    }
+}

@@ -133,9 +133,24 @@ pub fn cache_path() -> PathBuf {
     base.join("VaalValue").join("stats-cache.json")
 }
 
+static INDEX_CACHE: std::sync::Mutex<Option<StatIndex>> = std::sync::Mutex::new(None);
+
 /// Fetch stats, cache to disk, fall back to the cache when offline.
 /// Cache is considered fresh for 24h so a new league's stats arrive alone.
+/// In memory after first load: every price check used to re-read and
+/// re-parse the whole stats file, and a stale file re-fetched
+/// data/stats on every check, spending trade rate budget.
 pub fn load_stat_index() -> Option<StatIndex> {
+    if let Ok(cache) = INDEX_CACHE.lock() {
+        if let Some(idx) = &*cache { return Some(idx.clone()); }
+    }
+    let loaded = load_stat_index_uncached();
+    if let Some(idx) = &loaded {
+        if let Ok(mut cache) = INDEX_CACHE.lock() { *cache = Some(idx.clone()); }
+    }
+    loaded
+}
+fn load_stat_index_uncached() -> Option<StatIndex> {
     let path = cache_path();
     let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
         .and_then(|t| t.elapsed().ok())
@@ -148,17 +163,15 @@ pub fn load_stat_index() -> Option<StatIndex> {
             }
         }
     }
-    let client = crate::trade::http_client();
-    if let Ok(resp) = client.get("https://www.pathofexile.com/api/trade2/data/stats").send() {
-        if let Ok(text) = resp.text() {
-            if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                let idx = StatIndex::from_stats_json(&v);
-                if !idx.is_empty() {
-                    if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
-                    let _ = std::fs::write(&path, &text);
-                    return Some(idx);
-                }
-            }
+    // Through the rate budget queue; during cooldown this sends
+    // nothing and the stale disk cache below is used instead.
+    if let Ok((200, v)) = crate::trade::trade_get_json(
+        "https://www.pathofexile.com/api/trade2/data/stats") {
+        let idx = StatIndex::from_stats_json(&v);
+        if !idx.is_empty() {
+            if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+            let _ = std::fs::write(&path, v.to_string());
+            return Some(idx);
         }
     }
     // Offline: stale cache beats no mapping.

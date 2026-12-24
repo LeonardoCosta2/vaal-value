@@ -1,3 +1,9 @@
+## v0.1.15
+- Rate limit budget like EE2: one global queue for every trade request, 2s minimum between searches (relax levels included), 400ms between other trade calls, Ctrl+D debounced, X-Rate-Limit headers parsed, cooldown from Retry-After or active restriction, nothing sent during cooldown, relax stops when the header budget is tight, fetch only first 10 ids. Stats index in memory, leagues cached 1h, currency rates map cached 31min, data/static once per run.
+- Rate limit visible: countdown band under the header with next search time and why, Search button disabled with timer, footer shows the countdown instead of Ready.
+- Named socketables get their own icon and color: "Forged by the Betrayal of Aldur" parses to Betrayal of Aldur, verified official chaos conversion rune art, chaos purple text, disk cache, poe2db fallback for other runes/soul cores/idols, never generic rune art for a named socketable.
+- "Fractured Item" state line removed from modifiers (chip instead), light margin-bottom between modifier items, range text in a slightly different highlight color while Prefix/Suffix keep their agreed colors.
+
 ## v0.1.14
 - EE2-equivalent query: category relaxed search, rarity in type_filters, mirrored/sanctified/corrupted EE2 rules, explicit T1/T2 default, desecrated/crafted off by default, exact resistances separate.
 - Overlay full screen height: resizable window no longer restores 887px over Win32 rect.

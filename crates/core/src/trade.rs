@@ -31,6 +31,47 @@ pub fn http_client() -> reqwest::blocking::Client {
 }
 fn agent() -> reqwest::blocking::Client { http_client() }
 
+/// Every official trade request goes through the global rate
+/// budget queue: min interval spacing, X-Rate-Limit headers
+/// recorded, and during cooldown nothing is sent at all.
+/// Returns (status, json body).
+pub fn trade_send_json(kind: crate::ratelimit::RequestKind,
+                       build: impl FnOnce(&reqwest::blocking::Client)
+                           -> reqwest::blocking::RequestBuilder)
+    -> Result<(u16, Value), TradeError> {
+    let _permit = crate::ratelimit::acquire(kind)
+        .map_err(|secs| TradeError::RateLimited { retry_after_secs: secs })?;
+    let client = agent();
+    let resp = build(&client).header("Accept", "application/json").send()
+        .map_err(|e| TradeError::Network(e.to_string()))?;
+    let status = resp.status().as_u16();
+    let mut rules = Vec::new(); let mut states = Vec::new();
+    let mut retry_after = None;
+    for (name, value) in resp.headers() {
+        let name = name.as_str().to_lowercase();
+        let Ok(value) = value.to_str() else { continue };
+        if name == "retry-after" {
+            retry_after = value.trim().parse::<u64>().ok();
+        } else if name.starts_with("x-rate-limit") {
+            if name.contains("state") { states.push(value.to_string()); }
+            else if name != "x-rate-limit-policy" && name != "x-rate-limit-rules" {
+                rules.push(value.to_string());
+            }
+        }
+    }
+    crate::ratelimit::note_response(status, &rules, &states, retry_after);
+    let v: Value = resp.json().map_err(|e| TradeError::Network(e.to_string()))?;
+    Ok((status, v))
+}
+pub fn trade_get_json(url: &str) -> Result<(u16, Value), TradeError> {
+    trade_send_json(crate::ratelimit::RequestKind::Other, |c| c.get(url))
+}
+fn trade_post_json(url: &str, body: &Value) -> Result<(u16, Value), TradeError> {
+    trade_send_json(crate::ratelimit::RequestKind::Search, |c| c.post(url).json(body))
+}
+/// Seconds until the next trade search is allowed (UI countdown).
+pub fn rate_limit_remaining_secs() -> u64 { crate::ratelimit::cooldown_remaining_secs() }
+
 pub const FALLBACK_LEAGUES: &[&str] =
     &["Conquerors of Wraeclast", "HC Conquerors of Wraeclast", "Standard", "Hardcore"];
 
@@ -39,11 +80,27 @@ pub fn parse_leagues(v: &Value) -> Vec<String> {
         .filter_map(|l| l["id"].as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
+static LEAGUES_CACHE: std::sync::Mutex<Option<(u64, Vec<String>)>> =
+    std::sync::Mutex::new(None);
 pub fn fetch_leagues() -> Result<Vec<String>, String> {
-    let v: Value = agent().get(&format!("{TRADE_BASE}/api/trade2/data/leagues"))
-        .send().map_err(|e| e.to_string())?.json().map_err(|e| e.to_string())?;
+    // Cached for an hour in memory: leagues change per league,
+    // not per price check, and data calls spend rate budget too.
+    if let Ok(cache) = LEAGUES_CACHE.lock() {
+        if let Some((at_ms, leagues)) = &*cache {
+            if crate::ratelimit::now_ms().saturating_sub(*at_ms) < 3600 * 1000 {
+                return Ok(leagues.clone());
+            }
+        }
+    }
+    let (status, v) = trade_get_json(&format!("{TRADE_BASE}/api/trade2/data/leagues"))
+        .map_err(|e| e.to_string())?;
+    if status != 200 { return Err(format!("leagues http {status}")); }
     let leagues = parse_leagues(&v);
-    if leagues.is_empty() { Err("empty league list".into()) } else { Ok(leagues) }
+    if leagues.is_empty() { return Err("empty league list".into()); }
+    if let Ok(mut cache) = LEAGUES_CACHE.lock() {
+        *cache = Some((crate::ratelimit::now_ms(), leagues.clone()));
+    }
+    Ok(leagues)
 }
 
 /// Live leagues when reachable, else the cached list, else the built-in
@@ -511,6 +568,13 @@ fn body_summary(body: &Value) -> String {
 
 pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
     -> Result<SearchResult, TradeError> {
+    // Never retry during cooldown: no stats, no rates, no search
+    // request leaves the app until the countdown ends.
+    let cooldown = rate_limit_remaining_secs();
+    if cooldown > 0 {
+        crate::log::log(&format!("trade search skipped, rate limit cooldown {cooldown}s left"));
+        return Err(TradeError::RateLimited { retry_after_secs: cooldown });
+    }
     if is_currency_item(item) {
         return exchange_search(league, item, divine_in_exalted, chaos_per_divine);
     }
@@ -522,22 +586,30 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         stats.as_ref().map(|s| s.len()).unwrap_or(0)));
     let mut last: Option<SearchResult> = None;
     for level in 0..RELAX_LEVELS {
+        // One search attempt first. Relaxing spends another search
+        // and only happens on a genuine zero while the header
+        // budget allows it; tight budget returns the zero result
+        // instead of burning the last hits into a 429.
+        if level > 0 && !crate::ratelimit::relax_allowed() {
+            crate::log::log(&format!(
+                "trade relax stopped at level={level}, rate budget tight or cooling down {}s",
+                rate_limit_remaining_secs()));
+            break;
+        }
         let (body, unmapped) = relaxed_body(item, stats.as_ref(), level);
         crate::log::log(&format!("trade search attempt level={level} path=/api/trade2/search/poe2/{} {} query_json={}",
             urlencode(league), body_summary(&body), body["query"].to_string()));
-        let resp = agent().post(search_url(league))
-            .header("Accept", "application/json").json(&body).send()
-            .map_err(|e| TradeError::Network(e.to_string()))?;
-        let status = resp.status();
-        let v: Value = resp.json().map_err(|e| TradeError::Network(e.to_string()))?;
-        if !status.is_success() {
+        let (status, v) = trade_post_json(&search_url(league), &body)?;
+        if !(200..300).contains(&status) {
             // 429 or any HTTP error: stop. Relaxing after an error
             // only burns the rate limit (v0.1.7: 400s then 429 60s).
-            return Err(http_error_status(status.as_u16(), &v, "search"));
+            return Err(http_error_status(status, &v, "search"));
         }
         let id = v["id"].as_str().unwrap_or_default().to_string();
         let total = v["total"].as_u64().unwrap_or(0);
-        let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(20)
+        // Fetch only the first 10 ids initially: one fetch call
+        // per search, half the requests of the old 20-id chunks.
+        let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(FETCH_MAX_IDS)
             .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         crate::log::log(&format!("trade search attempt level={level} http={status} total={total} result_ids={} unmapped={}",
             ids.len(), unmapped.len()));
@@ -549,27 +621,14 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         // Fetch in chunks of at most 10 ids with realm=poe2.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64).unwrap_or(0);
-        let mut listings = Vec::new(); let mut skipped = 0usize;
-        for chunk in ids.chunks(FETCH_MAX_IDS) {
-            crate::log::log(&format!(
-                "trade fetch path=/api/trade2/fetch/<{} ids>?query={}&realm=poe2", chunk.len(), id));
-            let fresp = agent().get(fetch_url(chunk, &id))
-                .header("Accept", "application/json").send()
-                .map_err(|e| TradeError::Network(e.to_string()))?;
-            let fstatus = fresp.status();
-            let fv: Value = fresp.json().map_err(|e| TradeError::Network(e.to_string()))?;
-            if !fstatus.is_success() {
-                if listings.is_empty() {
-                    return Err(http_error_status(fstatus.as_u16(), &fv, "fetch"));
-                }
-                crate::log::log(&format!("trade fetch chunk http={fstatus} body={} keeping {} listings already fetched, stopping",
-                    snippet(&fv), listings.len()));
-                break;
-            }
-            let (mut rows, sk) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
-            crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={sk}", rows.len()));
-            listings.append(&mut rows); skipped += sk;
+        crate::log::log(&format!(
+            "trade fetch path=/api/trade2/fetch/<{} ids>?query={}&realm=poe2", ids.len(), id));
+        let (fstatus, fv) = trade_get_json(&fetch_url(&ids, &id))?;
+        if !(200..300).contains(&fstatus) {
+            return Err(http_error_status(fstatus, &fv, "fetch"));
         }
+        let (listings, skipped) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
+        crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
         crate::log::log(&format!("trade search done level={level} listings={} skipped_currency={skipped}", listings.len()));
         return Ok(SearchResult { id, listings, total, unmapped, relaxed: level, generic: is_generic_body(item, &body) });
     }
@@ -580,7 +639,8 @@ fn http_error_status(status: u16, v: &Value, what: &str) -> TradeError {
     if status == 429 {
         let msg = v["error"]["message"].as_str().unwrap_or("");
         let wait = msg.split_whitespace().filter_map(|w| w.parse::<u64>().ok())
-            .next().unwrap_or(60).max(1);
+            .next().unwrap_or(60).max(1)
+            .max(rate_limit_remaining_secs());
         crate::log::log(&format!("trade {what} http=429 rate limited retry_after={wait}s body={}", snippet(v)));
         TradeError::RateLimited { retry_after_secs: wait }
     } else {
@@ -596,12 +656,8 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
         .ok_or_else(|| TradeError::Network(format!("unknown currency {}", item.name)))?;
     crate::log::log(&format!("trade exchange currency={} id={id} path=/api/trade2/exchange/poe2/{}",
         item.name, urlencode(league)));
-    let resp = agent().post(exchange_url(league))
-        .header("Accept", "application/json").json(&exchange_body(&id)).send()
-        .map_err(|e| TradeError::Network(e.to_string()))?;
-    let status = resp.status();
-    let v: Value = resp.json().map_err(|e| TradeError::Network(e.to_string()))?;
-    if !status.is_success() { return Err(http_error_status(status.as_u16(), &v, "exchange")); }
+    let (status, v) = trade_post_json(&exchange_url(league), &exchange_body(&id))?;
+    if !(200..300).contains(&status) { return Err(http_error_status(status, &v, "exchange")); }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64).unwrap_or(0);
     let listings = parse_exchange_listings(&v, divine_in_exalted, chaos_per_divine, now);
@@ -1036,11 +1092,28 @@ pub fn parse_currency_rates_map(v: &Value) -> CurrencyRates {
     }
     out
 }
+static RATES_MAP_CACHE: std::sync::Mutex<Option<(String, u64, CurrencyRates)>> =
+    std::sync::Mutex::new(None);
 pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
+    // Cached 31 minutes like the Divine rate: this used to hit
+    // poe.ninja on every single price check.
+    if let Ok(cache) = RATES_MAP_CACHE.lock() {
+        if let Some((cached_league, at_ms, rates)) = &*cache {
+            if cached_league == league
+                && crate::ratelimit::now_ms().saturating_sub(*at_ms) < 31 * 60 * 1000
+                && !rates.is_empty() {
+                return rates.clone();
+            }
+        }
+    }
     let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency", urlencode(league));
     match agent().get(&url).send().and_then(|r| r.json::<Value>()) {
         Ok(v) => { let m = parse_currency_rates_map(&v);
-            crate::log::log(&format!("currency rates map entries={}", m.len())); m }
+            crate::log::log(&format!("currency rates map entries={}", m.len()));
+            if let Ok(mut cache) = RATES_MAP_CACHE.lock() {
+                *cache = Some((league.to_string(), crate::ratelimit::now_ms(), m.clone()));
+            }
+            m }
         Err(e) => { crate::log::log(&format!("currency rates map FAILED {e}")); CurrencyRates::new() }
     }
 }
@@ -1059,10 +1132,22 @@ pub fn parse_static_currency(v: &Value, id: &str) -> Option<(String, String)> {
     }
     None
 }
+static STATIC_CACHE: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
 pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
     if let Some(url) = currency_icon_url(id) { return fetch_image_bytes(url); }
-    let v: Value = agent().get(&format!("{TRADE_BASE}/api/trade2/data/static"))
-        .send().ok()?.json().ok()?;
+    // data/static is fetched once per run, through the budget
+    // queue, not once per unknown currency per check.
+    let cached = STATIC_CACHE.lock().ok().and_then(|c| c.clone());
+    let v = match cached {
+        Some(v) => v,
+        None => {
+            let (status, v) = trade_get_json(
+                &format!("{TRADE_BASE}/api/trade2/data/static")).ok()?;
+            if status != 200 { return None; }
+            if let Ok(mut cache) = STATIC_CACHE.lock() { *cache = Some(v.clone()); }
+            v
+        }
+    };
     let (text, url) = parse_static_currency(&v, id)?;
     crate::log::log(&format!("currency icon static id={id} name={text} url={url}"));
     fetch_image_bytes(&url)

@@ -12,6 +12,7 @@ use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action, HotkeyStatus};
 use vaal_core::skills;
+use vaal_core::socketables;
 use vaal_core::update;
 use vaal_core::log::log;
 use vaal_core::overlay::OverlayState;
@@ -85,6 +86,9 @@ struct CheckState {
     currency_images: std::collections::HashMap<String, Vec<u8>>,
     /// Listing item icon bytes by URL for the compare panel, capped.
     listing_images: std::collections::HashMap<String, Vec<u8>>,
+    /// Specific socketable icon bytes by exact name (Betrayal of
+    /// Aldur etc.), never the generic rune art for a named rune.
+    socketable_images: std::collections::HashMap<String, Vec<u8>>,
 }
 
 struct App {
@@ -113,6 +117,7 @@ struct App {
     compare_panel_hovered: bool,
     compare_last_hover_ms: u64,
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     filters_dirty: bool,
     filter_changes: Vec<String>,
     frame_count: u64,
@@ -214,7 +219,19 @@ fn is_current(state: &Arc<Mutex<CheckState>>, generation: u64) -> bool {
     lock_state(state).generation == generation
 }
 
+/// "0:42" / "1:05" countdown for the rate limit timer.
+fn fmt_countdown(secs: u64) -> String { format!("{}:{:02}", secs / 60, secs % 60) }
+
+static LAST_CTRL_D_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
+    // Debounce: mashing Ctrl+D is one check, not a burst of
+    // searches into the GGG rate limit.
+    let now = now_ms();
+    let last = LAST_CTRL_D_MS.swap(now, std::sync::atomic::Ordering::SeqCst);
+    if last > 0 && now.saturating_sub(last) < vaal_core::ratelimit::CTRL_D_DEBOUNCE_MS {
+        log("ctrl+d debounced, ignoring repeat press");
+        return;
+    }
     let generation = begin_fresh_check(&state);
     std::thread::spawn(move || {
         let state2 = state.clone();
@@ -278,6 +295,23 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             if let Some(bytes) = skills::fetch_skill_icon(skill) {
                 let mut s = lock_state(&state);
                 if s.skill_image_for == *skill { s.skill_image = Some(bytes); }
+            }
+        }
+        // Specific socketable icons by exact name, cached on disk.
+        // A named rune (Betrayal of Aldur) never shows generic art.
+        {
+            let mut names: Vec<String> = Vec::new();
+            for m in &item.modifiers {
+                if let Some(name) = &m.socketable {
+                    if !names.contains(name) { names.push(name.clone()); }
+                }
+            }
+            for name in names {
+                if lock_state(&state).socketable_images.contains_key(&name) { continue; }
+                match socketables::fetch_socketable_icon(&name) {
+                    Some(bytes) => { lock_state(&state).socketable_images.insert(name, bytes); }
+                    None => log(&format!("socketable icon unresolved name={name}, text only")),
+                }
             }
         }
         let mut settings = settings;
@@ -378,13 +412,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     let age_min = ((now_unix() - at) / 60).max(0);
                     s.estimate = Some(est);
                     s.status = if e.is_rate_limited() {
-                        format!("Trade rate limit. Wait {}s, then Ctrl+D again. Last known price for {name}, checked {age_min}m ago. Not live.", e.retry_after_secs())
+                        format!("Trade rate limit: GGG caps searches, so Vaal Value waits instead of retrying. Next search in {} ({}s). Last known price for {name}, checked {age_min}m ago. Not live.", fmt_countdown(e.retry_after_secs()), e.retry_after_secs())
                     } else {
                         format!("Trade unavailable ({e}). Last known price for {name}, checked {age_min}m ago. Not live.")
                     };
                 } else {
                     s.status = if e.is_rate_limited() {
-                        format!("Trade rate limit. Wait {}s, then Ctrl+D again. No price invented.", e.retry_after_secs())
+                        format!("Trade rate limit: GGG caps searches, so Vaal Value waits instead of retrying. Next search in {} ({}s). No price invented.", fmt_countdown(e.retry_after_secs()), e.retry_after_secs())
                     } else {
                         format!("Trade unavailable ({e}). No live price, nothing invented.")
                     };
@@ -679,8 +713,29 @@ impl App {
             });
         }
         let state = lock_state(&self.state).clone();
+        let rate_wait = trade::rate_limit_remaining_secs();
+        if rate_wait > 0 {
+            // Live countdown, discreet band under the header. The
+            // overlay repaints 4x/s while this is up (update loop).
+            band(ui, egui::Color32::from_rgb(58, 38, 38),
+                 d::PANEL_PADDING_X, 6.0, None, |ui| {
+                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 16.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(192, 80, 70));
+                    ui.add_space(8.0);
+                    ui.label(bold(&format!("Rate limit: next search in {} ({}s).",
+                        fmt_countdown(rate_wait), rate_wait),
+                        11.0, egui::Color32::from_rgb(240, 190, 150)));
+                    ui.add_space(6.0);
+                    ui.label(txt("GGG caps trade searches; waiting here avoids a longer block. Nothing is retried during the countdown.",
+                        11.0, col(d::TOP_TEXT)));
+                });
+            });
+        }
         if let Some(market) = &state.market {
-            if let Some(banner) = market.banner() {
+            if let Some(banner) = market.banner().filter(|_| rate_wait == 0) {
                 band(ui, egui::Color32::from_rgb(58, 38, 38),
                      d::PANEL_PADDING_X, 6.0, None, |ui| {
                     ui.set_width(total - d::PANEL_PADDING_X * 2.0);
@@ -832,6 +887,9 @@ impl App {
                 if item.sockets > 0 {
                     chip(ui, Some("Sockets: "), &item.sockets.to_string(), col(d::CHIP_COLOR));
                 }
+                if item.fractured_item {
+                    chip(ui, None, "Fractured", col(d::CHIP_CORRUPT_COLOR));
+                }
                 if item.twice_corrupted {
                     chip(ui, None, "Twice Corrupted", col(d::CHIP_CORRUPT_COLOR));
                 } else if item.corrupted {
@@ -949,7 +1007,12 @@ impl App {
             let mut item_edit = item.clone();
             let mut dirty = false;
             for m in item_edit.modifiers.iter_mut() {
-                let tex = self.origin_icons.get(m.origin.label());
+                // Named socketable: its own icon only. Generic
+                // rune art is only for unnamed rune mods.
+                let tex = match &m.socketable {
+                    Some(name) => self.socketable_icons.get(name),
+                    None => self.origin_icons.get(m.origin.label()),
+                };
                 mod_row(ui, total, m, &mut dirty, tex);
             }
             if dirty { edited_item = Some(item_edit); }
@@ -968,7 +1031,11 @@ impl App {
                 ui.set_width(total - d::PANEL_PADDING_X * 2.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    if trade_link(ui, "Search").clicked() {
+                    let rate_wait = trade::rate_limit_remaining_secs();
+                    let search_label = if rate_wait > 0 {
+                        format!("Search in {}", fmt_countdown(rate_wait))
+                    } else { "Search".to_string() };
+                    if trade_link_enabled(ui, &search_label, rate_wait == 0).clicked() {
                         if let Some(it) = current.clone() {
                             self.filters_dirty = false;
                             self.filter_changes.clear();
@@ -1200,7 +1267,13 @@ impl App {
                     - d::FOOT_GROUP_WIDTHS.iter().sum::<f32>() - d::FOOT_GAP * 4.0).max(40.0);
                 cell(ui, ready_w, 14.0,
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(txt("Ready in tray", d::FOOT_FONT_SIZE, col(d::FOOT_READY_COLOR)));
+                    let rate_wait = trade::rate_limit_remaining_secs();
+                    if rate_wait > 0 {
+                        ui.label(txt(&format!("Rate limit {}", fmt_countdown(rate_wait)),
+                            d::FOOT_FONT_SIZE, egui::Color32::from_rgb(240, 190, 150)));
+                    } else {
+                        ui.label(txt("Ready in tray", d::FOOT_FONT_SIZE, col(d::FOOT_READY_COLOR)));
+                    }
                 });
             });
         });
@@ -1455,6 +1528,21 @@ fn trade_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
         inter_bold(d::TRADE_LINK_FONT_SIZE), col(d::TRADE_LINK_COLOR));
     resp
 }
+/// Trade link button, optionally disabled (rate limit countdown):
+/// dimmed, no click sense, timer in the label.
+fn trade_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    if enabled { return trade_link(ui, text); }
+    let width = text.chars().count() as f32 * 6.1 + d::TRADE_LINK_PADDING_X * 2.0;
+    let height = d::TRADE_LINK_FONT_SIZE * d::LINE_HEIGHT_NORMAL
+        + d::TRADE_LINK_PADDING_Y * 2.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, col(d::MOD_INPUT_BG));
+    ui.painter().rect_stroke(rect, 0.0,
+        egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER)));
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text,
+        inter_bold(d::TRADE_LINK_FONT_SIZE), col(d::ORIGIN_COLOR));
+    resp
+}
 /// .chip: bg #17181d, radius 4, padding 4/8, 11px, value white bold.
 fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color32) {
     egui::Frame::none().fill(col(d::CHIP_BG)).rounding(d::CHIP_RADIUS)
@@ -1599,7 +1687,11 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 let special = matches!(m.origin, Origin::Fractured | Origin::Desecrated
                     | Origin::Essence | Origin::Corrupted | Origin::Rune
                     | Origin::Crafted | Origin::Enchant);
-                let rest = if !m.enabled { col(d::ORIGIN_COLOR) }
+                let rest = if let Some(name) = &m.socketable {
+                    // The rune's own color (Betrayal = chaos purple),
+                    // even though the provenance row is not searchable.
+                    col(socketables::socketable_color(name))
+                } else if !m.enabled { col(d::ORIGIN_COLOR) }
                     else if special { col(d::origin_color(m.origin.label())) }
                     else { col(d::MOD_LINE_COLOR) };
                 ui.label(mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest));
@@ -1609,20 +1701,27 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 }
             });
             ui.add_space(d::ORIGIN_MARGIN_TOP);
-            let origin_text = match &m.affix {
-                Some(a) => format!("{} · {}", m.origin.label(), a),
-                None => m.origin.label().to_string() };
-            let range_text = m.range
-                .map(|(lo, hi)| format!(" · range {lo:.0} to {hi:.0}"))
-                .unwrap_or_default();
+            let origin_text = match (&m.socketable, &m.affix) {
+                (Some(name), _) => format!("{} · {}", m.origin.label(), name),
+                (None, Some(a)) => format!("{} · {}", m.origin.label(), a),
+                (None, None) => m.origin.label().to_string() };
+            let origin_color = match &m.socketable {
+                Some(name) => col(socketables::socketable_color(name)),
+                None => col(d::origin_color(m.origin.label())),
+            };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 if let Some(tex) = origin_tex {
                     image_fit(ui, 18.0, tex);
                     ui.add_space(4.0);
                 }
-                ui.label(txt(&format!("{origin_text}{range_text}"),
-                    d::ORIGIN_SIZE, col(d::origin_color(m.origin.label()))));
+                // Prefix/Suffix keep their agreed color; only the
+                // range gets the slightly different highlight.
+                ui.label(txt(&origin_text, d::ORIGIN_SIZE, origin_color));
+                if let Some((lo, hi)) = m.range {
+                    ui.label(txt(&format!(" · range {lo:.0} to {hi:.0}"),
+                        d::ORIGIN_SIZE, col(d::RANGE_COLOR)));
+                }
             });
         });
         ui.add_space(d::MOD_GRID_GAP);
@@ -1656,6 +1755,8 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         }
     });
     ui.add_space(d::MOD_PADDING_Y);
+    // Light margin-bottom between modifier items (Leonardo).
+    ui.add_space(d::MOD_MARGIN_BOTTOM);
     ui.painter().hline(
         egui::Rangef::new(row_left, row_left + total - d::PANEL_PADDING_X * 2.0),
         row_top - d::MOD_PADDING_Y + 0.5,
@@ -2057,6 +2158,28 @@ impl eframe::App for App {
             if self.divine_icon.is_none() { self.divine_icon = self.currency_icons.get("divine").cloned(); }
             if self.exalted_icon.is_none() { self.exalted_icon = self.currency_icons.get("exalted").cloned(); }
         }
+        // Specific socketable icons decode on UI thread, by name.
+        {
+            let downloaded: Vec<(String, Vec<u8>)> = {
+                let st = lock_state(&self.state);
+                st.socketable_images.iter()
+                    .filter(|(name, _)| !self.socketable_icons.contains_key(*name)
+                        && !self.texture_failures.contains(&format!("socketable:{name}")))
+                    .map(|(name, b)| (name.clone(), b.clone())).collect()
+            };
+            for (name, bytes) in downloaded {
+                match load_texture(ctx, &format!("socketable-{name}"), &bytes) {
+                    Some(tex) => {
+                        log(&format!("socketable icon texture loaded name={name}"));
+                        self.socketable_icons.insert(name, tex);
+                    }
+                    None => {
+                        log(&format!("socketable icon decode FAILED name={name} bytes={}", bytes.len()));
+                        self.texture_failures.insert(format!("socketable:{name}"));
+                    }
+                }
+            }
+        }
         // Downloaded currency icons (other currencies) decode on UI thread.
         {
             let downloaded: Vec<(String, Vec<u8>)> = {
@@ -2244,7 +2367,10 @@ impl eframe::App for App {
         } else {
             self.compare = None;
         }
-        if lock_state(&self.state).checking {
+        if lock_state(&self.state).checking
+            || trade::rate_limit_remaining_secs() > 0 {
+            // 4fps while checking or counting down the rate limit,
+            // so the timer visibly ticks without a repaint loop.
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
@@ -2895,7 +3021,7 @@ fn main() -> eframe::Result {
         hotkey_status, settings_shared, visuals_set: false,
         texture_failures: Default::default(), filters_dirty: false, filter_changes: Vec::new(), frame_count: 0, frame_window_start_ms: now_ms(),
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0,
-        listing_icons: Default::default() };
+        listing_icons: Default::default(), socketable_icons: Default::default() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         install_fonts(&cc.egui_ctx);
         #[cfg(windows)]

@@ -27,6 +27,10 @@ pub struct Modifier {
     #[serde(default)] pub affix: Option<String>,
     /// Roll range from the advanced description, e.g. (33-38).
     #[serde(default)] pub range: Option<(f64, f64)>,
+    /// Exact socketable name when the line names one, e.g.
+    /// "Forged by the Betrayal of Aldur" -> "Betrayal of Aldur".
+    /// Drives its own official icon and color, never generic rune.
+    #[serde(default)] pub socketable: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +57,10 @@ pub struct Item {
     pub sockets: u32,
     pub corrupted: bool,
     pub twice_corrupted: bool,
+    /// "Fractured Item" state line. It is not a modifier and does
+    /// not exist as a search row (Leonardo): recorded as a chip,
+    /// never a New modifier row.
+    #[serde(default)] pub fractured_item: bool,
     pub grants_skill: Option<String>,
     pub grants_skill_level: Option<u32>,
     #[serde(default)] pub waystone_tier: Option<u32>,
@@ -122,6 +130,7 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
         else if lower.contains("implicit") { Origin::Implicit }
         else if lower.contains("prefix") { Origin::Prefix }
         else if lower.contains("suffix") { Origin::Suffix }
+        else if lower.contains("rune") || lower.contains("augment") { Origin::Rune }
         else if lower.contains("enchant") { Origin::Enchant }
         else if lower.contains("corrupted") { Origin::Corrupted }
         else if lower.contains("crafted") || lower.contains("essence") { Origin::Crafted }
@@ -194,6 +203,7 @@ pub fn parse_item(text: &str) -> Item {
                 item.sockets = v.matches('S').count() as u32; continue;
             }
             if line == "Unidentified" { item.unidentified = true; continue; }
+            if line == "Fractured Item" { item.fractured_item = true; continue; }
             if line == "Corrupted" { item.corrupted = true; continue; }
             if line == "Twice Corrupted" || line == "Double Corrupted" {
                 item.corrupted = true; item.twice_corrupted = true; continue;
@@ -209,6 +219,20 @@ pub fn parse_item(text: &str) -> Item {
             }
             if si == 0 { header_lines.push(line); continue; }
             if line.starts_with("Requires") || line.starts_with("Note:") { continue; }
+            // Socketable provenance: "Forged by the Betrayal of
+            // Aldur" is the rune socketed in the item. It shows as
+            // a Rune row with that rune's own icon and color, and
+            // stays out of the search (it is not a stat filter).
+            if let Some(socketable) = crate::socketables::socketable_name_from_line(line) {
+                pending = None;
+                item.modifiers.push(Modifier {
+                    raw: line.to_string(), value: None, name: line.to_string(),
+                    origin: Origin::Rune, tier: None, enabled: false,
+                    min: None, max: None, affix: None, range: None,
+                    socketable: Some(socketable),
+                });
+                continue;
+            }
             if let Some(header) = parse_brace_header(line) {
                 pending = Some(header);
                 continue;
@@ -252,6 +276,7 @@ pub fn parse_item(text: &str) -> Item {
                 tier,
                 enabled, min: default_min(value), max: None,
                 affix: header.and_then(|h| h.affix), range,
+                socketable: None,
             });
         }
     }
@@ -424,5 +449,18 @@ mod fresh_validation_tests {
         assert_eq!(m.base,"Gold Ring"); assert!(!m.unidentified);
         let r=parse_item("Item Class: Two Hand Maces\nRarity: Rare\nDoom Crusher\nForge Maul\n--------\nItem Level: 70");
         assert_eq!((r.name.as_str(),r.base.as_str()),("Doom Crusher","Forge Maul"));
+    }
+
+    #[test] fn fractured_item_line_is_state_not_new_modifier() {
+        let t="Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 82\n--------\n{ Fractured Prefix Modifier \"Charged\" (Tier: 1) }\n38(33-40)% increased Cast Speed\nForged by the Betrayal of Aldur\n--------\nFractured Item";
+        let it=parse_item(t);
+        assert!(it.fractured_item);
+        assert!(!it.modifiers.iter().any(|m| m.name.contains("Fractured Item")), "{:?}", it.modifiers.iter().map(|m| &m.name).collect::<Vec<_>>());
+        assert!(!it.modifiers.iter().any(|m| m.origin == Origin::Unknown));
+        let forged=it.modifiers.iter().find(|m| m.socketable.is_some()).expect("forged rune row");
+        assert_eq!(forged.socketable.as_deref(), Some("Betrayal of Aldur"));
+        assert_eq!(forged.origin, Origin::Rune);
+        assert!(!forged.enabled, "provenance line never enters search");
+        assert_eq!(forged.name, "Forged by the Betrayal of Aldur");
     }
 }
