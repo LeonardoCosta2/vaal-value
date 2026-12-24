@@ -3137,8 +3137,10 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.add(egui::Label::new(bold(&name, 18.0,
                             col(d::ITEM_NAME_COLOR))).truncate());
+                        // Compact ilvl: "Item Level 81" truncated
+                        // mid-word beside a long base (Leonardo).
                         let sub = match ilvl {
-                            Some(il) => format!("{base} · Item Level {il}"),
+                            Some(il) => format!("{base} · ilvl {il}"),
                             None => base.clone(),
                         };
                         ui.add(egui::Label::new(txt(&sub,
@@ -3170,19 +3172,57 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 // Price discreet on the Sockets line, right
                 // aligned: with runes it used to dangle under
                 // them, mispositioned (Leonardo).
-                cell(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
-                    d::COMPARE_SOCKET_LINE_H,
-                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // Reserved widths, never shared: Sockets owns a
+                // fixed left cell, the discreet price owns the
+                // rest right-aligned inside its own cell. The old
+                // right_to_left nested in left_to_right reversed
+                // money_row and drew "Exalted Orb" over the
+                // Sockets count (Leonardo screenshot).
+                let inner_w = col_w - d::COMPARE_CARD_PADDING * 2.0;
+                let sockets_w = 76.0_f32.min(inner_w);
+                ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.label(bold(&format!("Sockets: {socket_count}"),
-                        11.0, col(d::APP_TEXT)));
+                    cell(ui, sockets_w, d::COMPARE_SOCKET_LINE_H,
+                        egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(bold(
+                            &format!("Sockets: {socket_count}"),
+                            11.0, col(d::APP_TEXT))).truncate());
+                    });
                     if let Some((amount, currency, meta, ctex)) = &price_line {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        cell(ui, (inner_w - sockets_w).max(0.0),
+                            d::COMPARE_SOCKET_LINE_H,
+                            egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            ui.label(txt(meta, 10.5, col(d::TOP_TEXT)));
+                            // RTL: first added sits rightmost, so
+                            // visual order is icon, amount, currency
+                            // name, meta. Each label truncates inside
+                            // its reserved slice, never over Sockets.
+                            let meta_w = ui.fonts(|f| f.layout_no_wrap(
+                                meta.clone(), inter(10.5),
+                                egui::Color32::WHITE).size().x).min(118.0);
+                            cell(ui, meta_w, d::COMPARE_SOCKET_LINE_H,
+                                egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(txt(meta, 10.5,
+                                    col(d::TOP_TEXT))).truncate());
+                            });
                             ui.add_space(6.0);
-                            money_row(ui, ctex.as_ref(), *amount, currency,
-                                13.0, 11.0, col(d::TOP_TEXT), 4.0);
+                            if let Some(name) = currency_label(currency) {
+                                let name_w = ui.fonts(|f| f.layout_no_wrap(
+                                    name.clone(), inter_bold(11.0),
+                                    egui::Color32::WHITE).size().x).min(84.0);
+                                cell(ui, name_w, d::COMPARE_SOCKET_LINE_H,
+                                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(bold(&name, 11.0,
+                                        col(d::TOP_TEXT))).truncate());
+                                });
+                                ui.add_space(4.0);
+                            }
+                            ui.label(xbold(&format_amount(*amount), 11.0,
+                                col(d::TOP_TEXT)));
+                            if let Some(tex) = ctex {
+                                ui.add_space(4.0);
+                                image_fit(ui, 13.0, tex);
+                            }
                         });
                     }
                 });
