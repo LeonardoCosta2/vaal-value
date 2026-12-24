@@ -1,3 +1,8 @@
+## 0.1.50
+- Victory Tether belt fixed: rare-base flavour sentence ("It is our hands that join.") never becomes a New modifier, pseudo row shows only Pseudo (never New), situational spell-damage-during-flask and remnants-chance suffixes start unchecked (live audit: full set matched 0, without those two 4 instant listings; pseudo, charm-slot implicit, cast implicit and mana regeneration stay checked).
+- Tier label immediately after the end of the modifier text in the overlay too, painted after the last wrapped row like the preview; row height is the real text height, so a wrapped second line never overlaps the origin line below.
+- Belt art: poe2db slug is Title_Case_With_Underscores (Invoking_Belt), the hyphen slug 404ed and the item image was missing.
+
 ## 0.1.49
 - Settings layout fixed: sidebar is a fixed 200px vertical column and content takes the remaining width, both allocated with explicit top_down layouts. The sidebar Frame inherited the horizontal parent layout, so menu items flowed across the top and Welcome content was pushed off screen on first install.
 - Preview tier on both items, ours included: small tier label sits right after the end of the modifier text with a 6px gap, never before it and never in a far fixed column. Our tier lookup is markup-insensitive so it no longer disappears.

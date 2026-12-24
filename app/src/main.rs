@@ -2674,41 +2674,56 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         });
         ui.add_space(d::MOD_GRID_GAP);
         let text_w = d::mod_text_width(total);
-        let label_w = (text_w - if m.tier.is_some() { 42.0 } else { 0.0 }).max(40.0);
-        let name_lines = ((m.name.chars().count() as f32 * 5.6) / label_w).ceil().max(1.0);
-        let mod_h = name_lines * d::MOD_VAL_SIZE * d::LINE_HEIGHT_NORMAL
-            + d::ORIGIN_MARGIN_TOP + d::ORIGIN_SIZE * d::LINE_HEIGHT_NORMAL;
+        // Tier label immediately after the END of the mod text
+        // (Leonardo v0.1.49), same painter method as preview:
+        // text wraps reserving chip room, chip painted after the
+        // last galley row, row height is the real galley height
+        // so a wrapped second line never overlaps the origin
+        // line below (Remnant suffix overlapped its Suffix row).
+        let special = m.all_origins().iter().any(|o| matches!(o,
+            Origin::Fractured | Origin::Desecrated | Origin::Essence
+            | Origin::Corrupted | Origin::Rune | Origin::Crafted
+            | Origin::Enchant));
+        let rest = if let Some(name) = &m.socketable {
+            col(socketables::socketable_color(name))
+        } else if !m.enabled { col(d::ORIGIN_COLOR) }
+            else if special { col(d::origin_color(m.origin.label())) }
+            else { col(d::MOD_LINE_COLOR) };
+        let reserve = if m.tier.is_some() { 42.0 } else { 0.0 };
+        let mut job = mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest);
+        job.wrap.max_width = (text_w - reserve).max(40.0);
+        let galley = ui.fonts(|f| f.layout_job(job));
+        let name_h = galley.size().y.max(18.0);
+        let mod_h = name_h + d::ORIGIN_MARGIN_TOP
+            + d::ORIGIN_SIZE * d::LINE_HEIGHT_NORMAL;
         cell(ui, text_w, mod_h.max(d::MOD_INPUT_HEIGHT),
             egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            // Tier column reserved first: mod text wraps in its
-            // own cell BEFORE the tier, tier chip sits in a fixed
-            // 42px cell and never breaks or clips (v0.1.46).
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let special = m.all_origins().iter().any(|o| matches!(o,
-                    Origin::Fractured | Origin::Desecrated | Origin::Essence
-                    | Origin::Corrupted | Origin::Rune | Origin::Crafted
-                    | Origin::Enchant));
-                let rest = if let Some(name) = &m.socketable {
-                    col(socketables::socketable_color(name))
-                } else if !m.enabled { col(d::ORIGIN_COLOR) }
-                    else if special { col(d::origin_color(m.origin.label())) }
-                    else { col(d::MOD_LINE_COLOR) };
-                let tier_w = if m.tier.is_some() { 42.0 } else { 0.0 };
-                cell(ui, (text_w - tier_w).max(40.0), 18.0,
-                    egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.add(egui::Label::new(mod_line_job(&m.name,
-                        col(d::MOD_VAL_COLOR), rest))
-                        .wrap_mode(egui::TextWrapMode::Wrap));
-                });
-                if let Some(tier) = m.tier {
-                    cell(ui, tier_w, 18.0,
-                        egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        tier_chip(ui, tier);
-                    });
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(text_w, name_h), egui::Sense::hover());
+            ui.painter().galley(rect.min, galley.clone(), rest);
+            if let Some(tier) = m.tier {
+                let last = galley.rows.last();
+                let (end_x, row_y) = match last {
+                    Some(r) => (rect.min.x + r.rect.max.x,
+                                rect.min.y + r.rect.min.y),
+                    None => (rect.min.x, rect.min.y),
+                };
+                let (fill, text, outline) = d::tier_style(tier);
+                let label = format!("T{tier}");
+                let tw = ui.painter().layout(label.clone(),
+                    inter_bold(d::TIER_FONT_SIZE), col(text), 100.0).size().x;
+                let chip = egui::Rect::from_min_size(
+                    egui::pos2(end_x + 6.0, row_y + 1.0),
+                    egui::vec2(tw + d::TIER_PADDING_X * 2.0, 15.0));
+                if let Some(bg) = fill { ui.painter().rect_filled(chip, 3.0, col(bg)); }
+                if let Some(line_c) = outline {
+                    ui.painter().rect_stroke(chip, 3.0,
+                        egui::Stroke::new(1.0_f32, col(line_c)));
                 }
-            });
+                ui.painter().text(chip.center(), egui::Align2::CENTER_CENTER,
+                    label, inter_bold(d::TIER_FONT_SIZE), col(text));
+            }
             ui.add_space(d::ORIGIN_MARGIN_TOP);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -2716,28 +2731,32 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     image_fit(ui, 18.0, tex);
                     ui.add_space(4.0);
                 }
-                // Both labels, each in its origin color:
-                // Desecrated green, Fractured red.
-                for (i, o) in m.all_origins().iter().enumerate() {
-                    if i > 0 { ui.label(txt(" · ", d::ORIGIN_SIZE, col(d::ORIGIN_COLOR))); }
-                    let c = match &m.socketable {
-                        Some(name) => col(socketables::socketable_color(name)),
-                        None => col(d::origin_color(o.label())),
-                    };
-                    let label = if *o == Origin::Essence {
-                        m.essence.as_deref().unwrap_or(o.label())
-                    } else { o.label() };
-                    ui.label(txt(label, d::ORIGIN_SIZE, c));
+                // Pseudo row is not a New mod: only its Pseudo
+                // label shows (Victory Tether screenshot).
+                let is_pseudo = m.affix.as_deref() == Some("Pseudo");
+                if !is_pseudo {
+                    for (i, o) in m.all_origins().iter().enumerate() {
+                        if i > 0 { ui.label(txt(" \u{b7} ", d::ORIGIN_SIZE, col(d::ORIGIN_COLOR))); }
+                        let c = match &m.socketable {
+                            Some(name) => col(socketables::socketable_color(name)),
+                            None => col(d::origin_color(o.label())),
+                        };
+                        let label = if *o == Origin::Essence {
+                            m.essence.as_deref().unwrap_or(o.label())
+                        } else { o.label() };
+                        ui.label(txt(label, d::ORIGIN_SIZE, c));
+                    }
                 }
                 if let Some(name) = &m.socketable {
-                    ui.label(txt(&format!(" · {name}"), d::ORIGIN_SIZE,
+                    ui.label(txt(&format!(" \u{b7} {name}"), d::ORIGIN_SIZE,
                         col(socketables::socketable_color(name))));
                 } else if let Some(a) = &m.affix {
-                    ui.label(txt(&format!(" · {a}"), d::ORIGIN_SIZE,
+                    let prefix = if is_pseudo { "" } else { " \u{b7} " };
+                    ui.label(txt(&format!("{prefix}{a}"), d::ORIGIN_SIZE,
                         col(d::origin_color(m.origin.label()))));
                 }
                 if let Some((lo, hi)) = m.range {
-                    ui.label(txt(&format!(" · range {lo:.0} to {hi:.0}"),
+                    ui.label(txt(&format!(" \u{b7} range {lo:.0} to {hi:.0}"),
                         d::ORIGIN_SIZE, col(d::RANGE_COLOR)));
                 }
             });

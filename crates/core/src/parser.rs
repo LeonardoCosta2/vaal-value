@@ -312,10 +312,18 @@ pub fn parse_item(text: &str) -> Item {
         // mocking wind..." / "The haunting screams..."). It must
         // never become New checked modifiers zeroing the search.
         let sec_lines: Vec<&str> = sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
-        let mut flavour_section = item.rarity == "Unique" && si > 0
-            && !item.modifiers.is_empty() && sec_lines.len() >= 2
+        // Rare/magic bases can carry one flavour sentence too
+        // (Victory Tether Invoking Belt: "It is our hands that
+        // join." became a checked New mod, Leonardo v0.1.49).
+        // A trailing separator section of numberless prose after
+        // real mods is flavour at any rarity; a lone sentence
+        // ending in a period is prose, real no-number mods do
+        // not end in a period.
+        let mut flavour_section = si > 0 && !item.modifiers.is_empty()
+            && !sec_lines.is_empty()
             && sec_lines.iter().all(|l| first_number(l).is_none()
-                && !l.starts_with('{') && !is_state_line(l));
+                && !l.starts_with('{') && !is_state_line(l)
+                && (item.rarity == "Unique" || l.ends_with('.')));
         for line in sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
             if let Some(v) = line.strip_prefix("Item Class:") {
                 item.item_class = v.trim().into();
@@ -531,7 +539,15 @@ pub fn parse_item(text: &str) -> Item {
             let armour_class = matches!(item.item_class.as_str(),
                 "Helmets" | "Body Armours" | "Gloves" | "Boots" | "Shields"
                 | "Tower Shields" | "Crest Shields" | "Targes" | "Bucklers");
-            let weak_off = clean.contains("Withered Magnitude")
+            // Situational belt suffixes starve the search the
+            // same way (Victory Tether audit 2026-12-24: spell
+            // damage during flask + remnants chance ANDed with
+            // pseudo/charm/cast/mana-regen matched 0 live;
+            // without those two, 4 instant listings). They start
+            // unchecked, user re-checks + Search.
+            let weak_off = clean.contains("during any Flask Effect")
+                || clean.contains("chance for Remnants")
+                || clean.contains("Withered Magnitude")
                 || clean.to_lowercase().contains("leech")
                 || (armour_class && (clean.contains("per Enemy Killed")
                     || clean.contains("per enemy killed")

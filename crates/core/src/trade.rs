@@ -1130,6 +1130,14 @@ pub fn parse_item_icon_from_data(v: &Value, item: &Item) -> Option<String> {
     }
     base_icon
 }
+/// poe2db page slug: Title_Case_With_Underscores. The hyphen
+/// slug 404s there (Invoking Belt art missing, Leonardo
+/// v0.1.49 screenshot); metabot keeps the hyphen slug.
+pub fn poe2db_slug(name: &str) -> String {
+    name.replace(char::from(39), "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_")
+}
 pub fn slugify(name: &str) -> String {
     name.to_lowercase().replace(char::from(39), "")
         .split(|c: char| !c.is_alphanumeric())
@@ -1147,16 +1155,16 @@ pub fn parse_og_image(html: &str) -> Option<String> {
 pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
     // data/items entries carry no icon in PoE2; poe2db page og:image
     // is the official item art. Unique name first, then base.
-    let mut slugs = vec![];
+    let mut names = vec![];
     // Own art: unique by name, rare/magic by exact base only.
     // A rare name slug hits a generic og card, never the base art.
     if item.rarity == "Unique" && !item.unidentified && !item.name.is_empty() {
-        slugs.push(slugify(&item.name));
+        names.push(item.name.clone());
     }
-    slugs.push(slugify(&item.base));
-    for slug in slugs {
-        for page in [format!("https://poe2db.tw/us/{slug}"),
-                     format!("https://metabot.gg/en/path-of-exile-2/uniques/{slug}")] {
+    names.push(item.base.clone());
+    for name in names {
+        for page in [format!("https://poe2db.tw/us/{}", poe2db_slug(&name)),
+                     format!("https://metabot.gg/en/path-of-exile-2/uniques/{}", slugify(&name))] {
             if let Ok(resp) = agent().get(&page).send() {
                 if let Ok(html) = resp.text() {
                     if let Some(icon) = parse_og_image(&html)
@@ -1484,6 +1492,43 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["name"],"Hands of Wisdom and Action");
         assert_eq!(body["query"]["type"],"Sinister Gloves");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"unique");
+    }
+    #[test] fn victory_tether_belt_flavour_weak_off_query_finds() {
+        // Leonardo v0.1.49 screenshot: flavour sentence became a
+        // checked New mod, pseudo row labelled New, belt art
+        // missing, 0 matched. Live audit 2026-12-24: full set
+        // 0, without spell-during-flask + remnants 4 instant.
+        let t="Item Class: Belts\nRarity: Rare\nVictory Tether\nInvoking Belt\n--------\nRequires: Level 53\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n12(8-12)% increased Cast Speed\n{ Implicit Modifier }\nHas 1 Charm Slot\n--------\n{ Suffix Modifier \"of Magma\" (Tier: 1) }\n+31(28-35)% to Fire Resistance\n{ Suffix Modifier \"of Bliss\" (Tier: 1) }\n43(40-49)% increased Mana Regeneration Rate\n{ Suffix Modifier \"of Magnification\" (Tier: 1) }\n13(13-14)% chance for Remnants you pick up to count as picking up an additional Remnant\n{ Prefix Modifier \"Energising\" (Tier: 1) }\n44(44-49)% increased Spell Damage during any Flask Effect\n--------\nIt is our hands that join.";
+        let it=parse_item(t);
+        assert!(!it.modifiers.iter().any(|m| m.name.contains("hands that join")), "{:?}", it.modifiers.iter().map(|m|&m.name).collect::<Vec<_>>());
+        assert!(!it.modifiers.iter().any(|m| m.origin==crate::parser::Origin::Unknown));
+        let enabled: Vec<&str> = it.modifiers.iter().filter(|m| m.enabled).map(|m| m.name.as_str()).collect();
+        assert!(enabled.iter().any(|n| n.contains("Charm Slot")), "{enabled:?}");
+        assert!(enabled.iter().any(|n| n.contains("Cast Speed")), "{enabled:?}");
+        assert!(enabled.iter().any(|n| n.contains("Mana Regeneration")), "{enabled:?}");
+        assert!(!enabled.iter().any(|n| n.contains("Flask Effect") || n.contains("Remnants")), "{enabled:?}");
+        assert_eq!(poe2db_slug(&it.base), "Invoking_Belt");
+        let v=json!({"result":[
+            {"id":"pseudo","entries":[{"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"}]},
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_2891184298","text":"#% increased Cast Speed","type":"implicit"},
+                {"id":"implicit.stat_1416292992","text":"Has # Charm Slot","type":"implicit"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_3372524247","text":"#% to Fire Resistance","type":"explicit"},
+                {"id":"explicit.stat_789117908","text":"#% increased Mana Regeneration Rate","type":"explicit"},
+                {"id":"explicit.stat_3422093970","text":"#% chance for Remnants you pick up to count as picking up an additional Remnant","type":"explicit"},
+                {"id":"explicit.stat_1014398896","text":"#% increased Spell Damage during any Flask Effect","type":"explicit"}]}]});
+        let idx=crate::stats::StatIndex::from_stats_json(&v);
+        let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?}");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.belt");
+        let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
+        let ids: Vec<&str>=filters.iter().filter_map(|f|f["id"].as_str()).collect();
+        assert_eq!(ids.len(),4,"{ids:?}");
+        assert!(ids.contains(&"pseudo.pseudo_total_elemental_resistance"));
+        assert!(ids.contains(&"implicit.stat_1416292992"),"charm implicit searched {ids:?}");
+        assert!(ids.contains(&"implicit.stat_2891184298"));
+        assert!(ids.contains(&"explicit.stat_789117908"));
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");
