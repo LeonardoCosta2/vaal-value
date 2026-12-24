@@ -308,9 +308,9 @@ mod tests {
         assert_eq!(b.wait_ms(RequestKind::Search, 10_500),
                    SEARCH_MIN_INTERVAL_MS - 500);
         assert_eq!(b.wait_ms(RequestKind::Other, 10_500), 0);
-        assert_eq!(b.wait_ms(RequestKind::Search, 12_000), 0);
-        b.note_sent(RequestKind::Other, 12_000);
-        assert_eq!(b.wait_ms(RequestKind::Other, 12_100),
+        assert_eq!(b.wait_ms(RequestKind::Search, 15_000), 0);
+        b.note_sent(RequestKind::Other, 15_000);
+        assert_eq!(b.wait_ms(RequestKind::Other, 15_100),
                    REQUEST_MIN_INTERVAL_MS - 100);
     }
     #[test] fn retry_after_seconds_and_http_date() {

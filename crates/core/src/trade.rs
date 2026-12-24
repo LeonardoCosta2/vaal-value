@@ -418,12 +418,13 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         "Gloves","Boots","Shields","Quivers","Flasks","Charms","Jewels","Waystones",
         "Tablets","Relics","Talismans","Wands","Staves","Sceptres","Bows","Crossbows",
         "Spears","Flails","Daggers","Claws","Foci","Bucklers","Targes"];
-    // EE2 createTradeRequest + createFilters, audited 2026-12-24:
-    // rarity lives in type_filters (misc_filters rarity was ignored,
-    // totals in the thousands), rare/magic default to the RELAXED
-    // category search (accessory.ring), not exact base type, unique
-    // sends name + base type, status securable, sort price asc,
-    // stat group type "and", min = 90% of roll, no max.
+    // EE2 createTradeRequest + createFilters, audited 2026-12-24,
+    // with Leonardo correction: rare/magic search the EXACT base
+    // type (Voltaic Staff), never the item name and never the
+    // relaxed category (weapon.staff returned other staff bases
+    // for Ghoul Chant). Category only when base is unknown.
+    // Unique sends name + base type, status securable, sort price
+    // asc, stat group type "and", min = 90% of roll, no max.
     // Exact resistances stay separate stat ids, never pseudo total
     // (Leonardo rule, EE2 pseudo total deliberately not used).
     let category = category_trade_id(&item.item_class);
@@ -447,19 +448,20 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     } else if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": "nonunique" } } });
-        if let Some(cat) = category {
-            query["filters"]["type_filters"]["filters"]["category"] =
-                json!({ "option": cat });
-        } else if !is_currency_item(item) && !item.base.is_empty()
+        if !is_currency_item(item) && !item.base.is_empty()
             && !CLASSES.contains(&item.base.as_str())
             && item.base != "Stackable Currency" {
             query["type"] = json!(item.base);
+        } else if let Some(cat) = category {
+            query["filters"]["type_filters"]["filters"]["category"] =
+                json!({ "option": cat });
         }
     }
     let is_waystone = item.waystone_tier.is_some()
         || item.base == "Waystone"
         || item.raw_text.contains("Item Class: Waystones");
     if is_waystone {
+        if let Some(o) = query.as_object_mut() { o.remove("type"); }
         query["filters"]["type_filters"] = json!({ "filters": {
             "category": { "option": "map.waystone" } } });
         if let Some(tier) = item.waystone_tier {
@@ -775,14 +777,19 @@ pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
     // data/items entries carry no icon in PoE2; poe2db page og:image
     // is the official item art. Unique name first, then base.
     let mut slugs = vec![];
-    if !item.unidentified && !item.name.is_empty() { slugs.push(slugify(&item.name)); }
+    // Own art: unique by name, rare/magic by exact base only.
+    // A rare name slug hits a generic og card, never the base art.
+    if item.rarity == "Unique" && !item.unidentified && !item.name.is_empty() {
+        slugs.push(slugify(&item.name));
+    }
     slugs.push(slugify(&item.base));
     for slug in slugs {
         for page in [format!("https://poe2db.tw/us/{slug}"),
                      format!("https://metabot.gg/en/path-of-exile-2/uniques/{slug}")] {
             if let Ok(resp) = agent().get(&page).send() {
                 if let Ok(html) = resp.text() {
-                    if let Some(icon) = parse_og_image(&html) {
+                    if let Some(icon) = parse_og_image(&html)
+                        .filter(|u| !u.contains("metabot_og_card")) {
                         crate::log::log(&format!("item icon fallback page={page} url={icon}"));
                         if let Some(bytes) = fetch_image_bytes(&icon) { return Some(bytes); }
                     }
@@ -899,15 +906,15 @@ mod waystone_currency_tests {
         let it=parse_item(t);
         assert_eq!(it.base,"Lunar Amulet");
         let body=search_body(&it);
-        // EE2 relaxed: category, not exact base type; rarity nonunique
+        // Exact base type, never name/category; rarity nonunique
         // in type_filters; mirrored/sanctified/corrupted excluded.
-        assert!(body["query"].get("type").is_none(), "rare relaxed category: {body}");
-        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.amulet");
+        assert_eq!(body["query"]["type"],"Lunar Amulet");
+        assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none());
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"nonunique");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["mirrored"]["option"],"false");
         assert!(body["query"].get("name").is_none(), "rare: no name filter");
         let (b3,_)=relaxed_body(&it,None,3);
-        assert_eq!(b3["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.amulet");
+        assert_eq!(b3["query"]["type"],"Lunar Amulet");
         // class-only base never searches plural type
         let mut class_only=it.clone(); class_only.base="Amulets".into();
         assert!(search_body(&class_only)["query"].get("type").is_none());
@@ -918,7 +925,8 @@ mod waystone_currency_tests {
         for level in 0..RELAX_LEVELS {
             let (body,_)=relaxed_body(&it,None,level);
             assert!(body["query"].get("name").is_none(), "rare never name level {level}: {body}");
-            assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
+            assert_eq!(body["query"]["type"],"Pearl Ring");
+        assert!(body["query"].get("name").is_none(), "rare never by name");
         }
         // With a stat index, every level keeps at least one stat filter.
         let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
@@ -939,6 +947,13 @@ mod waystone_currency_tests {
         let (b2,_)=relaxed_body(&it,Some(&idx),2);
         assert!(!b2["query"]["stats"][0]["filters"].as_array().unwrap().iter()
             .any(|f| f["id"]=="explicit.stat_803737631"), "{b2}");
+    }
+    #[test] fn ghoul_chant_exact_base_never_category_or_name() {
+        let t="Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 82\n--------\n38% increased Cast Speed";
+        let item=parse_item(t); let body=search_body(&item);
+        assert_eq!(body["query"]["type"],"Voltaic Staff");
+        assert!(body["query"].get("name").is_none());
+        assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none(), "{body}");
     }
     #[test] fn rates_and_icons() {
         let v=json!({"core":{"rates":{"exalted":292.1,"chaos":23.57}}});

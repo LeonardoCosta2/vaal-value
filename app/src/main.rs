@@ -337,8 +337,14 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 let mut s = lock_state(&state);
                 s.search_id = result.id;
                 s.unmapped = result.unmapped;
-                let icon_url = result.listings.iter().map(|l| l.icon.clone())
-                    .find(|u| !u.is_empty());
+                // Own base art only: a listing icon counts only
+                // when that listing is the same base (or same
+                // unique). Staff07 art for a Voltaic Staff is wrong.
+                let icon_url = result.listings.iter()
+                    .find(|l| !l.icon.is_empty()
+                        && (l.item.base == item.base
+                            || (item.rarity == "Unique" && l.item.name == item.name)))
+                    .map(|l| l.icon.clone());
                 let currencies: Vec<String> = result.listings.iter().map(|l| l.currency.clone()).collect();
                 s.listings = result.listings;
                 drop(s);
@@ -1810,8 +1816,12 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  listing_tex: &Option<egui::TextureHandle>,
                  currency_tex: &Option<egui::TextureHandle>) {
     use vaal_core::pricing::CompareVerdict;
-    let card_w = (d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0
-        - d::COMPARE_CARD_GAP) / 2.0;
+    // Fixed geometry, Leonardo: both cards same width, every row
+    // same height on both sides, value right aligned in a fixed
+    // column, tier/diff in a fixed column, footer one line.
+    let total_w = d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0;
+    let card_w = (total_w - d::COMPARE_CARD_GAP) / 2.0;
+    let inner_w = card_w - d::COMPARE_CARD_PADDING * 2.0;
     let listing = &compare.listing;
     let li = &listing.item;
     let listing_name = if !li.name.is_empty() { li.name.clone() }
@@ -1819,142 +1829,181 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         else { compare.item.name.clone() };
     let listing_base = if li.base.is_empty() { compare.item.base.clone() }
         else { li.base.clone() };
-    egui::Grid::new("compare-grid").num_columns(2)
-        .spacing([d::COMPARE_CARD_GAP, 0.0])
-        .min_col_width(card_w).max_col_width(card_w)
-        .show(ui, |ui| {
-        // Card headers.
-        for (title, tex, name, base, ilvl, grants, corrupted) in [
-            ("Your item", your_tex, compare.item.name.clone(),
-             format!("{} {}", compare.item.rarity, compare.item.base),
-             compare.item.item_level,
-             compare.item.grants_skill.clone().map(|s| format!("Grants Skill: {s}")),
-             compare.item.corrupted),
-            ("Listing", listing_tex, listing_name,
-             listing_base, li.item_level,
-             li.grants.first().cloned(), li.corrupted)] {
-            egui::Frame::none().fill(col(d::COMPARE_CARD_BG))
-                .stroke(egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)))
-                .inner_margin(egui::Margin::same(d::COMPARE_CARD_PADDING))
-                .show(ui, |ui| {
-                ui.set_width(card_w - d::COMPARE_CARD_PADDING * 2.0);
-                ui.set_min_height(104.0);
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                ui.label(small_caps(title, d::PANEL_H3_SIZE, col(d::PANEL_H3_COLOR),
-                    d::PANEL_H3_LETTER_SPACING_EM, true));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
+    let headers = [
+        ("Your item", your_tex, compare.item.name.clone(),
+         format!("{} {}", compare.item.rarity, compare.item.base),
+         compare.item.item_level,
+         compare.item.grants_skill.clone().map(|s| format!("Grants Skill: {s}")),
+         compare.item.corrupted),
+        ("Listing", listing_tex, listing_name, listing_base, li.item_level,
+         li.grants.first().cloned(), li.corrupted),
+    ];
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        for (i, (title, tex, name, base, ilvl, grants, corrupted)) in headers.iter().enumerate() {
+            if i == 1 { ui.add_space(d::COMPARE_CARD_GAP); }
+            cell(ui, card_w, 118.0, egui::Layout::top_down(egui::Align::Min), |ui| {
+                let rect = ui.max_rect();
+                ui.painter().rect_filled(rect, 0.0, col(d::COMPARE_CARD_BG));
+                ui.painter().rect_stroke(rect, 0.0,
+                    egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)));
+                cell(ui, inner_w, 16.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_space(d::COMPARE_CARD_PADDING);
+                    ui.label(small_caps(title, d::PANEL_H3_SIZE, col(d::PANEL_H3_COLOR),
+                        d::PANEL_H3_LETTER_SPACING_EM, true));
+                });
+                ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(d::ITEM_IMG_BOX, d::ITEM_IMG_BOX), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 0.0, col(d::ITEM_IMG_BG));
-                    ui.painter().rect_stroke(rect, 0.0,
-                        egui::Stroke::new(1.0_f32, col(d::ITEM_IMG_BORDER)));
-                    if let Some(tex) = tex {
-                        let img_box = egui::Rect::from_center_size(rect.center(),
-                            egui::vec2(d::ITEM_IMG_MAX, d::ITEM_IMG_MAX));
-                        draw_image_fit(ui, img_box, tex);
-                    }
+                    ui.add_space(d::COMPARE_CARD_PADDING);
+                    cell(ui, d::ITEM_IMG_BOX, d::ITEM_IMG_BOX,
+                        egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                        let r = ui.max_rect();
+                        ui.painter().rect_filled(r, 0.0, col(d::ITEM_IMG_BG));
+                        ui.painter().rect_stroke(r, 0.0,
+                            egui::Stroke::new(1.0_f32, col(d::ITEM_IMG_BORDER)));
+                        if let Some(tex) = tex {
+                            draw_image_fit(ui, egui::Rect::from_center_size(r.center(),
+                                egui::vec2(d::ITEM_IMG_MAX, d::ITEM_IMG_MAX)), tex);
+                        }
+                    });
                     ui.add_space(d::ITEM_GRID_GAP);
+                    let text_w = inner_w - d::ITEM_IMG_BOX - d::ITEM_GRID_GAP;
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        ui.set_width(card_w - d::COMPARE_CARD_PADDING * 2.0
-                            - d::ITEM_IMG_BOX - d::ITEM_GRID_GAP);
-                        ui.label(bold(&name, d::ITEM_NAME_SIZE, col(d::ITEM_NAME_COLOR)));
-                        ui.add_space(d::ITEM_SUB_MARGIN_TOP);
-                        ui.label(txt(&format!("{base} · Item Level {}",
-                            ilvl.map(|v| v.to_string()).unwrap_or_else(|| "?".into())),
-                            d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)));
-                        if let Some(grants) = &grants {
-                            ui.add_space(d::GRANTS_MARGIN_TOP);
-                            ui.label(txt(grants, d::GRANTS_FONT_SIZE, col(d::GRANTS_COLOR)));
-                        }
-                        if corrupted {
-                            ui.add_space(d::ITEM_SUB_MARGIN_TOP);
-                            ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,
-                                col(d::CHIP_CORRUPT_COLOR)));
-                        }
+                        // Reserved fixed lines: name, base/ilvl,
+                        // grants, corrupted. Empty stays empty.
+                        cell(ui, text_w, 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(bold(name, d::ITEM_NAME_SIZE,
+                                col(d::ITEM_NAME_COLOR))).truncate());
+                        });
+                        cell(ui, text_w, 28.0, egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.label(txt(&format!("{base} · Item Level {}",
+                                ilvl.map(|v| v.to_string()).unwrap_or_else(|| "?".into())),
+                                d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)));
+                        });
+                        cell(ui, text_w, 16.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if let Some(g) = grants {
+                                ui.add(egui::Label::new(txt(g, d::GRANTS_FONT_SIZE,
+                                    col(d::GRANTS_COLOR))).truncate());
+                            }
+                        });
+                        cell(ui, text_w, 16.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if *corrupted {
+                                ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,
+                                    col(d::CHIP_CORRUPT_COLOR)));
+                            }
+                        });
                     });
                 });
             });
         }
-        ui.end_row();
-        // Aligned modifier rows, implicit then explicit.
-        let mut tier_iter = tiers.iter();
-        for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
-            if rows.is_empty() { continue; }
-            for _ in 0..2 {
-                cell(ui, card_w, 22.0,
-                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
+    });
+    let mut tier_iter = tiers.iter();
+    for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
+        if rows.is_empty() { continue; }
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for i in 0..2 {
+                if i == 1 { ui.add_space(d::COMPARE_CARD_GAP); }
+                cell(ui, card_w, 24.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_space(d::COMPARE_CARD_PADDING);
                     ui.label(small_caps(group, d::PANEL_H3_SIZE, col(d::PANEL_H3_COLOR),
                         d::PANEL_H3_LETTER_SPACING_EM, true));
                 });
             }
-            ui.end_row();
-            for row in rows {
-                // Your side, tier chip on yours.
-                let tier = if group == "Modifiers" && row.ours.is_some() {
-                    tier_iter.next().copied().flatten()
-                } else { None };
-                egui::Frame::none().fill(col(d::COMPARE_CARD_BG))
-                    .inner_margin(egui::Margin::symmetric(
-                        d::COMPARE_CARD_PADDING, d::COMPARE_ROW_PADDING_Y))
-                    .show(ui, |ui| {
-                    ui.set_width(card_w - d::COMPARE_CARD_PADDING * 2.0);
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    match &row.ours {
-                        Some(line) => {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                                ui.label(mod_line_job(line, col(d::MOD_VAL_COLOR),
-                                    col(d::MOD_LINE_COLOR)));
-                                if let Some(tier) = tier {
-                                    ui.add_space(d::TIER_MARGIN_LEFT);
-                                    tier_chip(ui, tier);
+        });
+        for row in rows {
+            let tier = if group == "Modifiers" && row.ours.is_some() {
+                tier_iter.next().copied().flatten()
+            } else { None };
+            // One fixed height for both sides from the longer line.
+            let chars = row.ours.as_deref().unwrap_or("").chars().count()
+                .max(row.theirs.as_deref().unwrap_or("").chars().count());
+            let lines = ((chars as f32) / 30.0).ceil().clamp(1.0, 3.0);
+            let row_h = lines * 15.0 + 10.0;
+            let diff = match (&row.ours, &row.theirs) {
+                (Some(a), Some(b)) => {
+                    let na = split_mod_value(a).1.trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
+                        .parse::<f64>().ok();
+                    let nb = split_mod_value(b).1.trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
+                        .parse::<f64>().ok();
+                    match (na, nb) { (Some(x), Some(y)) if (y - x).abs() > f64::EPSILON =>
+                        Some(format!("{:+.0}", y - x)), _ => None }
+                }
+                _ => None,
+            };
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                for side in 0..2 {
+                    if side == 1 { ui.add_space(d::COMPARE_CARD_GAP); }
+                    let line = if side == 0 { &row.ours } else { &row.theirs };
+                    let value_color = if side == 0 { col(d::MOD_VAL_COLOR) } else {
+                        match row.verdict {
+                            CompareVerdict::BetterOrEqual => col(d::COMPARE_BETTER_COLOR),
+                            CompareVerdict::Worse => col(d::COMPARE_WORSE_COLOR),
+                            CompareVerdict::Neutral => col(d::MOD_VAL_COLOR),
+                        }
+                    };
+                    cell(ui, card_w, row_h, egui::Layout::top_down(egui::Align::Min), |ui| {
+                        let rect = ui.max_rect();
+                        ui.painter().rect_filled(rect, 0.0, col(d::COMPARE_CARD_BG));
+                        ui.painter().hline(rect.x_range(), rect.top() + 0.5,
+                            egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP)));
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            ui.add_space(d::COMPARE_CARD_PADDING);
+                            match line {
+                                Some(line) => {
+                                    let (prefix, value, suffix) = split_mod_value(line);
+                                    // Value column fixed, right aligned.
+                                    cell(ui, 48.0, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                        ui.add_space(4.0);
+                                        ui.label(xbold(&format!("{prefix}{value}"),
+                                            d::COMPARE_MOD_SIZE + 1.0, value_color));
+                                    });
+                                    let name_w = inner_w - 48.0 - 44.0;
+                                    cell(ui, name_w, row_h, egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.add_space(4.0);
+                                        ui.label(txt(suffix.trim_start(),
+                                            d::COMPARE_MOD_SIZE, col(d::MOD_LINE_COLOR)));
+                                    });
+                                    // Tier / diff column fixed, right aligned.
+                                    cell(ui, 44.0, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                        ui.add_space(4.0);
+                                        if side == 0 {
+                                            if let Some(t) = tier { tier_chip(ui, t); }
+                                        } else if let Some(dtxt) = &diff {
+                                            ui.label(bold(dtxt, d::COMPARE_MOD_SIZE, value_color));
+                                        }
+                                    });
                                 }
-                            });
-                        }
-                        None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }
-                    }
-                });
-                // Listing side, value green better/equal, red worse.
-                egui::Frame::none().fill(col(d::COMPARE_CARD_BG))
-                    .inner_margin(egui::Margin::symmetric(
-                        d::COMPARE_CARD_PADDING, d::COMPARE_ROW_PADDING_Y))
-                    .show(ui, |ui| {
-                    ui.set_width(card_w - d::COMPARE_CARD_PADDING * 2.0);
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    match &row.theirs {
-                        Some(line) => {
-                            let value_color = match row.verdict {
-                                CompareVerdict::BetterOrEqual => col(d::COMPARE_BETTER_COLOR),
-                                CompareVerdict::Worse => col(d::COMPARE_WORSE_COLOR),
-                                CompareVerdict::Neutral => col(d::MOD_VAL_COLOR),
-                            };
-                            ui.label(mod_line_job(line, value_color, col(d::MOD_LINE_COLOR)));
-                        }
-                        None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }
-                    }
-                });
-                ui.end_row();
-            }
+                                None => {
+                                    cell(ui, inner_w, row_h, egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                                        ui.add_space(4.0);
+                                        ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR)));
+                                    });
+                                }
+                            }
+                        });
+                    });
+                }
+            });
         }
-    });
+    }
     if li.is_empty() {
-        ui.add_space(6.0);
-        ui.label(txt("No modifier data in this listing.", 11.0, col(d::TOP_TEXT)));
+        cell(ui, total_w, 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.label(txt("No modifier data in this listing.", 11.0, col(d::TOP_TEXT)));
+        });
     }
-    if !li.properties.is_empty() || !li.requirements.is_empty() {
-        ui.add_space(6.0);
-        let mut parts = li.properties.clone();
-        parts.extend(li.requirements.iter().cloned());
-        ui.add(egui::Label::new(txt(&parts.join(" · "), d::ORIGIN_SIZE,
-            col(d::ORIGIN_COLOR))).truncate());
-    }
-    // Price and status, one line at the bottom.
-    ui.add_space(10.0);
-    let footer_rect = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    // Price/status/seller: one fixed line, bottom, truncated.
+    let status = if listing.in_demand { "in demand" }
+        else if listing.gone { "gone" }
+        else if listing.instant_buyout { "instant buyout" }
+        else { "online" };
+    cell(ui, total_w, 30.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let rect = ui.max_rect();
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5,
+            egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP)));
         ui.label(small_caps("Listing price", d::PANEL_H3_SIZE, col(d::PANEL_H3_COLOR),
             d::PANEL_H3_LETTER_SPACING_EM, true));
         ui.add_space(9.0);
@@ -1962,20 +2011,11 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
             d::LISTING_ICON_SIZE, d::LISTING_FONT_SIZE,
             col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
         ui.add_space(d::FOOT_GAP);
-        let status = if listing.in_demand { "in demand" }
-            else if listing.gone { "gone" }
-            else if listing.instant_buyout { "instant buyout" }
-            else { "online" };
         ui.add(egui::Label::new(txt(&format!("{} ago · {} · {}",
             age_text(listing.age_minutes), status, listing.seller),
             11.0, col(d::TOP_TEXT))).truncate());
-    }).response.rect;
-    ui.painter().hline(footer_rect.x_range(), footer_rect.top() - 5.5,
-        egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP)));
+    });
 }
-/// Embedded Inter, no default font dependence. Proportional and
-/// Monospace are Inter Regular; custom families carry Bold for
-/// weight 700 and ExtraBold for weights 800 and 900.
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.clear();
@@ -2928,6 +2968,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
 fn spawn_event_pump(_ctx: egui::Context, _tx: Sender<AppEvent>) {
     // No periodic repaint (flicker). State changes request repaints.
 }
+
 
 fn main() -> eframe::Result {
     vaal_core::log::install_panic_hook();
