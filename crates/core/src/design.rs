@@ -353,6 +353,15 @@ pub fn compare_row_height(ours: Option<&str>, theirs: Option<&str>,
     lines * 15.0 + COMPARE_ROW_PADDING_Y * 2.0
 }
 
+/// Compare modifier row height used by BOTH the viewport estimate
+/// and the panel renderer, reserving origin icon + tier chip width
+/// so wrapped text never outgrows the shared row (v0.1.44 rows
+/// misaligned from two different formulas).
+pub fn compare_mod_row_height(ours: Option<&str>, theirs: Option<&str>,
+                              inner_w: f32) -> f32 {
+    compare_row_height(ours, theirs, (inner_w - 34.0).max(40.0)).max(42.0)
+}
+
 /// .item grid 1fr column: 64px img, auto meta, two 12px gaps,
 /// 12px padding each side.
 pub fn item_text_width(total: f32) -> f32 {
@@ -441,6 +450,12 @@ mod tests {
         assert_eq!(compare_header_height(0), COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H);
         assert_eq!(compare_header_height(3), COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H + 3.0 * COMPARE_RUNE_ROW_H);
         assert!(COMPARE_RUNE_ROW_H >= COMPARE_RUNE_ICON);
+        // Aligned mod rows: same height whichever side is longer,
+        // never below the 42px floor both renderers share.
+        let inner = compare_layout(524.0).inner_w;
+        assert_eq!(compare_mod_row_height(Some("Gain 49% of Damage as Extra Chaos Damage"), None, inner),
+                   compare_mod_row_height(None, Some("Gain 49% of Damage as Extra Chaos Damage"), inner));
+        assert!(compare_mod_row_height(Some("+78 to maximum Mana"), Some("+40% to Fire Resistance"), inner) >= 42.0);
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (0x23, 0x2b, 0x3a));

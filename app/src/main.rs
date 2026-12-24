@@ -1686,23 +1686,23 @@ impl App {
                 .filter(|m| m.origin == Origin::Implicit)
                 .map(|m| m.name.clone()).collect::<Vec<_>>(),
             &compare.listing.item.implicit_mods);
+        // Rune socket effects never enter modifier comparison:
+        // socket count + rune names live in the header only.
         let your_explicit: Vec<&vaal_core::parser::Modifier> = compare.item.modifiers.iter()
-            .filter(|m| m.origin != Origin::Implicit).collect();
+            .filter(|m| m.origin != Origin::Implicit
+                && !m.has_origin(&Origin::Rune) && m.socketable.is_none()).collect();
         let rows_explicit = vaal_core::pricing::align_compare_rows(
             &your_explicit.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
-            &compare.listing.item.explicit_all());
-        let tiers: Vec<Option<u8>> = compare.item.modifiers.iter()
-            .filter(|m| m.origin != Origin::Implicit).map(|m| m.tier).collect();
+            &compare.listing.item.explicit_compare());
+        let tiers: Vec<Option<u8>> = your_explicit.iter().map(|m| m.tier).collect();
         let layout = d::compare_layout(d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0 - 12.0);
         let rows_h: f32 = rows_implicit.iter().chain(rows_explicit.iter()).map(|row|
-            d::compare_row_height(row.ours.as_deref(), row.theirs.as_deref(), layout.name_w)
+            d::compare_mod_row_height(row.ours.as_deref(), row.theirs.as_deref(), layout.inner_w)
         ).sum();
         let groups = (!rows_implicit.is_empty() as u8 + !rows_explicit.is_empty() as u8) as f32;
         let rune_rows = compare.item.modifiers.iter()
             .filter_map(|m| m.socketable.clone()).count()
-            .max(compare.listing.item.socketed.len())
-            .max(compare.item.sockets as usize)
-            .max(compare.listing.item.sockets as usize);
+            .max(compare.listing.item.socketed.len());
         let height = (d::compare_header_height(rune_rows) + 86.0
             + groups * d::COMPARE_GROUP_H
             + rows_h + d::COMPARE_FOOTER_H + d::COMPARE_PADDING * 2.0 + 8.0)
@@ -2535,6 +2535,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         ui.add_space(4.0);
     };
     {
+        let header_rune_rows = headers.iter().map(|h| h.8.len()).max().unwrap_or(0);
         let mut cells: Vec<Box<dyn FnMut(&mut egui::Ui)>> = headers.iter().map(|(title, tex, name, base, ilvl, grants, corrupted, sockets, runes)| {
             let (title, tex, name, base, ilvl, grants, corrupted, sockets, runes) =
                 (title.to_string(), (*tex).clone(), name.clone(), base.clone(), *ilvl, grants.clone(), *corrupted, *sockets, runes.clone());
@@ -2606,10 +2607,13 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     ui.label(bold(&format!("Sockets: {socket_count}"),
                         11.0, col(d::APP_TEXT)));
                 });
-                for i in 0..socket_count {
-                    let name = runes.get(i as usize);
-                    let tex = name.and_then(|n| socketable_texes_h
-                        .get(&vaal_core::socketables::canonical_socketable_name(n)))
+                // Only real runes get a row; an empty socket is
+                // just the count above, never an "Empty socket"
+                // row (Leonardo v0.1.44). Blank pad keeps both
+                // cards aligned when rune counts differ.
+                for name in &runes {
+                    let tex = socketable_texes_h
+                        .get(&vaal_core::socketables::canonical_socketable_name(name))
                         .or_else(|| origin_texes_h.get("Rune"));
                     cell(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
                         d::COMPARE_RUNE_ROW_H,
@@ -2625,18 +2629,17 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                             d::COMPARE_RUNE_ICON / 2.0,
                             egui::Stroke::new(2.0_f32,
                                 egui::Color32::from_rgb(0x6f,0x81,0x99)));
-                        if name.is_some() {
-                            if let Some(tex) = tex {
-                                draw_image_fit(ui, egui::Rect::from_center_size(
-                                    rect.center(), egui::vec2(18.0, 18.0)), tex);
-                            }
+                        if let Some(tex) = tex {
+                            draw_image_fit(ui, egui::Rect::from_center_size(
+                                rect.center(), egui::vec2(18.0, 18.0)), tex);
                         }
                         ui.add_space(8.0);
-                        let label = name.cloned().unwrap_or_else(|| "Empty socket".into());
-                        let c = name.map(|n| col(vaal_core::socketables::socketable_color(n)))
-                            .unwrap_or(col(d::ORIGIN_COLOR));
-                        ui.add(egui::Label::new(txt(&label, 11.0, c)).truncate());
+                        let c = col(vaal_core::socketables::socketable_color(name));
+                        ui.add(egui::Label::new(txt(name, 11.0, c)).truncate());
                     });
+                }
+                for _ in runes.len()..header_rune_rows {
+                    ui.add_space(d::COMPARE_RUNE_ROW_H);
                 }
                 // Price + status on ONE line inside the listing card.
                 if let Some((amount, currency, meta, ctex)) = &price_line {
@@ -2654,7 +2657,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         }).collect();
         let mut right = cells.remove(1);
         let mut left = cells.remove(0);
-        let rune_rows = headers.iter().map(|h| (h.7 as usize).max(h.8.len())).max().unwrap_or(0);
+        let rune_rows = header_rune_rows;
         row2(ui, d::compare_header_height(rune_rows) + 86.0, &mut *left, &mut *right);
     }
     for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
@@ -2673,8 +2676,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         };
         row2(ui, d::COMPARE_GROUP_H, &mut gl, &mut gr);
         for row in rows {
-            let h = (d::compare_row_height(row.ours.as_deref(),
-                row.theirs.as_deref(), col_w - 8.0) + 20.0).max(42.0);
+            let h = d::compare_mod_row_height(row.ours.as_deref(),
+                row.theirs.as_deref(), col_w - d::COMPARE_CARD_PADDING * 2.0);
             let ours = row.ours.clone();
             let theirs = row.theirs.clone();
             let verdict = row.verdict;
@@ -2757,15 +2760,9 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                     ui.add_space(4.0);
                                 }
                             }
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                                ui.add(egui::Label::new(txt(&format!("{line}{diff}"),
-                                    d::COMPARE_MOD_SIZE, color))
-                                    .wrap_mode(egui::TextWrapMode::Wrap));
-                                if let Some(o) = origin {
-                                    ui.label(txt(o, 10.0, col(d::origin_color(o))));
-                                }
-                            });
+                            ui.add(egui::Label::new(txt(&format!("{line}{diff}"),
+                                d::COMPARE_MOD_SIZE, color))
+                                .wrap_mode(egui::TextWrapMode::Wrap));
                         });
                     }
                     None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }

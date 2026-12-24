@@ -418,8 +418,17 @@ mod tests {
             {"id":"implicit","entries":[
                 {"id":"implicit.stat_3973629633","text":"#% increased Withered Magnitude","type":"implicit"}]}]});
         let idx = StatIndex::from_stats_json(&v);
-        let t = "Item Class: Gloves\nRarity: Rare\nBramble Claw\nSirenscale Gloves\n--------\nQuality: +20% (augmented)\nEnergy Shield: 213 (augmented)\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n20% increased Withered Magnitude\n{ Prefix Modifier (Tier: 2) }\n+78 to maximum Mana\n{ Suffix Modifier (Tier: 1) }\n+40% to Fire Resistance\n{ Suffix Modifier (Tier: 2) }\nLeech 4% of Physical Attack Damage as Life\n{ Prefix Modifier (Tier: 2) }\n+50 to maximum Energy Shield\n{ Suffix Modifier (Tier: 2) }\nGain 24 Mana per Enemy Killed\n{ Prefix Modifier (Tier: 2) }\n71% increased Energy Shield";
+        let t = "Item Class: Gloves\nRarity: Rare\nBramble Claw\nSirenscale Gloves\n--------\nQuality: +20% (augmented)\nEnergy Shield: 213 (augmented)\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n20% increased Withered Magnitude\n{ Fractured Prefix Modifier (Tier: 2) }\n+78 to maximum Mana\n{ Suffix Modifier (Tier: 1) }\n+40% to Fire Resistance\n{ Suffix Modifier (Tier: 2) }\nLeech 4% of Physical Attack Damage as Life\n{ Prefix Modifier (Tier: 2) }\n+50 to maximum Energy Shield\n{ Suffix Modifier (Tier: 2) }\nGain 24 Mana per Enemy Killed\n{ Prefix Modifier (Tier: 2) }\n71% increased Energy Shield";
         let item = parse_item(t);
+        // Fractured flat Mana stays CHECKED by default (v0.1.44
+        // screenshot: mana unchecked -> 602 matched, price 0.7).
+        let mana = item.modifiers.iter().find(|m| m.name.contains("maximum Mana")).unwrap();
+        assert!(mana.enabled, "fractured mana must default checked");
+        assert!(mana.has_origin(&crate::parser::Origin::Fractured));
+        // Withered is an implicit, never a rune/socketable.
+        let withered = item.modifiers.iter().find(|m| m.name.contains("Withered")).unwrap();
+        assert_eq!(withered.origin, crate::parser::Origin::Implicit);
+        assert!(withered.socketable.is_none());
         let off: Vec<&str> = item.modifiers.iter().filter(|m| !m.enabled).map(|m| m.name.as_str()).collect();
         assert!(off.iter().any(|n| n.contains("Withered")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("Leech")), "{off:?}");

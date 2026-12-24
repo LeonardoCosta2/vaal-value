@@ -41,6 +41,18 @@ impl ListingItem {
         }
         out
     }
+    /// Modifier lines for the compare panel: rune socket effects
+    /// never enter modifier comparison (Leonardo v0.1.44), they
+    /// live only in the header socket count + rune rows.
+    pub fn explicit_compare(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for group in [&self.explicit_mods, &self.fractured_mods,
+                      &self.desecrated_mods, &self.crafted_mods,
+                      &self.enchant_mods] {
+            out.extend(group.iter().cloned());
+        }
+        out
+    }
     /// Origin label of a listing modifier line, for quick view
     /// colors and icons (Desecrated green, Fractured red, ...).
     pub fn origin_of(&self, line: &str) -> Option<&'static str> {

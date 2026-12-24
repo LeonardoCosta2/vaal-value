@@ -1,4 +1,5 @@
 ## 0.1.44
+- Gloves filter fixed: fractured flat maximum Mana defaults checked (was unchecked, leaving only pseudo+ES, 602 matched and a nonsense 0.7 Suggested). Default set is mana, pseudo total resistance, local flat ES and increased ES; fractured/essence/leech/gain-on-kill/withered stay unchecked. Quick view comparison aligned: rune socket effects never enter modifier rows (socket count and rune names in the header only), no Empty socket row, Withered stays an implicit, both sides share one row-height formula.
 - Login window captures an existing session: if it opens already logged in (page still on /login), the POESESSID cookie is polled from the first tick and verified against /api/profile immediately, then the window closes and Settings shows Logged in as the account. No relogin or navigation away from /login needed. A changed cookie at login verifies at once, the same anonymous cookie only re-verifies every 5s so /api/profile is not hammered while logging in.
 
 ## 0.1.43

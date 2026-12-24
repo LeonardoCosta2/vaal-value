@@ -1591,6 +1591,9 @@ mod fetch_fixture_tests {
         assert_eq!(li.socketed, vec!["Betrayal of Aldur", "Greater Glacial Rune"]);
         assert_eq!(li.origin_of("+2 to Level of all Spell Skills"), Some("Desecrated"));
         assert_eq!(li.origin_of("+18% to Cold Resistance"), Some("Rune"));
+        // Rune effects never enter modifier comparison rows.
+        assert!(!li.explicit_compare().iter().any(|l| l.contains("Cold Resistance")),
+            "{:?}", li.explicit_compare());
         assert_eq!(li.origin_of("+38 to Spirit"), None);
         // Sigil of Power in socketedItems is granted skill, not rune.
         let sigil = parse_listing_item(&json!({"name":"Grim Branch","typeLine":"Chiming Staff",

@@ -509,7 +509,14 @@ pub fn parse_item(text: &str) -> Item {
             // Resistance exception only for plain explicit rolls,
             // never essence/crafted (Fate Nail crafted lightning
             // starts off, user re-checks + Search).
-            let special_off = origins.iter().any(|o| matches!(o,
+            // Fractured/essence/crafted/rune start off, EXCEPT flat
+            // maximum Mana: it is a core comparable roll (Bramble
+            // Claw screenshot v0.1.44: fractured +78 Mana unchecked
+            // left only pseudo+ES, 602 matched, Suggested 0.7
+            // nonsense). Mana checked, pseudo, ES local/increased
+            // on; fractured/essence/leech/gain/withered stay off.
+            let is_flat_mana = clean.contains("to maximum Mana");
+            let special_off = !is_flat_mana && origins.iter().any(|o| matches!(o,
                 Origin::Crafted | Origin::Essence
                 | Origin::Fractured | Origin::Rune));
             let is_resistance = clean.contains("Resistance") && !special_off;
