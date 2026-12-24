@@ -568,11 +568,21 @@ pub fn align_compare_rows(ours: &[String], theirs: &[String]) -> Vec<CompareRow>
                 theirs: None, verdict: CompareVerdict::Neutral }),
         }
     }
-    for (i, line) in theirs.iter().enumerate() {
-        if !used[i] {
-            rows.push(CompareRow { ours: None, theirs: Some(line.clone()),
-                verdict: CompareVerdict::Neutral });
+    // No skipped line (Leonardo): unmatched listing mods fill the
+    // blank listing slots of unmatched ours first, in order, so
+    // the two lists stay one row against one row. Only leftovers
+    // append. Verdict stays Neutral; diff shows only on template
+    // match in the UI.
+    let mut extra: Vec<String> = theirs.iter().enumerate()
+        .filter(|(i, _)| !used[*i]).map(|(_, l)| l.clone()).collect();
+    for row in rows.iter_mut() {
+        if row.theirs.is_none() && !extra.is_empty() {
+            row.theirs = Some(extra.remove(0));
         }
+    }
+    for line in extra {
+        rows.push(CompareRow { ours: None, theirs: Some(line),
+            verdict: CompareVerdict::Neutral });
     }
     rows
 }
@@ -600,14 +610,15 @@ mod compare_tests {
         let theirs = vec!["20% increased Cast Speed".into(), "+50 to Spirit".into(),
                           "+90 to maximum Life".into()];
         let rows = align_compare_rows(&ours, &theirs);
-        assert_eq!(rows.len(), 4);
+        // Compact: extra listing mod fills the blank slot, no
+        // skipped line, rows stay one against one.
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].theirs.as_deref(), Some("+50 to Spirit"));
         assert_eq!(rows[0].verdict, CompareVerdict::BetterOrEqual);
-        assert_eq!(rows[1].theirs, None);
+        assert_eq!(rows[1].theirs.as_deref(), Some("+90 to maximum Life"));
+        assert_eq!(rows[1].verdict, CompareVerdict::Neutral);
         assert_eq!(rows[2].theirs.as_deref(), Some("20% increased Cast Speed"));
         assert_eq!(rows[2].verdict, CompareVerdict::Worse);
-        assert_eq!(rows[3].ours, None);
-        assert_eq!(rows[3].theirs.as_deref(), Some("+90 to maximum Life"));
     }
 }
 

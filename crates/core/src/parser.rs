@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 fn default_true() -> bool { true }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Origin { Implicit, Prefix, Suffix, Fractured, Desecrated, Essence, Crafted, Corrupted, Enchant, Rune, GrantsSkill, Unique, Unknown }
+pub enum Origin { Implicit, Prefix, Suffix, Fractured, Forgemark, Bloodmark, Desecrated, Essence, Crafted, Corrupted, Enchant, Rune, GrantsSkill, Unique, Unknown }
 impl Origin {
     pub fn label(&self) -> &'static str {
         match self { Origin::Implicit=>"Implicit", Origin::Prefix=>"Prefix", Origin::Suffix=>"Suffix",
-            Origin::Fractured=>"Fractured", Origin::Desecrated=>"Desecrated", Origin::Essence=>"Essence",
+            Origin::Fractured=>"Fractured", Origin::Forgemark=>"Forgemark", Origin::Bloodmark=>"Bloodmark", Origin::Desecrated=>"Desecrated", Origin::Essence=>"Essence",
             Origin::Crafted=>"Crafted", Origin::Corrupted=>"Corrupted", Origin::Enchant=>"Enchant",
             Origin::Rune=>"Rune", Origin::GrantsSkill=>"Grants Skill", Origin::Unique=>"Unique", Origin::Unknown=>"New" }
     }
@@ -141,6 +141,8 @@ fn origins_of(line: &str) -> Vec<Origin> {
     let mut out = Vec::new();
     // Order is display order: desecrated bone before fractured orb.
     for (tag, origin) in [("(desecrated)", Origin::Desecrated),
+        ("(bloodmark)", Origin::Bloodmark), ("(bloodforged)", Origin::Bloodmark),
+        ("(forgemark)", Origin::Forgemark),
         ("(fractured)", Origin::Fractured), ("(essence)", Origin::Essence),
         ("(crafted)", Origin::Crafted), ("(corrupted)", Origin::Corrupted),
         ("(enchant)", Origin::Enchant), ("(implicit)", Origin::Implicit),
@@ -182,6 +184,10 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
     // mod came from desecrated and is fractured (Leonardo). Collect
     // every special origin in the header, bone before orb.
     if lower.contains("desecrated") { origins.push(Origin::Desecrated); }
+    // 1.0 reforging marks are their own origins, red with the
+    // material icon, never plain fractured yellow (Leonardo).
+    if lower.contains("bloodmark") || lower.contains("bloodforged") { origins.push(Origin::Bloodmark); }
+    if lower.contains("forgemark") { origins.push(Origin::Forgemark); }
     if lower.contains("fractured") { origins.push(Origin::Fractured); }
     if lower.contains("essence") { origins.push(Origin::Essence); }
     if lower.contains("crafted") { origins.push(Origin::Crafted); }
@@ -373,7 +379,11 @@ pub fn parse_item(text: &str) -> Item {
             if after_corrupted && !is_state_line(line) { pending = None; continue; }
             if is_state_line(line) { pending = None; continue; }
             if let Some(v) = line.strip_prefix("Grants Skill:") {
-                let v = v.trim();
+                // "Level 12 Purity of Ice \u{2014} Unscalable Value": the
+                // suffix is not part of the skill name; keeping it
+                // broke the icon lookup and wrapped the line.
+                let v = v.trim().split(" \u{2014} Unscalable Value").next().unwrap_or(v.trim())
+                    .split(" - Unscalable Value").next().unwrap_or(v.trim()).trim();
                 if let Some(rest) = v.strip_prefix("Level ") {
                     let mut it = rest.splitn(2, ' ');
                     item.grants_skill_level = it.next().and_then(|n| n.parse().ok());
@@ -525,8 +535,8 @@ pub fn parse_item(text: &str) -> Item {
             // on; fractured/essence/leech/gain/withered stay off.
             let is_flat_mana = clean.contains("to maximum Mana");
             let special_off = !is_flat_mana && origins.iter().any(|o| matches!(o,
-                Origin::Crafted | Origin::Essence
-                | Origin::Fractured | Origin::Rune));
+                Origin::Crafted | Origin::Essence | Origin::Forgemark
+                | Origin::Bloodmark | Origin::Fractured | Origin::Rune));
             let is_resistance = clean.contains("Resistance") && !special_off;
             // Bramble Claw gloves (Leonardo v0.1.43): Withered
             // Magnitude implicit, leech and gain-on-kill ANDed
@@ -683,6 +693,15 @@ mod tests {
         assert_eq!(it.sockets, 2);
         assert!(!it.modifiers.iter().any(|m| m.socketable.as_deref() == Some("Sigil of Power")));
         assert!(!it.modifiers.iter().any(|m| m.name == "Sigil of Power"));
+    }
+    #[test] fn grants_unscalable_and_reforging_origins() {
+        let t = "Item Class: Belts\nRarity: Rare\nVictory Tether\nInvoking Belt\n--------\nGrants Skill: Level 12 Purity of Ice \u{2014} Unscalable Value\n--------\nItem Level: 81\n--------\n{ Forgemark Prefix Modifier (Tier: 2) }\n+272(268-311) to Armour\n{ Bloodmark Suffix Modifier (Tier: 1) }\n+40(36-40)% to Fire Resistance";
+        let it = parse_item(t);
+        assert_eq!(it.grants_skill.as_deref(), Some("Purity of Ice"));
+        assert_eq!(it.grants_skill_level, Some(12));
+        assert!(it.modifiers[0].has_origin(&Origin::Forgemark));
+        assert!(it.modifiers[1].has_origin(&Origin::Bloodmark));
+        assert!(!it.modifiers[0].enabled && !it.modifiers[1].enabled);
     }
     #[test] fn unique_grants_skill() {
         let t = "Item Class: Amulets\nRarity: Unique\nAbsent Amulet\nAbsent Amulet\n--------\nItem Level: 82\n--------\nGrants Skill: Level 18 Cast on Critical\n--------\n+50 to Spirit\n--------\nCorrupted";

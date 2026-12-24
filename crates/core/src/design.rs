@@ -171,9 +171,9 @@ pub const TRADE_LINK_PADDING_X: f32 = 9.0;
 pub const TRADE_LINK_FONT_SIZE: f32 = 11.0; // weight 700
 
 // .mod
-pub const MOD_GRID_CHECK_COL: f32 = 24.0;
-pub const MOD_GRID_INPUT_COL: f32 = 32.0;
-pub const MOD_GRID_GAP: f32 = 8.0;
+pub const MOD_GRID_CHECK_COL: f32 = 19.0; // checkbox close to text (Leonardo)
+pub const MOD_GRID_INPUT_COL: f32 = 30.0;
+pub const MOD_GRID_GAP: f32 = 6.0;
 /// Fixed roomy tier column, long mod names never squeeze T1.
 pub const MOD_TIER_COL: f32 = 0.0;
 pub const MOD_PADDING_Y: f32 = 7.0;
@@ -214,28 +214,30 @@ pub fn tier_style(tier: u8) -> (Option<Rgb>, Rgb, Option<Rgb>) {
         _ => (None, (0x76, 0x72, 0x66), Some((0x45, 0x47, 0x50))),
     }
 }
-/// Origin colors: Fractured red (Leonardo), Desecrated green,
-/// Essence purple, Corrupted red, Rune blue, crafted blue.
+/// Origin colors (Leonardo 2026-12-24): Fracturing Orb fractured
+/// yellow, Forgemark/Bloodmark (1.0 reforging) red, Essence light
+/// blue, Desecrated green, Corrupted red, Rune blue.
 pub fn origin_color(origin: &str) -> Rgb {
     match origin {
-        "Fractured" => (0xff, 0x8a, 0x8a),
+        "Fractured" => (0xf2, 0xc9, 0x4c),
+        "Forgemark" | "Bloodmark" => (0xff, 0x6b, 0x6b),
         "Desecrated" => (0x7e, 0xe2, 0xa0),
-        "Essence" => (0xc9, 0xa7, 0xff),
+        "Essence" => (0x9f, 0xd8, 0xff),
         "Corrupted" => (0xe0, 0x5a, 0x4e),
         "Rune" => (0x7a, 0xb8, 0xd9),
         "Unique" => (0xf0, 0xd4, 0x8a),
-        "Crafted" => (0xc9, 0xa7, 0xff),
+        "Crafted" => (0x9f, 0xd8, 0xff),
         "Enchant" => (0xb4, 0x8a, 0xd9),
         _ => ORIGIN_COLOR,
     }
 }
-pub const MOD_INPUT_WIDTH: f32 = 32.0;
-pub const MOD_INPUT_HEIGHT: f32 = 28.0;
+pub const MOD_INPUT_WIDTH: f32 = 30.0;
+pub const MOD_INPUT_HEIGHT: f32 = 24.0;
 pub const MOD_INPUT_BG: Rgb = (0x15, 0x1d, 0x2b);
 pub const MOD_INPUT_BORDER: Rgb = (0x50, 0x52, 0x5e);
 pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
-pub const MOD_INPUT_PADDING_Y: f32 = 5.0;
-pub const MOD_INPUT_PADDING_X: f32 = 6.0;
+pub const MOD_INPUT_PADDING_Y: f32 = 3.0;
+pub const MOD_INPUT_PADDING_X: f32 = 3.0;
 pub const MOD_INPUT_FONT_SIZE: f32 = 12.0;
 
 // .listing
@@ -299,7 +301,7 @@ pub fn compare_header_height(rune_rows: usize) -> f32 {
     COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H
         + rune_rows as f32 * COMPARE_RUNE_ROW_H
 }
-pub const COMPARE_GROUP_H: f32 = 24.0;
+pub const COMPARE_GROUP_H: f32 = 34.0; // Modifiers label margin-bottom, never glued to rows
 pub const COMPARE_VALUE_COL: f32 = 52.0;
 pub const COMPARE_TIER_COL: f32 = 30.0;
 pub const COMPARE_TIER_GAP: f32 = 6.0;

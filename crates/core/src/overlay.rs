@@ -386,7 +386,7 @@ mod responsive_tests {
 /// could not open inventory because overlay took foreground and focus
 /// grace kept it. Only explicit tray/settings/menu activation focuses.
 pub fn show_activates(reason: &str) -> bool {
-    matches!(reason, "tray click" | "tray menu open" | "tray menu settings" | "menu" | "gear settings" | "footer settings" | "settings back")
+    matches!(reason, "tray click" | "tray menu popup" | "tray menu open" | "tray menu settings" | "menu" | "gear settings" | "footer settings" | "settings back")
 }
 #[cfg(test)]
 mod activation_tests {

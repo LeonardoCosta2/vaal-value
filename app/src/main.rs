@@ -35,6 +35,7 @@ fn now_ms() -> u64 {
 enum AppEvent {
     Action(Action),
     TrayOpen,
+    TrayMenu,
     TraySettings,
     TrayLogFolder,
     TrayQuit,
@@ -53,6 +54,7 @@ const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
 const OVERLAY_SIZE: [f32; 2] = [520.0, 1100.0]; // narrower overlay (Leonardo v0.1.54)
 const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
+const TRAY_MENU_SIZE: [f32; 2] = [248.0, 232.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
 /// when opening. Blindly win32_show(SETTINGS) on every Menu press
@@ -124,6 +126,7 @@ struct App {
     settings: Settings,
     state: Arc<Mutex<CheckState>>,
     show_settings: bool,
+    show_tray_menu: bool,
     settings_tab: String,
     update_release: Option<update::Release>,
     update_slot: Arc<Mutex<Option<update::Release>>>,
@@ -427,6 +430,19 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             let item_icons = item.clone();
             std::thread::spawn(move || {
                 let t = std::time::Instant::now();
+                // Currency art FIRST: it used to queue behind the
+                // slow poe2db base-page fallback, so the currency
+                // image arrived late (Leonardo).
+                if trade::is_currency_item(&item_icons)
+                    && lock_state(&state_icons).item_image.is_none() {
+                    if let Some(id) = trade::currency_id_for_name(&item_icons.name) {
+                        if let Some(bytes) = trade::fetch_currency_icon(&id) {
+                            icon_cache_save(&vaal_core::waystones::item_icon_key(&item_icons), &bytes);
+                            lock_state(&state_icons).item_image = Some(bytes);
+                            log("currency icon ready parallel first");
+                        }
+                    }
+                }
                 // Base art preloads in parallel with the search,
                 // never after price. Listing icons stay async after.
                 if vaal_core::waystones::instant_item_icon(&item_icons).is_none()
@@ -439,15 +455,6 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                                 vaal_core::waystones::item_icon_key(&item_icons), bytes.clone());
                             st.item_image = Some(bytes);
                             log("item icon base preload ready parallel");
-                        }
-                    }
-                }
-                if trade::is_currency_item(&item_icons)
-                    && lock_state(&state_icons).item_image.is_none() {
-                    if let Some(id) = trade::currency_id_for_name(&item_icons.name) {
-                        if let Some(bytes) = trade::fetch_currency_icon(&id) {
-                            icon_cache_save(&vaal_core::waystones::item_icon_key(&item_icons), &bytes);
-                            lock_state(&state_icons).item_image = Some(bytes);
                         }
                     }
                 }
@@ -1182,6 +1189,7 @@ impl App {
         log(&format!("settings open via {reason}: was={} visible={}",
             self.show_settings, self.overlay.visible));
         self.show_settings = true;
+        self.show_tray_menu = false;
         self.overlay.settings_open = true;
         self.overlay.show(now_ms());
         self.mouse_leave.reset();
@@ -1374,13 +1382,51 @@ impl App {
     fn overlay(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         self.header(ui);
-        egui::ScrollArea::vertical().id_salt("overlay-body")
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-            .show(ui, |ui| {
+        // Wiki/PoEDB/Why fixed at the bottom with padding, never
+        // glued to the edge and never scrolling away; the old
+        // hotkey footer text under them is gone (Leonardo).
+        let bottom_h = 58.0;
+        let body_h = (ui.available_height() - bottom_h).max(120.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), body_h),
+            egui::Layout::top_down(egui::Align::Min), |ui| {
+            egui::ScrollArea::vertical().id_salt("overlay-body")
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    self.overlay_body(ui);
+                });
+        });
+        self.bottom_bar(ui);
+    }
+    fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+        let total = ui.available_width();
+        let base = lock_state(&self.state).item.as_ref()
+            .map(|i| i.base.clone()).unwrap_or_default();
+        band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 12.0,
+             Some(col(d::PANEL_BORDER)), |ui| {
+            ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+            let bw = (total - d::PANEL_PADDING_X * 2.0 - 16.0) / 3.0;
+            ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                self.overlay_body(ui);
+                for (i, label) in ["Wiki", "PoEDB", "Why this price?"].iter().enumerate() {
+                    if i > 0 { ui.add_space(8.0); }
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click());
+                    let resp = pointer(resp);
+                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x3a,0x4a,0x63));
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
+                        inter(13.0), egui::Color32::WHITE);
+                    if resp.clicked() && !base.is_empty() {
+                        match *label {
+                            "Wiki" => open_url(&hotkeys::wiki_url(&base)),
+                            "PoEDB" => open_url(&format!("https://poe2db.tw/us/{}", base.replace(' ', "_"))),
+                            _ => { let v = !lock_state(&self.state).why_open; lock_state(&self.state).why_open = v; }
+                        }
+                    }
+                }
             });
+        });
     }
     fn overlay_body(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -1436,7 +1482,6 @@ impl App {
                 ui.label(txt("Previous price cleared. Every Ctrl+D searches live again.",
                     11.0, col(d::TOP_TEXT)));
             });
-            self.footer(ui);
             return;
         }
         let Some(item) = &state.item else {
@@ -1447,7 +1492,6 @@ impl App {
                 ui.label(txt("Hover an item in game and press Ctrl+D. Shift+Space opens settings.",
                     11.0, col(d::TOP_TEXT)));
             });
-            self.footer(ui);
             return;
         };
         // .item grid: 64px 1fr auto, gap 12, padding 12, align center.
@@ -1610,16 +1654,12 @@ impl App {
             band(ui, col(d::PRICE_BG), d::PRICE_PADDING_X, d::PRICE_PADDING_Y,
                  Some(col(d::PRICE_BORDER_TOP)), |ui| {
                 ui.set_width(total - d::PRICE_PADDING_X * 2.0);
-                ui.label(small_caps("Approx price · trade exchange",
-                    d::PRICE_SMALL_SIZE, col(d::PRICE_SMALL_COLOR),
-                    d::PRICE_SMALL_LETTER_SPACING_EM, false));
-                ui.add_space(6.0);
+                // Clean currency (Leonardo): price, stack, offers.
+                // No explanatory prose under it.
                 if let Some((amount, cur)) = &state.currency_price {
                     self.money(ui, *amount, cur, 28.0, 24.0,
                         col(d::PRICE_MAIN_COLOR), 8.0);
-                    ui.add_space(4.0);
-                    ui.label(txt("per unit from live exchange offers. poe.ninja only as fallback.",
-                        11.0, col(d::TOP_TEXT)));
+
                     // Stack Size: have/full, e.g. 1/20 Auric Gold.
                     let (have, stack) = item.raw_text.lines()
                         .find_map(|l| l.strip_prefix("Stack Size:"))
@@ -1640,7 +1680,7 @@ impl App {
                                 cell(ui, cols[i], 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     ui.label(small_caps(h, 11.0, col(d::TOP_TEXT), 0.0, false)); });
                             } });
-                        for l in state.listings.iter().take(8) {
+                        for l in state.listings.iter().take(5) {
                             ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 cell(ui, cols[0], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     self.money(ui, l.amount, &l.currency, 16.0, 12.0, col(d::APP_TEXT), 4.0); });
@@ -1658,20 +1698,10 @@ impl App {
                             });
                         }
                     }
-                    if stack > 1.0 {
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            ui.label(txt(&format!("Your stack of {stack:.0}: "), 12.0, col(d::TOP_TEXT)));
-                            self.money(ui, amount * stack, cur, 18.0, 15.0,
-                                col(d::PRICE_MAIN_COLOR), 6.0);
-                        });
-                    }
                 } else {
                     ui.label(txt(&state.status, 12.0, col(d::TOP_TEXT)));
                 }
             });
-            self.footer(ui);
             return;
         }
         // .panel Item modifiers, single column full width.
@@ -1756,7 +1786,7 @@ impl App {
                     min: Some(item_edit.pseudo_resistance_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[]);
+                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[]);
                 item_edit.pseudo_resistance_enabled = pm.enabled;
                 item_edit.pseudo_resistance_min = pm.min;
             }
@@ -1782,7 +1812,7 @@ impl App {
                         } else { self.origin_icons.get(o.label()) }
                     }).collect(),
                 };
-                mod_row(ui, total, m, &mut dirty, &mut editing_filter, &texes);
+                mod_row(ui, total - 10.0, m, &mut dirty, &mut editing_filter, &texes);
             }
             if dirty { edited_item = Some(item_edit); }
         });
@@ -1852,10 +1882,11 @@ impl App {
                 });
                 ui.add_space(d::LISTING_GRID_GAP);
                 cell(ui, d::LISTING_GRID_AGE_COL, 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(small_caps("Ilvl", 11.0, col(d::TOP_TEXT), 0.0, false));
+                    ui.label(small_caps("Lvl", 11.0, col(d::TOP_TEXT), 0.0, false));
                 });
                 ui.add_space(d::LISTING_GRID_GAP);
                 cell(ui, d::LISTING_GRID_STATUS_COL, 14.0, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(10.0);
                     ui.label(small_caps("Listed", 11.0, col(d::TOP_TEXT), 0.0, false));
                 });
             });
@@ -1869,28 +1900,6 @@ impl App {
             if state.listings.is_empty() && !state.checking {
                 ui.label(txt("No live listings.", 11.0, col(d::TOP_TEXT)));
             }
-        });
-        // Bottom buttons Wiki / PoEDB / Why this price?
-        band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 10.0, None, |ui| {
-            ui.set_width(total - d::PANEL_PADDING_X * 2.0);
-            let bw = (total - d::PANEL_PADDING_X * 2.0 - 16.0) / 3.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                for (i, label) in ["Wiki", "PoEDB", "Why this price?"].iter().enumerate() {
-                    if i > 0 { ui.add_space(8.0); }
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click()); let resp = pointer(resp);
-                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x3a,0x4a,0x63));
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
-                        inter(13.0), egui::Color32::WHITE);
-                    if resp.clicked() {
-                        match *label {
-                            "Wiki" => open_url(&hotkeys::wiki_url(&item.base)),
-                            "PoEDB" => open_url(&format!("https://poe2db.tw/us/{}", item.base.replace(' ', "_"))),
-                            _ => { let v = !lock_state(&self.state).why_open; lock_state(&self.state).why_open = v; }
-                        }
-                    }
-                }
-            });
         });
         if state.why_open {
             band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 10.0, None, |ui| {
@@ -1938,7 +1947,6 @@ impl App {
                     d::COMPARE_HOVER_GRACE_MS - elapsed));
             }
         }
-        self.footer(ui);
     }
 
     /// .listing grid 1fr 42px 82px gap 7, padding 7/0, no per-listing arrow link (only Open in Trade full search),
@@ -1971,6 +1979,7 @@ impl App {
             cell(ui, d::LISTING_GRID_STATUS_COL, d::LISTING_ICON_SIZE,
                 egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                ui.add_space(10.0); // listed time inward, off the edge
                 ui.label(txt(&age_text(l.age_minutes), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
                 ui.add_space(6.0);
                 if l.in_demand {
@@ -2089,47 +2098,6 @@ impl App {
         }
     }
 
-    fn footer(&mut self, ui: &mut egui::Ui) {
-        // .foot gap 14, padding 9/12, border-top, Ready right green.
-        let total = ui.available_width();
-        band(ui, col(d::FOOT_BG), d::FOOT_PADDING_X, d::FOOT_PADDING_Y,
-             Some(col(d::FOOT_BORDER_TOP)), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                for (i, (key, label)) in [("Ctrl+D", "Price check"),
-                    ("Ctrl+Alt+D", "Pin window"), ("Alt+W", "Wiki"),
-                    ("Shift+Space", "Menu")].iter().enumerate() {
-                    if i > 0 { ui.add_space(d::FOOT_GAP); }
-                    let resp = cell(ui, d::FOOT_GROUP_WIDTHS[i], 14.0,
-                        egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        ui.label(bold(key, d::FOOT_FONT_SIZE, col(d::FOOT_KEY_COLOR)));
-                        ui.label(txt(&format!(" {label}"), d::FOOT_FONT_SIZE, col(d::FOOT_COLOR)))
-                    });
-                    // Footer Menu is a real settings entry point,
-                    // not dead text (Leonardo v0.1.43).
-                    if *label == "Menu" {
-                        let rect = egui::Rect::from_min_size(
-                            egui::pos2(resp.rect.right() - d::FOOT_GROUP_WIDTHS[i], resp.rect.top()),
-                            egui::vec2(d::FOOT_GROUP_WIDTHS[i], 14.0));
-                        if ui.interact(rect, egui::Id::new("footer-menu"), egui::Sense::click())
-                            .on_hover_text("Open settings").clicked() {
-                            let ctx = ui.ctx().clone();
-                            self.open_settings(&ctx, "footer settings");
-                        }
-                    }
-                }
-                ui.add_space(d::FOOT_GAP);
-                let ready_w = (total - d::FOOT_PADDING_X * 2.0
-                    - d::FOOT_GROUP_WIDTHS.iter().sum::<f32>() - d::FOOT_GAP * 4.0).max(40.0);
-                cell(ui, ready_w, 14.0,
-                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(txt(&format!("Ready in tray · v{}", env!("CARGO_PKG_VERSION")), d::FOOT_FONT_SIZE, col(d::FOOT_READY_COLOR)));
-                });
-            });
-        });
-    }
-
     /// Drain the login channel every frame, not only while the
     /// settings tab renders: capture finishing while settings is
     /// hidden used to sit in the channel and the status never
@@ -2169,6 +2137,44 @@ impl App {
         }
     }
 
+    /// Our own tray menu popup: native muda menu opened but its
+    /// items never delivered clicks on Leonardo's Windows, then
+    /// right click went straight to settings and Quit vanished.
+    /// This egui popup always delivers: Open, Settings, log, Quit.
+    fn tray_menu_ui(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        egui::Frame::none().fill(SIDEBAR)
+            .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(xbold("Vaal Value", 16.0, TEXT));
+            ui.label(txt(&format!("Ready in tray · v{VERSION}"), 11.0, MUTED));
+            ui.add_space(12.0);
+            let ctx = ui.ctx().clone();
+            if secondary_button(ui, "Open price check").clicked() {
+                self.show_tray_menu = false;
+                self.show_settings = false;
+                SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+                #[cfg(windows)] win32_show("tray menu open", OVERLAY_SIZE, true);
+                #[cfg(not(windows))] ctx.send_viewport_cmd(
+                    egui::ViewportCommand::InnerSize(egui::vec2(OVERLAY_SIZE[0], OVERLAY_SIZE[1])));
+            }
+            ui.add_space(6.0);
+            if secondary_button(ui, "Settings").clicked() {
+                self.show_tray_menu = false;
+                self.open_settings(&ctx, "tray menu settings");
+            }
+            ui.add_space(6.0);
+            if secondary_button(ui, "Open log folder").clicked() {
+                open_log_folder();
+            }
+            ui.add_space(6.0);
+            if secondary_button(ui, "Quit Vaal Value").clicked() {
+                log("quit requested from tray menu");
+                let _ = self.settings.save();
+                std::process::exit(0);
+            }
+        });
+    }
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         // Approved design (Leonardo 2026-12-24, widget-dbe59b45):
         // sidebar #18202f, content #1e2736, cards #26334a, inputs
@@ -2621,6 +2627,13 @@ fn trade_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
 }
 /// .chip: bg #17181d, radius 4, padding 4/8, 11px, value white bold.
 fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color32) {
+    // Never push past the row edge: if the chip does not fit the
+    // remaining width, egui wraps it to the next line whole.
+    let text_w = label.map(|l| l.len()).unwrap_or(0) as f32 * 6.2
+        + value.len() as f32 * 6.2 + d::CHIP_PADDING_X * 2.0;
+    if text_w > ui.available_width() && ui.available_width() > 40.0 {
+        ui.end_row();
+    }
     egui::Frame::none().fill(col(d::CHIP_BG)).rounding(d::CHIP_RADIUS)
         .inner_margin(egui::Margin::symmetric(d::CHIP_PADDING_X, d::CHIP_PADDING_Y))
         .show(ui, |ui| {
@@ -2665,8 +2678,9 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(d::CHECK_SIZE, d::CHECK_SIZE), egui::Sense::click()); let resp = pointer(resp);
     if resp.clicked() { *enabled = !*enabled; }
-    ui.painter().rect_filled(rect, 5.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
-    ui.painter().rect_stroke(rect, 5.0, egui::Stroke::new(1.5_f32,
+    // Square box, never round (Leonardo).
+    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
+    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.5_f32,
         if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) } else { egui::Color32::from_rgb(0x6f,0x81,0x99) }));
     if *enabled {
         // Lucide check path M20 6 9 17l-5-5 scaled into 21px box.
@@ -2818,7 +2832,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         // so a wrapped second line never overlaps the origin
         // line below (Remnant suffix overlapped its Suffix row).
         let special = m.all_origins().iter().any(|o| matches!(o,
-            Origin::Fractured | Origin::Desecrated | Origin::Essence
+            Origin::Fractured | Origin::Forgemark | Origin::Bloodmark | Origin::Desecrated | Origin::Essence
             | Origin::Corrupted | Origin::Rune | Origin::Crafted
             | Origin::Enchant));
         let rest = if let Some(name) = &m.socketable {
@@ -3014,25 +3028,16 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
     use vaal_core::pricing::CompareVerdict;
     let total_w = ui.available_width();
     let col_w = ((total_w - 12.0 - d::COMPARE_CARD_GAP) / 2.0).max(120.0); // scrollbar reserved, no left clip
-    // Stronger quick view header strip (v0.1.46 redesign): title
-    // left, listing price right, gold rule under it.
+    // Quick view header: title only. Price and age live discreetly
+    // inside the listing card, never highlighted in the header
+    // (Leonardo: this screen is the direct item comparison).
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        cell(ui, total_w - 12.0 - 190.0, 24.0,
+        cell(ui, total_w - 12.0, 24.0,
             egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.label(xbold("Quick view", 16.0, col(d::APP_TEXT)));
             ui.add_space(8.0);
             ui.label(txt("your item vs listing", 11.0, col(d::TOP_TEXT)));
-        });
-        cell(ui, 190.0, 24.0,
-            egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            ui.label(txt(&format!("{} ago", age_text(compare.listing.age_minutes)),
-                11.0, col(d::TOP_TEXT)));
-            ui.add_space(8.0);
-            money_row(ui, currency_tex.as_ref(), compare.listing.amount,
-                &compare.listing.currency, 20.0, 14.0,
-                col(d::PRICE_MAIN_COLOR), 5.0);
         });
     });
     ui.add_space(6.0);
@@ -3202,8 +3207,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         money_row(ui, ctex.as_ref(), *amount, currency,
-                            d::LISTING_ICON_SIZE, d::LISTING_FONT_SIZE,
-                            col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
+                            16.0, 11.5, col(d::TOP_TEXT), 4.0);
                         ui.add_space(8.0);
                         ui.label(txt(meta, 11.0, col(d::TOP_TEXT)));
                     });
@@ -3298,7 +3302,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                             CompareVerdict::Neutral => col(d::MOD_LINE_COLOR),
                         };
                         let diff = match &ours2 {
-                            Some(a) => {
+                            Some(a) if vaal_core::pricing::mod_template(a)
+                                == vaal_core::pricing::mod_template(line) => {
                                 let na = vaal_core::pricing::mod_numbers(a);
                                 let nb = vaal_core::pricing::mod_numbers(line);
                                 match (na.first(), nb.first()) {
@@ -3307,7 +3312,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                     _ => String::new(),
                                 }
                             }
-                            None => String::new(),
+                            _ => String::new(),
                         };
                         let origin = listing_item.origin_of(line);
                         let color = if verdict == CompareVerdict::Neutral {
@@ -3507,6 +3512,8 @@ impl eframe::App for App {
             for (label, bytes) in [
                 ("Desecrated", include_bytes!("../../assets/origin/desecrated.png").as_slice()),
                 ("Fractured", include_bytes!("../../assets/origin/fractured.png").as_slice()),
+                ("Forgemark", include_bytes!("../../assets/origin/forgemark.webp").as_slice()),
+                ("Bloodmark", include_bytes!("../../assets/origin/bloodmark.webp").as_slice()),
                 ("Essence", include_bytes!("../../assets/origin/essence.png").as_slice()),
                 ("Rune", include_bytes!("../../assets/origin/rune.png").as_slice()),
                 ("Corrupted", include_bytes!("../../assets/currency/vaal.webp").as_slice()),
@@ -3609,6 +3616,7 @@ impl eframe::App for App {
                 AppEvent::Action(Action::PriceCheck) => {
                     log("hotkey price check");
                     self.show_settings = false;
+                    self.show_tray_menu = false;
                     self.overlay.settings_open = false;
                     SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                     self.overlay.show(now_ms());
@@ -3651,13 +3659,24 @@ impl eframe::App for App {
                 AppEvent::TrayOpen => {
                     log("tray open received in UI, forcing visible");
                     self.show_settings = false;
+                    self.show_tray_menu = false;
                     self.overlay.settings_open = false;
                     SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                     self.overlay.show(now_ms());
                     self.mouse_leave.reset();
                     self.show_overlay_at(ctx, true);
                 }
+                AppEvent::TrayMenu => {
+                    log("tray menu popup open");
+                    self.show_tray_menu = true;
+                    self.show_settings = false;
+                    self.overlay.settings_open = true;
+                    self.overlay.show(now_ms());
+                    self.mouse_leave.reset();
+                    ctx.request_repaint();
+                }
                 AppEvent::TraySettings => {
+                    self.show_tray_menu = false;
                     self.open_settings(ctx, "tray menu settings");
                 }
                 AppEvent::TrayLogFolder => { log("tray open log folder"); open_log_folder(); }
@@ -3736,7 +3755,9 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)
             .stroke(egui::Stroke::new(1.0_f32, BORDER))
             .inner_margin(egui::Margin::same(d::APP_BORDER_WIDTH))).show(ctx, |ui| {
-            if self.show_settings {
+            if self.show_tray_menu {
+                self.tray_menu_ui(ui);
+            } else if self.show_settings {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
                     egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
                         self.settings_ui(ui);
@@ -3749,7 +3770,7 @@ impl eframe::App for App {
                 self.overlay(ui);
             }
         });
-        if !self.show_settings && self.overlay.visible {
+        if !self.show_settings && !self.show_tray_menu && self.overlay.visible {
             self.render_compare(ctx);
         } else {
             self.compare = None; self.compare_pinned = false;
@@ -3769,6 +3790,7 @@ impl eframe::App for App {
             }
             let exempt = self.trade_hold.suppresses_hide()
                 || self.overlay.pinned
+                || self.show_tray_menu
                 || self.show_settings
                 || self.compare_panel_hovered
                 || self.dragging_header
@@ -3897,7 +3919,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let anchor_tmp = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) } else { None };
         let work_tmp = vaal_core::overlay::RectI { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
-        let full_height = logical_size != SETTINGS_SIZE;
+        let full_height = logical_size != SETTINGS_SIZE && logical_size != TRAY_MENU_SIZE;
         let (w, h) = vaal_core::overlay::responsive_size_for(anchor_tmp, work_tmp, logical_size, scale, full_height);
         let anchor = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) }
@@ -3907,7 +3929,12 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let mut cursor = [0i32; 2];
         let cursor = if GetCursorPos(&mut cursor) != 0 { Some((cursor[0], cursor[1])) } else { None };
         let pos_cursor = if reason.starts_with("tray") { None } else { cursor };
-        let (x, y) = vaal_core::overlay::overlay_position_beside_panel(anchor, work_i, w, h, pos_cursor);
+        let (x, y) = if logical_size == TRAY_MENU_SIZE {
+            // Bottom right of the work area, above the taskbar.
+            (work.right - w - 12, work.bottom - h - 12)
+        } else {
+            vaal_core::overlay::overlay_position_beside_panel(anchor, work_i, w, h, pos_cursor)
+        };
         log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} beside_panel=true",
             if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
             else { "none".into() },
@@ -4278,12 +4305,11 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             .and_then(|icon| {
                 // No native muda menu: on Leonardo's Windows the
                 // menu opened but its items never delivered clicks
-                // (v0.1.52), Settings unreachable from tray. Tray
-                // clicks are ours instead: left opens overlay,
-                // right opens Settings, Quit and log folder live
-                // in the settings sidebar. Tooltip says so.
+                // (v0.1.52). Right click opens OUR egui tray menu
+                // popup (Open, Settings, log folder, Quit), left
+                // click opens the overlay.
                 tray_icon::TrayIconBuilder::new().with_icon(icon)
-                    .with_tooltip("Vaal Value - left click: open, right click: settings")
+                    .with_tooltip("Vaal Value - left click: open, right click: menu")
                     .build().map_err(|e| log(&format!("tray build failed: {e}"))).ok()
             });
         log(if tray.is_some() { "tray icon created on input thread" }
@@ -4319,10 +4345,9 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                 if matches!(event, TrayIconEvent::Click { button: MouseButton::Right,
                         button_state: MouseButtonState::Up, .. }) {
                     last_tray_menu_ms = now_ms();
-                    log("tray right click: opening settings");
-                    SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                    win32_show("tray menu settings", SETTINGS_SIZE, true);
-                    let _ = tx.send(AppEvent::TraySettings); sent = true;
+                    log("tray right click: opening tray menu popup");
+                    win32_show("tray menu popup", TRAY_MENU_SIZE, false);
+                    let _ = tx.send(AppEvent::TrayMenu); sent = true;
                 }
                 let mut open = matches!(event,
                     TrayIconEvent::Click { button: MouseButton::Left,
@@ -4413,10 +4438,16 @@ fn main() -> eframe::Result {
     log(&format!("startup Vaal Value {VERSION}"));
     // Single instance: a second copy would fight the first for the
     // same global hotkeys and tray. Localhost UDP bind as the lock.
-    let _instance_lock = match std::net::UdpSocket::bind("127.0.0.1:47821") {
+    let instance_lock = match std::net::UdpSocket::bind("127.0.0.1:47821") {
         Ok(sock) => Some(sock),
         Err(e) => {
-            log(&format!("another instance already running ({e}), exiting"));
+            // Installer/update launch while the old instance runs:
+            // tell it to open Settings (Welcome only on first
+            // install) instead of silently keeping the old screen.
+            log(&format!("another instance already running ({e}), signalling settings"));
+            if let Ok(sock) = std::net::UdpSocket::bind("127.0.0.1:0") {
+                let _ = sock.send_to(b"settings", "127.0.0.1:47821");
+            }
             return Ok(());
         }
     };
@@ -4447,6 +4478,24 @@ fn main() -> eframe::Result {
     // in game and nothing opened. See spawn_windows_input.
     let hotkey_status: Arc<Mutex<HotkeyStatus>> = Arc::new(Mutex::new(HotkeyStatus::default()));
     let settings_shared: Arc<Mutex<Settings>> = Arc::new(Mutex::new(settings.clone()));
+    if let Some(sock) = instance_lock {
+        let tx = event_tx.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 32];
+            loop {
+                match sock.recv_from(&mut buf) {
+                    Ok((n, _)) if &buf[..n] == b"settings" => {
+                        log("second instance signal: opening settings");
+                        SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                        #[cfg(windows)] win32_show("tray menu settings", SETTINGS_SIZE, true);
+                        let _ = tx.send(AppEvent::TraySettings);
+                    }
+                    Ok(_) => {}
+                    Err(e) => { log(&format!("instance signal recv failed: {e}")); break; }
+                }
+            }
+        });
+    }
     #[cfg(windows)]
     spawn_windows_input(settings.clone(), hotkey_status.clone(), event_tx.clone(),
                         state.clone(), settings_shared.clone());
@@ -4498,7 +4547,7 @@ fn main() -> eframe::Result {
     overlay.visible = !start_in_tray;
     overlay.settings_open = first_run;
     overlay.shown_at_ms = now_ms();
-    let app = App { settings, state, show_settings: first_run, settings_tab: "General".into(),
+    let app = App { settings, state, show_settings: first_run, show_tray_menu: false, settings_tab: "General".into(),
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
@@ -4556,6 +4605,8 @@ mod embedded_icon_tests {
         for (name, bytes) in [
             ("desecrated", include_bytes!("../../assets/origin/desecrated.png").as_slice()),
             ("fractured", include_bytes!("../../assets/origin/fractured.png").as_slice()),
+            ("forgemark", include_bytes!("../../assets/origin/forgemark.webp").as_slice()),
+            ("bloodmark", include_bytes!("../../assets/origin/bloodmark.webp").as_slice()),
             ("rune", include_bytes!("../../assets/origin/rune.png").as_slice()),
             ("essence", include_bytes!("../../assets/origin/essence.png").as_slice()),
         ] {

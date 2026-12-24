@@ -239,6 +239,10 @@ const KNOWN_ICONS: &[(&str, &str)] = &[
 /// "Level 18 Cast on Critical" / "Cast on Critical!" -> "castoncritical".
 /// Strips a leading level, punctuation and spaces, lowercases.
 pub fn normalize_skill_name(name: &str) -> String {
+    // Belt grants carry an "Unscalable Value" suffix that is not
+    // part of the skill name (Purity of Ice icon never resolved).
+    let name = name.split(" \u{2014} Unscalable Value").next().unwrap_or(name)
+        .split(" - Unscalable Value").next().unwrap_or(name);
     let mut s = name.trim().to_lowercase();
     if let Some(rest) = s.strip_prefix("level ") {
         let rest = rest.trim_start();

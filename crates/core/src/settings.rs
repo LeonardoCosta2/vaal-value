@@ -51,8 +51,14 @@ impl Settings {
         base.join("VaalValue").join("settings.json")
     }
     pub fn load() -> Self {
-        let mut s: Self = std::fs::read_to_string(Self::path()).ok()
-            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        // League and every pref must survive close/update: if the
+        // main file is ever torn, fall back to the last good backup
+        // instead of defaults (which reset league + first run).
+        let read = |p: PathBuf| std::fs::read_to_string(p).ok()
+            .and_then(|s| serde_json::from_str::<Self>(&s).ok());
+        let mut s: Self = read(Self::path())
+            .or_else(|| read(Self::path().with_extension("json.bak")))
+            .unwrap_or_default();
         if s.settings_version < 3 {
             // v0.1.30: asking market is the real market, old
             // instant-only default priced Fate Nail at 65 Divine.
@@ -69,9 +75,14 @@ impl Settings {
         s
     }
     pub fn save(&self) -> std::io::Result<()> {
+        // Atomic: write temp, keep last good as .bak, rename over.
+        // A kill mid-write can never reset the saved league.
         let p = Self::path();
         if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
-        std::fs::write(p, serde_json::to_string_pretty(self).unwrap())
+        let tmp = p.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap())?;
+        if p.exists() { let _ = std::fs::copy(&p, p.with_extension("json.bak")); }
+        std::fs::rename(&tmp, &p)
     }
     /// Divine rate cache: refresh about every 31 minutes.
     pub fn rate_stale(&self, now_unix: i64) -> bool {
