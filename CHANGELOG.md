@@ -1,3 +1,10 @@
+## 0.1.39
+- Trade unavailable audit: the browser trade is logged in (account bucket, different IP in the cloud check), the app is anonymous with an honest VaalValue user agent on Leonardo's IP bucket, so a GGG 429 in the app while the browser works is the IP restriction, not the site being down.
+- Real 429 retry fixed: a long Retry-After (60/300/600s) is no longer retried into after 5s, which spent another hit inside the restriction. Retry once only when the restriction is <=5s (wait exactly that) or unknown (one brief 5s retry).
+- Every trade response logs label, attempt, HTTP status, Retry-After and whitelisted rate headers (never set-cookie). A 403 HTML block page no longer becomes a generic network error.
+- UI distinguishes the failure: GGG rate limit with real seconds, 403 blocked, 400 query rejected with the server message, network unreachable. No generic Trade unavailable, last known price line formats correctly.
+- Trade requests are serialized in one queue: one search + fetch 10, no parallel checks or data fetches burning the bucket. Accept-Language fixed to en-US, trade Referer sent, no browser UA spoof and no session cookie.
+
 ## 0.1.38
 - Pseudo total elemental resistance is the default whenever resistance is marked, even a single type on gloves/boots; separate types only with pseudo off.
 - Unique flavour text excluded (Windscream, Hands of Wisdom and Action): unique mods are Unique origin, never New, numeric rolls checked, fixed mods unchecked, search by name + base + corrupted state.

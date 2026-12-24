@@ -591,20 +591,16 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.checking = false;
                 s.market = Some(if e.is_rate_limited() { MarketState::RateLimited }
                     else if ninja_down { MarketState::BothDown } else { MarketState::TradeDown });
+                // Exact failure kind (429 GGG limit on this
+                // connection vs 403 block vs 400 query vs
+                // network), never one generic unavailable.
                 if let Some((est, name, at)) = s.last_known.clone() {
                     let age_min = ((now_unix() - at) / 60).max(0);
                     s.estimate = Some(est);
-                    s.status = if e.is_rate_limited() {
-                        "Trade unavailable right now. Try Ctrl+D again in a few seconds. Last known price for {name}, checked {age_min}m ago. Not live.".to_string()
-                    } else {
-                        format!("Trade unavailable. Last known price for {name}, checked {age_min}m ago. Not live.")
-                    };
+                    s.status = format!("{} Last known price for {name}, checked {age_min}m ago. Not live.",
+                        e.user_message());
                 } else {
-                    s.status = if e.is_rate_limited() {
-                        "Trade unavailable right now. Try Ctrl+D again in a few seconds. No price invented.".to_string()
-                    } else {
-                        "Trade unavailable. No live price, nothing invented.".into()
-                    };
+                    s.status = e.user_message();
                 }
             }
         }

@@ -39,19 +39,52 @@ fn build_http_client() -> reqwest::blocking::Client {
 }
 fn agent() -> reqwest::blocking::Client { http_client() }
 
-/// Every official trade request goes through the global rate
-/// budget queue: min interval spacing, X-Rate-Limit headers
-/// recorded, and during cooldown nothing is sent at all.
-/// Returns (status, json body).
-pub fn trade_send_json(_kind: crate::ratelimit::RequestKind,
+/// One official trade response. retry_after_secs is the real
+/// Retry-After header (seconds or HTTP date), never invented.
+#[derive(Debug)]
+pub struct TradeResponse { pub status: u16, pub body: Value,
+    pub retry_after_secs: Option<u64> }
+
+/// Retry decision for a real GGG 429, pure and tested: retry once
+/// only when the restriction is short (header <= 5s, wait exactly
+/// that) or unknown (one brief 5s retry, EE2 style). A long
+/// restriction (60/300/600s in Leonardo logs) must NOT be retried
+/// into after 5s: that spends another hit inside the restriction
+/// and can extend it, which is how the app stayed unavailable
+/// while the logged-in browser trade worked.
+pub fn retry_delay_secs(status: u16, retry_after_secs: Option<u64>,
+                        attempt: u32) -> Option<u64> {
+    if status != 429 || attempt > 0 { return None; }
+    match retry_after_secs {
+        Some(secs) if secs <= 5 => Some(secs.max(1)),
+        Some(_) => None,
+        None => Some(5),
+    }
+}
+
+/// Serializes every trade request so two checks (or a check plus
+/// a data/static icon fetch) can never overlap on the wire and
+/// burn the shared IP bucket in parallel. One search + fetch 10.
+static TRADE_QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Every official trade request: honest VaalValue user agent, no
+/// browser UA spoof, no session cookie, so GGG keys us on the IP
+/// bucket (stricter than the logged-in browser/account bucket,
+/// docs/rate-limit.md). Status and whitelisted headers are logged
+/// on EVERY response so 400 vs 403 vs 429 is provable from the
+/// log; set-cookie is never logged.
+pub fn trade_send_json(_kind: crate::ratelimit::RequestKind, label: &str,
                        mut build: impl FnMut(&reqwest::blocking::Client)
                            -> reqwest::blocking::RequestBuilder)
-    -> Result<(u16, Value), TradeError> {
-    // No our rate limit: send immediately. Real GGG 429 only:
-    // one brief 5s retry, EE2 style, then return the response.
+    -> Result<TradeResponse, TradeError> {
+    let _queue = TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 0..2 {
         let client = agent();
-        let resp = build(&client).header("Accept", "application/json").header("Accept-Language", "en").send()
+        let resp = build(&client)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Referer", "https://www.pathofexile.com/trade2")
+            .send()
             .map_err(|e| TradeError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
         let mut raw_headers: Vec<(String, String)> = Vec::new();
@@ -59,7 +92,8 @@ pub fn trade_send_json(_kind: crate::ratelimit::RequestKind,
         for (name, value) in resp.headers() {
             let name = name.as_str().to_lowercase();
             let Ok(value) = value.to_str() else { continue };
-            if name == "retry-after" || name.starts_with("x-rate-limit") {
+            if name == "retry-after" || name.starts_with("x-rate-limit")
+                || name == "cf-ray" || name == "content-type" {
                 raw_headers.push((name.clone(), value.to_string()));
             }
             if name == "retry-after" {
@@ -69,21 +103,51 @@ pub fn trade_send_json(_kind: crate::ratelimit::RequestKind,
             }
         }
         crate::ratelimit::note_response(status, &raw_headers, retry_after);
-        let v: Value = resp.json().map_err(|e| TradeError::Network(e.to_string()))?;
-        if status == 429 && attempt == 0 {
-            crate::log::log("trade real GGG 429, one brief 5s retry");
-            std::thread::sleep(std::time::Duration::from_secs(5));
+        // Body as text first: a 403 Cloudflare page is HTML, and
+        // resp.json() used to turn it into a generic network
+        // error with no status logged (Trade unavailable with no
+        // proof). Non-JSON becomes a labelled error body instead.
+        let text = resp.text().map_err(|e| TradeError::Network(e.to_string()))?;
+        let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({
+            "error": { "message": "non-JSON response from trade" } }));
+        crate::log::log(&format!(
+            "trade response label={label} attempt={attempt} http={status} retry_after={retry_after:?} headers={raw_headers:?} body={}",
+            text.chars().take(200).collect::<String>()));
+        // Body wait text is a fallback only when no header came.
+        let effective_retry = retry_after.or_else(|| body_wait_secs(&v));
+        if let Some(wait) = retry_delay_secs(status, effective_retry, attempt) {
+            crate::log::log(&format!("trade real GGG 429, one retry in {wait}s"));
+            std::thread::sleep(std::time::Duration::from_secs(wait));
             continue;
         }
-        return Ok((status, v));
+        return Ok(TradeResponse { status, body: v,
+            retry_after_secs: effective_retry });
     }
     unreachable!()
 }
-pub fn trade_get_json(url: &str) -> Result<(u16, Value), TradeError> {
-    trade_send_json(crate::ratelimit::RequestKind::Other, |c| c.get(url))
+
+/// "Rate limit exceeded, wait 60 seconds" -> 60. Only a number
+/// right after the word wait counts, never an error code.
+fn body_wait_secs(v: &Value) -> Option<u64> {
+    let msg = v["error"]["message"].as_str()?;
+    let words: Vec<&str> = msg.split_whitespace().collect();
+    words.windows(2).find(|w| w[0].eq_ignore_ascii_case("wait"))
+        .and_then(|w| w[1].trim_matches(|c: char| !c.is_ascii_digit()).parse().ok())
 }
-fn trade_post_json(url: &str, body: &Value) -> Result<(u16, Value), TradeError> {
-    trade_send_json(crate::ratelimit::RequestKind::Search, |c| c.post(url).json(body))
+fn trade_label(url: &str) -> &'static str {
+    if url.contains("/search/") { "search" }
+    else if url.contains("/fetch/") { "fetch" }
+    else if url.contains("/exchange/") { "exchange" }
+    else if url.contains("/data/stats") { "data-stats" }
+    else if url.contains("/data/static") { "data-static" }
+    else if url.contains("/data/leagues") { "data-leagues" }
+    else { "other" }
+}
+pub fn trade_get_json(url: &str) -> Result<TradeResponse, TradeError> {
+    trade_send_json(crate::ratelimit::RequestKind::Other, trade_label(url), |c| c.get(url))
+}
+fn trade_post_json(url: &str, body: &Value) -> Result<TradeResponse, TradeError> {
+    trade_send_json(crate::ratelimit::RequestKind::Search, trade_label(url), |c| c.post(url).json(body))
 }
 pub fn rate_limit_remaining_secs() -> u64 { 0 }
 pub fn rate_limit_unlock_unix() -> i64 { 0 }
@@ -108,7 +172,7 @@ pub fn fetch_leagues() -> Result<Vec<String>, String> {
             }
         }
     }
-    let (status, v) = trade_get_json(&format!("{TRADE_BASE}/api/trade2/data/leagues"))
+    let TradeResponse { status, body: v, .. } = trade_get_json(&format!("{TRADE_BASE}/api/trade2/data/leagues"))
         .map_err(|e| e.to_string())?;
     if status != 200 { return Err(format!("leagues http {status}")); }
     let leagues = parse_leagues(&v);
@@ -150,6 +214,27 @@ impl std::fmt::Display for TradeError {
     }
 }
 impl TradeError {
+    /// Exact UI line per failure kind (Leonardo v0.1.39: app said
+    /// Trade unavailable while the browser trade worked). 429 is
+    /// the GGG limit on this connection/IP bucket, 403 is a block
+    /// page, 400 is our query rejected, network is unreachable.
+    /// Never one generic unavailable for all four.
+    pub fn user_message(&self) -> String {
+        match self {
+            TradeError::RateLimited { retry_after_secs } if *retry_after_secs > 0 =>
+                format!("GGG rate limit on this connection. Try Ctrl+D again in {retry_after_secs}s. No price invented."),
+            TradeError::RateLimited { .. } =>
+                "GGG rate limit on this connection. Try Ctrl+D again in a few seconds. No price invented.".into(),
+            TradeError::Http { status: 403, .. } =>
+                "Trade blocked this request (403). Try Ctrl+D again in a few seconds. No price invented.".into(),
+            TradeError::Http { status: 400, detail } =>
+                format!("Trade rejected this search (400): {detail}. No price invented."),
+            TradeError::Http { status, .. } =>
+                format!("Trade error (HTTP {status}). Try Ctrl+D again in a few seconds. No price invented."),
+            TradeError::Network(_) =>
+                "Could not reach the trade site. Try Ctrl+D again in a few seconds. No price invented.".into(),
+        }
+    }
     pub fn is_rate_limited(&self) -> bool { matches!(self, TradeError::RateLimited { .. }) }
     pub fn retry_after_secs(&self) -> u64 {
         match self { TradeError::RateLimited { retry_after_secs } => *retry_after_secs, _ => 0 }
@@ -693,8 +778,8 @@ pub fn currency_display_price(divine_per_unit: f64, divine_in_exalted: f64)
 fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
                     chaos_per_divine: f64, rates: &CurrencyRates)
     -> Result<(String, u64, Vec<Listing>), TradeError> {
-    let (status, v) = trade_post_json(&search_url(league), body)?;
-    if !(200..300).contains(&status) { return Err(http_error_status(status, &v, "search")); }
+    let TradeResponse { status, body: v, retry_after_secs } = trade_post_json(&search_url(league), body)?;
+    if !(200..300).contains(&status) { return Err(http_error_status(status, &v, "search", retry_after_secs)); }
     let id = v["id"].as_str().unwrap_or_default().to_string();
     let total = v["total"].as_u64().unwrap_or(0);
     let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(FETCH_SAMPLE_IDS)
@@ -704,8 +789,8 @@ fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
         .map(|d| d.as_secs() as i64).unwrap_or(0);
     let mut listings = Vec::new();
     for chunk in ids.chunks(FETCH_MAX_IDS) {
-        let (fs, fv) = trade_get_json(&fetch_url(chunk, &id))?;
-        if !(200..300).contains(&fs) { return Err(http_error_status(fs, &fv, "fetch")); }
+        let TradeResponse { status: fs, body: fv, retry_after_secs } = trade_get_json(&fetch_url(chunk, &id))?;
+        if !(200..300).contains(&fs) { return Err(http_error_status(fs, &fv, "fetch", retry_after_secs)); }
         listings.extend(parse_fetch_listings_rated(
             &fv, divine_in_exalted, chaos_per_divine, now, rates).0);
     }
@@ -739,10 +824,10 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!("trade search single query path=/api/trade2/search/poe2/{} {} query_json={}",
         urlencode(league), body_summary(&body), body["query"].to_string()));
     let t_attempt = std::time::Instant::now();
-    let (status, v) = trade_post_json(&search_url(league), &body)?;
+    let TradeResponse { status, body: v, retry_after_secs } = trade_post_json(&search_url(league), &body)?;
     crate::log::log(&format!("trade timing phase=search ms={}", t_attempt.elapsed().as_millis()));
     if !(200..300).contains(&status) {
-        return Err(http_error_status(status, &v, "search"));
+        return Err(http_error_status(status, &v, "search", retry_after_secs));
     }
     let id = v["id"].as_str().unwrap_or_default().to_string();
     let total = v["total"].as_u64().unwrap_or(0);
@@ -768,10 +853,10 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     let mut skipped = 0usize;
     let mut fstatus = 200u16;
     for chunk in ids.chunks(FETCH_MAX_IDS) {
-        let (status, fv) = trade_get_json(&fetch_url(chunk, &id))?;
+        let TradeResponse { status, body: fv, retry_after_secs } = trade_get_json(&fetch_url(chunk, &id))?;
         fstatus = status;
         if !(200..300).contains(&status) {
-            return Err(http_error_status(status, &fv, "fetch"));
+            return Err(http_error_status(status, &fv, "fetch", retry_after_secs));
         }
         let (rows, skip) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
         listings.extend(rows); skipped += skip;
@@ -787,20 +872,22 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         generic: is_generic_body(item, &body) })
 }
 
-fn http_error_status(status: u16, v: &Value, what: &str) -> TradeError {
+fn http_error_status(status: u16, v: &Value, what: &str,
+                     retry_after_secs: Option<u64>) -> TradeError {
     if status == 429 {
-        let msg = v["error"]["message"].as_str().unwrap_or("");
-        // Real header cooldown only. No number in the body and no
-        // header means unlock unknown (0), never an assumed 60s.
-        let wait = msg.split_whitespace().filter_map(|w| w.parse::<u64>().ok())
-            .next().unwrap_or(0)
-            ;
+        // Real header/body cooldown only, never an assumed 60s.
+        let wait = retry_after_secs.or_else(|| body_wait_secs(v)).unwrap_or(0);
         crate::log::log(&format!("trade {what} http=429 rate limited retry_after={wait}s body={}", snippet(v)));
         TradeError::RateLimited { retry_after_secs: wait }
     } else {
         crate::log::log(&format!("trade {what} http={status} body={}", snippet(v)));
-        // Raw JSON never reaches the UI (Leonardo v0.1.36 screenshot).
-        TradeError::Http { status, detail: "trade rejected the search".into() }
+        // Server message string only, raw JSON never reaches the
+        // UI (Leonardo v0.1.36 screenshot).
+        let detail = v["error"]["message"].as_str()
+            .map(|m| m.chars().take(120).collect::<String>())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "trade rejected the search".into());
+        TradeError::Http { status, detail }
     }
 }
 
@@ -835,7 +922,7 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     crate::log::log(&format!("trade exchange currency={} id={id} path=/api/trade2/exchange/poe2/{}",
         item.name, urlencode(league)));
     let exchange = trade_post_json(&exchange_url(league), &exchange_body(&id));
-    if let Ok((status, v)) = &exchange {
+    if let Ok(TradeResponse { status, body: v, .. }) = &exchange {
         if (200..300).contains(status) {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -1541,13 +1628,33 @@ mod fetch_fixture_tests {
         assert_eq!(ex["query"]["want"][0], "auric-gold");
         assert_eq!(ex["query"]["have"][0], "divine");
     }
+    #[test] fn retry_only_short_429() {
+        // Long restriction: never retry into it after 5s.
+        assert_eq!(retry_delay_secs(429, Some(600), 0), None);
+        assert_eq!(retry_delay_secs(429, Some(60), 0), None);
+        assert_eq!(retry_delay_secs(429, Some(3), 0), Some(3));
+        assert_eq!(retry_delay_secs(429, None, 0), Some(5));
+        assert_eq!(retry_delay_secs(429, Some(3), 1), None, "one retry only");
+        assert_eq!(retry_delay_secs(403, Some(3), 0), None);
+        assert_eq!(retry_delay_secs(200, None, 0), None);
+    }
+    #[test] fn error_kinds_distinguished_in_ui() {
+        let m429 = TradeError::RateLimited { retry_after_secs: 300 }.user_message();
+        assert!(m429.contains("rate limit") && m429.contains("300s"), "{m429}");
+        let m403 = http_error_status(403, &json!({"error":{"message":"non-JSON response from trade"}}), "search", None).user_message();
+        assert!(m403.contains("403"), "{m403}");
+        let m400 = http_error_status(400, &json!({"error":{"message":"Invalid filter: fractured"}}), "search", None).user_message();
+        assert!(m400.contains("400") && m400.contains("Invalid filter"), "{m400}");
+        assert!(TradeError::Network("dns".into()).user_message().contains("Could not reach"));
+    }
     #[test] fn rate_limit_error_parse() {
         let v = json!({"error":{"code":3,"message":"Rate limit exceeded, wait 60 seconds"}});
-        let e = http_error_status(429, &v, "fetch");
+        let e = http_error_status(429, &v, "fetch", None);
         assert!(e.is_rate_limited()); assert_eq!(e.retry_after_secs(), 60, "from body text");
         let v2 = json!({"error":{"code":3,"message":"Rate limit exceeded"}});
-        assert_eq!(http_error_status(429, &v2, "fetch").retry_after_secs(), 0, "no header, no invented 60s");
-        assert!(!http_error_status(400, &json!({"error":{"message":"bad"}}), "fetch").is_rate_limited());
+        assert_eq!(http_error_status(429, &v2, "fetch", None).retry_after_secs(), 0, "no header, no invented 60s");
+        assert_eq!(http_error_status(429, &v2, "fetch", Some(300)).retry_after_secs(), 300, "header wins");
+        assert!(!http_error_status(400, &json!({"error":{"message":"bad"}}), "fetch", None).is_rate_limited());
     }
 }
 
@@ -1654,7 +1761,7 @@ fn static_currency_value() -> Option<Value> {
     match cached {
         Some(v) => Some(v),
         None => {
-            let (status, v) = trade_get_json(
+            let TradeResponse { status, body: v, .. } = trade_get_json(
                 &format!("{TRADE_BASE}/api/trade2/data/static")).ok()?;
             if status != 200 { return None; }
             if let Ok(mut cache) = STATIC_CACHE.lock() { *cache = Some(v.clone()); }
@@ -1677,7 +1784,7 @@ pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
     let v = match cached {
         Some(v) => v,
         None => {
-            let (status, v) = trade_get_json(
+            let TradeResponse { status, body: v, .. } = trade_get_json(
                 &format!("{TRADE_BASE}/api/trade2/data/static")).ok()?;
             if status != 200 { return None; }
             if let Ok(mut cache) = STATIC_CACHE.lock() { *cache = Some(v.clone()); }

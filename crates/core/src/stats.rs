@@ -211,7 +211,7 @@ fn load_stat_index_uncached() -> Option<StatIndex> {
     }
     // Through the rate budget queue; during cooldown this sends
     // nothing and the stale disk cache below is used instead.
-    if let Ok((200, v)) = crate::trade::trade_get_json(
+    if let Ok(crate::trade::TradeResponse { status: 200, body: v, .. }) = crate::trade::trade_get_json(
         "https://www.pathofexile.com/api/trade2/data/stats") {
         let idx = StatIndex::from_stats_json(&v);
         if !idx.is_empty() {

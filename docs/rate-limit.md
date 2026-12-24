@@ -35,3 +35,16 @@ bucket, which is stricter and shared. Search spacing raised to
 5s to match EE2 placeholder. If the IP restriction is long, the
 countdown now shows the real unlock from the header instead of
 retrying early and extending it.
+
+## v0.1.39 audit (app unavailable, browser trade works)
+Browser check ran logged in as the account from a different IP;
+the app sends an honest VaalValue UA with no session cookie from
+Leonardo's IP, so GGG keys it on the stricter IP bucket. Bugs
+found: fixed 5s retry even when Retry-After was 60/300/600s
+(another hit inside the restriction), 403 HTML collapsed into a
+generic network error via resp.json(), status/headers logged only
+on 429, and one generic "Trade unavailable" UI line for 400/403/
+429/network. Fixed: retry only short/unknown restrictions, text
+body parsing, status + whitelisted headers logged on every
+response, distinct UI messages, serialized trade queue (one
+search + fetch 10), Accept-Language en-US. No UA spoof, no cookie.
