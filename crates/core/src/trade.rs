@@ -1,5 +1,6 @@
 use crate::parser::Item;
 use crate::pricing::Listing;
+use crate::stats::{load_stat_index, StatIndex};
 use serde_json::{json, Value};
 
 pub const TRADE_BASE: &str = "https://www.pathofexile.com";
@@ -18,23 +19,54 @@ impl MarketState {
     }
 }
 
-fn agent() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(12))
-        .user_agent("VaalValue/0.1.0 (price check overlay)").build().expect("http client")
+pub fn http_client() -> reqwest::blocking::Client {
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("VaalValue/0.1.0 (price check overlay)");
+    // Honour the system proxy when present (corporate networks, tests).
+    if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
+        if let Ok(p) = reqwest::Proxy::all(&proxy) { builder = builder.proxy(p); }
+    }
+    builder.build().expect("http client")
+}
+fn agent() -> reqwest::blocking::Client { http_client() }
+
+pub const FALLBACK_LEAGUES: &[&str] =
+    &["Conquerors of Wraeclast", "HC Conquerors of Wraeclast", "Standard", "Hardcore"];
+
+pub fn parse_leagues(v: &Value) -> Vec<String> {
+    v["result"].as_array().map(|a| a.iter()
+        .filter_map(|l| l["id"].as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
 pub fn fetch_leagues() -> Result<Vec<String>, String> {
     let v: Value = agent().get(&format!("{TRADE_BASE}/api/trade2/data/leagues"))
         .send().map_err(|e| e.to_string())?.json().map_err(|e| e.to_string())?;
-    Ok(v["result"].as_array().map(|a| a.iter()
-        .filter_map(|l| l["id"].as_str().map(String::from)).collect()).unwrap_or_default())
+    let leagues = parse_leagues(&v);
+    if leagues.is_empty() { Err("empty league list".into()) } else { Ok(leagues) }
+}
+
+/// Live leagues when reachable, else the cached list, else the built-in
+/// fallback. Returns (leagues, came_from_live_call).
+pub fn leagues_with_fallback(cached: &[String]) -> (Vec<String>, bool) {
+    match fetch_leagues() {
+        Ok(l) => (l, true),
+        Err(_) if !cached.is_empty() => (cached.to_vec(), false),
+        Err(_) => (FALLBACK_LEAGUES.iter().map(|s| s.to_string()).collect(), false),
+    }
 }
 
 /// Build the official trade search body. Exact resistances by type are sent
 /// as separate stat filters when the caller supplies stat ids; the name/base
 /// search always works, and unknown mods are never silently dropped from the
 /// UI even when they cannot enter the query yet.
-pub fn search_body(item: &Item) -> Value {
+pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 }
+
+/// Search body with per-modifier stat filters when a stat index is
+/// available. Returns the body plus raw texts of enabled modifiers that
+/// could not be mapped (New mods), so the UI reports them instead of
+/// silently dropping them.
+pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value, Vec<String>) {
     let mut query = json!({
         "status": { "option": "securable" },
         "stats": [{ "type": "and", "filters": [] }],
@@ -51,7 +83,13 @@ pub fn search_body(item: &Item) -> Value {
     if let Some(il) = item.item_level {
         query["filters"]["misc_filters"]["filters"]["ilvl"] = json!({ "min": il });
     }
-    json!({ "query": query, "sort": { "price": "asc" } })
+    let mut unmapped = Vec::new();
+    if let Some(idx) = stats {
+        let (filters, missing) = idx.stat_filters(&item.modifiers);
+        unmapped = missing;
+        query["stats"][0]["filters"] = json!(filters);
+    }
+    (json!({ "query": query, "sort": { "price": "asc" } }), unmapped)
 }
 
 pub fn open_in_trade_url(league: &str, search_id: &str) -> String {
@@ -61,17 +99,19 @@ pub fn listing_url(league: &str, search_id: &str) -> String { open_in_trade_url(
 
 fn urlencode(s: &str) -> String { s.replace(' ', "%20") }
 
-pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64 }
+pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String> }
 
 pub fn search(league: &str, item: &Item, divine_in_exalted: f64) -> Result<SearchResult, String> {
+    let stats = load_stat_index();
+    let (body, unmapped) = search_body_with_stats(item, stats.as_ref());
     let resp = agent().post(&format!("{TRADE_BASE}/api/trade2/search/{}", urlencode(league)))
-        .json(&search_body(item)).send().map_err(|e| e.to_string())?;
+        .json(&body).send().map_err(|e| e.to_string())?;
     let v: Value = resp.json().map_err(|e| e.to_string())?;
     let id = v["id"].as_str().unwrap_or_default().to_string();
     let total = v["total"].as_u64().unwrap_or(0);
     let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(20)
         .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    if ids.is_empty() { return Ok(SearchResult { id, listings: vec![], total }); }
+    if ids.is_empty() { return Ok(SearchResult { id, listings: vec![], total, unmapped }); }
     let fetch_url = format!("{TRADE_BASE}/api/trade2/fetch/{}?query={}", ids.join(","), id);
     let fv: Value = agent().get(&fetch_url).send().map_err(|e| e.to_string())?
         .json().map_err(|e| e.to_string())?;
@@ -98,16 +138,87 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64) -> Result<Searc
                 gone: r["gone"].as_bool().unwrap_or(false),
                 seller: l["account"]["name"].as_str().unwrap_or("").into(),
                 id: r["id"].as_str().unwrap_or("").into(),
+                icon: r["item"]["icon"].as_str().unwrap_or("").into(),
             });
         }
     }
-    Ok(SearchResult { id, listings, total })
+    Ok(SearchResult { id, listings, total, unmapped })
 }
 
-fn parse_age_minutes(iso: &str, _now: i64) -> f64 {
-    // ISO8601 without a date crate: age unknown defaults to fresh-ish 60m.
-    // The estimator treats stale conservatively only when age is known large.
-    let _ = iso; 60.0
+/// Days since unix epoch for a civil date (Howard Hinnant algorithm).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = ((m + 9) % 12) as i64;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Parse an ISO8601 timestamp like 2026-12-24T07:30:00Z (offset optional)
+/// into unix seconds. None when the shape is not recognized.
+pub fn iso8601_to_unix(iso: &str) -> Option<i64> {
+    let (date, rest) = iso.split_once('T')?;
+    let mut dp = date.split('-');
+    let (y, mo, d) = (dp.next()?.parse::<i64>().ok()?,
+                      dp.next()?.parse::<u32>().ok()?,
+                      dp.next()?.parse::<u32>().ok()?);
+    let time = rest.trim_end_matches('Z');
+    let (time, offset_secs) = match time.rfind(['+', '-']) {
+        Some(i) if i > 0 => {
+            let (t, off) = time.split_at(i);
+            let sign = if off.starts_with('-') { -1 } else { 1 };
+            let mut op = off[1..].split(':');
+            let oh: i64 = op.next()?.parse().ok()?;
+            let om: i64 = op.next().unwrap_or("0").parse().ok()?;
+            (t, sign * (oh * 3600 + om * 60))
+        }
+        _ => (time, 0),
+    };
+    let mut tp = time.split(':');
+    let (h, mi, sec) = (tp.next()?.parse::<i64>().ok()?,
+                        tp.next()?.parse::<i64>().ok()?,
+                        tp.next().unwrap_or("0").split('.').next()?.parse::<i64>().ok()?);
+    Some(days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec - offset_secs)
+}
+
+/// Listing age in minutes from its indexed timestamp. Unknown shape
+/// defaults to 60m, never to a fake fresh or stale value.
+pub fn parse_age_minutes(iso: &str, now_unix: i64) -> f64 {
+    match iso8601_to_unix(iso) {
+        Some(t) => ((now_unix - t).max(0) as f64) / 60.0,
+        None => 60.0,
+    }
+}
+
+/// Download image bytes (item/currency/skill art) with a size cap.
+pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
+    let bytes = agent().get(url).send().ok()?.bytes().ok()?;
+    if bytes.len() > 2_000_000 { return None; }
+    Some(bytes.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn age_from_indexed_timestamp() {
+        // 2026-12-24T08:00:00Z, checked against a known epoch anchor:
+        // 2026-01-01T00:00:00Z == 1767225600.
+        assert_eq!(iso8601_to_unix("2026-01-01T00:00:00Z"), Some(1767225600));
+        let now = iso8601_to_unix("2026-12-24T10:00:00Z").unwrap();
+        assert_eq!(parse_age_minutes("2026-12-24T09:30:00Z", now), 30.0);
+        assert_eq!(parse_age_minutes("2026-12-21T10:00:00Z", now), 3.0 * 24.0 * 60.0);
+        assert_eq!(parse_age_minutes("2026-12-24T06:00:00-03:00", now), 60.0);
+        assert_eq!(parse_age_minutes("not-a-date", now), 60.0);
+        assert_eq!(parse_age_minutes("2026-12-24T11:00:00Z", now), 0.0);
+    }
+    #[test] fn leagues_parse_and_fallback() {
+        let v = json!({"result":[{"id":"Conquerors of Wraeclast"},{"id":"Standard"}]});
+        assert_eq!(parse_leagues(&v), vec!["Conquerors of Wraeclast", "Standard"]);
+        assert!(parse_leagues(&json!({})).is_empty());
+        assert!(FALLBACK_LEAGUES.contains(&"Standard"));
+    }
 }
 
 /// Divine rate in Exalted from poe.ninja. Returns None when unreachable,

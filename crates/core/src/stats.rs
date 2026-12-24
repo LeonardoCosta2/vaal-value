@@ -1,0 +1,227 @@
+//! Trade stat mapping: parsed modifier text -> official trade stat id.
+//! Source: GET /api/trade2/data/stats (cached on disk, refreshed daily).
+//! Exact resistances stay separate: Fire and Cold map to different stat ids,
+//! never to a pseudo total.
+use crate::parser::{Modifier, Origin};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub struct StatDef { pub id: String, pub text: String, pub kind: String }
+
+#[derive(Debug, Clone, Default)]
+pub struct StatIndex { by_template: HashMap<String, Vec<StatDef>> }
+
+/// "+40% to Fire Resistance" and "#% to Fire Resistance" normalize to the
+/// same template. Numbers (including ranges) collapse to '#', a leading
+/// '+' is dropped because trade stat text omits it.
+pub fn normalize_template(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.trim().chars().peekable();
+    if chars.peek() == Some(&'+') { chars.next(); }
+    let mut in_number = false;
+    for c in chars {
+        if c.is_ascii_digit() || (c == '.' && in_number) {
+            if !in_number { out.push('#'); in_number = true; }
+        } else {
+            in_number = false;
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn preferred_kinds(origin: &Origin) -> &'static [&'static str] {
+    match origin {
+        Origin::Implicit => &["implicit", "explicit"],
+        Origin::Fractured => &["fractured", "explicit"],
+        Origin::Desecrated => &["desecrated", "explicit"],
+        Origin::Crafted | Origin::Essence => &["crafted", "explicit"],
+        Origin::Enchant | Origin::Corrupted => &["enchant", "explicit"],
+        Origin::Rune => &["rune", "augment", "explicit"],
+        _ => &["explicit", "implicit", "fractured", "desecrated", "crafted", "enchant", "augment"],
+    }
+}
+
+impl StatIndex {
+    pub fn from_stats_json(v: &Value) -> Self {
+        let mut by_template: HashMap<String, Vec<StatDef>> = HashMap::new();
+        if let Some(groups) = v["result"].as_array() {
+            for g in groups {
+                let kind = g["id"].as_str().unwrap_or("").to_string();
+                if kind == "pseudo" || kind == "sanctum" { continue; }
+                if let Some(entries) = g["entries"].as_array() {
+                    for e in entries {
+                        if let (Some(id), Some(text)) = (e["id"].as_str(), e["text"].as_str()) {
+                            // Entry type for runes is "augment" while the
+                            // group id is "rune"; keep the group id so the
+                            // origin preference above matches.
+                            by_template.entry(normalize_template(text)).or_default()
+                                .push(StatDef { id: id.into(), text: text.into(), kind: kind.clone() });
+                        }
+                    }
+                }
+            }
+        }
+        Self { by_template }
+    }
+
+    pub fn len(&self) -> usize { self.by_template.values().map(|v| v.len()).sum() }
+    pub fn is_empty(&self) -> bool { self.by_template.is_empty() }
+
+    /// Map one modifier to a trade stat id, honouring its origin so a
+    /// fractured/desecrated/rune roll searches that exact stat family.
+    pub fn map_modifier(&self, m: &Modifier) -> Option<String> {
+        let template = normalize_template(&m.name);
+        let candidates = self.by_template.get(&template)?;
+        for kind in preferred_kinds(&m.origin) {
+            if let Some(hit) = candidates.iter().find(|c| c.kind == *kind) {
+                return Some(hit.id.clone());
+            }
+        }
+        candidates.first().map(|c| c.id.clone())
+    }
+
+    /// Trade stat filters for enabled modifiers only, with Min/Max wired.
+    /// Disabled means excluded from the search. Unmapped (New) modifiers
+    /// are returned separately so the UI can say they stayed out, never
+    /// silently dropped.
+    pub fn stat_filters(&self, mods: &[Modifier]) -> (Vec<Value>, Vec<String>) {
+        let mut filters = Vec::new();
+        let mut unmapped = Vec::new();
+        for m in mods.iter().filter(|m| m.enabled) {
+            match self.map_modifier(m) {
+                Some(id) => {
+                    let mut value = json!({});
+                    if let Some(min) = m.min { value["min"] = json!(min); }
+                    if let Some(max) = m.max { value["max"] = json!(max); }
+                    filters.push(json!({ "id": id, "value": value, "disabled": false }));
+                }
+                None => unmapped.push(m.raw.clone()),
+            }
+        }
+        (filters, unmapped)
+    }
+}
+
+pub fn cache_path() -> PathBuf {
+    let base = std::env::var("APPDATA").map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config"))
+            .unwrap_or_else(|_| PathBuf::from(".")));
+    base.join("VaalValue").join("stats-cache.json")
+}
+
+/// Fetch stats, cache to disk, fall back to the cache when offline.
+/// Cache is considered fresh for 24h so a new league's stats arrive alone.
+pub fn load_stat_index() -> Option<StatIndex> {
+    let path = cache_path();
+    let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age.as_secs() < 24 * 3600).unwrap_or(false);
+    if fresh {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                let idx = StatIndex::from_stats_json(&v);
+                if !idx.is_empty() { return Some(idx); }
+            }
+        }
+    }
+    let client = crate::trade::http_client();
+    if let Ok(resp) = client.get("https://www.pathofexile.com/api/trade2/data/stats").send() {
+        if let Ok(text) = resp.text() {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                let idx = StatIndex::from_stats_json(&v);
+                if !idx.is_empty() {
+                    if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+                    let _ = std::fs::write(&path, &text);
+                    return Some(idx);
+                }
+            }
+        }
+    }
+    // Offline: stale cache beats no mapping.
+    let text = std::fs::read_to_string(&path).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let idx = StatIndex::from_stats_json(&v);
+    if idx.is_empty() { None } else { Some(idx) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse_item;
+
+    // Fixture trimmed from the live /api/trade2/data/stats payload shape.
+    fn fixture() -> StatIndex {
+        let v = json!({"result":[
+            {"id":"pseudo","label":"Pseudo","entries":[
+                {"id":"pseudo.pseudo_total_fire_resistance","text":"+#% total to Fire Resistance","type":"pseudo"}]},
+            {"id":"explicit","label":"Explicit","entries":[
+                {"id":"explicit.stat_3372524247","text":"#% to Fire Resistance","type":"explicit"},
+                {"id":"explicit.stat_4220027924","text":"#% to Cold Resistance","type":"explicit"},
+                {"id":"explicit.stat_736967255","text":"#% increased Chaos Damage","type":"explicit"},
+                {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"},
+                {"id":"explicit.stat_1050105434","text":"+# to maximum Mana","type":"explicit"}]},
+            {"id":"fractured","label":"Fractured","entries":[
+                {"id":"fractured.stat_2891184298","text":"#% increased Cast Speed","type":"fractured"}]},
+            {"id":"rune","label":"Augment","entries":[
+                {"id":"rune.stat_4220027924","text":"#% to Cold Resistance","type":"augment"}]},
+            {"id":"desecrated","label":"Desecrated","entries":[
+                {"id":"desecrated.stat_3372524247","text":"#% to Fire Resistance","type":"desecrated"}]}
+        ]});
+        StatIndex::from_stats_json(&v)
+    }
+
+    const RING: &str = "Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n+40% to Fire Resistance (suffix)\n36% increased Chaos Damage (prefix)\n+207 to maximum Mana (prefix)\n18% increased Cast Speed (suffix)\n+28% to Cold Resistance (suffix)";
+
+    #[test] fn exact_resistances_map_separately_never_pseudo() {
+        let idx = fixture();
+        let item = parse_item(RING);
+        let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let ids: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
+        assert!(ids.contains(&"explicit.stat_3372524247"), "fire: {ids:?}");
+        assert!(ids.contains(&"explicit.stat_4220027924"), "cold: {ids:?}");
+        assert!(!ids.iter().any(|i| i.starts_with("pseudo")), "no pseudo total: {ids:?}");
+    }
+
+    #[test] fn min_max_and_disabled_wired() {
+        let idx = fixture();
+        let mut item = parse_item(RING);
+        item.modifiers[0].min = Some(35.0);
+        item.modifiers[0].max = Some(45.0);
+        item.modifiers[1].enabled = false; // chaos damage excluded
+        let (filters, _) = idx.stat_filters(&item.modifiers);
+        let fire = filters.iter().find(|f| f["id"] == "explicit.stat_3372524247").unwrap();
+        assert_eq!(fire["value"]["min"], 35.0);
+        assert_eq!(fire["value"]["max"], 45.0);
+        assert!(!filters.iter().any(|f| f["id"] == "explicit.stat_736967255"));
+    }
+
+    #[test] fn origin_prefers_its_stat_family() {
+        let idx = fixture();
+        let t = "Item Class: Body Armours\nRarity: Rare\nX\nSacramental Robe\n--------\nItem Level: 82\n--------\n+18% to Cold Resistance (rune)\n20% increased Cast Speed (fractured)\n+30% to Fire Resistance (desecrated)";
+        let item = parse_item(t);
+        assert_eq!(idx.map_modifier(&item.modifiers[0]).as_deref(), Some("rune.stat_4220027924"));
+        assert_eq!(idx.map_modifier(&item.modifiers[1]).as_deref(), Some("fractured.stat_2891184298"));
+        assert_eq!(idx.map_modifier(&item.modifiers[2]).as_deref(), Some("desecrated.stat_3372524247"));
+    }
+
+    #[test] fn unknown_mod_unmapped_not_dropped() {
+        let idx = fixture();
+        let t = "Item Class: Rings\nRarity: Rare\nX\nGold Ring\n--------\nItem Level: 80\n--------\n+12 to Quantum Flux Resonance";
+        let item = parse_item(t);
+        let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+        assert!(filters.is_empty());
+        assert_eq!(unmapped.len(), 1);
+        assert!(unmapped[0].contains("Quantum Flux"));
+    }
+
+    #[test] fn normalize_templates() {
+        assert_eq!(normalize_template("+40% to Fire Resistance"),
+                   normalize_template("#% to Fire Resistance"));
+        assert_eq!(normalize_template("36% increased Chaos Damage"),
+                   "#% increased chaos damage");
+    }
+}

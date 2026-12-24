@@ -8,7 +8,10 @@ Icon: Vaal Cultivation Orb, program and tray.
 ## What it does
 - Resident in the tray. Ctrl+D price checks the hovered item (simulates Ctrl+C, reads clipboard), Ctrl+Alt+D pin, Alt+W wiki, Shift+Space menu/settings. Defaults match Exiled Exchange 2.
 - Parses name, base, rarity, item level, quality, sockets, corrupted and twice corrupted, grants skill with skill icon, modifiers with origin (implicit, prefix, suffix, fractured, desecrated, essence, crafted, corrupted, rune, new unknown kept as raw text). Exact elemental resistances by type, never only the total.
-- Live market from the official trade search and fetch endpoints, leagues from official trade data, Divine rate from poe.ninja cached about 31 minutes.
+- Live market from the official trade search and fetch endpoints. Per-modifier stat filters mapped from `api/trade2/data/stats` (cached 24h on disk), honoring origin family (fractured, desecrated, rune, implicit), enabled checkbox and Min/Max, exact resistances separate, never pseudo totals. Unmapped new modifiers are reported in the overlay, never silently dropped. Listing age parsed from the indexed timestamp.
+- League dropdown from the live official league list, cached in settings with a built-in fallback offline. Divine rate from poe.ninja cached about 31 minutes.
+- Real decoded art: Cultivation Orb in header, window and tray, granted skill icon, Divine/Exalted currency icons, official item image from the trade listing. Lucide eye and arrow drawn as vector paths in egui.
+- Chat commands: bind a key to a chat text in Settings, the key sends it in game via clipboard and paste. Nothing sends without your key press.
 - Suggested price built to sell: fresh instant buyout only, inflated, duplicate and stale listings removed, in demand and gone weighted, suggested below fair, quick below suggested with a floor, patient above. Sell chance and expected time, never a guaranteed sale.
 - API down: trade down shows last known price, poe.ninja down shows old rate, both down one line. Never invents a price.
 - Settings: General, Price check, Hotkeys, Market, Chat commands, Updates, About. Custom dropdowns, header without league or Divine rate. Start with Windows is OFF by default and really registers or removes the Windows Run entry when toggled. Only English is offered until UI and parser tests pass in another language.

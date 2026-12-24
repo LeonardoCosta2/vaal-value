@@ -1,6 +1,8 @@
+pub mod hotkeys;
 pub mod parser;
 pub mod pricing;
 pub mod settings;
+pub mod stats;
 pub mod trade;
 pub mod update;
 pub use parser::{parse_item, Item, Modifier, Origin};

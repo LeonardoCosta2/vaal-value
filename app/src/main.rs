@@ -10,6 +10,7 @@ use vaal_core::parser::{parse_item, Item};
 use vaal_core::pricing::{estimate, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
+use vaal_core::hotkeys::{self, Action};
 use vaal_core::update;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -30,6 +31,11 @@ struct CheckState {
     status: String,
     why_open: bool,
     pinned: bool,
+    unmapped: Vec<String>,
+    item_image: Option<Vec<u8>>,
+    divine_image: Option<Vec<u8>>,
+    exalted_image: Option<Vec<u8>>,
+    leagues: Vec<String>,
 }
 
 struct App {
@@ -40,6 +46,10 @@ struct App {
     update_release: Option<update::Release>,
     icon: Option<egui::TextureHandle>,
     skill_icon: Option<egui::TextureHandle>,
+    divine_icon: Option<egui::TextureHandle>,
+    exalted_icon: Option<egui::TextureHandle>,
+    item_tex: Option<(usize, egui::TextureHandle)>,
+    hotkey_actions: std::collections::HashMap<u32, Action>,
     #[cfg(windows)] _tray: Option<tray_icon::TrayIcon>,
     #[cfg(windows)] _hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
 }
@@ -71,6 +81,17 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
             return;
         };
         let item = parse_item(&text);
+        search_item(state, settings, item);
+    });
+}
+
+/// Search with the current modifier enabled/Min/Max state. Used by Ctrl+D
+/// and by the re-search button after editing modifier filters.
+fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
+    std::thread::spawn(move || search_item(state, settings, item));
+}
+
+fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
         {
             let mut s = state.lock().unwrap();
             s.status = format!("Checking {} in {}...", item.name, settings.league);
@@ -93,7 +114,17 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 let est = estimate(&result.listings);
                 let mut s = state.lock().unwrap();
                 s.search_id = result.id;
+                s.unmapped = result.unmapped;
+                let icon_url = result.listings.iter().map(|l| l.icon.clone())
+                    .find(|u| !u.is_empty());
                 s.listings = result.listings;
+                drop(s);
+                if let Some(url) = icon_url {
+                    if let Some(bytes) = trade::fetch_image_bytes(&url) {
+                        state.lock().unwrap().item_image = Some(bytes);
+                    }
+                }
+                let mut s = state.lock().unwrap();
                 s.estimate = est;
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
                 s.status = if s.estimate.is_some() { "Live".into() }
@@ -105,7 +136,6 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 s.status = format!("Trade unavailable ({e}). Showing last known price if any.");
             }
         }
-    });
 }
 
 /// Start with Windows: OFF by default. Toggling really registers or removes
@@ -132,11 +162,77 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
     }
 }
 
+/// Decode PNG/WebP bytes into an egui texture. Used for the Cultivation
+/// Orb header/tray art, the granted skill icon, currency icons and the
+/// official item image from the trade listing.
 fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
-    // PNGs are embedded; decode with egui's image support via raw RGBA fallback.
-    let _ = (name, bytes);
-    None // Icon art ships in assets/ and as the window/tray icon; see README.
-    // Keeping decode out avoids an image-codec dependency in the hot path.
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
+}
+
+fn decode_rgba(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let img = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).to_rgba8();
+    Some((img.as_raw().clone(), size, size))
+}
+
+/// Lucide eye, drawn as vector paths (no glyph placeholder).
+fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    let w = size * 0.46; let h = size * 0.30;
+    // Eye outline: two quadratic-ish arcs sampled as line segments,
+    // following the Lucide eye path proportions.
+    let mut top = Vec::new(); let mut bottom = Vec::new();
+    for i in 0..=20 {
+        let t = i as f32 / 20.0;
+        let x = c.x - w + 2.0 * w * t;
+        let bow = (std::f32::consts::PI * t).sin();
+        top.push(egui::pos2(x, c.y - h * bow));
+        bottom.push(egui::pos2(x, c.y + h * bow));
+    }
+    let stroke = egui::Stroke::new(1.6_f32, color);
+    p.add(egui::Shape::line(top, stroke));
+    p.add(egui::Shape::line(bottom, stroke));
+    p.circle_stroke(c, size * 0.14, stroke);
+    resp
+}
+
+/// Lucide arrow-up-right, drawn as vector paths.
+fn lucide_arrow(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    let p = ui.painter();
+    let stroke = egui::Stroke::new(1.8_f32, color);
+    let a = egui::pos2(rect.left() + size * 0.22, rect.bottom() - size * 0.22);
+    let b = egui::pos2(rect.right() - size * 0.22, rect.top() + size * 0.22);
+    p.line_segment([a, b], stroke);
+    p.line_segment([egui::pos2(rect.left() + size * 0.28, b.y), b], stroke);
+    p.line_segment([b, egui::pos2(b.x, rect.bottom() - size * 0.28)], stroke);
+    resp
+}
+
+/// Send a chat command: clipboard + Enter, Ctrl+V, Enter. Windows only;
+/// the key press is the user's explicit trigger, nothing sends alone.
+fn send_chat_command(text: &str) {
+    if let Ok(mut clip) = arboard::Clipboard::new() {
+        let _ = clip.set_text(text.to_string());
+    }
+    #[cfg(windows)]
+    {
+        use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
+        if let Ok(mut enigo) = Enigo::new(&EnigoSettings::default()) {
+            let _ = enigo.key(Key::Return, Direction::Click);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let _ = enigo.key(Key::Control, Direction::Press);
+            let _ = enigo.key(Key::Unicode('v'), Direction::Click);
+            let _ = enigo.key(Key::Control, Direction::Release);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let _ = enigo.key(Key::Return, Direction::Click);
+        }
+    }
 }
 
 impl App {
@@ -144,15 +240,16 @@ impl App {
         ui.horizontal(|ui| {
             if let Some(tex) = &self.icon {
                 ui.image((tex.id(), egui::vec2(26.0, 26.0)));
-            } else {
-                ui.label(egui::RichText::new("◆").color(GOLD).size(18.0));
             }
             ui.label(egui::RichText::new(&self.settings.league).color(GOLD).strong().size(13.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.settings.divine_rate_exalted > 0.0 {
                     let age = ((now_unix() - self.settings.divine_rate_updated_unix) / 60).max(0);
-                    ui.label(egui::RichText::new(format!("Divine = {:.0} Exalted · updated {}m ago",
-                        self.settings.divine_rate_exalted, age)).color(MUTED).size(11.0));
+                    ui.label(egui::RichText::new(format!("updated {}m ago", age)).color(MUTED).size(11.0));
+                    if let Some(tex) = &self.exalted_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
+                    ui.label(egui::RichText::new(format!("{:.0}", self.settings.divine_rate_exalted)).color(TEXT).strong().size(11.0));
+                    ui.label(egui::RichText::new("=").color(MUTED).size(11.0));
+                    if let Some(tex) = &self.divine_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
                 } else {
                     ui.label(egui::RichText::new("Divine rate unavailable").color(MUTED).size(11.0));
                 }
@@ -190,8 +287,12 @@ impl App {
         };
         ui.horizontal(|ui| {
             egui::Frame::none().fill(egui::Color32::from_rgb(35, 36, 42))
-                .inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
-                    ui.label(egui::RichText::new("⬢").color(GOLD).size(34.0));
+                .inner_margin(egui::Margin::same(4.0)).show(ui, |ui| {
+                    if let Some((_, tex)) = &self.item_tex {
+                        ui.image((tex.id(), egui::vec2(56.0, 56.0)));
+                    } else if let Some(tex) = &self.icon {
+                        ui.image((tex.id(), egui::vec2(56.0, 56.0)));
+                    }
                 });
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new(&item.name).color(egui::Color32::from_rgb(240, 212, 138)).size(17.0).strong());
@@ -229,10 +330,10 @@ impl App {
                 ui.label(egui::RichText::new("FAIR").color(MUTED).size(9.5));
                 ui.label(egui::RichText::new("PATIENT").color(MUTED).size(9.5));
                 ui.end_row();
-                ui.label(egui::RichText::new(format!("Divine {:.0}", e.suggested)).color(egui::Color32::WHITE).size(23.0).strong());
-                ui.label(egui::RichText::new(format!("Divine {:.0}", e.quick)).color(GREEN).size(17.0).strong());
-                ui.label(egui::RichText::new(format!("Divine {:.0}", e.fair)).color(egui::Color32::WHITE).size(17.0).strong());
-                ui.label(egui::RichText::new(format!("Divine {:.0}", e.patient)).color(egui::Color32::WHITE).size(17.0).strong());
+                price_value(ui, &self.divine_icon, e.suggested, 23.0, egui::Color32::WHITE);
+                price_value(ui, &self.divine_icon, e.quick, 17.0, GREEN);
+                price_value(ui, &self.divine_icon, e.fair, 17.0, egui::Color32::WHITE);
+                price_value(ui, &self.divine_icon, e.patient, 17.0, egui::Color32::WHITE);
                 ui.end_row();
                 ui.label(egui::RichText::new(format!("{}% sell chance · {}", e.sell_chance, e.expected)).color(MUTED).size(11.0));
                 ui.label(egui::RichText::new("below fair, with floor").color(MUTED).size(10.0));
@@ -245,6 +346,10 @@ impl App {
         } else {
             ui.label(egui::RichText::new(&state.status).color(MUTED));
         }
+        if !state.unmapped.is_empty() {
+            ui.label(egui::RichText::new(format!("New modifier not in search yet: {}",
+                state.unmapped.join(" · "))).color(egui::Color32::from_rgb(255, 184, 140)).size(10.5));
+        }
         // Why this price sliding switch
         let mut why = state.why_open;
         ui.horizontal(|ui| {
@@ -256,20 +361,38 @@ impl App {
             ui.label(egui::RichText::new("Fresh instant buyout listings weighted most. Inflated, duplicate and stale listings removed. In demand and gone listings raise demand. Suggested sits below fair so it sells, quick sits below suggested with a floor. Chance and time are estimates, never a guarantee.").color(MUTED).size(11.0));
         }
         ui.separator();
+        let mut edited_item: Option<Item> = None;
         ui.columns(2, |cols| {
             cols[0].label(egui::RichText::new("ITEM MODIFIERS").color(MUTED).size(10.0).strong());
-            for m in &item.modifiers {
+            let mut item_edit = item.clone();
+            let mut dirty = false;
+            for m in item_edit.modifiers.iter_mut() {
                 cols[0].horizontal(|ui| {
-                    let mut on = m.enabled;
-                    ui.checkbox(&mut on, "");
-                    ui.label(egui::RichText::new(&m.name).color(TEXT).size(11.0));
+                    // Disabled means excluded from the search.
+                    if ui.checkbox(&mut m.enabled, "").changed() { dirty = true; }
+                    let color = if m.enabled { TEXT } else { MUTED };
+                    ui.label(egui::RichText::new(&m.name).color(color).size(11.0));
                     if let Some(t) = m.tier {
                         ui.label(egui::RichText::new(format!("T{t}")).color(egui::Color32::WHITE)
                             .background_color(egui::Color32::from_rgb(201, 151, 28)).size(10.0).strong());
                     }
                     ui.label(egui::RichText::new(m.origin.label()).color(MUTED).size(10.5));
                 });
+                cols[0].horizontal(|ui| {
+                    ui.add_space(24.0);
+                    let mut min_s = m.min.map(|v| format!("{v:.0}")).unwrap_or_default();
+                    let mut max_s = m.max.map(|v| format!("{v:.0}")).unwrap_or_default();
+                    ui.label(egui::RichText::new("Min").color(MUTED).size(10.0));
+                    if ui.add(egui::TextEdit::singleline(&mut min_s).desired_width(44.0)).changed() {
+                        m.min = min_s.trim().parse().ok(); dirty = true;
+                    }
+                    ui.label(egui::RichText::new("Max").color(MUTED).size(10.0));
+                    if ui.add(egui::TextEdit::singleline(&mut max_s).desired_width(44.0)).changed() {
+                        m.max = max_s.trim().parse().ok(); dirty = true;
+                    }
+                });
             }
+            if dirty { edited_item = Some(item_edit); }
             cols[1].horizontal(|ui| {
                 ui.label(egui::RichText::new("SIMILAR LISTINGS").color(MUTED).size(10.0).strong());
                 if ui.button("Open in Trade").clicked() && !state.search_id.is_empty() {
@@ -278,18 +401,40 @@ impl App {
             });
             for l in state.listings.iter().take(10) {
                 cols[1].horizontal(|ui| {
-                    ui.label(egui::RichText::new("◉").color(MUTED).size(12.0)); // Lucide eye in design, glyph fallback in egui font
-                    ui.label(egui::RichText::new(format!("Divine {:.0}", l.price_divine)).color(egui::Color32::WHITE).strong());
-                    ui.label(egui::RichText::new(format!("{:.0}m", l.age_minutes)).color(MUTED).size(11.0));
-                    if l.in_demand { ui.label(egui::RichText::new("● in demand").color(GOLD).size(10.5)); }
-                    else if l.gone { ui.label(egui::RichText::new("● gone").color(MUTED).size(10.5)); }
-                    else { ui.label(egui::RichText::new("●").color(GREEN).size(10.5)); }
-                    if ui.small_button("↗").clicked() && !state.search_id.is_empty() {
+                    // Lucide eye left, currency image, price, age, status,
+                    // discreet Lucide arrow opening that listing.
+                    let eye = lucide_eye(ui, 16.0, MUTED);
+                    if eye.hovered() {
+                        egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(),
+                            egui::Id::new(format!("eye-{}", l.id)), |ui| {
+                            ui.label(egui::RichText::new(format!("{} · {}", item.name, item.base)).strong());
+                            for m in &item.modifiers {
+                                ui.label(egui::RichText::new(&m.name).size(11.0));
+                            }
+                            ui.label(egui::RichText::new(format!("Listing: Divine {:.0}", l.price_divine)).color(GREEN));
+                        });
+                    }
+                    if let Some(tex) = &self.divine_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
+                    ui.label(egui::RichText::new(format!("{:.0}", l.price_divine)).color(egui::Color32::WHITE).strong());
+                    let age = if l.age_minutes < 60.0 { format!("{:.0}m", l.age_minutes) }
+                        else if l.age_minutes < 1440.0 { format!("{:.0}h", l.age_minutes / 60.0) }
+                        else { format!("{:.0}d", l.age_minutes / 1440.0) };
+                    ui.label(egui::RichText::new(age).color(MUTED).size(11.0));
+                    if l.in_demand { ui.label(egui::RichText::new("in demand").color(GOLD).size(10.5)); }
+                    else if l.gone { ui.label(egui::RichText::new("gone").color(MUTED).size(10.5)); }
+                    let arrow = lucide_arrow(ui, 15.0, MUTED);
+                    if arrow.clicked() && !state.search_id.is_empty() {
                         open_url(&trade::listing_url(&self.settings.league, &state.search_id));
                     }
                 });
             }
         });
+        if let Some(edited) = edited_item {
+            self.state.lock().unwrap().item = Some(edited.clone());
+            if ui.button("Re-search with these filters").clicked() {
+                run_research(self.state.clone(), self.settings.clone(), edited);
+            }
+        }
         self.footer(ui);
     }
 
@@ -311,10 +456,10 @@ impl App {
         ui.separator();
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                for (icon, tab) in [("⚙", "General"), ("◎", "Price check"), ("⌨", "Hotkeys"),
-                                    ("◈", "Market"), ("✎", "Chat commands"), ("↻", "Updates"), ("ⓘ", "About")] {
+                for tab in ["General", "Price check", "Hotkeys", "Market",
+                            "Chat commands", "Updates", "About"] {
                     let selected = self.settings_tab == tab;
-                    if ui.selectable_label(selected, format!("{icon}  {tab}")).clicked() {
+                    if ui.selectable_label(selected, tab).clicked() {
                         self.settings_tab = tab.into();
                     }
                     ui.add_space(6.0);
@@ -358,19 +503,49 @@ impl App {
                     }
                     "Market" => {
                         ui.label("League");
-                        let leagues = ["Conquerors of Wraeclast", "Standard", "Hardcore"];
+                        // Live league list from the official trade data,
+                        // cached in settings, built-in fallback offline.
+                        let mut leagues = self.state.lock().unwrap().leagues.clone();
+                        if leagues.is_empty() { leagues = self.settings.leagues_cache.clone(); }
+                        if leagues.is_empty() {
+                            leagues = trade::FALLBACK_LEAGUES.iter().map(|l| l.to_string()).collect();
+                        }
+                        if !leagues.contains(&self.settings.league) {
+                            leagues.insert(0, self.settings.league.clone());
+                        }
                         egui::ComboBox::from_id_salt("league").selected_text(self.settings.league.clone())
                             .show_ui(ui, |ui| {
-                                for l in leagues {
-                                    if ui.selectable_label(self.settings.league == l, l).clicked() {
-                                        self.settings.league = l.into(); changed = true;
+                                for l in &leagues {
+                                    if ui.selectable_label(&self.settings.league == l, l).clicked() {
+                                        self.settings.league = l.clone(); changed = true;
                                     }
                                 }
                             });
-                        ui.label(egui::RichText::new("League list refreshes from the official trade data. Divine rate caches about 31 minutes.").color(MUTED).size(10.5));
+                        if ui.button("Refresh league list").clicked() {
+                            let state = self.state.clone();
+                            let cached = self.settings.leagues_cache.clone();
+                            std::thread::spawn(move || {
+                                let (leagues, _live) = trade::leagues_with_fallback(&cached);
+                                state.lock().unwrap().leagues = leagues;
+                            });
+                        }
+                        ui.label(egui::RichText::new("New leagues appear here by themselves from the official trade data. Divine rate caches about 31 minutes.").color(MUTED).size(10.5));
                     }
                     "Chat commands" => {
-                        ui.label(egui::RichText::new("No chat commands configured. Add them in settings.json as [key, text] pairs; they send only when you press the key.").color(MUTED).size(11.0));
+                        ui.label(egui::RichText::new("Key sends the chat text in game. Nothing sends without your key press. Restart applies new keys.").color(MUTED).size(11.0));
+                        let mut remove: Option<usize> = None;
+                        for (i, (key, text)) in self.settings.chat_commands.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                changed |= ui.add(egui::TextEdit::singleline(key).desired_width(70.0).hint_text("F5")).changed();
+                                changed |= ui.add(egui::TextEdit::singleline(text).desired_width(220.0).hint_text("/hideout")).changed();
+                                if ui.small_button("Remove").clicked() { remove = Some(i); }
+                            });
+                        }
+                        if let Some(i) = remove { self.settings.chat_commands.remove(i); changed = true; }
+                        if ui.button("Add chat command").clicked() {
+                            self.settings.chat_commands.push((String::new(), String::new()));
+                            changed = true;
+                        }
                     }
                     "Updates" => {
                         ui.horizontal(|ui| { ui.label("GitHub repo"); changed |= ui.text_edit_singleline(&mut self.settings.github_repo).changed(); });
@@ -394,6 +569,14 @@ impl App {
         });
         if ui.button("Back to price check").clicked() { self.show_settings = false; }
     }
+}
+
+/// Currency image before the number, number not oversized.
+fn price_value(ui: &mut egui::Ui, icon: &Option<egui::TextureHandle>, value: f64, size: f32, color: egui::Color32) {
+    ui.horizontal(|ui| {
+        if let Some(tex) = icon { ui.image((tex.id(), egui::vec2(size, size))); }
+        ui.label(egui::RichText::new(format!("{value:.0}")).color(color).size(size).strong());
+    });
 }
 
 fn chip(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
@@ -426,10 +609,70 @@ impl eframe::App for App {
         visuals.panel_fill = BG; visuals.window_fill = BG;
         visuals.override_text_color = Some(TEXT);
         ctx.set_visuals(visuals);
+        // Decode embedded art once: Cultivation Orb header, granted
+        // skill icon. Currency icons download once in the background.
+        if self.icon.is_none() {
+            self.icon = load_texture(ctx, "cultivation-orb",
+                include_bytes!("../../assets/icon.png"));
+        }
+        if self.skill_icon.is_none() {
+            self.skill_icon = load_texture(ctx, "cast-on-critical",
+                include_bytes!("../../assets/cast-on-critical.png"));
+        }
+        if self.divine_icon.is_none() {
+            if let Some(bytes) = &self.state.lock().unwrap().divine_image {
+                self.divine_icon = load_texture(ctx, "divine-orb", bytes);
+            }
+        }
+        if self.exalted_icon.is_none() {
+            if let Some(bytes) = &self.state.lock().unwrap().exalted_image {
+                self.exalted_icon = load_texture(ctx, "exalted-orb", bytes);
+            }
+        }
+        {
+            let bytes = self.state.lock().unwrap().item_image.clone();
+            if let Some(bytes) = bytes {
+                let key = bytes.len();
+                if self.item_tex.as_ref().map(|(k, _)| *k) != Some(key) {
+                    if let Some(tex) = load_texture(ctx, "item-image", &bytes) {
+                        self.item_tex = Some((key, tex));
+                    }
+                }
+            }
+        }
         #[cfg(windows)]
         while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
             if event.state == global_hotkey::HotKeyState::Pressed {
-                run_check(self.state.clone(), self.settings.clone());
+                match self.hotkey_actions.get(&event.id) {
+                    Some(Action::PriceCheck) => {
+                        run_check(self.state.clone(), self.settings.clone());
+                    }
+                    Some(Action::PinToggle) => {
+                        let mut st = self.state.lock().unwrap();
+                        st.pinned = !st.pinned;
+                        let pinned = st.pinned;
+                        drop(st);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                            if pinned { egui::WindowLevel::AlwaysOnTop }
+                            else { egui::WindowLevel::Normal }));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    Some(Action::Wiki) => {
+                        let name = self.state.lock().unwrap().item.as_ref()
+                            .map(|i| if i.name.is_empty() { i.base.clone() } else { i.name.clone() })
+                            .unwrap_or_else(|| "Path of Exile 2".into());
+                        open_url(&hotkeys::wiki_url(&name));
+                    }
+                    Some(Action::Menu) => {
+                        self.show_settings = !self.show_settings;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    Some(Action::ChatCommand(text)) => {
+                        let text = text.clone();
+                        std::thread::spawn(move || send_chat_command(&text));
+                    }
+                    None => {}
+                }
                 ctx.request_repaint();
             }
         }
@@ -450,42 +693,95 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
-    let settings = Settings::load();
+    let mut settings = Settings::load();
     let state = Arc::new(Mutex::new(CheckState::default()));
-    // Global hotkeys matching Exiled Exchange 2 defaults.
-    #[cfg(windows)]
-    let hotkeys = global_hotkey::GlobalHotKeyManager::new().ok();
-    #[cfg(not(windows))]
-    let hotkeys: Option<()> = None;
-    #[cfg(windows)]
-    if let Some(manager) = &hotkeys {
-        use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-        let _ = manager.register(HotKey::new(Some(Modifiers::CONTROL), Code::KeyD));
-        let _ = manager.register(HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD));
-        let _ = manager.register(HotKey::new(Some(Modifiers::ALT), Code::KeyW));
-        let _ = manager.register(HotKey::new(Some(Modifiers::SHIFT), Code::Space));
+    // Live league list in the background, cached into settings.
+    {
+        let state = state.clone();
+        let cached = settings.leagues_cache.clone();
+        std::thread::spawn(move || {
+            let (leagues, live) = trade::leagues_with_fallback(&cached);
+            state.lock().unwrap().leagues = leagues.clone();
+            if live {
+                let mut s = Settings::load();
+                s.leagues_cache = leagues;
+                s.leagues_updated_unix = now_unix();
+                let _ = s.save();
+            }
+        });
     }
-    // Tray icon, Vaal Cultivation Orb art ships in assets/icon.png.
+    // Global hotkeys from settings, defaults matching Exiled Exchange 2,
+    // plus persisted chat command keys. Each id maps to its own action.
+    let mut hotkey_actions: std::collections::HashMap<u32, Action> = Default::default();
     #[cfg(windows)]
-    let tray = {
-        let rgba = vec![201u8, 151, 28, 255].repeat(32 * 32);
-        tray_icon::Icon::from_rgba(rgba, 32, 32).ok().and_then(|icon| {
-            tray_icon::TrayIconBuilder::new().with_icon(icon)
-                .with_tooltip("Vaal Value").build().ok()
-        })
-    };
+    let hotkeys_manager = global_hotkey::GlobalHotKeyManager::new().ok();
+    #[cfg(windows)]
+    if let Some(manager) = &hotkeys_manager {
+        use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+        for (binding, action) in hotkeys::all_bindings(&settings) {
+            let mut mods = Modifiers::empty();
+            if binding.ctrl { mods |= Modifiers::CONTROL; }
+            if binding.alt { mods |= Modifiers::ALT; }
+            if binding.shift { mods |= Modifiers::SHIFT; }
+            let code = match binding.key.as_str() {
+                "D" => Some(Code::KeyD), "W" => Some(Code::KeyW),
+                "Space" => Some(Code::Space),
+                "F5" => Some(Code::F5), "F6" => Some(Code::F6),
+                "F7" => Some(Code::F7), "F8" => Some(Code::F8),
+                "F9" => Some(Code::F9), "F10" => Some(Code::F10),
+                other if other.len() == 1 => match other.chars().next().unwrap() {
+                    'A' => Some(Code::KeyA), 'B' => Some(Code::KeyB),
+                    'C' => Some(Code::KeyC), 'E' => Some(Code::KeyE),
+                    'F' => Some(Code::KeyF), 'G' => Some(Code::KeyG),
+                    'H' => Some(Code::KeyH), 'Q' => Some(Code::KeyQ),
+                    'R' => Some(Code::KeyR), 'T' => Some(Code::KeyT),
+                    'X' => Some(Code::KeyX), 'Z' => Some(Code::KeyZ),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(code) = code {
+                let hotkey = HotKey::new(if mods.is_empty() { None } else { Some(mods) }, code);
+                if manager.register(hotkey).is_ok() {
+                    hotkey_actions.insert(hotkey.id(), action);
+                }
+            }
+        }
+    }
+    // Tray icon: the decoded Vaal Cultivation Orb art, 32x32 RGBA.
+    #[cfg(windows)]
+    let tray = decode_rgba(include_bytes!("../../assets/icon.png"), 32)
+        .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok())
+        .and_then(|icon| tray_icon::TrayIconBuilder::new().with_icon(icon)
+            .with_tooltip("Vaal Value").build().ok());
     let update_release = if settings.check_updates_on_open {
         update::check_github(&settings.github_repo, VERSION)
     } else { None };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 560.0])
-            .with_always_on_top()
-            .with_title("Vaal Value"),
-        ..Default::default()
-    };
+    // Window icon from the same Cultivation Orb art.
+    let window_icon = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
+        .map(|(rgba, w, h)| egui::IconData { rgba, width: w, height: h });
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([760.0, 560.0])
+        .with_always_on_top()
+        .with_title("Vaal Value");
+    if let Some(icon) = window_icon { viewport = viewport.with_icon(icon); }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // Currency icons download once; textures are created in update().
+    let currency_state = state.clone();
+    std::thread::spawn(move || {
+        let divine = trade::fetch_image_bytes(
+            "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencymodvalues.webp");
+        let exalted = trade::fetch_image_bytes(
+            "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyaddmodtorare.webp");
+        let mut st = currency_state.lock().unwrap();
+        st.divine_image = divine;
+        st.exalted_image = exalted;
+    });
+    let _ = &mut settings;
     let app = App { settings, state, show_settings: false, settings_tab: "General".into(),
         update_release, icon: None, skill_icon: None,
-        #[cfg(windows)] _tray: tray, #[cfg(windows)] _hotkeys: hotkeys };
+        divine_icon: None, exalted_icon: None, item_tex: None, hotkey_actions,
+        #[cfg(windows)] _tray: tray,
+        #[cfg(windows)] _hotkeys: hotkeys_manager };
     eframe::run_native("Vaal Value", options, Box::new(|_cc| Ok(Box::new(app))))
 }

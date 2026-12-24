@@ -19,6 +19,10 @@ pub struct Modifier {
     pub origin: Origin,
     pub tier: Option<u8>,
     pub enabled: bool,
+    /// Search bounds wired into the trade query. Min defaults to the roll,
+    /// Max empty means no limit. Disabled means excluded from the search.
+    #[serde(default)] pub min: Option<f64>,
+    #[serde(default)] pub max: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -120,9 +124,10 @@ pub fn parse_item(text: &str) -> Item {
             let clean = line.split('(').next().unwrap_or(line).trim().to_string();
             let known = KNOWN.iter().any(|k| clean.contains(k));
             let origin = if origin == Origin::Unknown && known { Origin::Suffix } else { origin };
+            let value = first_number(&clean);
             item.modifiers.push(Modifier {
-                raw: line.to_string(), value: first_number(&clean), name: clean,
-                origin, tier: None, enabled: true,
+                raw: line.to_string(), value, name: clean,
+                origin, tier: None, enabled: true, min: value, max: None,
             });
         }
     }

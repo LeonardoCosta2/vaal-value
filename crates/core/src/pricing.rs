@@ -10,6 +10,8 @@ pub struct Listing {
     pub gone: bool,
     pub seller: String,
     pub id: String,
+    /// Official item image URL from the trade listing (item.icon).
+    #[serde(default)] pub icon: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,7 +81,7 @@ mod tests {
     use super::*;
     fn l(price: f64, age: f64, seller: &str) -> Listing {
         Listing { price_divine: price, currency: "divine".into(), age_minutes: age,
-            instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), id: seller.into() }
+            instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), id: seller.into(), icon: String::new() }
     }
     #[test] fn inflated_and_duplicates_removed() {
         let mut v: Vec<Listing> = (0..8).map(|i| l(40.0 + i as f64, 60.0, &format!("s{i}"))).collect();

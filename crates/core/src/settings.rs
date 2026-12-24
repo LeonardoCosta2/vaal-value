@@ -20,6 +20,9 @@ pub struct Settings {
     pub instant_buyout_only: bool,
     pub divine_rate_exalted: f64,
     pub divine_rate_updated_unix: i64,
+    /// League list cached from the live trade data call, with fallback.
+    #[serde(default)] pub leagues_cache: Vec<String>,
+    #[serde(default)] pub leagues_updated_unix: i64,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -30,7 +33,8 @@ impl Default for Settings {
             hotkey_wiki: "Alt+W".into(), hotkey_menu: "Shift+Space".into(),
             chat_commands: vec![], github_repo: String::new(),
             check_updates_on_open: true, instant_buyout_only: true,
-            divine_rate_exalted: 0.0, divine_rate_updated_unix: 0 }
+            divine_rate_exalted: 0.0, divine_rate_updated_unix: 0,
+            leagues_cache: vec![], leagues_updated_unix: 0 }
     }
 }
 impl Settings {
