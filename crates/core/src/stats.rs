@@ -44,13 +44,16 @@ fn preferred_kinds(origin: &Origin) -> &'static [&'static str] {
         Origin::Desecrated => &["explicit", "desecrated"],
         Origin::Crafted | Origin::Essence => &["crafted", "explicit"],
         Origin::Enchant | Origin::Corrupted => &["enchant", "explicit"],
+        Origin::Unique => &["explicit"],
         Origin::Rune => &["rune", "augment", "explicit"],
         _ => &["explicit", "implicit", "fractured", "desecrated", "crafted", "enchant", "augment"],
     }
 }
 
-/// EE2 pseudo row data: (total, default min) when 2+ elemental
-/// resistance types present, essence/crafted included in total.
+/// EE2 pseudo row data: (total, default min) whenever elemental
+/// resistance is present, even one type (gloves/boots with only
+/// fire): marking resistance searches the total, separate types
+/// only when the user turns pseudo off (Leonardo v0.1.38).
 pub fn pseudo_resistance(mods: &[Modifier]) -> Option<(f64, f64)> {
     let res: Vec<&Modifier> = mods.iter().filter(|m|
         (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
@@ -58,7 +61,7 @@ pub fn pseudo_resistance(mods: &[Modifier]) -> Option<(f64, f64)> {
         && !m.all_origins().contains(&Origin::Rune)).collect();
     let types: std::collections::HashSet<&str> = res.iter().map(|m|
         if m.name.contains("Fire") {"fire"} else if m.name.contains("Cold") {"cold"} else {"lightning"}).collect();
-    if types.len() < 2 { return None; }
+    if types.is_empty() { return None; }
     let total: f64 = res.iter().filter_map(|m| m.value).sum();
     Some((total, (total * 0.9).round()))
 }
@@ -130,8 +133,8 @@ impl StatIndex {
             && !m.all_origins().contains(&Origin::Rune)).collect();
         let res_types: std::collections::HashSet<&str> = res.iter().map(|m|
             if m.name.contains("Fire") {"fire"} else if m.name.contains("Cold") {"cold"} else {"lightning"}).collect();
-        let use_pseudo = res_types.len() >= 2;
-        if use_pseudo && pseudo_enabled {
+        let use_pseudo = !res_types.is_empty() && pseudo_enabled;
+        if use_pseudo {
             let total: f64 = res.iter().filter_map(|m| m.value).sum();
             let id = self.by_template.values().flatten()
                 .find(|c| c.kind=="pseudo" && c.id.contains("total_elemental_resistance"))
@@ -345,7 +348,7 @@ mod tests {
         assert_eq!(filters.len(), 3, "hybrid duplicate stat ids merged");
         let ids: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
         assert!(ids.contains(&"explicit.stat_3299347043"), "life {ids:?}");
-        assert!(ids.contains(&"explicit.stat_3372524247"), "fire {ids:?}");
+        assert!(ids.contains(&"pseudo.pseudo_total_elemental_resistance"), "single fire resistance searches pseudo total {ids:?}");
         assert_eq!(ids.iter().filter(|i| **i == "explicit.stat_3321629045").count(), 1);
         let hybrid = filters.iter().find(|f| f["id"] == "explicit.stat_3321629045").unwrap();
         assert_eq!(hybrid["value"]["min"], 113.0, "tier floors 33 + 80 summed");

@@ -1,3 +1,11 @@
+## 0.1.38
+- Pseudo total elemental resistance is the default whenever resistance is marked, even a single type on gloves/boots; separate types only with pseudo off.
+- Unique flavour text excluded (Windscream, Hands of Wisdom and Action): unique mods are Unique origin, never New, numeric rolls checked, fixed mods unchecked, search by name + base + corrupted state.
+- Socket count selector Any/0/1/2/3 on every socketable item, EE2 equipment_filters.rune_sockets min.
+- Quick view aligned: Sockets count both sides, one rune row per socket (icon + name on one line), headers truncated, no wrapping under icons.
+- Currency/stackables resolve fast: poe.ninja types in parallel with 3s timeouts (Currency, Forgemarks, Runes, Essences, Fragments, Omens, Catalysts), Sanguine Iron exchange id, no blocking static icon fetch, honest unavailable instead of stuck checking, panic recovery clears checking.
+- No Vaal Value rate limit, banner, wait or 0:00 message: one search + fetch 10, only a real GGG 429 gets one brief 5s retry.
+
 ## 0.1.37
 - Staff search fixed: invalid fractured/desecrated misc filters removed (trade HTTP 400), raw JSON errors never shown in the UI.
 - Fate Nail ring exactly like EE2: pseudo total elemental resistance 58 min 52 replaces separate cold/lightning, implicit cast min 9 and explicit cast min 19 stay separate, chaos min 35, essence unchecked.

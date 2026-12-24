@@ -2,13 +2,13 @@ use serde::{Deserialize, Serialize};
 fn default_true() -> bool { true }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Origin { Implicit, Prefix, Suffix, Fractured, Desecrated, Essence, Crafted, Corrupted, Enchant, Rune, GrantsSkill, Unknown }
+pub enum Origin { Implicit, Prefix, Suffix, Fractured, Desecrated, Essence, Crafted, Corrupted, Enchant, Rune, GrantsSkill, Unique, Unknown }
 impl Origin {
     pub fn label(&self) -> &'static str {
         match self { Origin::Implicit=>"Implicit", Origin::Prefix=>"Prefix", Origin::Suffix=>"Suffix",
             Origin::Fractured=>"Fractured", Origin::Desecrated=>"Desecrated", Origin::Essence=>"Essence",
             Origin::Crafted=>"Crafted", Origin::Corrupted=>"Corrupted", Origin::Enchant=>"Enchant",
-            Origin::Rune=>"Rune", Origin::GrantsSkill=>"Grants Skill", Origin::Unknown=>"New" }
+            Origin::Rune=>"Rune", Origin::GrantsSkill=>"Grants Skill", Origin::Unique=>"Unique", Origin::Unknown=>"New" }
     }
 }
 
@@ -83,6 +83,10 @@ pub struct Item {
     /// 58 total, min 52 replaces separate cold/lightning AND).
     #[serde(default = "default_true")] pub pseudo_resistance_enabled: bool,
     #[serde(default)] pub pseudo_resistance_min: Option<f64>,
+    /// User-chosen minimum rune sockets (Any=None, else 0..=3),
+    /// EE2 equipment_filters.rune_sockets. Any item that can
+    /// carry sockets exposes the selector (Leonardo v0.1.38).
+    #[serde(default)] pub socket_filter_min: Option<u32>,
     pub grants_skill: Option<String>,
     pub grants_skill_level: Option<u32>,
     #[serde(default)] pub waystone_tier: Option<u32>,
@@ -96,7 +100,7 @@ impl Default for Item {
         item_level: None, quality: None, quality_kind: None, sockets: 0,
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false,
-        pseudo_resistance_enabled: true, pseudo_resistance_min: None,
+        pseudo_resistance_enabled: true, pseudo_resistance_min: None, socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, waystone_tier: None,
         modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
 }
@@ -113,6 +117,15 @@ impl Item {
     }
 }
 
+/// Item classes that can carry rune sockets in PoE2.
+pub fn supports_sockets(item_class: &str) -> bool {
+    matches!(item_class.trim(), "Helmets" | "Body Armours" | "Gloves" | "Boots"
+        | "Shields" | "Tower Shields" | "Crest Shields" | "Targes" | "Bucklers"
+        | "Foci" | "Quivers" | "Bows" | "Claws" | "Daggers" | "Rune Daggers"
+        | "Sceptres" | "Staves" | "Warstaves" | "Wands" | "Crossbows" | "Spears"
+        | "Flails" | "Talismans" | "Traps" | "One Hand Axes" | "One Hand Maces"
+        | "One Hand Swords" | "Two Hand Axes" | "Two Hand Maces" | "Two Hand Swords")
+}
 fn first_number(s: &str) -> Option<f64> {
     let mut cur = String::new(); let mut seen = false;
     for c in s.chars() {
@@ -180,6 +193,7 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
     if lower.contains("rune") || lower.contains("augment") || lower.contains("socketable") {
         origins.push(Origin::Rune);
     }
+    if lower.contains("unique") { origins.push(Origin::Unique); }
     if origins.is_empty() {
         // Breach ring mods arrive as { Breach Prefix Modifier } /
         // { Breach Suffix Modifier } / { Breach Implicit Modifier }:
@@ -290,8 +304,17 @@ pub fn parse_item(text: &str) -> Item {
     let sections: Vec<&str> = text.split("--------").collect();
     let mut header_lines: Vec<&str> = Vec::new();
     let mut pending: Option<BraceHeader> = None;
+    let mut after_corrupted = false;
     for (si, sec) in sections.iter().enumerate() {
-        let mut flavour_section = false;
+        // Unique flavour prose is its own separator section of
+        // numberless sentences after the mods (Windscream: "The
+        // mocking wind..." / "The haunting screams..."). It must
+        // never become New checked modifiers zeroing the search.
+        let sec_lines: Vec<&str> = sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let mut flavour_section = item.rarity == "Unique" && si > 0
+            && !item.modifiers.is_empty() && sec_lines.len() >= 2
+            && sec_lines.iter().all(|l| first_number(l).is_none()
+                && !l.starts_with('{') && !is_state_line(l));
         for line in sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
             if let Some(v) = line.strip_prefix("Item Class:") {
                 item.item_class = v.trim().into();
@@ -332,10 +355,13 @@ pub fn parse_item(text: &str) -> Item {
             if line == "Mirrored" { item.mirrored = true; pending = None; continue; }
             if line == "Sanctified" { item.sanctified = true; pending = None; continue; }
             if line == "Desecrated" { item.desecrated_item = true; pending = None; continue; }
-            if line == "Corrupted" { item.corrupted = true; pending = None; continue; }
+            if line == "Corrupted" { item.corrupted = true; after_corrupted = true; pending = None; continue; }
             if line == "Twice Corrupted" || line == "Double Corrupted" {
-                item.corrupted = true; item.twice_corrupted = true; pending = None; continue;
+                item.corrupted = true; item.twice_corrupted = true; after_corrupted = true; pending = None; continue;
             }
+            // Flavour text follows the Corrupted state line on
+            // uniques; nothing after it is a modifier.
+            if after_corrupted && !is_state_line(line) { pending = None; continue; }
             if is_state_line(line) { pending = None; continue; }
             if let Some(v) = line.strip_prefix("Grants Skill:") {
                 let v = v.trim();
@@ -478,7 +504,8 @@ pub fn parse_item(text: &str) -> Item {
                 Origin::Crafted | Origin::Essence
                 | Origin::Fractured | Origin::Rune));
             let is_resistance = clean.contains("Resistance") && !special_off;
-            let enabled = !special_off && (is_resistance
+            let enabled = !(origin == Origin::Unique && value.is_none())
+                && !special_off && (is_resistance
                 || (!clean.contains("Rarity of Items")
                 && match origin {
                     // EE2 staff checks 74% spell damage T3 too:
@@ -669,7 +696,7 @@ mod tests {
             ("{ Corruption Enhancement \u{2014} Attack }", Origin::Corrupted),
             ("{ Rune Modifier }", Origin::Rune),
             ("{ Augment Modifier }", Origin::Rune),
-            ("{ Unique Modifier }", Origin::Unknown),
+            ("{ Unique Modifier }", Origin::Unique),
         ];
         for (header, want) in cases {
             let t = format!("Item Class: Helmets\nRarity: Rare\nX\nCryptic Helm\n--------\nItem Level: 80\n--------\n{header}\n+40(36-40)% to Fire Resistance");

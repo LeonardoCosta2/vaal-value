@@ -196,9 +196,17 @@ pub fn currency_id_for_name(name: &str) -> Option<String> {
     })
 }
 pub fn is_currency_item(item: &Item) -> bool {
+    // Every stackable: currency, forgemarks/bloodvials (Sanguine
+    // Iron, Auric Gold), essences, runes/augments, omens, catalysts,
+    // fragments. All resolve through exchange + poe.ninja, never
+    // gear search, never stuck checking (Leonardo v0.1.38).
     item.base == "Stackable Currency"
         || item.rarity.eq_ignore_ascii_case("Currency")
+        || matches!(item.item_class.trim(),
+            "Stackable Currency" | "Augments" | "Essences" | "Omens"
+            | "Catalysts" | "Fragments" | "Splinters" | "Trial Keys")
         || item.raw_text.contains("Item Class: Stackable Currency")
+        || item.raw_text.contains("Item Class: Augments")
 }
 pub fn exchange_body(currency_id: &str) -> Value {
     json!({ "query": { "status": { "option": "online" },
@@ -590,6 +598,14 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // "Invalid filter: fractured" on Ghoul Chant (v0.1.36).
     // EE2 searches those mods by their stat, which we already do.
     if item.unidentified { misc["identified"] = json!({ "option": "false" }); }
+    // User-chosen minimum rune sockets (Any/0/1/2/3), EE2
+    // equipment_filters.rune_sockets, any socketable item.
+    if let Some(min) = item.socket_filter_min {
+        if crate::parser::supports_sockets(&item.item_class) {
+            query["filters"]["equipment_filters"] = json!({ "filters": {
+                "rune_sockets": { "min": min } } });
+        }
+    }
     // Item level is shown as a chip, not a hard filter: an exact ilvl
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
@@ -830,8 +846,10 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
                 let rates = fetch_currency_rates_map(league);
                 let ninja = rates.get(&id).copied();
                 let price = currency_unit_price(&listings, ninja);
+                // No data/static fetch here: it blocked currency
+                // checks for seconds. Icon thread resolves art.
                 let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
-                    .or_else(|| static_currency_icon_url(&id, &item.name));
+                    .or_else(|| currency_icon_url(&id).map(String::from));
                 crate::log::log(&format!("currency exchange price id={id} pick={price:?} icon={icon:?}"));
                 return Ok(SearchResult { id: v["id"].as_str().unwrap_or_default().into(),
                     listings, total, unmapped: vec![], relaxed: 0, similar: false,
@@ -850,14 +868,17 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
             return Ok(SearchResult { id: String::new(), listings: vec![],
                 total: 0, unmapped: vec![], relaxed: 0, similar: false,
                 currency_price: Some(price),
-                currency_icon_url: static_currency_icon_url(&id, &item.name),
+                currency_icon_url: currency_icon_url(&id).map(String::from),
                 generic: false });
         }
     }
-    match exchange {
-        Ok((status, v)) => Err(http_error_status(status, &v, "exchange")),
-        Err(e) => Err(e),
-    }
+    // Honest unavailable within seconds, never stuck checking:
+    // empty price + no listings, UI says unavailable, no invention.
+    crate::log::log(&format!("currency unavailable id={id} exchange={exchange:?}"));
+    Ok(SearchResult { id: String::new(), listings: vec![], total: 0,
+        unmapped: vec![], relaxed: 0, similar: false,
+        currency_price: None, currency_icon_url: currency_icon_url(&id).map(String::from),
+        generic: false })
 }
 
 /// Days since unix epoch for a civil date (Howard Hinnant algorithm).
@@ -1039,7 +1060,7 @@ pub fn fetch_divine_rate(league: &str) -> Option<f64> {
     let url = format!(
         "https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency",
         urlencode(league));
-    let v: Value = agent().get(&url).send().ok()?.json().ok()?;
+    let v: Value = agent().get(&url).timeout(std::time::Duration::from_secs(3)).send().ok()?.json().ok()?;
     parse_divine_rate(&v)
 }
 
@@ -1054,7 +1075,7 @@ pub fn parse_currency_rates(v: &Value) -> Option<(f64, f64)> {
 }
 pub fn fetch_currency_rates(league: &str) -> Option<(f64, f64)> {
     let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency", urlencode(league));
-    let v: Value = agent().get(&url).send().ok()?.json().ok()?;
+    let v: Value = agent().get(&url).timeout(std::time::Duration::from_secs(3)).send().ok()?.json().ok()?;
     parse_currency_rates(&v)
 }
 /// Official currency art by trade currency id. Unknown id returns
@@ -1271,6 +1292,36 @@ mod waystone_currency_tests {
         assert!(is_currency_item(&cur));
         assert_eq!(exchange_body("divine")["query"]["want"][0],"divine");
     }
+    #[test] fn windscream_and_hands_unique_flavour_excluded_search_name_base() {
+        // Leonardo v0.1.38: flavour lines became New checked mods
+        // and Windscream / Hands of Wisdom and Action found 0.
+        let wind="Item Class: Boots\nRarity: Unique\nWindscream\nFeathered Sandals\n--------\nQuality: +20%\nEnergy Shield: 98 (augmented)\n--------\nRequires: Level 50, 45 Int\n--------\nSockets: S S\n--------\nItem Level: 79\n--------\n{ Rune Modifier }\n5% increased Movement Speed (rune)\n{ Rune Modifier }\n+22% to Fire Resistance (rune)\n--------\n{ Unique Modifier }\n18(15-20)% increased Movement Speed\n{ Unique Modifier }\n100(50-100)% increased Energy Shield\n{ Unique Modifier }\n+10(10-20) to Intelligence\n{ Unique Modifier }\nCurse Skills have 12(10-20)% increased Cast Speed\n{ Unique Modifier }\nCurses have no Activation Delay\n{ Unique Modifier }\nWhispers of Doom\n--------\nCorrupted\n--------\nThe mocking wind, a shielding spell,\nThe haunting screams, a maddening hell";
+        let it=parse_item(wind);
+        assert!(it.corrupted && it.sockets==2);
+        assert!(!it.modifiers.iter().any(|m| m.name.contains("mocking") || m.name.contains("haunting")), "{:?}", it.modifiers.iter().map(|m|&m.name).collect::<Vec<_>>());
+        assert!(!it.modifiers.iter().any(|m| m.origin==crate::parser::Origin::Unknown), "unique mods not New");
+        assert!(it.modifiers.iter().filter(|m| m.origin==crate::parser::Origin::Unique && m.value.is_some()).all(|m| m.enabled));
+        assert!(it.modifiers.iter().filter(|m| m.origin==crate::parser::Origin::Unique && m.value.is_none()).all(|m| !m.enabled));
+        let body=search_body(&it);
+        assert_eq!(body["query"]["name"],"Windscream");
+        assert_eq!(body["query"]["type"],"Feathered Sandals");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["twice_corrupted"]["option"],"false");
+        assert!(!body.to_string().contains("mocking"));
+        // Socket selector 0/1/2/3 -> equipment rune_sockets min.
+        for min in [0,1,2,3] {
+            let mut it2=it.clone(); it2.socket_filter_min=Some(min);
+            let b=search_body(&it2);
+            assert_eq!(b["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],min,"{b}");
+        }
+        let hands="Item Class: Gloves\nRarity: Unique\nHands of Wisdom and Action\nSinister Gloves\n--------\nSockets: S S\n--------\nItem Level: 82\n--------\n{ Unique Modifier }\nAdds 1(1-10) to 10(10-20) Lightning Damage to Attacks per 10 Intelligence\n{ Unique Modifier }\n+25(20-30) to Intelligence\n{ Unique Modifier }\n+30(25-35)% to Lightning Resistance\n--------\nCorrupted\n--------\nWisdom is the mother of action,\nand action is the proof of wisdom.";
+        let it=parse_item(hands);
+        assert_eq!(category_trade_id(&it.item_class),Some("armour.gloves"));
+        assert!(!it.modifiers.iter().any(|m| m.name.contains("mother") || m.origin==crate::parser::Origin::Unknown));
+        let body=search_body(&it);
+        assert_eq!(body["query"]["name"],"Hands of Wisdom and Action");
+        assert_eq!(body["query"]["type"],"Sinister Gloves");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"unique");
+    }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");
         assert_eq!(total_label(25_000, 10), "10000+ listings");
@@ -1330,6 +1381,11 @@ mod fetch_fixture_tests {
         assert!(is_currency_item(&it));
         assert_eq!(currency_id_for_name("Greater Regal Orb").as_deref(), Some("greater-regal-orb"));
         assert_eq!(currency_id_for_name("Divine Orb").as_deref(), Some("divine"));
+        // Sanguine Iron stuck checking v0.1.37: Forgemark stackable.
+        let sang=parse_item("Item Class: Stackable Currency\nRarity: Currency\nSanguine Iron\n--------\nStack Size: 1/20\n--------\nApplies a Greater Forgemark in place of a modifier of your choice on a Weapon or Quiver");
+        assert!(is_currency_item(&sang));
+        assert_eq!(currency_id_for_name(&sang.name).as_deref(), Some("sanguine-iron"));
+        assert_eq!(exchange_body("sanguine-iron")["query"]["want"][0],"sanguine-iron");
         let body = search_body(&it);
         assert_ne!(body["query"]["type"], "Stackable Currency");
         let ex = exchange_body("greater-regal-orb");
@@ -1534,13 +1590,24 @@ pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
             }
         }
     }
-    // Auric Gold lives under Forgemarks, not Currency (1.69 Divine
-    // live); Runes covers socketable stackables. Merge all three.
+    // Auric Gold / Sanguine Iron live under Forgemarks, not
+    // Currency; Runes/Essences/etc cover other stackables.
+    // Parallel with 3s timeout each: sequential 10s timeouts
+    // left Sanguine Iron stuck on checking live (v0.1.37).
+    const NINJA_TYPES: &[&str] = &["Currency", "Forgemarks", "Runes",
+        "Essences", "Fragments", "Omens", "Catalysts"];
     let mut merged = CurrencyRates::new();
-    for typ in ["Currency", "Forgemarks", "Runes"] {
+    let handles: Vec<_> = NINJA_TYPES.iter().map(|typ| {
         let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}", urlencode(league));
-        if let Ok(v) = agent().get(&url).send().and_then(|r| r.json::<Value>()) {
-            for (k, val) in parse_currency_rates_map(&v) { merged.entry(k).or_insert(val); }
+        std::thread::spawn(move || {
+            agent().get(&url).timeout(std::time::Duration::from_secs(3))
+                .send().and_then(|r| r.json::<Value>()).ok()
+                .map(|v| parse_currency_rates_map(&v))
+        })
+    }).collect();
+    for h in handles {
+        if let Ok(Some(map)) = h.join() {
+            for (k, val) in map { merged.entry(k).or_insert(val); }
         }
     }
     match if merged.is_empty() { Err("no rates") } else { Ok(merged) } {

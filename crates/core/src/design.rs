@@ -223,6 +223,7 @@ pub fn origin_color(origin: &str) -> Rgb {
         "Essence" => (0xc9, 0xa7, 0xff),
         "Corrupted" => (0xe0, 0x5a, 0x4e),
         "Rune" => (0x7a, 0xb8, 0xd9),
+        "Unique" => (0xf0, 0xd4, 0x8a),
         "Crafted" => (0xc9, 0xa7, 0xff),
         "Enchant" => (0xb4, 0x8a, 0xd9),
         _ => ORIGIN_COLOR,
@@ -284,6 +285,16 @@ pub const COMPARE_BETTER_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 pub const COMPARE_WORSE_COLOR: Rgb = (0xff, 0x9a, 0x9a);
 pub const COMPARE_HOVER_GRACE_MS: u64 = 300;
 pub const COMPARE_HEADER_H: f32 = 96.0;
+/// Quick view header: art+name block, then Sockets count line,
+/// then one aligned rune row (icon+name, one line) per socket.
+/// Runes never sit beside the art wrapping under icons.
+pub const COMPARE_SOCKET_LINE_H: f32 = 18.0;
+pub const COMPARE_RUNE_ROW_H: f32 = 28.0;
+pub const COMPARE_RUNE_ICON: f32 = 24.0;
+pub fn compare_header_height(rune_rows: usize) -> f32 {
+    COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H
+        + rune_rows as f32 * COMPARE_RUNE_ROW_H
+}
 pub const COMPARE_GROUP_H: f32 = 24.0;
 pub const COMPARE_VALUE_COL: f32 = 52.0;
 pub const COMPARE_TIER_COL: f32 = 46.0;
@@ -421,6 +432,11 @@ mod tests {
         assert_eq!(h_longer, compare_row_height(Some(long), Some(longer), l.name_w));
         assert_eq!(COMPARE_CARD_PADDING * 2.0 + l.header_text_w, l.card_w);
         assert!(l.name_w >= 120.0, "name column usable: {}", l.name_w);
+    }
+    #[test] fn compare_header_socket_rune_rows_aligned() {
+        assert_eq!(compare_header_height(0), COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H);
+        assert_eq!(compare_header_height(3), COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H + 3.0 * COMPARE_RUNE_ROW_H);
+        assert!(COMPARE_RUNE_ROW_H >= COMPARE_RUNE_ICON);
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (0x23, 0x2b, 0x3a));

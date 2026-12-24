@@ -241,8 +241,6 @@ fn is_current(state: &Arc<Mutex<CheckState>>, generation: u64) -> bool {
     lock_state(state).generation == generation
 }
 
-/// "0:42" / "1:05" countdown for the rate limit timer.
-fn fmt_countdown(secs: u64) -> String { format!("{}:{:02}", secs / 60, secs % 60) }
 
 static LAST_CTRL_D_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Persistent item-art cache: art shows instant on repeat checks,
@@ -314,7 +312,8 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
         }));
         if result.is_err() {
             log("price check thread panicked, recovered");
-            lock_state(&state2).status = "Check failed internally, see log. Try Ctrl+D again.".into();
+            let mut s = lock_state(&state2); s.checking = false;
+            s.status = "Check failed internally, see log. Try Ctrl+D again.".into();
         }
     });
 }
@@ -336,7 +335,8 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
             search_item(state, settings, item, generation)
         })).is_err() {
             log("re-search thread panicked, recovered");
-            lock_state(&state2).status = "Search failed internally, see log.".into();
+            let mut s = lock_state(&state2); s.checking = false;
+            s.status = "Search failed internally, see log.".into();
         }
     });
 }
@@ -486,6 +486,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
                 s.status = if s.currency_price.is_some() {
                     "Live trade exchange price per unit.".into()
+                } else if trade::is_currency_item(&item) {
+                    "Price unavailable right now. No price invented.".into()
                 } else if result.similar {
                     "Similar items: no exact base listings, same checked attributes.".into()
                 } else if result_total == 0 {
@@ -593,13 +595,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     let age_min = ((now_unix() - at) / 60).max(0);
                     s.estimate = Some(est);
                     s.status = if e.is_rate_limited() {
-                        format!("Trade rate limit: GGG caps searches, so Vaal Value waits instead of retrying. Next search in {} ({}s). Last known price for {name}, checked {age_min}m ago. Not live.", fmt_countdown(e.retry_after_secs()), e.retry_after_secs())
+                        "Trade unavailable right now. Try Ctrl+D again in a few seconds. Last known price for {name}, checked {age_min}m ago. Not live.".to_string()
                     } else {
                         format!("Trade unavailable. Last known price for {name}, checked {age_min}m ago. Not live.")
                     };
                 } else {
                     s.status = if e.is_rate_limited() {
-                        format!("Trade rate limit: GGG caps searches, so Vaal Value waits instead of retrying. Next search in {} ({}s). No price invented.", fmt_countdown(e.retry_after_secs()), e.retry_after_secs())
+                        "Trade unavailable right now. Try Ctrl+D again in a few seconds. No price invented.".to_string()
                     } else {
                         "Trade unavailable. No live price, nothing invented.".into()
                     };
@@ -1176,6 +1178,36 @@ impl App {
             }
             let mut item_edit = item.clone();
             let mut dirty = false;
+            // Socket count selector Any/0/1/2/3 for every item
+            // that can carry sockets (Leonardo v0.1.38).
+            if vaal_core::parser::supports_sockets(&item_edit.item_class) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                    ui.label(txt("Sockets min", 12.0, col(d::TOP_TEXT)));
+                    for (label, val) in [("Any", None), ("0", Some(0)),
+                        ("1", Some(1)), ("2", Some(2)), ("3", Some(3))] {
+                        let selected = item_edit.socket_filter_min == val;
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(if val.is_none() { 38.0 } else { 26.0 }, 24.0),
+                            egui::Sense::click());
+                        ui.painter().rect_filled(rect, 0.0, if selected {
+                            egui::Color32::from_rgb(0x3a,0x4a,0x63)
+                        } else { col(d::MOD_INPUT_BG) });
+                        ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32,
+                            if selected { egui::Color32::from_rgb(0xe8,0xc1,0x5a) }
+                            else { col(d::MOD_INPUT_BORDER) }));
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER,
+                            label, inter_bold(11.0),
+                            if selected { egui::Color32::WHITE } else { col(d::TOP_TEXT) });
+                        if resp.clicked() && !selected {
+                            item_edit.socket_filter_min = val; dirty = true;
+                        }
+                    }
+                    ui.label(txt(&format!("item has {}", item_edit.sockets),
+                        11.0, col(d::ORIGIN_COLOR)));
+                });
+                ui.add_space(10.0);
+            }
             // Runes: one row side by side, image+name+checkbox,
             // no Min/Max (Leonardo v0.1.25).
             let rune_idx: Vec<usize> = item_edit.modifiers.iter().enumerate()
@@ -1479,7 +1511,13 @@ impl App {
             d::compare_row_height(row.ours.as_deref(), row.theirs.as_deref(), layout.name_w)
         ).sum();
         let groups = (!rows_implicit.is_empty() as u8 + !rows_explicit.is_empty() as u8) as f32;
-        let height = (d::COMPARE_HEADER_H + groups * d::COMPARE_GROUP_H
+        let rune_rows = compare.item.modifiers.iter()
+            .filter_map(|m| m.socketable.clone()).count()
+            .max(compare.listing.item.socketed.len())
+            .max(compare.item.sockets as usize)
+            .max(compare.listing.item.sockets as usize);
+        let height = (d::compare_header_height(rune_rows) + 86.0
+            + groups * d::COMPARE_GROUP_H
             + rows_h + d::COMPARE_FOOTER_H + d::COMPARE_PADDING * 2.0 + 8.0)
             .clamp(250.0, 760.0);
         let outer = ctx.input(|i| i.viewport().outer_rect)
@@ -2114,6 +2152,10 @@ fn filter_changes(old: &Item, new: &Item) -> Vec<String> {
         out.push(format!("Min {}: total Elemental Resistance",
             new.pseudo_resistance_min.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into())));
     }
+    if old.socket_filter_min != new.socket_filter_min {
+        out.push(format!("Sockets min {}",
+            new.socket_filter_min.map(|v| v.to_string()).unwrap_or_else(|| "Any".into())));
+    }
     for (a, b) in old.modifiers.iter().zip(new.modifiers.iter()) {
         if a.enabled != b.enabled {
             out.push(format!("{} {}", if b.enabled { "on" } else { "off" }, b.name));
@@ -2181,7 +2223,9 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
          compare.item.item_level,
          compare.item.grants_skill.clone().map(|s| format!("Grants Skill: {s}")),
          compare.item.corrupted, compare.item.sockets,
-         compare.item.modifiers.iter().filter_map(|m| m.socketable.clone()).collect::<Vec<_>>()),
+         { let mut v: Vec<String> = Vec::new();
+           for n in compare.item.modifiers.iter().filter_map(|m| m.socketable.clone()) {
+               if !v.contains(&n) { v.push(n); } } v }),
         ("Listing", listing_tex, listing_name, listing_base, li.item_level,
          li.grants.first().cloned(), li.corrupted, li.sockets, li.socketed.clone()),
     ];
@@ -2246,49 +2290,66 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.add(egui::Label::new(bold(&name, d::ITEM_NAME_SIZE,
-                            col(d::ITEM_NAME_COLOR))).wrap_mode(egui::TextWrapMode::Wrap));
+                            col(d::ITEM_NAME_COLOR))).truncate());
                         let sub = match ilvl {
                             Some(il) => format!("{base} · Item Level {il}"),
                             None => base.clone(),
                         };
                         ui.add(egui::Label::new(txt(&sub,
-                            d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
-                            .wrap_mode(egui::TextWrapMode::Wrap));
+                            d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR))).truncate());
                         if let Some(g) = &grants {
                             ui.add(egui::Label::new(txt(g, d::GRANTS_FONT_SIZE,
-                                col(d::GRANTS_COLOR))).wrap_mode(egui::TextWrapMode::Wrap));
+                                col(d::GRANTS_COLOR))).truncate());
                         }
                         if corrupted {
                             ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,
                                 col(d::CHIP_CORRUPT_COLOR)));
                         }
-                        if sockets > 0 || !runes.is_empty() {
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(5.0, 2.0);
-                                for i in 0..sockets.max(runes.len() as u32) {
-                                    let name = runes.get(i as usize);
-                                    let tex = name.and_then(|n| socketable_texes_h
-                                        .get(&vaal_core::socketables::canonical_socketable_name(n)))
-                                        .or_else(|| origin_texes_h.get("Rune"));
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(24.0, 24.0), egui::Sense::hover());
-                                    ui.painter().circle_filled(rect.center(), 12.0,
-                                        egui::Color32::from_rgb(0x11,0x18,0x27));
-                                    ui.painter().circle_stroke(rect.center(), 12.0,
-                                        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0x6f,0x81,0x99)));
-                                    if let Some(tex) = tex {
-                                        draw_image_fit(ui, egui::Rect::from_center_size(
-                                            rect.center(), egui::vec2(18.0, 18.0)), tex);
-                                    }
-                                    if let Some(name) = name {
-                                        ui.label(txt(name, 11.0, col(d::origin_color("Rune"))));
-                                    }
-                                }
-                            });
-                        }
                     });
                 });
+                // Sockets count + one aligned rune row each:
+                // icon circle + name on ONE line, never wrapping
+                // under the icon (Leonardo v0.1.38).
+                ui.add_space(6.0);
+                let socket_count = sockets.max(runes.len() as u32);
+                cell(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
+                    d::COMPARE_SOCKET_LINE_H,
+                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(bold(&format!("Sockets: {socket_count}"),
+                        11.0, col(d::APP_TEXT)));
+                });
+                for i in 0..socket_count {
+                    let name = runes.get(i as usize);
+                    let tex = name.and_then(|n| socketable_texes_h
+                        .get(&vaal_core::socketables::canonical_socketable_name(n)))
+                        .or_else(|| origin_texes_h.get("Rune"));
+                    cell(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
+                        d::COMPARE_RUNE_ROW_H,
+                        egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(d::COMPARE_RUNE_ICON, d::COMPARE_RUNE_ICON),
+                            egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(),
+                            d::COMPARE_RUNE_ICON / 2.0,
+                            egui::Color32::from_rgb(0x11,0x18,0x27));
+                        ui.painter().circle_stroke(rect.center(),
+                            d::COMPARE_RUNE_ICON / 2.0,
+                            egui::Stroke::new(2.0_f32,
+                                egui::Color32::from_rgb(0x6f,0x81,0x99)));
+                        if name.is_some() {
+                            if let Some(tex) = tex {
+                                draw_image_fit(ui, egui::Rect::from_center_size(
+                                    rect.center(), egui::vec2(18.0, 18.0)), tex);
+                            }
+                        }
+                        ui.add_space(8.0);
+                        let label = name.cloned().unwrap_or_else(|| "Empty socket".into());
+                        let c = name.map(|n| col(vaal_core::socketables::socketable_color(n)))
+                            .unwrap_or(col(d::ORIGIN_COLOR));
+                        ui.add(egui::Label::new(txt(&label, 11.0, c)).truncate());
+                    });
+                }
                 // Price + status on ONE line inside the listing card.
                 if let Some((amount, currency, meta, ctex)) = &price_line {
                     ui.add_space(8.0);
@@ -2305,7 +2366,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         }).collect();
         let mut right = cells.remove(1);
         let mut left = cells.remove(0);
-        row2(ui, d::COMPARE_HEADER_H + 86.0, &mut *left, &mut *right);
+        let rune_rows = headers.iter().map(|h| (h.7 as usize).max(h.8.len())).max().unwrap_or(0);
+        row2(ui, d::compare_header_height(rune_rows) + 86.0, &mut *left, &mut *right);
     }
     for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
         if rows.is_empty() { continue; }
