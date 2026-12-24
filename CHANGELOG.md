@@ -1,3 +1,8 @@
+## v0.1.19
+- Mod desecrated e fractured ao mesmo tempo mostra os dois ícones lado a lado, bone e Fracturing Orb, com os dois rótulos nas cores das origens.
+- Busca de raro pela base exata, Gold Amulet, nunca categoria nem nome, em todos os níveis de relaxamento.
+- Relaxamento respeita o orçamento de rate limit, sem spam de buscas.
+
 ## v0.1.18
 - Parser: every advanced-description brace header is metadata for the next line, never a modifier row. { Corruption Enhancement } on The Vertex no longer becomes a New modifier (unmapped inflated); { Enhancement }, desecrated/fractured/essence/crafted/rune/augment/unique headers audited the same way.
 - Phrases inside the item are not modifiers: flavour quote sections, usage instructions, gem/support descriptions, parenthetical explanations, "Name: value" property lines (Cast Time, Mana Cost, Spirit), requirements, grants and state lines filtered; bare socketable names become disabled provenance rows with their own icon/color. Real no-number mods survive.

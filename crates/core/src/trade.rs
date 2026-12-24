@@ -954,6 +954,16 @@ mod waystone_currency_tests {
         assert!(body["query"].get("name").is_none());
         assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none(), "{body}");
     }
+    #[test] fn woe_beads_gold_amulet_exact_base_all_levels() {
+        let t="Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Fractured Desecrated Prefix Modifier \"Charged\" (Tier: 1) }\n+2 to Level of all Spell Skills\n+40% to Fire Resistance (suffix)";
+        let it=parse_item(t);
+        for level in 0..RELAX_LEVELS {
+            let (body,_)=relaxed_body(&it,None,level);
+            assert_eq!(body["query"]["type"],"Gold Amulet","level {level}");
+            assert!(body["query"].get("name").is_none());
+            assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none(),"{body}");
+        }
+    }
     #[test] fn rates_and_icons() {
         let v=json!({"core":{"rates":{"exalted":292.1,"chaos":23.57}}});
         assert_eq!(parse_currency_rates(&v),Some((292.1,23.57)));

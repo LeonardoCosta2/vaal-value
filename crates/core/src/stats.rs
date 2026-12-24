@@ -80,8 +80,14 @@ impl StatIndex {
     pub fn map_modifier(&self, m: &Modifier) -> Option<String> {
         let template = normalize_template(&m.name);
         let candidates = self.by_template.get(&template)?;
-        for kind in preferred_kinds(&m.origin) {
-            if let Some(hit) = candidates.iter().find(|c| c.kind == *kind) {
+        // Multi-origin mod (desecrated + fractured): try every
+        // origin family, explicit equivalent first.
+        let mut kinds: Vec<&str> = Vec::new();
+        for o in m.all_origins() {
+            for k in preferred_kinds(&o) { if !kinds.contains(k) { kinds.push(k); } }
+        }
+        for kind in kinds {
+            if let Some(hit) = candidates.iter().find(|c| c.kind == kind) {
                 return Some(hit.id.clone());
             }
         }
@@ -253,7 +259,10 @@ mod tests {
                 {"id":"desecrated.stat_736967255","text":"#% increased Chaos Damage","type":"desecrated"}]}]});
         let idx = StatIndex::from_stats_json(&v);
         let t = "Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n10(8-12)% increased Cast Speed\n{ Prefix Modifier \"Chaotic\" (Tier: 1) }\n36(33-40)% increased Chaos Damage (desecrated)\n{ Suffix Modifier \"of the Skilled\" (Tier: 1) }\n20(17-20)% increased Cast Speed\n{ Suffix Modifier \"of the Ice\" (Tier: 2) }\n+24(21-25)% to Cold Resistance\n{ Suffix Modifier \"of the Storm\" (Tier: 2) }\n+34(31-35)% to Lightning Resistance";
-        let item = parse_item(t);
+        let mut item = parse_item(t);
+        // Desecrated off by default; user re-checks it, then it
+        // must search the explicit equivalent.
+        for m in item.modifiers.iter_mut() { m.enabled = true; }
         let (filters, unmapped) = idx.stat_filters(&item.modifiers);
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let cast: Vec<_> = filters.iter().filter(|f| f["id"].as_str().unwrap_or("").contains("2891184298")).collect();

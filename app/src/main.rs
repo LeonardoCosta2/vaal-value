@@ -250,7 +250,7 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
             if !is_current(&state, generation) { log("stale check discarded after clipboard"); return; }
             let item = parse_item(&text);
             log(&format!("parsed item: {} ({}) mods=[{}]", item.name, item.base,
-                item.modifiers.iter().map(|m| format!("{}:{}{}", m.origin.label(), m.name,
+                item.modifiers.iter().map(|m| format!("{}:{}{}", m.all_origins().iter().map(|o| o.label()).collect::<Vec<_>>().join("+"), m.name,
                     if m.enabled { "" } else { " (off)" }))
                     .collect::<Vec<_>>().join(" | ")));
             search_item(state, settings, item, generation);
@@ -1026,11 +1026,14 @@ impl App {
             for m in item_edit.modifiers.iter_mut() {
                 // Named socketable: its own icon only. Generic
                 // rune art is only for unnamed rune mods.
-                let tex = match &m.socketable {
-                    Some(name) => self.socketable_icons.get(name),
-                    None => self.origin_icons.get(m.origin.label()),
+                // Every origin icon side by side: desecrated bone
+                // + Fracturing Orb when a mod is both (Woe Beads).
+                let texes: Vec<&egui::TextureHandle> = match &m.socketable {
+                    Some(name) => self.socketable_icons.get(name).into_iter().collect(),
+                    None => m.all_origins().iter()
+                        .filter_map(|o| self.origin_icons.get(o.label())).collect(),
                 };
-                mod_row(ui, total, m, &mut dirty, tex);
+                mod_row(ui, total, m, &mut dirty, &texes);
             }
             if dirty { edited_item = Some(item_edit); }
         });
@@ -1671,7 +1674,7 @@ fn mod_line_job(line: &str, value_color: egui::Color32,
 /// align start. Inputs 52x28, bg #212228, border, centered 12px.
 fn mod_row(ui: &mut egui::Ui, total: f32,
            m: &mut vaal_core::parser::Modifier, dirty: &mut bool,
-           origin_tex: Option<&egui::TextureHandle>) {
+           origin_texes: &[&egui::TextureHandle]) {
     ui.add_space(d::MOD_PADDING_Y);
     let row_top = ui.cursor().top();
     let mut row_left = ui.cursor().left();
@@ -1693,9 +1696,10 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let special = matches!(m.origin, Origin::Fractured | Origin::Desecrated
-                    | Origin::Essence | Origin::Corrupted | Origin::Rune
-                    | Origin::Crafted | Origin::Enchant);
+                let special = m.all_origins().iter().any(|o| matches!(o,
+                    Origin::Fractured | Origin::Desecrated | Origin::Essence
+                    | Origin::Corrupted | Origin::Rune | Origin::Crafted
+                    | Origin::Enchant));
                 let rest = if let Some(name) = &m.socketable {
                     // The rune's own color (Betrayal = chaos purple),
                     // even though the provenance row is not searchable.
@@ -1710,23 +1714,29 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 }
             });
             ui.add_space(d::ORIGIN_MARGIN_TOP);
-            let origin_text = match (&m.socketable, &m.affix) {
-                (Some(name), _) => format!("{} · {}", m.origin.label(), name),
-                (None, Some(a)) => format!("{} · {}", m.origin.label(), a),
-                (None, None) => m.origin.label().to_string() };
-            let origin_color = match &m.socketable {
-                Some(name) => col(socketables::socketable_color(name)),
-                None => col(d::origin_color(m.origin.label())),
-            };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                if let Some(tex) = origin_tex {
+                for tex in origin_texes {
                     image_fit(ui, 18.0, tex);
                     ui.add_space(4.0);
                 }
-                // Prefix/Suffix keep their agreed color; only the
-                // range gets the slightly different highlight.
-                ui.label(txt(&origin_text, d::ORIGIN_SIZE, origin_color));
+                // Both labels, each in its origin color:
+                // Desecrated green, Fractured red.
+                for (i, o) in m.all_origins().iter().enumerate() {
+                    if i > 0 { ui.label(txt(" · ", d::ORIGIN_SIZE, col(d::ORIGIN_COLOR))); }
+                    let c = match &m.socketable {
+                        Some(name) => col(socketables::socketable_color(name)),
+                        None => col(d::origin_color(o.label())),
+                    };
+                    ui.label(txt(o.label(), d::ORIGIN_SIZE, c));
+                }
+                if let Some(name) = &m.socketable {
+                    ui.label(txt(&format!(" · {name}"), d::ORIGIN_SIZE,
+                        col(socketables::socketable_color(name))));
+                } else if let Some(a) = &m.affix {
+                    ui.label(txt(&format!(" · {a}"), d::ORIGIN_SIZE,
+                        col(d::origin_color(m.origin.label()))));
+                }
                 if let Some((lo, hi)) = m.range {
                     ui.label(txt(&format!(" · range {lo:.0} to {hi:.0}"),
                         d::ORIGIN_SIZE, col(d::RANGE_COLOR)));

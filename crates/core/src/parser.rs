@@ -11,12 +11,22 @@ impl Origin {
     }
 }
 
+impl Modifier {
+    pub fn all_origins(&self) -> Vec<Origin> {
+        if self.origins.is_empty() { vec![self.origin.clone()] } else { self.origins.clone() }
+    }
+    pub fn has_origin(&self, o: &Origin) -> bool { self.all_origins().contains(o) }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Modifier {
     pub raw: String,
     pub value: Option<f64>,
     pub name: String,
     pub origin: Origin,
+    /// All origins when one mod has several, e.g. a desecrated mod
+    /// later fractured: [Desecrated, Fractured]. Empty in old data
+    /// means just `origin`. UI shows every icon/label side by side.
+    #[serde(default)] pub origins: Vec<Origin>,
     pub tier: Option<u8>,
     pub enabled: bool,
     /// Search bounds wired into the trade query. Min defaults to the roll,
@@ -91,19 +101,20 @@ fn first_number(s: &str) -> Option<f64> {
     if seen { cur.parse().ok() } else { None }
 }
 
-fn origin_of(line: &str) -> Origin {
+fn origins_of(line: &str) -> Vec<Origin> {
     let l = line.to_lowercase();
-    if l.contains("(fractured)") { Origin::Fractured }
-    else if l.contains("(desecrated)") { Origin::Desecrated }
-    else if l.contains("(essence)") { Origin::Essence }
-    else if l.contains("(crafted)") { Origin::Crafted }
-    else if l.contains("(corrupted)") { Origin::Corrupted }
-    else if l.contains("(enchant)") { Origin::Enchant }
-    else if l.contains("(rune)") || l.contains("(added rune)") { Origin::Rune }
-    else if l.contains("(implicit)") { Origin::Implicit }
-    else if l.contains("(prefix)") { Origin::Prefix }
-    else if l.contains("(suffix)") { Origin::Suffix }
-    else { Origin::Unknown }
+    let mut out = Vec::new();
+    // Order is display order: desecrated bone before fractured orb.
+    for (tag, origin) in [("(desecrated)", Origin::Desecrated),
+        ("(fractured)", Origin::Fractured), ("(essence)", Origin::Essence),
+        ("(crafted)", Origin::Crafted), ("(corrupted)", Origin::Corrupted),
+        ("(enchant)", Origin::Enchant), ("(implicit)", Origin::Implicit),
+        ("(prefix)", Origin::Prefix), ("(suffix)", Origin::Suffix)] {
+        if l.contains(tag) { out.push(origin); }
+    }
+    if l.contains("(rune)") || l.contains("(added rune)") { out.push(Origin::Rune); }
+    if out.is_empty() { out.push(Origin::Unknown); }
+    out
 }
 
 const KNOWN: &[&str] = &["Resistance","Cast Speed","Spell Damage","Chaos Damage","Mana","Energy Shield",
@@ -115,7 +126,7 @@ const PROPERTIES: &[&str] = &["Armour", "Evasion Rating", "Energy Shield", "Ward
     "Physical Damage", "Elemental Damage", "Chaos Damage", "Fire Damage", "Cold Damage",
     "Lightning Damage", "Critical Hit Chance", "Attacks per Second", "Spirit"];
 
-struct BraceHeader { origin: Origin, affix: Option<String>, tier: Option<u8> }
+struct BraceHeader { origins: Vec<Origin>, affix: Option<String>, tier: Option<u8> }
 
 /// Advanced description header line, e.g.
 /// { Prefix Modifier "Aggressor's" (Tier: 2) — Life, Armour, Evasion }
@@ -131,24 +142,33 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
     let inner = line.strip_prefix('{')?.strip_suffix('}')?.trim();
     if inner.is_empty() { return None; }
     let lower = inner.to_lowercase();
-    let origin = if lower.contains("corruption enhancement")
-            || lower.contains("corruption enchantment") { Origin::Corrupted }
-        else if lower.contains("desecrated") { Origin::Desecrated }
-        else if lower.contains("fractured") { Origin::Fractured }
-        else if lower.contains("essence") { Origin::Essence }
-        else if lower.contains("crafted") { Origin::Crafted }
-        else if lower.contains("enhancement") || lower.contains("enchant") { Origin::Enchant }
-        else if lower.contains("rune") || lower.contains("augment")
-            || lower.contains("socketable") { Origin::Rune }
-        else if lower.contains("implicit") { Origin::Implicit }
-        else if lower.contains("prefix") { Origin::Prefix }
-        else if lower.contains("suffix") { Origin::Suffix }
-        else if lower.contains("corrupted") { Origin::Corrupted }
-        else { Origin::Unknown };
+    let mut origins: Vec<Origin> = Vec::new();
+    // A mod can carry several origins at once: Woe Beads Gold Amulet
+    // mod came from desecrated and is fractured (Leonardo). Collect
+    // every special origin in the header, bone before orb.
+    if lower.contains("desecrated") { origins.push(Origin::Desecrated); }
+    if lower.contains("fractured") { origins.push(Origin::Fractured); }
+    if lower.contains("essence") { origins.push(Origin::Essence); }
+    if lower.contains("crafted") { origins.push(Origin::Crafted); }
+    if lower.contains("corruption enhancement") || lower.contains("corruption enchantment") {
+        origins.push(Origin::Corrupted);
+    } else if lower.contains("enhancement") || lower.contains("enchant") {
+        origins.push(Origin::Enchant);
+    }
+    if lower.contains("rune") || lower.contains("augment") || lower.contains("socketable") {
+        origins.push(Origin::Rune);
+    }
+    if origins.is_empty() {
+        origins.push(if lower.contains("implicit") { Origin::Implicit }
+            else if lower.contains("prefix") { Origin::Prefix }
+            else if lower.contains("suffix") { Origin::Suffix }
+            else if lower.contains("corrupted") { Origin::Corrupted }
+            else { Origin::Unknown });
+    }
     let affix = inner.split('"').nth(1).map(|s| s.to_string());
     let tier = inner.split("Tier:").nth(1)
         .and_then(|rest| first_number(rest)).map(|n| n as u8);
-    Some(BraceHeader { origin, affix, tier })
+    Some(BraceHeader { origins, affix, tier })
 }
 
 /// Strip roll ranges and origin tags from a mod line:
@@ -285,7 +305,7 @@ pub fn parse_item(text: &str) -> Item {
                 if let Some(name) = bare_socketable_name(line) {
                     item.modifiers.push(Modifier {
                         raw: line.to_string(), value: None, name: line.to_string(),
-                        origin: Origin::Rune, tier: None, enabled: false,
+                        origin: Origin::Rune, origins: vec![Origin::Rune], tier: None, enabled: false,
                         min: None, max: None, affix: None, range: None,
                         socketable: Some(name),
                     });
@@ -300,7 +320,7 @@ pub fn parse_item(text: &str) -> Item {
                 pending = None;
                 item.modifiers.push(Modifier {
                     raw: line.to_string(), value: None, name: line.to_string(),
-                    origin: Origin::Rune, tier: None, enabled: false,
+                    origin: Origin::Rune, origins: vec![Origin::Rune], tier: None, enabled: false,
                     min: None, max: None, affix: None, range: None,
                     socketable: Some(socketable),
                 });
@@ -334,13 +354,23 @@ pub fn parse_item(text: &str) -> Item {
             let header = pending.take();
             let (clean, range) = clean_mod_line(line);
             if clean.is_empty() { continue; }
-            let mut origin = header.as_ref().map(|h| h.origin.clone())
-                .unwrap_or_else(|| origin_of(line));
+            let mut origins = header.as_ref().map(|h| h.origins.clone())
+                .unwrap_or_else(|| origins_of(line));
+            // Header plus trailing tags can each carry one origin.
+            for o in origins_of(line) {
+                if o != Origin::Unknown && !origins.contains(&o)
+                    && !matches!(o, Origin::Prefix | Origin::Suffix | Origin::Implicit) {
+                    origins.push(o);
+                }
+            }
+            origins.sort_by_key(|o| match o {
+                Origin::Desecrated => 0, Origin::Fractured => 1, _ => 2 });
+            let mut origin = origins[0].clone();
             let known = KNOWN.iter().any(|k| clean.contains(k));
             // Only plain-copy lines get the known-word guess. A brace
             // header already told us the origin; Unknown there (unique
             // mods) stays New instead of a fabricated Suffix.
-            if header.is_none() && origin == Origin::Unknown && known { origin = Origin::Suffix; }
+            if header.is_none() && origin == Origin::Unknown && known { origin = Origin::Suffix; origins = vec![Origin::Suffix]; }
             let value = first_number(&clean);
             // EE2 default selection (create-stat-filters.ts): explicit
             // prefix/suffix only when tier <= 2, desecrated/crafted off,
@@ -349,14 +379,16 @@ pub fn parse_item(text: &str) -> Item {
             // copy, unique rolls) stays on. User can re-check any mod
             // and Search re-runs with the edited set.
             let tier = header.as_ref().and_then(|h| h.tier);
-            let enabled = !clean.contains("Rarity of Items") && match origin {
-                Origin::Desecrated | Origin::Crafted | Origin::Essence => false,
-                Origin::Prefix | Origin::Suffix => tier.map(|t| t <= 2).unwrap_or(true),
-                _ => true,
-            };
+            let enabled = !clean.contains("Rarity of Items")
+                && !origins.iter().any(|o| matches!(o,
+                    Origin::Desecrated | Origin::Crafted | Origin::Essence))
+                && match origin {
+                    Origin::Prefix | Origin::Suffix => tier.map(|t| t <= 2).unwrap_or(true),
+                    _ => true,
+                };
             item.modifiers.push(Modifier {
                 raw: line.to_string(), value, name: clean,
-                origin,
+                origin, origins,
                 tier,
                 enabled, min: default_min(value), max: None,
                 affix: header.and_then(|h| h.affix), range,
@@ -562,6 +594,22 @@ mod tests {
         assert!(!it.modifiers.iter().any(|m| m.name.contains('{') || m.origin == Origin::Unknown));
     }
 }
+
+    #[test] fn woe_beads_desecrated_and_fractured_both_origins() {
+        // Leonardo: mod came from desecrated and is fractured, show
+        // bone + Fracturing Orb side by side, both labels/colors.
+        for header in ["{ Fractured Desecrated Prefix Modifier \"Charged\" (Tier: 1) }",
+                       "{ Desecrated Prefix Modifier \"of Amanamu\" (Tier: 1) }"] {
+            let suffix = if header.contains("Fractured") { "" } else { " (fractured)" };
+            let t = format!("Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n+18(15-20)% to Fire Resistance (implicit)\n{header}\n+2(2-3) to Level of all Spell Skills{suffix}\n--------\nFractured Item");
+            let it = parse_item(&t);
+            assert_eq!(it.base, "Gold Amulet");
+            let m = it.modifiers.iter().find(|m| m.name.contains("Spell Skills")).unwrap();
+            assert_eq!(m.all_origins(), vec![Origin::Desecrated, Origin::Fractured], "{header}");
+            assert!(m.has_origin(&Origin::Desecrated) && m.has_origin(&Origin::Fractured));
+            assert!(!m.enabled, "desecrated default off even when fractured");
+        }
+    }
 
 #[cfg(test)]
 mod fresh_validation_tests {
