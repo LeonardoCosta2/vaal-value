@@ -32,7 +32,7 @@ pub const FONT_XBOLD: &str = "InterExtraBold";
 /// Every text run sets this explicitly except .meta (1.5).
 pub const LINE_HEIGHT_NORMAL: f32 = 1.21;
 /// Reference overlay logical width the fixed grids are solved at.
-pub const DESIGN_WIDTH: f32 = 560.0;
+pub const DESIGN_WIDTH: f32 = 520.0;
 
 // .top
 pub const TOP_PADDING_Y: f32 = 10.0;
@@ -185,7 +185,7 @@ pub const MOD_MARGIN_BOTTOM: f32 = 4.0;
 /// yellow (Leonardo v0.1.23, Divine value area).
 pub const RANGE_COLOR: Rgb = (0xe9, 0xe5, 0xda);
 pub const MOD_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
-pub const CHECK_SIZE: f32 = 21.0;
+pub const CHECK_SIZE: f32 = 15.0; // about font size, slightly bigger (Leonardo)
 pub const CHECK_MARGIN_TOP: f32 = 2.0;
 pub const CHECK_BG: Rgb = (0x2c, 0x36, 0x48);
 pub const CHECK_COLOR: Rgb = (0xe8, 0xc1, 0x5a);
@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(APP_BG, (0x23, 0x2b, 0x3a));
         assert_eq!(SWITCH_WIDTH, 42.0); assert_eq!(SWITCH_HEIGHT, 23.0);
         assert_eq!(SWITCH_KNOB_OFFSET + SWITCH_KNOB_SIZE + SWITCH_KNOB_OFFSET, 21.0);
-        assert_eq!(CHECK_SIZE, 21.0); assert_eq!(TIER_BG, (201, 151, 28));
+        assert_eq!(CHECK_SIZE, 15.0); assert_eq!(TIER_BG, (201, 151, 28));
         assert_eq!(META_LINE_HEIGHT, 1.5);
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
     }

@@ -51,7 +51,7 @@ const SOFT_GOLD: egui::Color32 = egui::Color32::from_rgb(0xd8, 0xb4, 0x5a);
 const SETTINGS_BORDER: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x4a, 0x66);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
-const OVERLAY_SIZE: [f32; 2] = [560.0, 1100.0]; // narrower overlay (Leonardo v0.1.52)
+const OVERLAY_SIZE: [f32; 2] = [520.0, 1100.0]; // narrower overlay (Leonardo v0.1.54)
 const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
@@ -1046,17 +1046,23 @@ fn lucide_icon_at(ui: &egui::Ui, kind: &str, center: egui::Pos2, size: f32, colo
     }
 }
 
+/// Every clickable shows pointer cursor on hover (Leonardo).
+fn pointer(resp: egui::Response) -> egui::Response {
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
 /// Soft gold primary button, dark text, no icon unless asked.
 fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add_sized([ui.available_width(), 44.0],
+    pointer(ui.add_sized([ui.available_width(), 44.0],
         egui::Button::new(bold(label, 14.0, INPUT_BG))
-            .fill(SOFT_GOLD).stroke(egui::Stroke::NONE).rounding(0.0))
+            .fill(SOFT_GOLD).stroke(egui::Stroke::NONE).rounding(0.0)))
 }
 /// Dark secondary button, settings border, white text, no icon.
+/// Min width so Log in never squeezes (Leonardo screenshot).
 fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(egui::Button::new(bold(label, 13.0, TEXT))
-        .fill(INPUT_BG).stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
-        .rounding(0.0).min_size(egui::vec2(0.0, 36.0)))
+    pointer(ui.add_sized([104.0, 38.0],
+        egui::Button::new(bold(label, 13.0, TEXT))
+            .fill(INPUT_BG).stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
+            .rounding(0.0)))
 }
 
 /// Custom dropdown in our style, never the OS default and never
@@ -1065,7 +1071,7 @@ fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
                    options: &[String]) -> Option<String> {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click()); let resp = pointer(resp);
     // egui popup_below_widget only renders while the popup id is
     // open in egui memory (Memory::toggle_popup). The old code
     // flipped its own bool and never opened the popup, so clicks
@@ -1092,7 +1098,7 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
                 egui::Frame::none().fill(CARD).show(ui, |ui| {
                     for opt in options {
                         let (r, row) = ui.allocate_exact_size(
-                            egui::vec2(width - 16.0, 36.0), egui::Sense::click());
+                            egui::vec2(width - 16.0, 36.0), egui::Sense::click()); let row = pointer(row);
                         if row.hovered() { ui.painter().rect_filled(r, 0.0, INPUT_BG); }
                         if opt == selected {
                             lucide_icon_at(ui, "check",
@@ -1245,7 +1251,7 @@ impl App {
                 ui.add_space(d::HEADER_CLOSE_GAP);
                 let (grect, gear) = ui.allocate_exact_size(
                     egui::vec2(30.0, d::HEADER_CLOSE_HEIGHT), egui::Sense::click());
-                gear_rect = grect;
+                gear_rect = grect; let gear = pointer(gear);
                 {
                     // Real Lucide settings gear: toothed outline
                     // (8 teeth) + center circle, clean stroke, no
@@ -1275,7 +1281,7 @@ impl App {
                 let (rect, close) = ui.allocate_exact_size(
                     egui::vec2(d::HEADER_CLOSE_WIDTH, d::HEADER_CLOSE_HEIGHT),
                     egui::Sense::click());
-                close_rect = rect;
+                close_rect = rect; let close = pointer(close);
                 let stroke = egui::Stroke::new(2.0_f32,
                     if close.hovered() { col(d::APP_TEXT) } else { col(d::TOP_TEXT) });
                 let c = rect.center(); let r = 7.0;
@@ -1701,7 +1707,10 @@ impl App {
                     ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
                     for i in &rune_idx {
                         let m = &mut item_edit.modifiers[*i];
-                        ui.horizontal(|ui| {
+                        // Fixed 34px cell, center aligned: both runes
+                        // share one baseline, never one lower.
+                        ui.allocate_ui_with_layout(egui::vec2(232.0, 34.0),
+                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             let tex = m.socketable.as_ref().and_then(|n|
                                 self.socketable_icons.get(&socketables::canonical_socketable_name(n)))
@@ -1710,7 +1719,7 @@ impl App {
                             ui.add_space(6.0);
                             let label = m.socketable.clone().unwrap_or_else(|| m.name.clone());
                             let c = m.socketable.as_ref().map(|n| col(socketables::socketable_color(n))).unwrap_or(col(d::MOD_LINE_COLOR));
-                            ui.label(txt(&label, d::MOD_LINE_SIZE, c));
+                            ui.add(egui::Label::new(txt(&label, d::MOD_LINE_SIZE, c)).truncate());
                         });
                     }
                 });
@@ -1850,7 +1859,7 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for (i, label) in ["Wiki", "PoEDB", "Why this price?"].iter().enumerate() {
                     if i > 0 { ui.add_space(8.0); }
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click()); let resp = pointer(resp);
                     ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x3a,0x4a,0x63));
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
                         inter(13.0), egui::Color32::WHITE);
@@ -1928,7 +1937,7 @@ impl App {
             cell(ui, d::listing_price_width(total), d::LISTING_ICON_SIZE,
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let eye = lucide_eye(ui, d::EYE_SIZE, col(d::EYE_COLOR));
+                let eye = pointer(lucide_eye(ui, d::EYE_SIZE, col(d::EYE_COLOR)));
                 if eye.hovered() || eye.clicked() { eye_hover = Some((eye.rect, eye.clicked())); }
                 ui.add_space(d::LISTING_PRICE_GAP);
                 self.listing_money(ui, l);
@@ -2178,7 +2187,7 @@ impl App {
                                         ("About", "info")] {
                         let selected = self.settings_tab == tab;
                         let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(172.0, 38.0), egui::Sense::click());
+                            egui::vec2(172.0, 38.0), egui::Sense::click()); let resp = pointer(resp);
                         if selected {
                             ui.painter().rect_filled(rect, 0.0, CARD);
                             ui.painter().rect_filled(
@@ -2254,7 +2263,7 @@ impl App {
                         egui::Frame::none().fill(CARD)
                             .inner_margin(egui::Margin::same(16.0)).show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
+                                ui.allocate_ui_with_layout(egui::vec2((ui.available_width()-124.0).max(160.0), 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                                     ui.label(bold("Path of Exile account", 14.0, TEXT));
                                     if vaal_core::auth::has_session() {
                                         let who = if self.settings.poe_account.is_empty() {
@@ -2557,7 +2566,7 @@ fn trade_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let width = text.chars().count() as f32 * 6.1 + d::TRADE_LINK_PADDING_X * 2.0 + if text == "Trade" { 16.0 } else { 0.0 };
     let height = d::TRADE_LINK_FONT_SIZE * d::LINE_HEIGHT_NORMAL
         + d::TRADE_LINK_PADDING_Y * 2.0;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click()); let resp = pointer(resp);
     ui.painter().rect_filled(rect, 0.0, col(d::TRADE_LINK_BG));
     ui.painter().rect_stroke(rect, 0.0,
         egui::Stroke::new(1.0_f32, col(d::TRADE_LINK_BORDER)));
@@ -2613,7 +2622,7 @@ fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color3
 /// states, position is the state, as in the reference.
 fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(d::SWITCH_WIDTH, d::SWITCH_HEIGHT), egui::Sense::click());
+        egui::vec2(d::SWITCH_WIDTH, d::SWITCH_HEIGHT), egui::Sense::click()); let resp = pointer(resp);
     if resp.clicked() { *on = !*on; }
     let painter = ui.painter();
     painter.rect_filled(rect, d::SWITCH_HEIGHT / 2.0, col(d::SWITCH_BG));
@@ -2635,7 +2644,7 @@ fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
 /// handled by caller cell. Disabled: dark box, no check.
 fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(d::CHECK_SIZE, d::CHECK_SIZE), egui::Sense::click());
+        egui::vec2(d::CHECK_SIZE, d::CHECK_SIZE), egui::Sense::click()); let resp = pointer(resp);
     if resp.clicked() { *enabled = !*enabled; }
     ui.painter().rect_filled(rect, 5.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
     ui.painter().rect_stroke(rect, 5.0, egui::Stroke::new(1.5_f32,
@@ -2643,7 +2652,7 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     if *enabled {
         // Lucide check path M20 6 9 17l-5-5 scaled into 21px box.
         let stroke = egui::Stroke::new(2.6_f32, egui::Color32::from_rgb(0xe8,0xc1,0x5a));
-        let p = |x: f32, y: f32| egui::pos2(rect.left() + x / 24.0 * 21.0, rect.top() + y / 24.0 * 21.0);
+        let p = |x: f32, y: f32| egui::pos2(rect.left() + x / 24.0 * d::CHECK_SIZE, rect.top() + y / 24.0 * d::CHECK_SIZE);
         ui.painter().line_segment([p(20.0,6.0), p(9.0,17.0)], stroke);
         ui.painter().line_segment([p(9.0,17.0), p(4.0,12.0)], stroke);
     }
@@ -2651,7 +2660,7 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
 }
 /// Socket circle containing the real rune image; click toggles.
 fn socket_rune(ui: &mut egui::Ui, enabled: &mut bool, tex: Option<&egui::TextureHandle>) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0,30.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0,30.0), egui::Sense::click()); let resp = pointer(resp);
     if resp.clicked() { *enabled = !*enabled; }
     let c = rect.center();
     ui.painter().circle_filled(c, 15.0, egui::Color32::from_rgb(0x11,0x18,0x27));
@@ -2664,7 +2673,7 @@ fn socket_rune(ui: &mut egui::Ui, enabled: &mut bool, tex: Option<&egui::Texture
 }
 /// Rune socket circle checkbox, PoE2 socket style.
 fn socket_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0,18.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0,18.0), egui::Sense::click()); let resp = pointer(resp);
     if resp.clicked() { *enabled = !*enabled; }
     let c = rect.center();
     ui.painter().circle_filled(c, 8.0, col(d::MOD_INPUT_BG));
@@ -3223,7 +3232,12 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         // rows carry stripped text, modifier names
                         // may carry [..|..] markup.
                         let m = item_mods.iter().find(|m|
-                            vaal_core::pricing::strip_mod_markup(&m.name) == *line);
+                            vaal_core::pricing::strip_mod_markup(&m.name) == *line)
+                            .or_else(|| item_mods.iter().find(|m|
+                                vaal_core::pricing::mod_template(&m.name)
+                                    == vaal_core::pricing::mod_template(line)
+                                && vaal_core::pricing::mod_numbers(&m.name)
+                                    == vaal_core::pricing::mod_numbers(line)));
                         let tier = m.and_then(|m| m.tier);
                         let inner = col_w - d::COMPARE_CARD_PADDING * 2.0;
                         let icon_w = m.map(|m| m.all_origins().len() as f32 * 22.0).unwrap_or(0.0);

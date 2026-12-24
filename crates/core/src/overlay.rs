@@ -14,7 +14,7 @@ pub const FOCUS_GRACE_MS: u64 = 4_000;
 /// never push off screen: Leonardo reported no visible close button
 /// in v0.1.3, where a right aligned layout inside a vertically
 /// scrolling area could be clipped by wider content below.
-pub const OVERLAY_WIDTH: f32 = 560.0;
+pub const OVERLAY_WIDTH: f32 = 520.0;
 pub const HEADER_PADDING: f32 = 10.0;
 pub const HEADER_ICON: f32 = 30.0;
 pub const HEADER_LEAGUE_MAX: f32 = 150.0;
@@ -177,7 +177,7 @@ mod tests {
         assert!(header_fits(OVERLAY_WIDTH));
         assert!(header_fits(512.0), "640 physical at DPI 125 percent = 512 logical");
         // Close slot starts well inside the window, never clipped.
-        assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 500.0);
+        assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 460.0);
     }
     #[test] fn trade_hold_until_poe_foreground_again() {
         let mut h = TradeHold::default();

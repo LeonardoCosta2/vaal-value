@@ -473,10 +473,32 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             if let Some(t) = tier_of(e) { out.push(((*line).clone(), t)); }
         }
     };
-    if let Some(a) = item["extended"]["mods"]["implicit"].as_array() {
+    // Real fetch audit 2026-12-24: no extended.mods at all.
+    // Tier lives inside each mod object:
+    // explicitMods:[{description, domain, hash,
+    //   mods:[{name, tier:"P3", level, magnitudes}]}]
+    // Extract that first, every family, exact line text.
+    for key in ["implicitMods","explicitMods","fracturedMods",
+                "desecratedMods","craftedMods","enchantMods"] {
+        if let Some(a) = item[key].as_array() {
+            for entry in a {
+                let Some(raw) = entry["description"].as_str()
+                    .or_else(|| entry["name"].as_str()) else { continue };
+                let line = strip_trade_markup(raw);
+                if let Some(t) = entry["mods"].as_array()
+                    .and_then(|m| m.first()).and_then(|m| tier_of(m)) {
+                    if !mod_tiers.iter().any(|(l, _)| *l == line) {
+                        mod_tiers.push((line, t));
+                    }
+                }
+            }
+        }
+    }
+    let direct_tiers = !mod_tiers.is_empty();
+    if !direct_tiers { if let Some(a) = item["extended"]["mods"]["implicit"].as_array() {
         let lines: Vec<&String> = implicit_mods.iter().collect();
         push_tiers(&lines, a, &mut mod_tiers);
-    }
+    } }
     // Extended explicit sometimes covers every non-implicit family
     // in compare order, fractured and desecrated included, while
     // the lines sit in their own arrays. Length decides the
@@ -488,7 +510,9 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     let explicit_covers_all = ext_explicit
         .map(|a| a.len() == compare_lines.len() && a.len() != explicit.len())
         .unwrap_or(false);
-    if explicit_covers_all {
+    if direct_tiers {
+        // direct object tiers already exact, extended absent
+    } else if explicit_covers_all {
         push_tiers(&compare_lines, ext_explicit.unwrap(), &mut mod_tiers);
     } else {
         for (key, lines) in [("explicit", &explicit),
@@ -1755,6 +1779,20 @@ mod fetch_fixture_tests {
         assert_eq!(li.tier_of("+48 to maximum Energy Shield"), Some(1));
         assert_eq!(li.tier_of("+36 to Dexterity"), Some(2));
         assert_eq!(li.tier_of("+38% to Cold Resistance"), Some(2));
+    }
+    #[test] fn listing_tiers_real_fetch_object_shape() {
+        // Live fetch 2026-12-24: explicitMods objects carry
+        // mods[0].tier P3/S7, extended.mods absent entirely.
+        let li = parse_listing_item(&json!({
+            "name":"Loath Bane","typeLine":"Rending Staff","ilvl":81,
+            "explicitMods":[
+              {"description":"+5 to Level of all [Chaos] [Spell|Spell] Skills","domain":"explicit","mods":[{"name":"x","tier":"P1"}]},
+              {"description":"41% increased Cast Speed","domain":"explicit","mods":[{"name":"y","tier":"S1"}]}],
+            "desecratedMods":[
+              {"description":"Gain 44% of Damage as Extra [Chaos] Damage","domain":"desecrated","mods":[{"name":"z","tier":"P1"}]}]}));
+        assert_eq!(li.tier_of("+5 to Level of all Chaos Spell Skills"), Some(1));
+        assert_eq!(li.tier_of("41% increased Cast Speed"), Some(1));
+        assert_eq!(li.tier_of("Gain 44% of Damage as Extra Chaos Damage"), Some(1));
     }
     #[test] fn fetch_currency_ids_divine_vs_chaos_audit() {
         let v = json!({"result":[

@@ -72,6 +72,10 @@ impl ListingItem {
         let clean = strip_mod_markup(line);
         self.mod_tiers.iter()
             .find(|(l, _)| strip_mod_markup(l) == clean).map(|(_, t)| *t)
+            .or_else(|| self.mod_tiers.iter()
+                .find(|(l, _)| mod_template(l) == mod_template(&clean)
+                    && mod_numbers(l) == mod_numbers(&clean))
+                .map(|(_, t)| *t))
     }
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.base.is_empty()
