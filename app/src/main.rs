@@ -11,6 +11,7 @@ use vaal_core::pricing::{estimate, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action};
+use vaal_core::skills;
 use vaal_core::update;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -33,6 +34,8 @@ struct CheckState {
     pinned: bool,
     unmapped: Vec<String>,
     item_image: Option<Vec<u8>>,
+    skill_image: Option<Vec<u8>>,
+    skill_image_for: String,
     divine_image: Option<Vec<u8>>,
     exalted_image: Option<Vec<u8>>,
     leagues: Vec<String>,
@@ -45,7 +48,7 @@ struct App {
     settings_tab: String,
     update_release: Option<update::Release>,
     icon: Option<egui::TextureHandle>,
-    skill_icon: Option<egui::TextureHandle>,
+    skill_icon: Option<(String, egui::TextureHandle)>,
     divine_icon: Option<egui::TextureHandle>,
     exalted_icon: Option<egui::TextureHandle>,
     item_tex: Option<(usize, egui::TextureHandle)>,
@@ -96,6 +99,16 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
             let mut s = state.lock().unwrap();
             s.status = format!("Checking {} in {}...", item.name, settings.league);
             s.item = Some(item.clone());
+            // Never show the previous item's skill icon on this one.
+            s.skill_image = None;
+            s.skill_image_for = item.grants_skill.clone().unwrap_or_default();
+        }
+        // Granted skill icon by name, any skill, cached on disk.
+        if let Some(skill) = &item.grants_skill {
+            if let Some(bytes) = skills::fetch_skill_icon(skill) {
+                let mut s = state.lock().unwrap();
+                if s.skill_image_for == *skill { s.skill_image = Some(bytes); }
+            }
         }
         let mut settings = settings;
         let mut ninja_down = false;
@@ -298,7 +311,7 @@ impl App {
                 ui.label(egui::RichText::new(&item.name).color(egui::Color32::from_rgb(240, 212, 138)).size(17.0).strong());
                 if let Some(skill) = &item.grants_skill {
                     ui.horizontal(|ui| {
-                        if let Some(tex) = &self.skill_icon { ui.image((tex.id(), egui::vec2(22.0, 22.0))); }
+                        if let Some((for_skill, tex)) = &self.skill_icon { if for_skill == skill { ui.image((tex.id(), egui::vec2(22.0, 22.0))); } }
                         ui.label(egui::RichText::new("Grants Skill:").color(MUTED).size(11.5));
                         let label = match item.grants_skill_level {
                             Some(l) => format!("Level {l} {skill}"), None => skill.clone(),
@@ -615,9 +628,26 @@ impl eframe::App for App {
             self.icon = load_texture(ctx, "cultivation-orb",
                 include_bytes!("../../assets/icon.png"));
         }
-        if self.skill_icon.is_none() {
-            self.skill_icon = load_texture(ctx, "cast-on-critical",
-                include_bytes!("../../assets/cast-on-critical.png"));
+        // Granted skill texture keyed by skill name. Fetched icon wins;
+        // embedded Cast on Critical art is only its offline fallback.
+        {
+            let (skill_name, skill_bytes) = {
+                let st = self.state.lock().unwrap();
+                (st.skill_image_for.clone(), st.skill_image.clone())
+            };
+            if !skill_name.is_empty()
+                && self.skill_icon.as_ref().map(|(n, _)| n.as_str()) != Some(skill_name.as_str()) {
+                self.skill_icon = skill_bytes.as_deref()
+                    .and_then(|b| load_texture(ctx, "granted-skill", b))
+                    .map(|tex| (skill_name.clone(), tex))
+                    .or_else(|| {
+                        if skills::normalize_skill_name(&skill_name) == "castoncritical" {
+                            load_texture(ctx, "cast-on-critical",
+                                include_bytes!("../../assets/cast-on-critical.png"))
+                                .map(|tex| (skill_name.clone(), tex))
+                        } else { None }
+                    });
+            }
         }
         if self.divine_icon.is_none() {
             if let Some(bytes) = &self.state.lock().unwrap().divine_image {

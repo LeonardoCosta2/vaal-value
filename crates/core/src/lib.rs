@@ -2,6 +2,7 @@ pub mod hotkeys;
 pub mod parser;
 pub mod pricing;
 pub mod settings;
+pub mod skills;
 pub mod stats;
 pub mod trade;
 pub mod update;
