@@ -1,3 +1,6 @@
+## 0.1.44
+- Login window captures an existing session: if it opens already logged in (page still on /login), the POESESSID cookie is polled from the first tick and verified against /api/profile immediately, then the window closes and Settings shows Logged in as the account. No relogin or navigation away from /login needed. A changed cookie at login verifies at once, the same anonymous cookie only re-verifies every 5s so /api/profile is not hammered while logging in.
+
 ## 0.1.43
 - Settings opens from every entry point: Lucide gear in the overlay header (reserved slot beside the X), clickable footer Shift+Space Menu, tray Settings and Shift+Space all funnel through one logged open/close path with shared state, so the input thread resizes to settings when opening and back to overlay when closing. Back to price check also at the top of Settings.
 - Bramble Claw gloves find listings: flat Energy Shield on armour now maps to the trade Local stat (stat_4052037485), not the global ES stat no glove has, same local handling for Armour/Evasion/Accuracy and weapon Attack Speed/Crit/Block. Withered Magnitude implicit, leech and armour gain-on-kill start unchecked; strong set is pseudo total resistance, mana, local flat ES and increased ES, the shape that matched 222 in the official trade.

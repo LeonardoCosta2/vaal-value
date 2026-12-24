@@ -793,9 +793,16 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
         window.set_focus();
         log("poe login window open, loading official login page");
         let mut tx = Some(tx);
-        let mut last_check = std::time::Instant::now()
-            - std::time::Duration::from_secs(2);
-        let mut tried: Option<String> = None;
+        // v0.1.44: the window can open already logged in (persistent
+        // webview profile) with the page still on /login. The old
+        // poll skipped every /login URL, so an existing session was
+        // never captured and it waited for a relogin that never came.
+        // Poll the cookies from the first tick, whatever the URL:
+        // verify_session (/api/profile) is what proves the cookie is
+        // a logged-in account, not the page path.
+        let started = std::time::Instant::now();
+        let mut last_check: Option<std::time::Instant> = None;
+        let mut poll = vaal_core::auth::SessionCapturePoll::default();
         event_loop.run(move |event, _, control_flow| {
             *control_flow = ControlFlow::Poll;
             if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
@@ -805,22 +812,22 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
-            if tx.is_none() || last_check.elapsed() < std::time::Duration::from_millis(1200) {
-                return;
+            if tx.is_none() { return; }
+            if let Some(t) = last_check {
+                if t.elapsed() < std::time::Duration::from_millis(500) { return; }
             }
-            last_check = std::time::Instant::now();
-            let url = webview.url().unwrap_or_default();
-            if !url.contains("pathofexile.com") || url.contains("/login") { return; }
+            last_check = Some(std::time::Instant::now());
             let Ok(cookies) = webview.cookies_for_url("https://www.pathofexile.com") else { return };
             let Some(sess) = cookies.iter()
                 .find(|c| c.name() == "POESESSID")
                 .map(|c| c.value().to_string()) else { return };
-            if tried.as_deref() == Some(sess.as_str()) { return; }
-            tried = Some(sess.clone());
+            if !poll.should_verify(&sess, started.elapsed().as_millis() as u64) { return; }
             if let Some(account) = vaal_core::auth::verify_session(&sess) {
                 log(&format!("poe login verified account={account}"));
                 if let Some(tx) = tx.take() { let _ = tx.send(Ok((sess, account))); }
                 *control_flow = ControlFlow::Exit;
+            } else {
+                log("poe login cookie present but not a logged-in account yet, still waiting");
             }
         });
         }));
@@ -1928,7 +1935,7 @@ impl App {
                         } else {
                             ui.label(egui::RichText::new("Not logged in. Anonymous searches hit the stricter IP rate limit.").color(MUTED).size(11.0));
                             if self.login_rx.is_some() {
-                                ui.label(egui::RichText::new("Login window open. Log in there, Steam button works too.").color(MUTED).size(11.0));
+                                ui.label(egui::RichText::new("Login window open. If you are already logged in there it captures by itself, no relogin needed. Steam button works too.").color(MUTED).size(11.0));
                             } else if ui.button("Log in to Path of Exile").clicked() {
                                 self.login_rx = Some(spawn_login_window());
                                 self.login_status = "Opening login window...".into();

@@ -29,6 +29,33 @@ pub fn set_session(value: Option<String>) {
     if let Ok(mut s) = SESSION.lock() { *s = value; }
 }
 
+/// Decides when the login window should verify a POESESSID it just
+/// read from the webview cookies. The window may open already logged
+/// in (persistent webview profile, page still on /login showing the
+/// account), so capture must not wait for a navigation away from
+/// /login: the first valid cookie is verified immediately, a changed
+/// cookie (anonymous -> logged in) is verified at once, and the same
+/// cookie is only re-verified after a pause so an anonymous cookie
+/// does not hammer /api/profile while the user is still logging in.
+#[derive(Default)]
+pub struct SessionCapturePoll {
+    last_value: Option<String>,
+    last_attempt_ms: u64,
+}
+
+impl SessionCapturePoll {
+    pub fn should_verify(&mut self, value: &str, now_ms: u64) -> bool {
+        if !valid_session(value) { return false; }
+        let changed = self.last_value.as_deref() != Some(value);
+        if !changed && now_ms.saturating_sub(self.last_attempt_ms) < 5_000 {
+            return false;
+        }
+        self.last_value = Some(value.to_string());
+        self.last_attempt_ms = now_ms;
+        true
+    }
+}
+
 pub fn has_session() -> bool {
     SESSION.lock().map(|s| s.is_some()).unwrap_or(false)
 }
@@ -140,6 +167,21 @@ mod tests {
         assert!(!valid_session("0123456789abcdef; other=1"));
         assert!(!valid_session("0123456789abcdef\r\nX: y"));
         assert!(!valid_session(""));
+    }
+    #[test] fn capture_poll_verifies_existing_session_immediately() {
+        // Already logged in when the window opens: first cookie seen
+        // verifies at once, no navigation or relogin needed.
+        let mut poll = SessionCapturePoll::default();
+        assert!(poll.should_verify("0123456789abcdef0123456789abcdef", 0));
+        // Same cookie is not re-verified every poll tick.
+        assert!(!poll.should_verify("0123456789abcdef0123456789abcdef", 500));
+        assert!(!poll.should_verify("0123456789abcdef0123456789abcdef", 4_999));
+        // After the pause it retries (transient verify failure).
+        assert!(poll.should_verify("0123456789abcdef0123456789abcdef", 5_000));
+        // Cookie changing at login verifies immediately.
+        assert!(poll.should_verify("fedcba9876543210fedcba9876543210", 5_100));
+        // Invalid values never verify.
+        assert!(!poll.should_verify("short", 9_999));
     }
     #[test] fn cookie_header_only_when_set() {
         set_session(None);
