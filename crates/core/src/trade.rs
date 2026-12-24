@@ -14,7 +14,7 @@ impl MarketState {
             MarketState::TradeDown => Some("Trade unavailable. Showing last known price."),
             MarketState::NinjaDown => None, // rate only: header shows it discreetly, no banner
             MarketState::BothDown => Some("Market unavailable. Showing last known price."),
-            MarketState::RateLimited => Some("Trade rate limit. Showing cached result."),
+            MarketState::RateLimited => None, // no rate-limit banner (Leonardo)
         }
     }
 }
@@ -43,33 +43,41 @@ fn agent() -> reqwest::blocking::Client { http_client() }
 /// budget queue: min interval spacing, X-Rate-Limit headers
 /// recorded, and during cooldown nothing is sent at all.
 /// Returns (status, json body).
-pub fn trade_send_json(kind: crate::ratelimit::RequestKind,
-                       build: impl FnOnce(&reqwest::blocking::Client)
+pub fn trade_send_json(_kind: crate::ratelimit::RequestKind,
+                       mut build: impl FnMut(&reqwest::blocking::Client)
                            -> reqwest::blocking::RequestBuilder)
     -> Result<(u16, Value), TradeError> {
-    let _permit = crate::ratelimit::acquire(kind)
-        .map_err(|secs| TradeError::RateLimited { retry_after_secs: secs })?;
-    let client = agent();
-    let resp = build(&client).header("Accept", "application/json").header("Accept-Language", "en").send()
-        .map_err(|e| TradeError::Network(e.to_string()))?;
-    let status = resp.status().as_u16();
-    let mut raw_headers: Vec<(String, String)> = Vec::new();
-    let mut retry_after = None;
-    for (name, value) in resp.headers() {
-        let name = name.as_str().to_lowercase();
-        let Ok(value) = value.to_str() else { continue };
-        if name == "retry-after" || name.starts_with("x-rate-limit") {
-            raw_headers.push((name.clone(), value.to_string()));
+    // No our rate limit: send immediately. Real GGG 429 only:
+    // one brief 5s retry, EE2 style, then return the response.
+    for attempt in 0..2 {
+        let client = agent();
+        let resp = build(&client).header("Accept", "application/json").header("Accept-Language", "en").send()
+            .map_err(|e| TradeError::Network(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let mut raw_headers: Vec<(String, String)> = Vec::new();
+        let mut retry_after = None;
+        for (name, value) in resp.headers() {
+            let name = name.as_str().to_lowercase();
+            let Ok(value) = value.to_str() else { continue };
+            if name == "retry-after" || name.starts_with("x-rate-limit") {
+                raw_headers.push((name.clone(), value.to_string()));
+            }
+            if name == "retry-after" {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64).unwrap_or(0);
+                retry_after = crate::ratelimit::parse_retry_after(value, now);
+            }
         }
-        if name == "retry-after" {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64).unwrap_or(0);
-            retry_after = crate::ratelimit::parse_retry_after(value, now);
+        crate::ratelimit::note_response(status, &raw_headers, retry_after);
+        let v: Value = resp.json().map_err(|e| TradeError::Network(e.to_string()))?;
+        if status == 429 && attempt == 0 {
+            crate::log::log("trade real GGG 429, one brief 5s retry");
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            continue;
         }
+        return Ok((status, v));
     }
-    crate::ratelimit::note_response(status, &raw_headers, retry_after);
-    let v: Value = resp.json().map_err(|e| TradeError::Network(e.to_string()))?;
-    Ok((status, v))
+    unreachable!()
 }
 pub fn trade_get_json(url: &str) -> Result<(u16, Value), TradeError> {
     trade_send_json(crate::ratelimit::RequestKind::Other, |c| c.get(url))
@@ -77,10 +85,8 @@ pub fn trade_get_json(url: &str) -> Result<(u16, Value), TradeError> {
 fn trade_post_json(url: &str, body: &Value) -> Result<(u16, Value), TradeError> {
     trade_send_json(crate::ratelimit::RequestKind::Search, |c| c.post(url).json(body))
 }
-/// Seconds until the next trade search is allowed (UI countdown).
-pub fn rate_limit_remaining_secs() -> u64 { crate::ratelimit::cooldown_remaining_secs() }
-/// Exact unlock time (unix secs) from the real GGG header, 0 = none.
-pub fn rate_limit_unlock_unix() -> i64 { crate::ratelimit::cooldown_until_unix() }
+pub fn rate_limit_remaining_secs() -> u64 { 0 }
+pub fn rate_limit_unlock_unix() -> i64 { 0 }
 
 pub const FALLBACK_LEAGUES: &[&str] =
     &["Conquerors of Wraeclast", "HC Conquerors of Wraeclast", "Standard", "Hardcore"];
@@ -639,13 +645,6 @@ fn comparable_usable(item: &Item, listings: &[Listing]) -> usize {
 }
 pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
     -> Result<SearchResult, TradeError> {
-    // Never retry during cooldown: no stats, no rates, no search
-    // request leaves the app until the countdown ends.
-    let cooldown = rate_limit_remaining_secs();
-    if cooldown > 0 {
-        crate::log::log(&format!("trade search skipped, rate limit cooldown {cooldown}s left"));
-        return Err(TradeError::RateLimited { retry_after_secs: cooldown });
-    }
     if is_currency_item(item) {
         return exchange_search(league, item, divine_in_exalted, chaos_per_divine);
     }
@@ -680,41 +679,9 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!("trade search http={status} total={total} result_ids={} unmapped={}",
         ids.len(), unmapped.len()));
     if total == 0 || ids.is_empty() {
-        // Stage 2 (Leonardo): exact base first, if none then
-        // similars in the category with SAME checked attributes.
-        if let Some(body2) = similar_body(item, &body) {
-            crate::log::log(&format!("trade stage2 similar category query {}",
-                body_summary(&body2)));
-            let (status2, v2) = trade_post_json(&search_url(league), &body2)?;
-            if (200..300).contains(&status2) {
-                let total2 = v2["total"].as_u64().unwrap_or(0);
-                let id2 = v2["id"].as_str().unwrap_or_default().to_string();
-                let ids2: Vec<String> = v2["result"].as_array()
-                    .map(|a| a.iter().take(FETCH_SAMPLE_IDS)
-                        .filter_map(|x| x.as_str().map(String::from)).collect())
-                    .unwrap_or_default();
-                crate::log::log(&format!(
-                    "trade stage2 http={status2} total={total2} result_ids={}", ids2.len()));
-                if total2 > 0 && !ids2.is_empty() {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs() as i64).unwrap_or(0);
-                    let mut listings = Vec::new();
-                    for chunk in ids2.chunks(FETCH_MAX_IDS) {
-                        let (fs, fv) = trade_get_json(&fetch_url(chunk, &id2))?;
-                        if !(200..300).contains(&fs) {
-                            return Err(http_error_status(fs, &fv, "fetch"));
-                        }
-                        listings.extend(parse_fetch_listings_rated(
-                            &fv, divine_in_exalted, chaos_per_divine, now, &rates).0);
-                    }
-                    let listings = crate::pricing::comparable_listings(item, &listings);
-                    return Ok(SearchResult { id: id2, listings, total: total2,
-                        unmapped, relaxed: 0, similar: true,
-                        currency_price: None, currency_icon_url: None, generic: false });
-                }
-            }
-        }
+        // One search only, fetch 10 (Leonardo v0.1.31): exact+
+        // similar double query spent budget and 429'd. Zero is
+        // zero until filters change and Search is pressed.
         crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
         return Ok(SearchResult { id, listings: vec![], total, unmapped,
             relaxed: 0, similar: false, currency_price: None, currency_icon_url: None, generic: is_generic_body(item, &body) });
@@ -740,37 +707,9 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={} sample_rows={}",
         t_fetch.elapsed().as_millis(), t0.elapsed().as_millis(), listings.len()));
     crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
-    // Comparability widen (Fate Nail): exact base returned only
-    // Breach quality rings, 0 comparable. Widen to category
-    // similars with the SAME checked attributes (resistances
-    // included by default) for a realistic sample, labelled
-    // Similar items. Never price from 3 inflated noncomparable.
-    let usable = comparable_usable(item, &listings);
-    if usable < 5 {
-        if let Some(body2) = similar_body(item, &body) {
-            crate::log::log(&format!(
-                "trade widen comparable usable={usable} of {} exact, category similars {}",
-                listings.len(), body_summary(&body2)));
-            if let Ok((id2, total2, mut wider)) = search_and_fetch(
-                league, &body2, divine_in_exalted, chaos_per_divine, &rates) {
-                let seen: std::collections::HashSet<String> =
-                    listings.iter().map(|l| l.id.clone()).collect();
-                wider.retain(|l| !seen.contains(&l.id));
-                crate::log::log(&format!(
-                    "trade widen total={total2} fetched={} comparable_usable={}",
-                    wider.len(), comparable_usable(item, &wider)));
-                if comparable_usable(item, &wider) > usable {
-                    let mut merged = crate::pricing::comparable_listings(item, &listings);
-                    merged.extend(crate::pricing::comparable_listings(item, &wider));
-                    return Ok(SearchResult { id: id2, listings: merged, total: total2,
-                        unmapped, relaxed: 0, similar: true,
-                        currency_price: None, currency_icon_url: None, generic: false });
-                }
-            }
-        }
-    }
-    let listings = crate::pricing::comparable_listings(item, &listings);
-    crate::log::log(&format!("trade search done listings={} skipped_currency={skipped}", listings.len()));
+    // Show fetched listings; estimate_comparable excludes
+    // noncomparable from price only, never hides every item.
+    crate::log::log(&format!("trade search done listings={} comparable={} skipped_currency={skipped}", listings.len(), comparable_usable(item,&listings)));
     Ok(SearchResult { id, listings, total, unmapped, relaxed: 0,
         similar: false, currency_price: None, currency_icon_url: None,
         generic: is_generic_body(item, &body) })
@@ -783,7 +722,7 @@ fn http_error_status(status: u16, v: &Value, what: &str) -> TradeError {
         // header means unlock unknown (0), never an assumed 60s.
         let wait = msg.split_whitespace().filter_map(|w| w.parse::<u64>().ok())
             .next().unwrap_or(0)
-            .max(rate_limit_remaining_secs());
+            ;
         crate::log::log(&format!("trade {what} http=429 rate limited retry_after={wait}s body={}", snippet(v)));
         TradeError::RateLimited { retry_after_secs: wait }
     } else {

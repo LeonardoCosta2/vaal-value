@@ -1,3 +1,6 @@
+## 0.1.31
+- No Vaal Value rate limit: no spacing, cooldown, banner or persisted unlock. One search, fetch 10, real GGG 429 gets one brief 5s retry. Fetched listings always show, comparability filters price only.
+
 ## 0.1.30
 - Market reality pricing: online sale status like EE2 default, asking-price listings included with instant weighted higher, stale and inflated guards kept. Fate Nail prices in Exalted/Chaos range, never 65 Divine from securable-only Breach rings.
 

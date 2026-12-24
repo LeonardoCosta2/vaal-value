@@ -868,29 +868,8 @@ impl App {
             });
         }
         let state = lock_state(&self.state).clone();
-        let rate_wait = if matches!(state.market, Some(MarketState::RateLimited)) { trade::rate_limit_remaining_secs().min(5) } else { 0 };
-        if rate_wait > 0 {
-            // Live countdown, discreet band under the header. The
-            // overlay repaints 4x/s while this is up (update loop).
-            band(ui, egui::Color32::from_rgb(58, 38, 38),
-                 d::PANEL_PADDING_X, 6.0, None, |ui| {
-                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 16.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(192, 80, 70));
-                    ui.add_space(8.0);
-                    ui.label(bold(&format!("Rate limit: next search in {} ({}s).",
-                        fmt_countdown(rate_wait), rate_wait),
-                        11.0, egui::Color32::from_rgb(240, 190, 150)));
-                    ui.add_space(6.0);
-                    ui.label(txt("GGG limit hit. Press Search again in a few seconds.",
-                        11.0, col(d::TOP_TEXT)));
-                });
-            });
-        }
         if let Some(market) = &state.market {
-            if let Some(banner) = market.banner().filter(|_| rate_wait == 0) {
+            if let Some(banner) = market.banner() {
                 band(ui, egui::Color32::from_rgb(58, 38, 38),
                      d::PANEL_PADDING_X, 6.0, None, |ui| {
                     ui.set_width(total - d::PANEL_PADDING_X * 2.0);
@@ -1293,11 +1272,7 @@ impl App {
                 ui.set_width(total - d::PANEL_PADDING_X * 2.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    let rate_wait = trade::rate_limit_remaining_secs();
-                    let search_label = if rate_wait > 0 {
-                        format!("Search in {}", fmt_countdown(rate_wait))
-                    } else { "Search".to_string() };
-                    if trade_link_enabled(ui, &search_label, rate_wait == 0).clicked() {
+                    if trade_link_enabled(ui, "Search", true).clicked() {
                         if let Some(it) = current.clone() {
                             self.filters_dirty = false;
                             self.filter_changes.clear();
@@ -1533,13 +1508,7 @@ impl App {
                     - d::FOOT_GROUP_WIDTHS.iter().sum::<f32>() - d::FOOT_GAP * 4.0).max(40.0);
                 cell(ui, ready_w, 14.0,
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let rate_wait = 0u64;
-                    if rate_wait > 0 {
-                        ui.label(txt(&format!("Rate limit {}", fmt_countdown(rate_wait)),
-                            d::FOOT_FONT_SIZE, egui::Color32::from_rgb(240, 190, 150)));
-                    } else {
-                        ui.label(txt(&format!("Ready in tray · v{}", env!("CARGO_PKG_VERSION")), d::FOOT_FONT_SIZE, col(d::FOOT_READY_COLOR)));
-                    }
+                    ui.label(txt(&format!("Ready in tray · v{}", env!("CARGO_PKG_VERSION")), d::FOOT_FONT_SIZE, col(d::FOOT_READY_COLOR)));
                 });
             });
         });
@@ -2759,8 +2728,7 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
         }
-        if lock_state(&self.state).checking
-            || trade::rate_limit_remaining_secs() > 0 {
+        if lock_state(&self.state).checking {
             // 4fps while checking or counting down the rate limit,
             // so the timer visibly ticks without a repaint loop.
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
