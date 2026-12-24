@@ -1,3 +1,12 @@
+## 0.1.60
+- Settings drag without lag: native OS drag from sidebar/header only (no full-rect interact competing with every widget), heavy settings render skipped while the OS moves the window, no repaint storm per moved event.
+- Left Ctrl held keeps the overlay open when the mouse leaves it: the keyboard hook tracks Ctrl keydown/keyup state (plus left/right/generic async state), mouse-leave and focus-loss stay exempt until release, release wakes the UI and normal closing resumes.
+- Property chips measured and packed into rows first: the last chip that would overflow (Evasion Rating) wraps whole to the next row, never clips at the edge.
+- Removed "Live trade exchange price per unit." and "No valid listings. No price invented." status prose.
+- Quick view listing price discreet and aligned on the Sockets line, right side; with runes it no longer dangles mispositioned under them, header blank space trimmed.
+- Breach caster quality amulet: +3 to Level of all Spell Skills with +20 Maximum Quality essence and Quality (Caster Modifiers) +35% shows, searches and compares as effective +4 like game and trade; already-effective lines never scale twice.
+- Tray right-click menu discreet (Settings and Quit only, small) and opens beside the click on the same monitor, clamped inside it, never on the other screen.
+
 ## 0.1.56
 - Grants Skill icon actually shows in the overlay (Purity of Ice was text only): the skill fetch ran behind the base-art preload in the shared icon thread and, when it landed after the search finished, the idle overlay never repainted to create the texture. Now it fetches first on its own thread, the UI repaints while it is pending, and corrupt/HTML cache entries are validated by image magic, dropped and refetched instead of poisoning the icon forever.
 

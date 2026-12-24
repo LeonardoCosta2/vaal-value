@@ -54,7 +54,7 @@ const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
 const OVERLAY_SIZE: [f32; 2] = [520.0, 1100.0]; // narrower overlay (Leonardo v0.1.54)
 const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
-const TRAY_MENU_SIZE: [f32; 2] = [248.0, 150.0];
+const TRAY_MENU_SIZE: [f32; 2] = [168.0, 92.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
 /// when opening. Blindly win32_show(SETTINGS) on every Menu press
@@ -127,6 +127,9 @@ struct App {
     state: Arc<Mutex<CheckState>>,
     show_settings: bool,
     show_tray_menu: bool,
+    settings_dragging: bool,
+    settings_drag_rect: Option<egui::Rect>,
+    settings_drag_move_ms: u64,
     settings_tab: String,
     update_release: Option<update::Release>,
     update_slot: Arc<Mutex<Option<update::Release>>>,
@@ -529,7 +532,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.last_known = None;
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
                 s.status = if s.currency_price.is_some() {
-                    "Live trade exchange price per unit.".into()
+                    String::new()
                 } else if trade::is_currency_item(&item) {
                     "Price unavailable right now. No price invented.".into()
                 } else if result.similar {
@@ -541,7 +544,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 } else if result_generic {
                     "No similar listings with these modifiers. No suggested price from generic listings.".into()
                 } else if est.is_some() { "Live".into() }
-                    else { "No valid listings. No price invented.".into() };
+                    else { String::new() };
                 log(&format!("timing phase=price_ready ms={} total={result_total} sample_fetched={} suggested={:?} valid={} ignored={}",
                     t_search.elapsed().as_millis(), s.sample_fetched,
                     est.as_ref().map(|e| e.suggested), est.as_ref().map(|e| e.valid).unwrap_or(0),
@@ -1610,57 +1613,59 @@ impl App {
                 });
             });
         });
-        // .props chips only for extra properties; category line covers the rest.
+        // .props chips only for extra properties; category line
+        // covers the rest. Chips are measured and packed into
+        // rows first: the last chip that would overflow wraps
+        // whole to the next row, never clips (Evasion Rating).
         if !item.properties.is_empty() { band(ui, col(d::PROPS_BG), d::PROPS_PADDING_X, d::PROPS_PADDING_Y,
              Some(col(d::PROPS_BORDER_TOP)), |ui| {
-            ui.set_width(total - d::PROPS_PADDING_X * 2.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(d::PROPS_GAP, d::PROPS_GAP);
-                if let Some(il) = item.item_level {
-                    chip(ui, Some("Item Level: "), &il.to_string(), col(d::CHIP_COLOR));
-                }
-                if let Some(t) = item.waystone_tier {
-                    chip(ui, Some("Waystone Tier: "), &t.to_string(), col(d::CHIP_HOT_COLOR));
-                }
-                if let Some(q) = item.quality {
-                    let label = match &item.quality_kind {
-                        Some(kind) => format!("Quality ({kind}): "),
-                        None => "Quality: ".to_string(),
-                    };
-                    chip(ui, Some(&label), &format!("+{q}%"), col(d::CHIP_HOT_COLOR));
-                }
-                if item.sockets > 0 {
-                    chip(ui, Some("Sockets: "), &item.sockets.to_string(), col(d::CHIP_COLOR));
-                }
-                if item.fractured_item {
-                    chip(ui, None, "Fractured", col(d::CHIP_CORRUPT_COLOR));
-                }
-                if item.desecrated_item {
-                    chip(ui, None, "Desecrated", col(d::CHIP_COLOR));
-                }
-                if item.mirrored {
-                    chip(ui, None, "Mirrored", col(d::CHIP_COLOR));
-                }
-                if item.sanctified {
-                    chip(ui, None, "Sanctified", col(d::CHIP_COLOR));
-                }
-                if item.unidentified {
-                    chip(ui, None, "Unidentified", col(d::CHIP_COLOR));
-                }
-                if item.twice_corrupted {
-                    chip(ui, None, "Twice Corrupted", col(d::CHIP_CORRUPT_COLOR));
-                } else if item.corrupted {
-                    chip(ui, None, "Corrupted", col(d::CHIP_CORRUPT_COLOR));
-                }
-                // Granted skill shows image+name under the item
-                // name only; it is not a default search filter
-                // (EE2 Ghoul Chant matched 19 without it).
-                for prop in &item.properties {
-                    chip(ui, Some(&format!("{}: ", prop.name)),
-                         &format!("{:.0} (Q20% {:.0})", prop.value, prop.at_quality_20()),
-                         col(d::CHIP_COLOR));
-                }
-            });
+            let avail = total - d::PROPS_PADDING_X * 2.0;
+            ui.set_width(avail);
+            let mut chips: Vec<(Option<String>, String, egui::Color32)> = Vec::new();
+            if let Some(il) = item.item_level {
+                chips.push((Some("Item Level: ".into()), il.to_string(), col(d::CHIP_COLOR)));
+            }
+            if let Some(t) = item.waystone_tier {
+                chips.push((Some("Waystone Tier: ".into()), t.to_string(), col(d::CHIP_HOT_COLOR)));
+            }
+            if let Some(q) = item.quality {
+                let label = match &item.quality_kind {
+                    Some(kind) => format!("Quality ({kind}): "),
+                    None => "Quality: ".to_string(),
+                };
+                chips.push((Some(label), format!("+{q}%"), col(d::CHIP_HOT_COLOR)));
+            }
+            if item.sockets > 0 {
+                chips.push((Some("Sockets: ".into()), item.sockets.to_string(), col(d::CHIP_COLOR)));
+            }
+            if item.fractured_item { chips.push((None, "Fractured".into(), col(d::CHIP_CORRUPT_COLOR))); }
+            if item.desecrated_item { chips.push((None, "Desecrated".into(), col(d::CHIP_COLOR))); }
+            if item.mirrored { chips.push((None, "Mirrored".into(), col(d::CHIP_COLOR))); }
+            if item.sanctified { chips.push((None, "Sanctified".into(), col(d::CHIP_COLOR))); }
+            if item.unidentified { chips.push((None, "Unidentified".into(), col(d::CHIP_COLOR))); }
+            if item.twice_corrupted {
+                chips.push((None, "Twice Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
+            } else if item.corrupted {
+                chips.push((None, "Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
+            }
+            for prop in &item.properties {
+                chips.push((Some(format!("{}: ", prop.name)),
+                    format!("{:.0} (Q20% {:.0})", prop.value, prop.at_quality_20()),
+                    col(d::CHIP_COLOR)));
+            }
+            let widths: Vec<f32> = chips.iter()
+                .map(|(l, v, c)| chip_width(ui, l.as_deref(), v, *c)).collect();
+            let rows = vaal_core::overlay::pack_chip_rows(&widths, avail, d::PROPS_GAP);
+            for (ri, row) in rows.iter().enumerate() {
+                if ri > 0 { ui.add_space(d::PROPS_GAP); }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(d::PROPS_GAP, 0.0);
+                    for &i in row {
+                        let (l, v, c) = &chips[i];
+                        chip(ui, l.as_deref(), v, *c);
+                    }
+                });
+            }
         }); }
         if trade::is_currency_item(item) {
             // Dedicated currency layout: approx poe.ninja price,
@@ -2042,7 +2047,7 @@ impl App {
         let rune_rows = compare.item.modifiers.iter()
             .filter_map(|m| m.socketable.clone()).count()
             .max(compare.listing.item.socketed.len());
-        let height = (d::compare_header_height(rune_rows) + 86.0 + 42.0
+        let height = (d::compare_header_height(rune_rows) + 28.0 + 42.0
             + groups * d::COMPARE_GROUP_H
             + rows_h + d::COMPARE_FOOTER_H + d::COMPARE_PADDING * 2.0 + 8.0)
             .clamp(250.0, 760.0);
@@ -2148,23 +2153,29 @@ impl App {
     /// right click went straight to settings and Quit vanished.
     /// This egui popup always delivers: Open, Settings, log, Quit.
     fn tray_menu_ui(&mut self, ui: &mut egui::Ui) {
-        // Quick options only (Leonardo): Settings and Quit.
+        // Discreet quick menu only: Settings and Quit, no title.
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         egui::Frame::none().fill(SIDEBAR)
-            .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+            .inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(xbold("Vaal Value", 16.0, TEXT));
-            ui.add_space(12.0);
             let ctx = ui.ctx().clone();
-            if secondary_button(ui, "Settings").clicked() {
-                self.show_tray_menu = false;
-                self.open_settings(&ctx, "tray menu settings");
-            }
-            ui.add_space(6.0);
-            if secondary_button(ui, "Quit").clicked() {
-                log("quit requested from tray menu");
-                let _ = self.settings.save();
-                std::process::exit(0);
+            for label in ["Settings", "Quit"] {
+                let resp = pointer(ui.add_sized([ui.available_width(), 34.0],
+                    egui::Button::new(bold(label, 13.0, TEXT))
+                        .fill(INPUT_BG)
+                        .stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
+                        .rounding(0.0)));
+                if resp.clicked() {
+                    if label == "Settings" {
+                        self.show_tray_menu = false;
+                        self.open_settings(&ctx, "tray menu settings");
+                    } else {
+                        log("quit requested from tray menu");
+                        let _ = self.settings.save();
+                        std::process::exit(0);
+                    }
+                }
+                ui.add_space(6.0);
             }
         });
     }
@@ -2188,11 +2199,27 @@ impl App {
         // Drag settings by header/sidebar/any empty area
         // (Leonardo): full-rect drag layer FIRST, so buttons,
         // tabs and dropdowns drawn after stay clickable on top.
-        let settings_drag = ui.interact(ui.max_rect(),
-            egui::Id::new("settings-drag-anywhere"), egui::Sense::click_and_drag());
-        if settings_drag.drag_started() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        // Native drag only from sidebar/header, never a full-rect
+        // interact competing with every widget (drag lag). The OS
+        // moves the window; we skip the heavy settings render
+        // while it does (see CentralPanel branch).
+        let full = ui.max_rect();
+        for (id, rect) in [
+            ("settings-drag-sidebar", egui::Rect::from_min_size(full.min, egui::vec2(200.0, full.height()))),
+            ("settings-drag-header", egui::Rect::from_min_size(
+                egui::pos2(full.min.x + 200.0, full.min.y),
+                egui::vec2((full.width() - 200.0).max(0.0), 64.0))),
+        ] {
+            let drag = ui.interact(rect, egui::Id::new(id), egui::Sense::click_and_drag());
+            if drag.drag_started() {
+                self.settings_dragging = true;
+                self.settings_drag_rect = None;
+                self.settings_drag_move_ms = now_ms();
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
         }
+        // Cleared in the CentralPanel branch once the native
+        // move settles; primary_down is unreliable mid OS drag.
         ui.horizontal_top(|ui| {
             // Sidebar, fixed 200 wide, vertical.
             ui.allocate_ui_with_layout(egui::vec2(200.0, total_h),
@@ -2632,15 +2659,12 @@ fn trade_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
     resp
 }
 /// .chip: bg #17181d, radius 4, padding 4/8, 11px, value white bold.
-fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color32) {
-    // Never push past the row edge: if the chip does not fit the
-    // remaining width, egui wraps it to the next line whole.
-    let text_w = ui.painter().layout(format!("{}{}", label.unwrap_or(""), value),
+fn chip_width(ui: &egui::Ui, label: Option<&str>, value: &str, color: egui::Color32) -> f32 {
+    ui.painter().layout(format!("{}{}", label.unwrap_or(""), value),
         inter(d::CHIP_FONT_SIZE), color, f32::INFINITY).size().x
-        + d::CHIP_PADDING_X * 2.0 + 4.0;
-    if text_w > ui.available_width() && ui.available_width() > 40.0 {
-        ui.end_row();
-    }
+        + d::CHIP_PADDING_X * 2.0 + 4.0
+}
+fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color32) {
     egui::Frame::none().fill(col(d::CHIP_BG)).rounding(d::CHIP_RADIUS)
         .inner_margin(egui::Margin::symmetric(d::CHIP_PADDING_X, d::CHIP_PADDING_Y))
         .show(ui, |ui| {
@@ -3140,11 +3164,24 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 // under the icon (Leonardo v0.1.38).
                 ui.add_space(6.0);
                 let socket_count = sockets.max(runes.len() as u32);
+                // Price discreet on the Sockets line, right
+                // aligned: with runes it used to dangle under
+                // them, mispositioned (Leonardo).
                 cell(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
                     d::COMPARE_SOCKET_LINE_H,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     ui.label(bold(&format!("Sockets: {socket_count}"),
                         11.0, col(d::APP_TEXT)));
+                    if let Some((amount, currency, meta, ctex)) = &price_line {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            ui.label(txt(meta, 10.5, col(d::TOP_TEXT)));
+                            ui.add_space(6.0);
+                            money_row(ui, ctex.as_ref(), *amount, currency,
+                                13.0, 11.0, col(d::TOP_TEXT), 4.0);
+                        });
+                    }
                 });
                 // Only real runes get a row; an empty socket is
                 // just the count above, never an "Empty socket"
@@ -3180,23 +3217,12 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 for _ in runes.len()..header_rune_rows {
                     ui.add_space(d::COMPARE_RUNE_ROW_H);
                 }
-                // Price + status on ONE line inside the listing card.
-                if let Some((amount, currency, meta, ctex)) = &price_line {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        money_row(ui, ctex.as_ref(), *amount, currency,
-                            14.0, 11.5, col(d::TOP_TEXT), 4.0);
-                        ui.add_space(8.0);
-                        ui.label(txt(meta, 11.0, col(d::TOP_TEXT)));
-                    });
-                }
             }) as Box<dyn FnMut(&mut egui::Ui)>
         }).collect();
         let mut right = cells.remove(1);
         let mut left = cells.remove(0);
         let rune_rows = header_rune_rows;
-        row2(ui, d::compare_header_height(rune_rows) + 86.0, &mut *left, &mut *right);
+        row2(ui, d::compare_header_height(rune_rows) + 28.0, &mut *left, &mut *right);
     }
     for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
         if rows.is_empty() { continue; }
@@ -3713,7 +3739,7 @@ impl eframe::App for App {
         // Ctrl held holds overlay open through focus loss and
         // mouse leave; closing resumes only after release.
         self.overlay.ctrl_held = ctrl_held(ctx);
-        if self.overlay.ctrl_held && self.overlay.visible {
+        if self.overlay.ctrl_held && self.overlay.visible && !self.show_settings && !self.show_tray_menu {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
         if let Some(focused) = ctx.input(|i| i.viewport().focused) {
@@ -3745,9 +3771,26 @@ impl eframe::App for App {
             if self.show_tray_menu {
                 self.tray_menu_ui(ui);
             } else if self.show_settings {
-                egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
-                    self.settings_ui(ui);
-                });
+                let drag_rect = ctx.input(|i| i.viewport().outer_rect);
+                if self.settings_dragging && drag_rect != self.settings_drag_rect {
+                    self.settings_drag_rect = drag_rect;
+                    self.settings_drag_move_ms = now_ms();
+                }
+                let drag_active = self.settings_dragging
+                    && (ctx.input(|i| i.pointer.primary_down())
+                        || now_ms().saturating_sub(self.settings_drag_move_ms) < 150);
+                if drag_active {
+                    // Native OS drag in progress: paint background
+                    // only, no settings layout/texture work per
+                    // moved event (repaint storm = drag lag).
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, BG);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                } else {
+                    self.settings_dragging = false;
+                    egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                        self.settings_ui(ui);
+                    });
+                }
             } else {
                 // Header stays fixed (X always visible); body scrolls
                 // single column below it. Header is drawn by overlay()
@@ -3849,6 +3892,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
         fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
         fn MonitorFromRect(rect: *const WinRect, flags: u32) -> *mut c_void;
+        fn MonitorFromPoint(pt: WinPoint, flags: u32) -> *mut c_void;
         fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
         fn IsIconic(hwnd: *mut c_void) -> i32;
@@ -3862,6 +3906,8 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
     }
     #[link(name = "kernel32")]
     extern "system" { fn GetLastError() -> u32; }
+    #[repr(C)] #[derive(Clone, Copy)]
+    struct WinPoint { x: i32, y: i32 }
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
     if hwnd.is_null() {
         log(&format!("win32 show ({reason}) FAILED: HWND not captured yet"));
@@ -3891,9 +3937,15 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
                 }
             }
         }
-        // Tray click foreground is taskbar on second monitor; monitor
-        // must come from cached PoE rect, not cursor/taskbar monitor.
-        let monitor = if have_fg { MonitorFromRect(&fg_rect, 2) }
+        // Tray menu belongs on the screen the user clicked: its
+        // monitor comes from the cursor, never cached PoE rect
+        // (menu opened on the other monitor). Overlay/settings
+        // keep the cached PoE monitor.
+        let mut cursor_pt = [0i32; 2];
+        let have_cursor = GetCursorPos(&mut cursor_pt) != 0;
+        let monitor = if logical_size == TRAY_MENU_SIZE && have_cursor {
+            MonitorFromPoint(WinPoint { x: cursor_pt[0], y: cursor_pt[1] }, 2)
+        } else if have_fg { MonitorFromRect(&fg_rect, 2) }
             else { MonitorFromWindow(hwnd, 2) };
         let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32,
             rc_monitor: WinRect::default(), rc_work: WinRect::default(), flags: 0 };
@@ -3912,12 +3964,13 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
             else { None };
         let work_i = vaal_core::overlay::RectI {
             left: work.left, top: work.top, right: work.right, bottom: work.bottom };
-        let mut cursor = [0i32; 2];
-        let cursor = if GetCursorPos(&mut cursor) != 0 { Some((cursor[0], cursor[1])) } else { None };
+        let cursor = if have_cursor { Some((cursor_pt[0], cursor_pt[1])) } else { None };
         let pos_cursor = if reason.starts_with("tray") { None } else { cursor };
         let (x, y) = if logical_size == TRAY_MENU_SIZE {
-            // Bottom right of the work area, above the taskbar.
-            (work.right - w - 12, work.bottom - h - 12)
+            // Beside the tray click, clamped inside that monitor.
+            let (cx, cy) = cursor.unwrap_or((work.right, work.bottom));
+            ((cx - w).clamp(work.left + 4, (work.right - w - 4).max(work.left + 4)),
+             (cy - h - 8).clamp(work.top + 4, (work.bottom - h - 4).max(work.top + 4)))
         } else {
             vaal_core::overlay::overlay_position_beside_panel(anchor, work_i, w, h, pos_cursor)
         };
@@ -3975,10 +4028,21 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
 }
 
 #[cfg(windows)]
+static CTRL_HELD_HOOK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
 fn ctrl_held(_ctx: &egui::Context) -> bool {
+    // Hook state first (left Ctrl tracked on keydown/keyup):
+    // GetAsyncKeyState alone missed the hold while the mouse
+    // left the no-activate overlay over the game.
+    if CTRL_HELD_HOOK.load(std::sync::atomic::Ordering::SeqCst) { return true; }
     #[link(name = "user32")]
     extern "system" { fn GetAsyncKeyState(vk: i32) -> i16; }
-    unsafe { GetAsyncKeyState(0x11) < 0 }
+    unsafe {
+        GetAsyncKeyState(0xA2) < 0 // VK_LCONTROL
+            || GetAsyncKeyState(0xA3) < 0 // VK_RCONTROL
+            || GetAsyncKeyState(0x11) < 0 // VK_CONTROL
+    }
 }
 #[cfg(not(windows))]
 fn ctrl_held(ctx: &egui::Context) -> bool {
@@ -4185,11 +4249,21 @@ unsafe extern "system" fn keyboard_hook_proc(
     // KBDLLHOOKSTRUCT first field is vkCode.
     let vk = *(lparam as *const u32);
     if matches!(wparam, WM_KEYUP | WM_SYSKEYUP) {
+        if matches!(vk, 0x11 | 0xA2 | 0xA3) {
+            CTRL_HELD_HOOK.store(false, std::sync::atomic::Ordering::SeqCst);
+            // Wake UI so normal mouse-leave/focus rules resume.
+            if let Ok(st) = hook_state().lock() {
+                if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+            }
+        }
         if let Ok(mut st) = hook_state().lock() { st.down.remove(&vk); }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     if !matches!(wparam, WM_KEYDOWN | WM_SYSKEYDOWN) {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    if matches!(vk, 0x11 | 0xA2 | 0xA3) {
+        CTRL_HELD_HOOK.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     // Modifier keys themselves never trigger.
     if matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5) {
@@ -4558,7 +4632,7 @@ fn main() -> eframe::Result {
     overlay.visible = !start_in_tray;
     overlay.settings_open = open_settings_first;
     overlay.shown_at_ms = now_ms();
-    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false, settings_tab: "General".into(),
+    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false, settings_dragging: false, settings_drag_rect: None, settings_drag_move_ms: 0, settings_tab: "General".into(),
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,

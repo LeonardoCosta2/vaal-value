@@ -135,9 +135,38 @@ impl MouseLeaveTracker {
     }
 }
 
+/// Pack chip widths into rows that fit `total`: the last chip
+/// that would overflow wraps whole to the next row, never clips
+/// at the edge (Evasion Rating chip cut off, Leonardo).
+pub fn pack_chip_rows(widths: &[f32], total: f32, gap: f32) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row: Vec<usize> = Vec::new();
+    let mut used = 0.0f32;
+    for (i, w) in widths.iter().enumerate() {
+        let need = if row.is_empty() { *w } else { gap + *w };
+        if !row.is_empty() && used + need > total {
+            rows.push(std::mem::take(&mut row));
+            used = 0.0;
+        }
+        if !row.is_empty() { used += gap; }
+        used += *w;
+        row.push(i);
+    }
+    if !row.is_empty() { rows.push(row); }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn chip_last_wraps_whole_never_clips() {
+        // Item Level, Quality, Sockets, Corrupted fit; the long
+        // Evasion Rating chip wraps to row two whole.
+        let rows = pack_chip_rows(&[90.0, 90.0, 80.0, 80.0, 180.0], 470.0, 6.0);
+        assert_eq!(rows, vec![vec![0, 1, 2, 3], vec![4]]);
+        assert_eq!(pack_chip_rows(&[500.0], 470.0, 6.0), vec![vec![0]]);
+        assert!(pack_chip_rows(&[], 470.0, 6.0).is_empty());
+    }
     #[test] fn focus_never_granted_never_hides() {
         // The exact v0.1.1 failure: shown over the game, focus stays
         // with the game forever. Overlay must remain visible.

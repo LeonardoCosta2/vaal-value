@@ -609,6 +609,32 @@ pub fn parse_item(text: &str) -> Item {
             });
         }
     }
+    // Caster catalyst quality past the cap (Essence of the
+    // Breach +20 Maximum Quality, Quality (Caster Modifiers)
+    // +35%): game and trade show +3 spell skills as effective
+    // +4, clipboard line still reads +3(2-3). Display, search
+    // min and compare all use the effective value. Guard: a
+    // line already above its range top is already effective.
+    if let (Some(q), Some(kind)) = (item.quality, item.quality_kind.clone()) {
+        if kind.to_lowercase().contains("caster") {
+            for m in &mut item.modifiers {
+                if m.name.contains("to Level of all") && m.name.contains("Spell Skills") {
+                    if let Some(v) = m.value {
+                        let already = m.range.map(|(_, hi)| v > hi).unwrap_or(false);
+                        if !already {
+                            let eff = (v * (1.0 + q as f64 / 100.0)).floor();
+                            if eff > v {
+                                m.name = m.name.replacen(
+                                    &format!("{v:.0}"), &format!("{eff:.0}"), 1);
+                                m.value = Some(eff);
+                                m.min = default_min(Some(eff), m.range, false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if header_lines.len() >= 2 {
         // Identified rare/unique/magic: name line, then base line.
         item.name = header_lines[0].into();
@@ -669,6 +695,23 @@ mod tests {
         assert_eq!(it.resistance("Lightning"), 0.0);
         assert_eq!(it.quality, Some(20));
         assert!(it.modifiers.iter().any(|m| m.origin == Origin::Fractured));
+    }
+    #[test] fn breach_caster_quality_spell_skills_effective_four() {
+        // Woe Beads (Leonardo): +3 spell skills, +20 Maximum
+        // Quality essence, Quality (Caster Modifiers) +35%.
+        // Game/trade show effective +4; overlay/search/compare
+        // must too, never +3.
+        let t = "Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nQuality (Caster Modifiers): +35%\nItem Level: 80\n--------\n{ Fractured Crafted Prefix Modifier }\n+20(20-20)% to Maximum Quality\n{ Suffix Modifier \"of the Sorcerer\" (Tier: 1) }\n+3(2-3) to Level of all Spell Skills";
+        let it = parse_item(t);
+        let m = it.modifiers.iter().find(|m| m.name.contains("Spell Skills")).unwrap();
+        assert_eq!(m.name, "+4 to Level of all Spell Skills");
+        assert_eq!(m.value, Some(4.0));
+        assert_eq!(m.min, Some(4.0));
+        // Already-effective line never scales twice.
+        let t2 = t.replace("+3(2-3)", "+4(2-3)");
+        let it2 = parse_item(&t2);
+        let m2 = it2.modifiers.iter().find(|m| m.name.contains("Spell Skills")).unwrap();
+        assert_eq!(m2.value, Some(4.0));
     }
     #[test] fn fate_nail_ring_has_no_quality() {
         // Leonardo v0.1.23: Fate Nail has no caster quality
