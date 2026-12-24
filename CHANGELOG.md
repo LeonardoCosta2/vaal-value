@@ -1,3 +1,7 @@
+## 0.1.40
+- PoE account login once inside the app (Settings, Market): official login page in an in-app window, Steam login button supported, session verified against the account profile, POESESSID stored locally only and DPAPI-encrypted on Windows, never logged. Trade searches attach the session cookie so GGG uses the account rate-limit bucket instead of the stricter anonymous IP bucket. Status shows the account name, Log out clears the stored session. Honest VaalValue user agent kept, no browser UA spoof.
+- Listing table quick-view eye: real Lucide eye path, smaller (13px), with 6px padding around the hit area so it no longer sits glued to the price.
+
 ## 0.1.39
 - Trade unavailable audit: the browser trade is logged in (account bucket, different IP in the cloud check), the app is anonymous with an honest VaalValue user agent on Leonardo's IP bucket, so a GGG 429 in the app while the browser works is the IP restriction, not the site being down.
 - Real 429 retry fixed: a long Retry-After (60/300/600s) is no longer retried into after 5s, which spent another hit inside the restriction. Retry once only when the restriction is <=5s (wait exactly that) or unknown (one brief 5s retry).

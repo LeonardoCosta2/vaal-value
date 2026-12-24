@@ -143,6 +143,8 @@ struct App {
     /// foreground again. saw_away arms the release, so the
     /// browser still opening does not release it instantly.
     trade_hold: vaal_core::overlay::TradeHold,
+    login_rx: Option<Receiver<Result<(String, String), String>>>,
+    login_status: String,
 }
 
 fn now_unix() -> i64 {
@@ -677,26 +679,34 @@ fn decode_rgba(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
     Some((img.as_raw().clone(), size, size))
 }
 
-/// Lucide eye, drawn as vector paths (no glyph placeholder).
+/// Real Lucide "eye" icon (24x24 path: M2 12s3.5-7 10-7 10 7 10 7
+/// -3.5 7-10 7-10-7-10-7Z, circle cx12 cy12 r3, stroke 2), drawn
+/// as vector paths scaled to `size`, inside a padded hit area so
+/// it never sits glued to the price (Leonardo v0.1.40).
 fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    let hit = size + d::EYE_PADDING * 2.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(hit, hit), egui::Sense::click());
     let p = ui.painter();
     let c = rect.center();
-    let w = size * 0.46; let h = size * 0.30;
-    // Eye outline: two quadratic-ish arcs sampled as line segments,
-    // following the Lucide eye path proportions.
-    let mut top = Vec::new(); let mut bottom = Vec::new();
-    for i in 0..=20 {
-        let t = i as f32 / 20.0;
-        let x = c.x - w + 2.0 * w * t;
-        let bow = (std::f32::consts::PI * t).sin();
-        top.push(egui::pos2(x, c.y - h * bow));
-        bottom.push(egui::pos2(x, c.y + h * bow));
+    let k = size / 24.0;
+    let pt = |x: f32, y: f32| egui::pos2(c.x + (x - 12.0) * k, c.y + (y - 12.0) * k);
+    // Cubic segments of the Lucide eye outline.
+    let segs = [((2.0,12.0),(5.5,5.0),(8.5,5.0),(12.0,5.0)),
+                ((12.0,5.0),(15.5,5.0),(18.5,5.0),(22.0,12.0)),
+                ((22.0,12.0),(18.5,19.0),(15.5,19.0),(12.0,19.0)),
+                ((12.0,19.0),(8.5,19.0),(5.5,19.0),(2.0,12.0))];
+    let stroke = egui::Stroke::new((2.0 * k).max(1.2), color);
+    for (a,b,cc,e) in segs {
+        let mut pts = Vec::new();
+        for i in 0..=16 {
+            let t = i as f32 / 16.0; let u = 1.0 - t;
+            let x = u*u*u*a.0 + 3.0*u*u*t*b.0 + 3.0*u*t*t*cc.0 + t*t*t*e.0;
+            let y = u*u*u*a.1 + 3.0*u*u*t*b.1 + 3.0*u*t*t*cc.1 + t*t*t*e.1;
+            pts.push(pt(x, y));
+        }
+        p.add(egui::Shape::line(pts, stroke));
     }
-    let stroke = egui::Stroke::new(1.6_f32, color);
-    p.add(egui::Shape::line(top, stroke));
-    p.add(egui::Shape::line(bottom, stroke));
-    p.circle_stroke(c, size * 0.14, stroke);
+    p.circle_stroke(c, 3.0 * k, stroke);
     resp
 }
 
@@ -719,6 +729,73 @@ fn send_chat_command(text: &str) {
             let _ = enigo.key(Key::Return, Direction::Click);
         }
     }
+}
+
+
+/// In-app PoE login window (official login page, Steam button
+/// included). Polls the webview cookies, verifies the session is
+/// a real logged-in account via /api/profile, then hands the
+/// POESESSID to the caller for DPAPI storage. Cookie never logged.
+#[cfg(windows)]
+fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        use tao::{event::{Event, WindowEvent},
+                  event_loop::{ControlFlow, EventLoop},
+                  window::WindowBuilder};
+        let event_loop = EventLoop::new();
+        let window = match WindowBuilder::new()
+            .with_title("Log in to Path of Exile")
+            .with_inner_size(tao::dpi::LogicalSize::new(900.0, 700.0))
+            .build(&event_loop) {
+            Ok(w) => w,
+            Err(e) => { let _ = tx.send(Err(format!("login window failed: {e}"))); return; }
+        };
+        let webview = match wry::WebViewBuilder::new()
+            .with_url("https://www.pathofexile.com/login")
+            .build(&window) {
+            Ok(v) => v,
+            Err(e) => { let _ = tx.send(Err(format!("login webview failed: {e}"))); return; }
+        };
+        let mut tx = Some(tx);
+        let mut last_check = std::time::Instant::now()
+            - std::time::Duration::from_secs(2);
+        let mut tried: Option<String> = None;
+        event_loop.run(move |event, _, control_flow| {
+            *control_flow = ControlFlow::Poll;
+            if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(Err("Login cancelled.".into()));
+                }
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
+            if tx.is_none() || last_check.elapsed() < std::time::Duration::from_millis(1200) {
+                return;
+            }
+            last_check = std::time::Instant::now();
+            let url = webview.url().unwrap_or_default();
+            if !url.contains("pathofexile.com") || url.contains("/login") { return; }
+            let Ok(cookies) = webview.cookies_for_url("https://www.pathofexile.com") else { return };
+            let Some(sess) = cookies.iter()
+                .find(|c| c.name() == "POESESSID")
+                .map(|c| c.value().to_string()) else { return };
+            if tried.as_deref() == Some(sess.as_str()) { return; }
+            tried = Some(sess.clone());
+            if let Some(account) = vaal_core::auth::verify_session(&sess) {
+                log(&format!("poe login verified account={account}"));
+                if let Some(tx) = tx.take() { let _ = tx.send(Ok((sess, account))); }
+                *control_flow = ControlFlow::Exit;
+            }
+        });
+    });
+    rx
+}
+#[cfg(not(windows))]
+fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
+    let (tx, rx) = channel();
+    let _ = tx.send(Err("Login window is Windows only in this build.".into()));
+    rx
 }
 
 fn hotkey_warning_text(error: &str) -> String {
@@ -1604,6 +1681,24 @@ impl App {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(rx) = &self.login_rx {
+            match rx.try_recv() {
+                Ok(Ok((sess, account))) => {
+                    match vaal_core::auth::save_session(&sess) {
+                        Ok(()) => {
+                            self.settings.poe_account = account.clone();
+                            let _ = self.settings.save();
+                            self.login_status = format!("Logged in as {account}. Searches use your account rate limit.");
+                        }
+                        Err(e) => self.login_status = format!("Could not store session securely: {e}"),
+                    }
+                    self.login_rx = None;
+                }
+                Ok(Err(e)) => { self.login_status = e; self.login_rx = None; }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => { self.login_rx = None; }
+                Err(_) => { ui.ctx().request_repaint_after(std::time::Duration::from_millis(500)); }
+            }
+        }
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
         ui.label(egui::RichText::new("Settings").color(TEXT).size(16.0).strong());
         ui.label(egui::RichText::new("Saved automatically").color(MUTED).size(11.0));
@@ -1688,6 +1783,32 @@ impl App {
                         if ui.button("Open log folder").clicked() { open_log_folder(); }
                     }
                     "Market" => {
+                        ui.label(egui::RichText::new("Path of Exile account").color(TEXT).strong());
+                        if vaal_core::auth::has_session() {
+                            let who = if self.settings.poe_account.is_empty() {
+                                "Logged in".to_string()
+                            } else { format!("Logged in as {}", self.settings.poe_account) };
+                            ui.label(egui::RichText::new(who).color(GREEN).size(11.5));
+                            ui.label(egui::RichText::new("Searches use your account rate limit, not the anonymous IP limit. Session stays on this PC, encrypted.").color(MUTED).size(10.5));
+                            if ui.button("Log out").clicked() {
+                                vaal_core::auth::clear_session();
+                                self.settings.poe_account.clear();
+                                changed = true;
+                                self.login_status = "Logged out. Searches are anonymous again.".into();
+                            }
+                        } else {
+                            ui.label(egui::RichText::new("Not logged in. Anonymous searches hit the stricter IP rate limit.").color(MUTED).size(11.0));
+                            if self.login_rx.is_some() {
+                                ui.label(egui::RichText::new("Login window open. Log in there, Steam button works too.").color(MUTED).size(11.0));
+                            } else if ui.button("Log in to Path of Exile").clicked() {
+                                self.login_rx = Some(spawn_login_window());
+                                self.login_status.clear();
+                            }
+                        }
+                        if !self.login_status.is_empty() {
+                            ui.label(egui::RichText::new(&self.login_status).color(MUTED).size(11.0));
+                        }
+                        ui.separator();
                         ui.label("League");
                         // Live league list from the official trade data,
                         // cached in settings, built-in fallback offline.
@@ -3529,6 +3650,11 @@ fn main() -> eframe::Result {
         }
     };
     let mut settings = Settings::load();
+    if vaal_core::auth::load_session() {
+        log("poe session loaded from DPAPI store (value not logged)");
+    } else if !settings.poe_account.is_empty() {
+        settings.poe_account.clear();
+    }
     if settings.github_repo.trim().is_empty() {
         settings.github_repo = "LeonardoCosta2/vaal-value".into();
     }
@@ -3603,7 +3729,8 @@ fn main() -> eframe::Result {
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, trade_hold: Default::default(),
-        listing_icons: Default::default(), socketable_icons: Default::default() };
+        listing_icons: Default::default(), socketable_icons: Default::default(),
+        login_rx: None, login_status: String::new() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         install_fonts(&cc.egui_ctx);
         #[cfg(windows)]

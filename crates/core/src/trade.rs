@@ -68,9 +68,10 @@ pub fn retry_delay_secs(status: u16, retry_after_secs: Option<u64>,
 static TRADE_QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Every official trade request: honest VaalValue user agent, no
-/// browser UA spoof, no session cookie, so GGG keys us on the IP
-/// bucket (stricter than the logged-in browser/account bucket,
-/// docs/rate-limit.md). Status and whitelisted headers are logged
+/// browser UA spoof. When the user logged in once in Settings,
+/// the POESESSID session cookie (DPAPI local, never logged) is
+/// attached so GGG keys us on the account bucket instead of the
+/// stricter anonymous IP bucket. Status/headers are logged
 /// on EVERY response so 400 vs 403 vs 429 is provable from the
 /// log; set-cookie is never logged.
 pub fn trade_send_json(_kind: crate::ratelimit::RequestKind, label: &str,
@@ -80,7 +81,11 @@ pub fn trade_send_json(_kind: crate::ratelimit::RequestKind, label: &str,
     let _queue = TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 0..2 {
         let client = agent();
-        let resp = build(&client)
+        let mut req = build(&client);
+        if let Some(cookie) = crate::auth::cookie_header() {
+            req = req.header("Cookie", cookie);
+        }
+        let resp = req
             .header("Accept", "application/json")
             .header("Accept-Language", "en-US,en;q=0.9")
             .header("Referer", "https://www.pathofexile.com/trade2")

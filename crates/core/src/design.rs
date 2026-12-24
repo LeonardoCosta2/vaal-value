@@ -248,7 +248,11 @@ pub const LISTING_FONT_SIZE: f32 = 11.5;
 pub const LISTING_PRICE_COLOR: Rgb = (0xff, 0xff, 0xff); // weight 900
 pub const LISTING_PRICE_GAP: f32 = 7.0;
 pub const LISTING_ICON_SIZE: f32 = 22.0;
-pub const EYE_SIZE: f32 = 16.0;
+pub const EYE_SIZE: f32 = 13.0;
+/// Padding around the quick-view eye so it never sits glued to the
+/// price or the panel edge (Leonardo v0.1.40). Hit area is
+/// EYE_SIZE + 2*EYE_PADDING, icon itself stays small.
+pub const EYE_PADDING: f32 = 6.0;
 pub const EYE_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const AGE_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 pub const STATUS_DOT_SIZE: f32 = 8.0;

@@ -25,6 +25,8 @@ pub struct Settings {
     /// League list cached from the live trade data call, with fallback.
     #[serde(default)] pub leagues_cache: Vec<String>,
     #[serde(default)] pub leagues_updated_unix: i64,
+    /// Logged-in PoE account name only (never the cookie itself).
+    #[serde(default)] pub poe_account: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -36,7 +38,7 @@ impl Default for Settings {
             chat_commands: vec![], github_repo: String::new(),
             check_updates_on_open: true, instant_buyout_only: false,
             divine_rate_exalted: 0.0, divine_rate_updated_unix: 0, chaos_per_divine: 0.0,
-            leagues_cache: vec![], leagues_updated_unix: 0 }
+            leagues_cache: vec![], leagues_updated_unix: 0, poe_account: String::new() }
     }
 }
 impl Settings {

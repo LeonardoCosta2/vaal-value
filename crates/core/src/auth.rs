@@ -1,0 +1,152 @@
+//! PoE account session (POESESSID) captured once from the in-app
+//! login window (Steam login included, it is a button on the
+//! official login page). Stored locally only, DPAPI-encrypted on
+//! Windows, never logged, never sent anywhere except
+//! pathofexile.com trade requests, so searches use the account
+//! rate-limit bucket instead of the stricter anonymous IP bucket.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+static SESSION: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn session_path() -> PathBuf {
+    crate::settings::Settings::path().with_file_name("session.bin")
+}
+
+/// Validate a POESESSID value before storing/sending: opaque token,
+/// no whitespace or header separators (header injection guard).
+pub fn valid_session(value: &str) -> bool {
+    value.len() >= 16 && value.len() <= 512
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+}
+
+pub fn set_session(value: Option<String>) {
+    let value = value.filter(|v| valid_session(v));
+    crate::log::log(if value.is_some() {
+        "poe session cookie set (value not logged)"
+    } else { "poe session cookie cleared" });
+    if let Ok(mut s) = SESSION.lock() { *s = value; }
+}
+
+pub fn has_session() -> bool {
+    SESSION.lock().map(|s| s.is_some()).unwrap_or(false)
+}
+
+/// Cookie header for trade requests, if logged in.
+pub fn cookie_header() -> Option<String> {
+    SESSION.lock().ok()?.as_ref().map(|v| format!("POESESSID={v}"))
+}
+
+pub fn save_session(value: &str) -> std::io::Result<()> {
+    if !valid_session(value) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid session"));
+    }
+    let p = session_path();
+    if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
+    std::fs::write(&p, protect(value.as_bytes())?)?;
+    set_session(Some(value.to_string()));
+    Ok(())
+}
+
+pub fn load_session() -> bool {
+    let Ok(bytes) = std::fs::read(session_path()) else { return false };
+    let Some(plain) = unprotect(&bytes) else { return false };
+    let Ok(value) = String::from_utf8(plain) else { return false };
+    if !valid_session(&value) { return false; }
+    set_session(Some(value));
+    true
+}
+
+pub fn clear_session() {
+    let _ = std::fs::remove_file(session_path());
+    set_session(None);
+}
+
+/// Verify a candidate cookie really is a logged-in account (an
+/// anonymous POESESSID exists before login too). Returns the
+/// account name. Cookie value is never logged.
+pub fn verify_session(value: &str) -> Option<String> {
+    if !valid_session(value) { return None; }
+    let resp = crate::trade::http_client()
+        .get("https://www.pathofexile.com/api/profile")
+        .header("Accept", "application/json")
+        .header("Cookie", format!("POESESSID={value}"))
+        .send().ok()?;
+    if !resp.status().is_success() { return None; }
+    let v: serde_json::Value = resp.json().ok()?;
+    v["name"].as_str().filter(|n| !n.is_empty()).map(String::from)
+}
+
+#[cfg(not(windows))]
+fn protect(bytes: &[u8]) -> std::io::Result<Vec<u8>> { Ok(bytes.to_vec()) }
+#[cfg(not(windows))]
+fn unprotect(bytes: &[u8]) -> Option<Vec<u8>> { Some(bytes.to_vec()) }
+
+#[cfg(windows)]
+fn protect(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    dpapi(bytes, true).ok_or_else(|| std::io::Error::new(
+        std::io::ErrorKind::Other, "DPAPI protect failed"))
+}
+#[cfg(windows)]
+fn unprotect(bytes: &[u8]) -> Option<Vec<u8>> { dpapi(bytes, false) }
+
+/// Windows DPAPI (CryptProtectData / CryptUnprotectData), current
+/// user scope: the blob only decrypts for this Windows account.
+#[cfg(windows)]
+fn dpapi(input: &[u8], protect_it: bool) -> Option<Vec<u8>> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct DataBlob { cb_data: u32, pb_data: *mut u8 }
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(p_data_in: *mut DataBlob, sz_data_descr: *const u16,
+            p_optional_entropy: *mut DataBlob, pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void, dw_flags: u32,
+            p_data_out: *mut DataBlob) -> i32;
+        fn CryptUnprotectData(p_data_in: *mut DataBlob, ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *mut DataBlob, pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void, dw_flags: u32,
+            p_data_out: *mut DataBlob) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" { fn LocalFree(h_mem: *mut c_void) -> *mut c_void; }
+    let mut inp = DataBlob { cb_data: input.len() as u32,
+        pb_data: input.as_ptr() as *mut u8 };
+    let mut out = DataBlob { cb_data: 0, pb_data: std::ptr::null_mut() };
+    let ok = unsafe {
+        if protect_it {
+            CryptProtectData(&mut inp, std::ptr::null(), std::ptr::null_mut(),
+                std::ptr::null_mut(), std::ptr::null_mut(), 0, &mut out)
+        } else {
+            CryptUnprotectData(&mut inp, std::ptr::null_mut(), std::ptr::null_mut(),
+                std::ptr::null_mut(), std::ptr::null_mut(), 0, &mut out)
+        }
+    };
+    if ok == 0 || out.pb_data.is_null() { return None; }
+    let bytes = unsafe {
+        std::slice::from_raw_parts(out.pb_data, out.cb_data as usize).to_vec()
+    };
+    unsafe { LocalFree(out.pb_data as *mut c_void) };
+    Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn session_validation_rejects_injection() {
+        assert!(valid_session("0123456789abcdef0123456789abcdef"));
+        assert!(!valid_session("short"));
+        assert!(!valid_session("0123456789abcdef; other=1"));
+        assert!(!valid_session("0123456789abcdef\r\nX: y"));
+        assert!(!valid_session(""));
+    }
+    #[test] fn cookie_header_only_when_set() {
+        set_session(None);
+        assert_eq!(cookie_header(), None);
+        set_session(Some("0123456789abcdef0123456789abcdef".into()));
+        assert_eq!(cookie_header().as_deref(),
+            Some("POESESSID=0123456789abcdef0123456789abcdef"));
+        set_session(None);
+    }
+}
