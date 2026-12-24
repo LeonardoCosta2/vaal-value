@@ -94,6 +94,10 @@ struct App {
     hotkey_warning: String,
     hotkey_status: Arc<Mutex<HotkeyStatus>>,
     settings_shared: Arc<Mutex<Settings>>,
+    visuals_set: bool,
+    texture_failures: std::collections::HashSet<String>,
+    frame_count: u64,
+    frame_window_start_ms: u64,
 }
 
 fn now_unix() -> i64 {
@@ -474,6 +478,7 @@ impl App {
         self.overlay.hide();
         log("ui hide overlay to tray");
         #[cfg(windows)] win32_hide("ui");
+        #[cfg(not(windows))]
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         ctx.request_repaint();
     }
@@ -595,7 +600,10 @@ impl App {
             egui::Frame::none().fill(egui::Color32::from_rgb(48,50,58))
                 .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        // Static marker, not ui.spinner(): the egui
+                        // spinner animates and requests a repaint
+                        // every frame (full redraw flicker).
+                        ui.label(egui::RichText::new("...").color(GOLD).size(14.0).strong());
                         ui.label(egui::RichText::new("Checking live trade...").color(TEXT).size(14.0));
                     });
                     ui.label(egui::RichText::new("Previous price cleared. Every Ctrl+D searches live again.")
@@ -625,9 +633,10 @@ impl App {
                         if let Some((_, tex)) = &self.item_tex {
                             ui.image((tex.id(), egui::vec2(60.0, 60.0)));
                         } else {
-                            // Loading placeholder resolves when trade icon lands.
+                            // Stable-size static placeholder until the
+                            // trade icon lands. No spinner: it repainted
+                            // every frame, forever if the icon failed.
                             ui.allocate_exact_size(egui::vec2(60.0,60.0), egui::Sense::hover());
-                            ui.spinner();
                         }
                     });
                 ui.vertical(|ui| {
@@ -756,7 +765,7 @@ impl App {
                 ui.set_width(panels_w * 0.60);
                 egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                     ui.label(egui::RichText::new("ITEM MODIFIERS").color(MUTED).size(10.0).strong());
-                    egui::ScrollArea::vertical().id_salt("mods").max_height(300.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("mods").max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
                         let mut item_edit = item.clone();
                         let mut dirty = false;
                         for m in item_edit.modifiers.iter_mut() {
@@ -820,7 +829,7 @@ impl App {
                             }
                         });
                     });
-                    egui::ScrollArea::vertical().id_salt("listings").max_height(300.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("listings").max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
                         for l in state.listings.iter().take(20) {
                             ui.horizontal(|ui| {
                                 let eye = lucide_eye(ui, 16.0, MUTED);
@@ -1098,10 +1107,28 @@ impl eframe::App for App {
                 self.update_release = slot.take();
             }
         }
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG; visuals.window_fill = BG;
-        visuals.override_text_color = Some(TEXT);
-        ctx.set_visuals(visuals);
+        if !self.visuals_set {
+            self.visuals_set = true;
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = BG; visuals.window_fill = BG;
+            visuals.extreme_bg_color = BG; visuals.faint_bg_color = PANEL;
+            visuals.override_text_color = Some(TEXT);
+            ctx.set_visuals(visuals);
+        }
+        // Repaint rate diagnostic: idle must be ~0fps, checking 4fps.
+        // Release logs only when something repaints faster than that,
+        // which is exactly the flicker Leonardo sees.
+        self.frame_count += 1;
+        let frame_now = now_ms();
+        if frame_now.saturating_sub(self.frame_window_start_ms) >= 1000 {
+            let fps = self.frame_count;
+            if cfg!(debug_assertions) || fps > 8 {
+                log(&format!("repaint fps={fps} checking={} settings={}",
+                    lock_state(&self.state).checking, self.show_settings));
+            }
+            self.frame_count = 0;
+            self.frame_window_start_ms = frame_now;
+        }
         // Decode embedded art once: Cultivation Orb header, granted
         // skill icon. Currency icons download once in the background.
         if self.icon.is_none() {
@@ -1115,7 +1142,8 @@ impl eframe::App for App {
                 let st = lock_state(&self.state);
                 (st.skill_image_for.clone(), st.skill_image.clone())
             };
-            if !skill_name.is_empty()
+            let skill_key = format!("skill:{skill_name}:{}", skill_bytes.as_ref().map(|b| b.len()).unwrap_or(0));
+            if !skill_name.is_empty() && !self.texture_failures.contains(&skill_key)
                 && self.skill_icon.as_ref().map(|(n, _)| n.as_str()) != Some(skill_name.as_str()) {
                 self.skill_icon = skill_bytes.as_deref()
                     .and_then(|b| load_texture(ctx, "granted-skill", b))
@@ -1127,16 +1155,22 @@ impl eframe::App for App {
                                 .map(|tex| (skill_name.clone(), tex))
                         } else { None }
                     });
+                // Decode failure must not retry (and log) every frame.
+                if self.skill_icon.is_none() && skill_bytes.is_some() {
+                    self.texture_failures.insert(skill_key);
+                }
             }
         }
-        if self.divine_icon.is_none() {
+        if self.divine_icon.is_none() && !self.texture_failures.contains("divine-download") {
             if let Some(bytes) = &lock_state(&self.state).divine_image {
                 self.divine_icon = load_texture(ctx, "divine-orb", bytes);
+                if self.divine_icon.is_none() { self.texture_failures.insert("divine-download".into()); }
             }
         }
-        if self.exalted_icon.is_none() {
+        if self.exalted_icon.is_none() && !self.texture_failures.contains("exalted-download") {
             if let Some(bytes) = &lock_state(&self.state).exalted_image {
                 self.exalted_icon = load_texture(ctx, "exalted-orb", bytes);
+                if self.exalted_icon.is_none() { self.texture_failures.insert("exalted-download".into()); }
             }
         }
         // Embedded critical icons offline, never wait on network:
@@ -1170,12 +1204,19 @@ impl eframe::App for App {
         }
         // Downloaded currency icons (other currencies) decode on UI thread.
         {
-            let downloaded = lock_state(&self.state).currency_images.clone();
+            let downloaded: Vec<(String, Vec<u8>)> = {
+                let st = lock_state(&self.state);
+                st.currency_images.iter()
+                    .filter(|(id, _)| !self.currency_icons.contains_key(*id)
+                        && !self.texture_failures.contains(&format!("currency:{id}")))
+                    .map(|(id, b)| (id.clone(), b.clone())).collect()
+            };
             for (id, bytes) in downloaded {
-                if !self.currency_icons.contains_key(&id) {
-                    match load_texture(ctx, &format!("currency-{id}"), &bytes) {
-                        Some(tex) => { self.currency_icons.insert(id, tex); }
-                        None => log(&format!("currency icon decode FAILED id={id} bytes={}", bytes.len())),
+                match load_texture(ctx, &format!("currency-{id}"), &bytes) {
+                    Some(tex) => { self.currency_icons.insert(id, tex); }
+                    None => {
+                        log(&format!("currency icon decode FAILED id={id} bytes={}", bytes.len()));
+                        self.texture_failures.insert(format!("currency:{id}"));
                     }
                 }
             }
@@ -1185,9 +1226,12 @@ impl eframe::App for App {
             if bytes.is_none() { self.item_tex = None; }
             if let Some(bytes) = bytes {
                 let key = bytes.len();
-                if self.item_tex.as_ref().map(|(k, _)| *k) != Some(key) {
-                    if let Some(tex) = load_texture(ctx, "item-image", &bytes) {
-                        self.item_tex = Some((key, tex));
+                let fail_key = format!("item:{key}");
+                if self.item_tex.as_ref().map(|(k, _)| *k) != Some(key)
+                    && !self.texture_failures.contains(&fail_key) {
+                    match load_texture(ctx, "item-image", &bytes) {
+                        Some(tex) => { self.item_tex = Some((key, tex)); }
+                        None => { self.texture_failures.insert(fail_key); }
                     }
                 }
             }
@@ -1275,6 +1319,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.overlay.on_escape() {
             log("escape hide");
             #[cfg(windows)] win32_hide("escape");
+            #[cfg(not(windows))]
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         // Focus loss hides only if the overlay really had focus since
@@ -1288,22 +1333,26 @@ impl eframe::App for App {
             if !in_win32_grace && self.overlay.on_focus(focused, now_ms()) {
                 log("focus loss hide");
                 #[cfg(windows)] win32_hide("focus loss");
+                #[cfg(not(windows))]
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }
         }
-        // Responsive: scale whole UI to actual window width so any
-        // resolution/DPI keeps X, Min/Max and buttons unclipped.
-        {
-            let avail = ctx.screen_rect().width();
-            let target = if self.show_settings { SETTINGS_SIZE[0] } else { OVERLAY_SIZE[0] };
-            let zoom = (avail / target).clamp(0.65, 1.20);
-            if (ctx.zoom_factor() - zoom).abs() > 0.01 { ctx.set_zoom_factor(zoom); }
-        }
+        // NO dynamic zoom. v0.1.9 set zoom = avail/600 every frame:
+        // Win32 sized 640 physical at DPI 120 (512 logical), zoom
+        // 0.85 changed pixels-per-point, egui resized back toward
+        // 600 logical, zoom returned to 1.0, loop every frame.
+        // That resize oscillation is the visible flicker. Window
+        // size is fixed by Win32 responsive_size; layout uses the
+        // available width proportionally instead.
+        // Opaque background over the full rect every frame: no
+        // transparent framebuffer showing the game through gaps.
+        ctx.layer_painter(egui::LayerId::background())
+            .rect_filled(ctx.screen_rect(), 0.0, BG);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)
             .stroke(egui::Stroke::new(1.0_f32, BORDER))
             .inner_margin(egui::Margin::same(0.0))).show(ctx, |ui| {
             if self.show_settings {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
                     egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
                         self.settings_ui(ui);
                     });
@@ -1864,11 +1913,8 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
 
 /// Non-Windows dev build: no hook/tray, just keep the UI waking.
 #[cfg(not(windows))]
-fn spawn_event_pump(ctx: egui::Context, _tx: Sender<AppEvent>) {
-    std::thread::spawn(move || loop {
-        ctx.request_repaint();
-        std::thread::sleep(std::time::Duration::from_millis(400));
-    });
+fn spawn_event_pump(_ctx: egui::Context, _tx: Sender<AppEvent>) {
+    // No periodic repaint (flicker). State changes request repaints.
 }
 
 fn main() -> eframe::Result {
@@ -1936,6 +1982,7 @@ fn main() -> eframe::Result {
         .with_position([12.0, 12.0])
         .with_decorations(false)
         .with_resizable(false)
+        .with_transparent(false)
         .with_always_on_top()
         .with_visible(!start_in_tray)
         .with_title("Vaal Value");
@@ -1959,7 +2006,8 @@ fn main() -> eframe::Result {
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), item_tex: None,
-        hotkey_status, settings_shared };
+        hotkey_status, settings_shared, visuals_set: false,
+        texture_failures: Default::default(), frame_count: 0, frame_window_start_ms: now_ms() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         #[cfg(windows)]
         {
@@ -1985,11 +2033,10 @@ fn main() -> eframe::Result {
             if let Ok(mut st) = hook_state().lock() {
                 st.ctx = Some(cc.egui_ctx.clone());
             }
-            let ctx = cc.egui_ctx.clone();
-            std::thread::spawn(move || loop {
-                ctx.request_repaint();
-                std::thread::sleep(std::time::Duration::from_millis(400));
-            });
+            // No periodic repaint wake: it redrew the whole overlay
+            // 2.5x/s forever. Hotkey/tray events request a repaint
+            // when they actually change state; checking repaints at
+            // 4fps max via request_repaint_after(250ms).
         }
         #[cfg(not(windows))]
         spawn_event_pump(cc.egui_ctx.clone(), event_tx);

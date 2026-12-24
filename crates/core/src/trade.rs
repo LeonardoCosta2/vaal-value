@@ -22,7 +22,7 @@ impl MarketState {
 pub fn http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("VaalValue/0.1.8 (price check overlay)");
+        .user_agent(concat!("VaalValue/", env!("CARGO_PKG_VERSION"), " (price check overlay)"));
     // Honour the system proxy when present (corporate networks, tests).
     if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
         if let Ok(p) = reqwest::Proxy::all(&proxy) { builder = builder.proxy(p); }
@@ -236,7 +236,17 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         "Gloves","Boots","Shields","Quivers","Flasks","Charms","Jewels","Waystones",
         "Tablets","Relics","Talismans","Wands","Staves","Sceptres","Bows","Crossbows",
         "Spears","Flails","Daggers","Claws","Foci","Bucklers","Targes"];
-    if item.rarity != "Unique" && !is_currency_item(item)
+    // Waystone is NOT a trade base type: type="Waystone" returns
+    // HTTP 400 "Unknown item base type" (Leonardo v0.1.9, Tier 15).
+    // EE2 searches Waystones by category + exact map_tier, the same
+    // shape the trade site Endgame filters produce.
+    let is_waystone = item.waystone_tier.is_some()
+        || item.base == "Waystone"
+        || item.raw_text.contains("Item Class: Waystones");
+    if is_waystone {
+        query["filters"]["type_filters"] = json!({ "filters": {
+            "category": { "option": "map.waystone" } } });
+    } else if item.rarity != "Unique" && !is_currency_item(item)
         && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str())
         && item.base != "Stackable Currency" {
         query["type"] = json!(item.base);
@@ -302,8 +312,10 @@ fn body_summary(body: &Value) -> String {
         .map(|f| format!("{}>={}", f["id"].as_str().unwrap_or("?"),
             f["value"]["min"].as_f64().map(|v| v.to_string()).unwrap_or_else(|| "-".into())))
         .collect()).unwrap_or_default();
-    format!("type={} name={} status={} stats=[{}] filters={}",
-        q["type"].as_str().unwrap_or("-"), q["name"].as_str().unwrap_or("-"),
+    format!("type={} category={} name={} status={} stats=[{}] filters={}",
+        q["type"].as_str().unwrap_or("-"),
+        q["filters"]["type_filters"]["filters"]["category"]["option"].as_str().unwrap_or("-"),
+        q["name"].as_str().unwrap_or("-"),
         q["status"]["option"].as_str().unwrap_or("-"), ids.join(","),
         q["filters"].to_string())
 }
@@ -549,11 +561,20 @@ pub fn currency_icon_url(id: &str) -> Option<&'static str> {
 mod waystone_currency_tests {
     use super::*; use crate::parser::parse_item;
     #[test] fn waystone_tier_filter_exact() {
-        let it=parse_item("Item Class: Waystones\nRarity: Rare\nX\nWaystone (Tier 16)\n--------\nWaystone Tier: 16\n--------\nItem Level: 82");
-        let body=search_body(&it);
-        assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["min"],16);
-        assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["max"],16);
-        assert_eq!(body["query"]["type"],"Waystone");
+        // Leonardo v0.1.9 Tier 15: type="Waystone" = HTTP 400
+        // Unknown item base type. Category + exact tier instead.
+        for tier in [15, 16] {
+            let it=parse_item(&format!("Item Class: Waystones\nRarity: Rare\nX\nWaystone (Tier {tier})\n--------\nWaystone Tier: {tier}\n--------\nItem Level: 82"));
+            let body=search_body(&it);
+            assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["min"],tier);
+            assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["max"],tier);
+            assert!(body["query"].get("type").is_none(), "waystone must not send type: {body}");
+            assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"map.waystone");
+            let (b3,_)=relaxed_body(&it,None,3);
+            assert!(b3["query"].get("type").is_none());
+            assert_eq!(b3["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"map.waystone");
+            assert_eq!(b3["query"]["filters"]["map_filters"]["filters"]["map_tier"]["min"],tier);
+        }
     }
     #[test] fn marchioness_lunar_amulet_body_and_relaxation() {
         let t="Item Class: Amulets\nRarity: Rare\nMarchioness\nLunar Amulet\n--------\nItem Level: 82\n--------\n+38 to Spirit (implicit)\n+44 to Intelligence (suffix)\n+31% to Lightning Resistance (suffix)\n27% increased Cast Speed (suffix)\n+96 to maximum Life (prefix)\n+58 to maximum Mana (prefix)\n35% increased Spell Damage (prefix)";
