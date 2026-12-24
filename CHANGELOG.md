@@ -1,3 +1,6 @@
+## v0.1.20
+- Mouse leave auto hide like Exiled Exchange: cursor enters the overlay, then leaves, it hides after 350ms grace. Never hides before first entry, Ctrl+D shows it with the mouse on the item outside the overlay. Exemptions hold it open: pinned, settings open, eye compare panel hovered or crossing to it, dragging the header, editing Min/Max. Win32 cursor tracking (GetCursorPos + window rect), log reason "mouse leave".
+
 ## v0.1.19
 - Mod desecrated e fractured ao mesmo tempo mostra os dois ícones lado a lado, bone e Fracturing Orb, com os dois rótulos nas cores das origens.
 - Busca de raro pela base exata, Gold Amulet, nunca categoria nem nome, em todos os níveis de relaxamento.

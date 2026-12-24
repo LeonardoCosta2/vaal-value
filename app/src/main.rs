@@ -15,7 +15,7 @@ use vaal_core::skills;
 use vaal_core::socketables;
 use vaal_core::update;
 use vaal_core::log::log;
-use vaal_core::overlay::OverlayState;
+use vaal_core::overlay::{MouseLeaveTracker, OverlayState};
 use vaal_core::design as d;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -120,6 +120,9 @@ struct App {
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     filters_dirty: bool,
     filter_changes: Vec<String>,
+    mouse_leave: MouseLeaveTracker,
+    dragging_header: bool,
+    editing_filter: bool,
     frame_count: u64,
     frame_window_start_ms: u64,
 }
@@ -559,6 +562,7 @@ impl App {
     fn show_overlay(&mut self, ctx: &egui::Context) { self.show_overlay_at(ctx, false); }
     fn show_overlay_at(&mut self, ctx: &egui::Context, reset_position: bool) {
         self.overlay.show(now_ms());
+        self.mouse_leave.reset();
         let _ = reset_position;
         // Single show authority (v0.1.8 flicker fix): only the input
         // thread / check thread / tray handler shows and positions
@@ -575,11 +579,16 @@ impl App {
         ctx.request_repaint();
     }
     fn hide_overlay(&mut self, ctx: &egui::Context) {
+        self.hide_overlay_reason(ctx, "ui");
+    }
+    fn hide_overlay_reason(&mut self, ctx: &egui::Context, reason: &str) {
         self.compare = None;
         self.compare_panel_hovered = false;
+        self.mouse_leave.reset();
+        self.dragging_header = false;
         self.overlay.hide();
-        log("ui hide overlay to tray");
-        #[cfg(windows)] win32_hide("ui");
+        log(&format!("{reason} hide overlay to tray"));
+        #[cfg(windows)] win32_hide(reason);
         #[cfg(not(windows))]
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         ctx.request_repaint();
@@ -661,8 +670,10 @@ impl App {
         let pointer_on_close = drag.interact_pointer_pos()
             .map(|pos| close_rect.contains(pos)).unwrap_or(false);
         if drag.drag_started() && !pointer_on_close {
+            self.dragging_header = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
+        if drag.drag_stopped() { self.dragging_header = false; }
     }
 
     fn currency_tex(&self, id: &str) -> Option<&egui::TextureHandle> {
@@ -1013,6 +1024,7 @@ impl App {
             egui::Stroke::new(1.0_f32, col(d::TOGGLE_BORDER_BOTTOM)));
         // .panel Item modifiers, single column full width.
         let mut edited_item: Option<Item> = None;
+        let mut editing_filter = false;
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             panel_head(ui, total, "Item modifiers", None);
@@ -1033,10 +1045,11 @@ impl App {
                     None => m.all_origins().iter()
                         .filter_map(|o| self.origin_icons.get(o.label())).collect(),
                 };
-                mod_row(ui, total, m, &mut dirty, &texes);
+                mod_row(ui, total, m, &mut dirty, &mut editing_filter, &texes);
             }
             if dirty { edited_item = Some(item_edit); }
         });
+        self.editing_filter = editing_filter;
         if let Some(edited) = edited_item {
             let changes = filter_changes(item, &edited);
             for c in changes {
@@ -1674,6 +1687,7 @@ fn mod_line_job(line: &str, value_color: egui::Color32,
 /// align start. Inputs 52x28, bg #212228, border, centered 12px.
 fn mod_row(ui: &mut egui::Ui, total: f32,
            m: &mut vaal_core::parser::Modifier, dirty: &mut bool,
+           editing: &mut bool,
            origin_texes: &[&egui::TextureHandle]) {
     ui.add_space(d::MOD_PADDING_Y);
     let row_top = ui.cursor().top();
@@ -1766,7 +1780,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             visuals.widgets.inactive.rounding = egui::Rounding::ZERO;
             visuals.widgets.hovered.rounding = egui::Rounding::ZERO;
             visuals.widgets.active.rounding = egui::Rounding::ZERO;
-            if ui.add_sized([d::MOD_INPUT_WIDTH, d::MOD_INPUT_HEIGHT], edit).changed() {
+            let response = ui.add_sized([d::MOD_INPUT_WIDTH, d::MOD_INPUT_HEIGHT], edit);
+            if response.has_focus() { *editing = true; }
+            if response.changed() {
                 *value = text.trim().parse().ok();
                 *dirty = true;
             }
@@ -2298,6 +2314,7 @@ impl eframe::App for App {
                     self.show_settings = false;
                     self.overlay.settings_open = false;
                     self.overlay.show(now_ms());
+                    self.mouse_leave.reset();
                     // Windows: check thread copies first with PoE2
                     // foreground, then Win32-shows beside inventory.
                     // UI must not show or resize here or Ctrl+C goes
@@ -2419,6 +2436,39 @@ impl eframe::App for App {
             self.render_compare(ctx);
         } else {
             self.compare = None;
+            self.editing_filter = false;
+        }
+        // Mouse leave auto hide like EE2: cursor entered the
+        // overlay, then left it for the grace period. Exemptions:
+        // pinned, settings open, eye compare panel hovered (or
+        // still crossing the gap to it), dragging the header, or
+        // editing a Min/Max field. Win32 cursor tracking because
+        // the no-activate overlay gets no egui pointer events
+        // while the mouse is over the game.
+        if self.overlay.visible && !self.quit {
+            if self.dragging_header
+                && !ctx.input(|i| i.pointer.primary_down()) {
+                self.dragging_header = false;
+            }
+            let exempt = self.overlay.pinned
+                || self.show_settings
+                || self.compare_panel_hovered
+                || self.compare.is_some()
+                || self.dragging_header
+                || self.editing_filter;
+            let inside = cursor_inside_overlay(ctx);
+            if let Some(inside) = inside {
+                if self.mouse_leave.on_cursor(inside, exempt, now_ms()) {
+                    log("mouse leave hide");
+                    self.hide_overlay_reason(ctx, "mouse leave");
+                }
+            }
+            // Poll while it can hide: once entered, mouse moves
+            // over the game produce no egui events here.
+            if self.mouse_leave.entered && !self.overlay.pinned
+                && !self.show_settings {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            }
         }
         if lock_state(&self.state).checking
             || trade::rate_limit_remaining_secs() > 0 {
@@ -2583,6 +2633,37 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         log(&format!("win32 show ({reason}) result: SetWindowPos={pos_ok} err={pos_err} ShowWindow was_visible={was_visible} BringToTop={top_ok} SetForeground={fg_ok} IsWindowVisible={} rect_after={},{},{},{}",
             IsWindowVisible(hwnd), after.left, after.top, after.right, after.bottom));
     }
+}
+
+/// Is the cursor inside the overlay window rect right now?
+/// Win32 GetCursorPos + GetWindowRect on the captured HWND, so it
+/// works while PoE2 has focus and egui sees no pointer events.
+/// None when the window is hidden or not captured yet.
+#[cfg(windows)]
+fn cursor_inside_overlay(_ctx: &egui::Context) -> Option<bool> {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(pt: *mut [i32; 2]) -> i32;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+    }
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() { return None; }
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 { return None; }
+        let mut pt = [0i32; 2];
+        if GetCursorPos(&mut pt) == 0 { return None; }
+        let mut rect = WinRect::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 { return None; }
+        Some(pt[0] >= rect.left && pt[0] < rect.right
+            && pt[1] >= rect.top && pt[1] < rect.bottom)
+    }
+}
+#[cfg(not(windows))]
+fn cursor_inside_overlay(ctx: &egui::Context) -> Option<bool> {
+    Some(ctx.input(|i| i.pointer.hover_pos().is_some()))
 }
 
 #[cfg(windows)]
@@ -3068,6 +3149,8 @@ fn main() -> eframe::Result {
         hotkey_status, settings_shared, visuals_set: false,
         texture_failures: Default::default(), filters_dirty: false, filter_changes: Vec::new(), frame_count: 0, frame_window_start_ms: now_ms(),
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0,
+        mouse_leave: MouseLeaveTracker::default(),
+        dragging_header: false, editing_filter: false,
         listing_icons: Default::default(), socketable_icons: Default::default() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         install_fonts(&cc.egui_ctx);

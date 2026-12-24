@@ -73,6 +73,44 @@ impl OverlayState {
     }
 }
 
+/// Mouse-leave auto hide, like Exiled Exchange (Leonardo
+/// 2026-12-24): once the cursor has been inside the overlay and
+/// then leaves it, hide after a short grace. Never hide before
+/// the cursor first enters: Ctrl+D shows the overlay beside the
+/// inventory with the mouse still on the item, outside the
+/// overlay, and hiding then would kill the price check instantly.
+/// Exemptions (pinned, settings open, eye compare panel hovered,
+/// dragging, editing Min/Max) hold it open and reset the timer.
+pub const MOUSE_LEAVE_GRACE_MS: u64 = 350;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MouseLeaveTracker {
+    pub entered: bool,
+    pub outside_since_ms: Option<u64>,
+}
+
+impl MouseLeaveTracker {
+    pub fn reset(&mut self) {
+        self.entered = false;
+        self.outside_since_ms = None;
+    }
+    /// Returns true when the overlay should hide now.
+    pub fn on_cursor(&mut self, inside: bool, exempt: bool, now_ms: u64) -> bool {
+        if inside { self.entered = true; }
+        if inside || exempt {
+            self.outside_since_ms = None;
+            return false;
+        }
+        if !self.entered { return false; }
+        let since = *self.outside_since_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since) >= MOUSE_LEAVE_GRACE_MS {
+            self.reset();
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +157,35 @@ mod tests {
         assert!(header_fits(512.0), "640 physical at DPI 125 percent = 512 logical");
         // Close slot starts well inside the window, never clipped.
         assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 540.0);
+    }
+    #[test] fn mouse_leave_hides_only_after_entering() {
+        let mut t = MouseLeaveTracker::default();
+        // Ctrl+D: mouse on the item, outside overlay, never entered.
+        assert!(!t.on_cursor(false, false, 0));
+        assert!(!t.on_cursor(false, false, 60_000));
+        // Enter, then leave: grace, then hide.
+        assert!(!t.on_cursor(true, false, 61_000));
+        assert!(!t.on_cursor(false, false, 61_100));
+        assert!(!t.on_cursor(false, false, 61_100 + MOUSE_LEAVE_GRACE_MS - 1));
+        assert!(t.on_cursor(false, false, 61_100 + MOUSE_LEAVE_GRACE_MS));
+        // After hide it needs a fresh entry before hiding again.
+        assert!(!t.on_cursor(false, false, 999_999));
+    }
+    #[test] fn mouse_leave_exemptions_hold_and_reset() {
+        // pinned / settings / compare hovered / dragging / editing
+        // all arrive as exempt=true.
+        let mut t = MouseLeaveTracker::default();
+        assert!(!t.on_cursor(true, false, 0));
+        assert!(!t.on_cursor(false, false, 100)); // timer starts
+        assert!(!t.on_cursor(false, true, 200));  // exempt resets
+        assert!(!t.on_cursor(false, false, 300)); // timer restarts
+        assert!(!t.on_cursor(false, false, 300 + MOUSE_LEAVE_GRACE_MS - 1));
+        // Re-entering cancels a pending hide.
+        assert!(!t.on_cursor(true, false, 1_000));
+        assert!(!t.on_cursor(false, false, 1_100));
+        assert!(!t.on_cursor(true, false, 1_100 + MOUSE_LEAVE_GRACE_MS));
+        assert!(!t.on_cursor(false, false, 2_000));
+        assert!(t.on_cursor(false, false, 2_000 + MOUSE_LEAVE_GRACE_MS));
     }
     #[test] fn tray_reopen_after_hide() {
         let mut s = OverlayState::default();
