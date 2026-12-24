@@ -7,7 +7,7 @@
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use vaal_core::parser::{clipboard_verdict, parse_item, ClipboardVerdict, Item, Origin};
-use vaal_core::pricing::{currency_label, estimate, format_amount, Estimate, Listing};
+use vaal_core::pricing::{currency_label, estimate_comparable, format_amount, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action, HotkeyStatus};
@@ -450,7 +450,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         match trade::search(&settings.league, &item, settings.divine_rate_exalted, settings.chaos_per_divine) {
             Ok(result) if is_current(&state, generation) => {
                 // Generic no-stat listings never price the item.
-                let est = if result.generic || result.listings.is_empty() { None } else { estimate(&result.listings) };
+                let est = if result.generic || result.listings.is_empty() { None } else { estimate_comparable(&item, &result.listings) };
                 let mut s = lock_state(&state);
                 s.search_id = result.id;
                 s.unmapped = result.unmapped;
@@ -2099,11 +2099,10 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
         }
     });
 }
-/// Compare panel: simple two-column table, exact alignment.
-/// Your item left, listing right, one row per aligned modifier,
-/// full text wrapped inside its cell, never truncated. Tier is
-/// read from your modifier by exact name, diff appended on the
-/// listing side. No value/name/tier sub-columns.
+/// Compare panel, approved design: two cards side by side with
+/// art, name, base/ilvl, listing price+status on one line in its
+/// card header, aligned modifier rows with shared height, tier
+/// chips and card spacing. Not a plain table (Leonardo).
 #[allow(clippy::too_many_arguments)]
 fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  rows_implicit: &[vaal_core::pricing::CompareRow],
@@ -2140,44 +2139,94 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 right: &mut dyn FnMut(&mut egui::Ui)| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            cell(ui, col_w, h, egui::Layout::top_down(egui::Align::Min), |ui| left(ui));
+            let card = |ui: &mut egui::Ui, side: &mut dyn FnMut(&mut egui::Ui)| {
+                cell(ui, col_w, h, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    egui::Frame::none().fill(col(d::COMPARE_CARD_BG))
+                        .stroke(egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)))
+                        .inner_margin(egui::Margin::symmetric(
+                            d::COMPARE_CARD_PADDING, 6.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(col_w - d::COMPARE_CARD_PADDING * 2.0);
+                            ui.set_min_height((h - 12.0).max(0.0));
+                            side(ui);
+                        });
+                });
+            };
+            card(ui, left);
             ui.add_space(d::COMPARE_CARD_GAP);
-            cell(ui, col_w, h, egui::Layout::top_down(egui::Align::Min), |ui| right(ui));
+            card(ui, right);
         });
+        ui.add_space(4.0);
     };
     {
         let mut cells: Vec<Box<dyn FnMut(&mut egui::Ui)>> = headers.iter().map(|(title, tex, name, base, ilvl, grants, corrupted)| {
             let (title, tex, name, base, ilvl, grants, corrupted) =
                 (title.to_string(), (*tex).clone(), name.clone(), base.clone(), *ilvl, grants.clone(), *corrupted);
+            let is_listing = title == "Listing";
+            let price_line = if is_listing {
+                let status = if listing.in_demand { "in demand" }
+                    else if listing.gone { "gone" }
+                    else if listing.instant_buyout { "instant buyout" }
+                    else { "online" };
+                Some((listing.amount, listing.currency.clone(),
+                      format!("{} ago · {} · {}", age_text(listing.age_minutes),
+                              status, listing.seller),
+                      currency_tex.clone()))
+            } else { None };
             Box::new(move |ui: &mut egui::Ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 ui.label(small_caps(&title, d::PANEL_H3_SIZE,
                     col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
-                ui.add_space(4.0);
-                if let Some(tex) = &tex { image_fit(ui, 48.0, tex); }
-                else { ui.add_space(48.0); }
-                ui.add(egui::Label::new(bold(&name, d::ITEM_NAME_SIZE,
-                    col(d::ITEM_NAME_COLOR))).wrap_mode(egui::TextWrapMode::Wrap));
-                let sub = match ilvl {
-                    Some(il) => format!("{base} · Item Level {il}"),
-                    None => base.clone(),
-                };
-                ui.add(egui::Label::new(txt(&sub,
-                    d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
-                    .wrap_mode(egui::TextWrapMode::Wrap));
-                if let Some(g) = &grants {
-                    ui.add(egui::Label::new(txt(g, d::GRANTS_FONT_SIZE,
-                        col(d::GRANTS_COLOR))).wrap_mode(egui::TextWrapMode::Wrap));
-                }
-                if corrupted {
-                    ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,
-                        col(d::CHIP_CORRUPT_COLOR)));
+                ui.add_space(6.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    // Art in its own box, name/base beside it.
+                    egui::Frame::none().fill(col(d::CHIP_BG))
+                        .stroke(egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)))
+                        .inner_margin(egui::Margin::symmetric(4.0, 4.0))
+                        .show(ui, |ui| {
+                            if let Some(tex) = &tex { image_fit(ui, 48.0, tex); }
+                            else { ui.add_space(48.0); }
+                        });
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        ui.add(egui::Label::new(bold(&name, d::ITEM_NAME_SIZE,
+                            col(d::ITEM_NAME_COLOR))).wrap_mode(egui::TextWrapMode::Wrap));
+                        let sub = match ilvl {
+                            Some(il) => format!("{base} · Item Level {il}"),
+                            None => base.clone(),
+                        };
+                        ui.add(egui::Label::new(txt(&sub,
+                            d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
+                            .wrap_mode(egui::TextWrapMode::Wrap));
+                        if let Some(g) = &grants {
+                            ui.add(egui::Label::new(txt(g, d::GRANTS_FONT_SIZE,
+                                col(d::GRANTS_COLOR))).wrap_mode(egui::TextWrapMode::Wrap));
+                        }
+                        if corrupted {
+                            ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,
+                                col(d::CHIP_CORRUPT_COLOR)));
+                        }
+                    });
+                });
+                // Price + status on ONE line inside the listing card.
+                if let Some((amount, currency, meta, ctex)) = &price_line {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        money_row(ui, ctex.as_ref(), *amount, currency,
+                            d::LISTING_ICON_SIZE, d::LISTING_FONT_SIZE,
+                            col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
+                        ui.add_space(8.0);
+                        ui.label(txt(meta, 11.0, col(d::TOP_TEXT)));
+                    });
                 }
             }) as Box<dyn FnMut(&mut egui::Ui)>
         }).collect();
         let mut right = cells.remove(1);
         let mut left = cells.remove(0);
-        row2(ui, d::COMPARE_HEADER_H + 36.0, &mut *left, &mut *right);
+        row2(ui, d::COMPARE_HEADER_H + 52.0, &mut *left, &mut *right);
     }
     for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
         if rows.is_empty() { continue; }
@@ -2223,13 +2272,13 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                     }
                                 }
                             }
-                            let text = match tier {
-                                Some(t) => format!("{line}  T{t}"),
-                                None => line.clone(),
-                            };
-                            ui.add(egui::Label::new(txt(&text,
+                            ui.add(egui::Label::new(txt(line,
                                 d::COMPARE_MOD_SIZE, col(d::MOD_LINE_COLOR)))
                                 .wrap_mode(egui::TextWrapMode::Wrap));
+                            if let Some(t) = tier {
+                                ui.add_space(6.0);
+                                tier_chip(ui, t);
+                            }
                         });
                     }
                     None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }
@@ -2274,25 +2323,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
     if li.is_empty() {
         ui.label(txt("No modifier data in this listing.", 11.0, col(d::TOP_TEXT)));
     }
-    // Price, status, seller on one wrapped line, never truncated.
-    let status = if listing.in_demand { "in demand" }
-        else if listing.gone { "gone" }
-        else if listing.instant_buyout { "instant buyout" }
-        else { "online" };
-    ui.add_space(8.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        ui.label(small_caps("Listing price", d::PANEL_H3_SIZE,
-            col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
-        ui.add_space(9.0);
-        money_row(ui, currency_tex.as_ref(), listing.amount, &listing.currency,
-            d::LISTING_ICON_SIZE, d::LISTING_FONT_SIZE,
-            col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
-        ui.add_space(d::FOOT_GAP);
-        ui.add(egui::Label::new(txt(&format!("{} ago · {} · {}",
-            age_text(listing.age_minutes), status, listing.seller),
-            11.0, col(d::TOP_TEXT))).wrap_mode(egui::TextWrapMode::Wrap));
-    });
+    // Price/status live in the listing card header, one line.
 }
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use crate::parser::Item;
 
 /// Full item data of one trade listing, parsed from the fetch
 /// result item object. Powers the eye hover compare panel: the
@@ -82,6 +83,89 @@ fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let n = v.len();
     if n % 2 == 1 { v[n/2] } else { (v[n/2-1] + v[n/2]) / 2.0 }
+}
+
+/// Why a listing is not comparable to the checked item, if so.
+/// Fate Nail screenshot: exact Pearl Ring cast+chaos returned 3
+/// Breach-caster rings (Essence of the Breach +20 Maximum Quality,
+/// implicit 14 / explicit 28 cast, quality boosted past the roll
+/// range) at 65/100/111 Divine. Leonardo ring has no quality and
+/// rings like his trade around 50 Chaos. Those listings must never
+/// price his item.
+pub fn noncomparable_reason(item: &Item, listing: &Listing) -> Option<&'static str> {
+    let li = &listing.item;
+    if li.is_empty() { return None; }
+    let lines: Vec<String> = li.implicit_mods.iter().cloned()
+        .chain(li.explicit_all()).collect();
+    let user_max_quality = item.modifiers.iter()
+        .any(|m| m.name.to_lowercase().contains("maximum quality"));
+    if !user_max_quality && lines.iter()
+        .any(|l| l.to_lowercase().contains("maximum quality")) {
+        return Some("maximum quality essence, user item has none");
+    }
+    // Catalyst quality on jewellery boosts every matching roll:
+    // a quality ring is a different item from a no-quality ring.
+    let jewellery = matches!(item.item_class.as_str(),
+        "Rings" | "Amulets" | "Belts" | "Jewels" | "Abyss Jewels");
+    if jewellery && item.quality.is_none() {
+        let listing_quality = li.properties.iter().any(|prop| {
+            let low = prop.to_lowercase();
+            low.starts_with("quality") && mod_numbers(prop).first().copied().unwrap_or(0.0) > 0.0
+        });
+        if listing_quality { return Some("catalyst quality, user item has none"); }
+    }
+    // Quality-boosted roll past the natural range top (implicit
+    // 14% cast on a 7-10 Pearl Ring, explicit 28% on a 19-20 roll).
+    if item.quality.is_none() {
+        for m in &item.modifiers {
+            let Some((_, hi)) = m.range else { continue };
+            let template = mod_template(&m.name);
+            // Implicit and explicit cast speed share a template:
+            // compare within the same group only, or a legit
+            // 20% explicit roll looks boosted vs the 7-10 implicit.
+            let group: Vec<String> = if m.has_origin(&crate::parser::Origin::Implicit) {
+                li.implicit_mods.clone()
+            } else { li.explicit_all() };
+            for line in &group {
+                if mod_template(line) == template {
+                    if let Some(v) = mod_numbers(line).first() {
+                        if *v > hi + 0.001 {
+                            return Some("quality-boosted roll beyond range");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+pub fn comparable_listings(item: &Item, listings: &[Listing]) -> Vec<Listing> {
+    listings.iter().filter(|l| {
+        match noncomparable_reason(item, l) {
+            Some(reason) => {
+                crate::log::log(&format!(
+                    "listing excluded noncomparable name={} amount={} currency={} reason={reason}",
+                    l.item.name, l.amount, l.currency));
+                false
+            }
+            None => true,
+        }
+    }).cloned().collect()
+}
+/// Estimate only from comparable listings, and never from a tiny
+/// inflated sample: fewer than 4 comparable instant listings is
+/// not a price (trade search widens to category similars first).
+pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate> {
+    let comparable = comparable_listings(item, listings);
+    let usable = comparable.iter()
+        .filter(|l| l.instant_buyout && l.price_divine > 0.0).count();
+    if usable < 4 {
+        crate::log::log(&format!(
+            "estimate withheld: {usable} comparable listings of {} fetched, no price from tiny sample",
+            listings.len()));
+        return None;
+    }
+    estimate(&comparable)
 }
 
 /// Suggested price built to actually sell. Fresh instant buyout only for the
@@ -256,6 +340,35 @@ mod tests {
         old.instant_buyout = false; old.seller = "manual".into(); v.push(old);
         let e = estimate(&v).unwrap();
         assert!(e.fair >= 20.0);
+    }
+    #[test] fn fate_nail_breach_quality_listings_never_price() {
+        let item = crate::parser::parse_item("Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n10(7-10)% increased Cast Speed\n{ Prefix Modifier \"Vile\" (Tier: 1) }\n36(35-40)% increased Chaos Damage\n{ Suffix Modifier \"of Legerdemain\" (Tier: 1) }\n20(19-20)% increased Cast Speed\n{ Suffix Modifier \"of the Yeti\" (Tier: 5) }\n+24(21-25)% to Cold Resistance\n{ Crafted Suffix Modifier \"of the Maelstrom\" (Tier: 3) }\n+34(31-35)% to Lightning Resistance");
+        let mut spirit = l(65.0, 60.0, "spirit");
+        spirit.item.name = "Spirit Loop".into();
+        spirit.item.base = "Pearl Ring".into();
+        spirit.item.implicit_mods = vec!["14% increased Cast Speed".into()];
+        spirit.item.explicit_mods = vec!["+20% to Maximum Quality".into(),
+            "36% increased Chaos Damage".into(), "28% increased Cast Speed".into()];
+        assert!(noncomparable_reason(&item, &spirit).is_some());
+        let inflated = vec![spirit.clone(),
+            { let mut x = spirit.clone(); x.price_divine = 100.0; x.amount = 100.0; x.seller = "b".into(); x },
+            { let mut x = spirit.clone(); x.price_divine = 111.0; x.amount = 111.0; x.seller = "c".into(); x }];
+        assert!(estimate_comparable(&item, &inflated).is_none(),
+            "3 noncomparable Divine rings never price Fate Nail");
+        // Realistic comparable chaos sample prices in chaos.
+        let mut sample = inflated;
+        for (i, chaos) in [40.0, 45.0, 50.0, 55.0, 60.0].iter().enumerate() {
+            let mut x = l(chaos / 23.57, 60.0, &format!("s{i}"));
+            x.amount = *chaos; x.currency = "chaos".into();
+            x.item.name = format!("Loop {i}"); x.item.base = "Pearl Ring".into();
+            x.item.implicit_mods = vec!["10% increased Cast Speed".into()];
+            x.item.explicit_mods = vec!["36% increased Chaos Damage".into(),
+                "20% increased Cast Speed".into(), "+24% to Cold Resistance".into()];
+            sample.push(x);
+        }
+        let e = estimate_comparable(&item, &sample).expect(&format!("comparable={:?}", comparable_listings(&item,&sample).iter().map(|l|(l.amount,l.currency.clone(),l.price_divine)).collect::<Vec<_>>()));
+        assert_eq!(e.currency, "chaos", "{e:?}");
+        assert!((30.0..=60.0).contains(&e.suggested_amount), "{e:?}");
     }
     #[test] fn empty_is_none_never_invented() { assert!(estimate(&[]).is_none()); }
     #[test] fn cheap_exalted_listings_never_suggest_one_divine() {

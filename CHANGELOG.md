@@ -1,3 +1,8 @@
+## 0.1.29
+- Pricing comparability: listings with Maximum Quality essence or catalyst quality, and quality-boosted rolls beyond the natural range, are excluded when the checked item has no quality. Fate Nail no longer prices from 3 Breach caster rings at 65/100/111 Divine.
+- Resistances by exact type are in the default comparable set. Sparse comparable exact sample widens to category similars with the same checked attributes, labelled Similar items. No price from fewer than 4 comparable listings.
+- Currency id audit: fetch ids canonicalized (divine/chaos/exalted, aliases divine-orb/chaos-orb), every listing logged with amount, currency and Divine value. 50 Chaos never reads as 50 Divine.
+- Eye compare redesign to the approved design: two cards with art box, name/base/ilvl, listing price and status on one line in the card header, aligned rows, tier chips, card spacing.
 ## 0.1.28
 - Eye compare strips [Quality]/[Chaos]/[ItemRarity|...] markup, matches quality-boosted rolls by template, aligned rows.
 - Crafted essence guaranteed mods show essence art.

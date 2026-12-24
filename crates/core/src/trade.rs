@@ -209,9 +209,21 @@ fn snippet(v: &Value) -> String {
 /// tested. Unknown currencies are skipped and counted, never priced
 /// with a guessed conversion.
 pub type CurrencyRates = std::collections::HashMap<String, f64>; // divine per unit
+/// Canonical trade currency id. Fetch ids are divine/chaos/
+/// exalted, never divine-orb/chaos-orb: aliasing here stops a
+/// 50 Chaos listing ever reading as 50 Divine (audit v0.1.29).
+pub fn canonical_currency_id(currency: &str) -> String {
+    match currency.trim().to_lowercase().as_str() {
+        "divine-orb" => "divine".into(),
+        "chaos-orb" => "chaos".into(),
+        "exalted-orb" => "exalted".into(),
+        "mirror-of-kalandra" => "mirror".into(),
+        other => other.to_string(),
+    }
+}
 pub fn currency_price_divine(currency: &str, amount: f64, divine_in_exalted: f64,
                              chaos_per_divine: f64, rates: &CurrencyRates) -> Option<f64> {
-    match currency {
+    match canonical_currency_id(currency).as_str() {
         "divine" => Some(amount),
         "exalted" if divine_in_exalted > 0.0 => Some(amount / divine_in_exalted),
         "chaos" if chaos_per_divine > 0.0 => Some(amount / chaos_per_divine),
@@ -333,7 +345,7 @@ pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_d
         if r.is_null() { continue; }
         let l = &r["listing"];
         let amount = l["price"]["amount"].as_f64().unwrap_or(0.0);
-        let currency = l["price"]["currency"].as_str().unwrap_or("").to_string();
+        let currency = canonical_currency_id(l["price"]["currency"].as_str().unwrap_or(""));
         if amount <= 0.0 || currency.is_empty() { skipped += 1; continue; }
         // Unknown currency rate: keep listing, show amount + name,
         // price_divine=0 excludes it from estimate. Never skip all
@@ -345,6 +357,9 @@ pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_d
                 crate::log::log(&format!("listing currency rate unknown id={currency} amount={amount}, keeping listing with name"));
                 0.0 }
         };
+        crate::log::log(&format!(
+            "fetch listing currency audit amount={amount} currency={currency} price_divine={price_divine:.4} name={}",
+            r["item"]["name"].as_str().unwrap_or("")));
         listings.push(Listing {
             price_divine, amount, currency,
             age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
@@ -375,7 +390,7 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
         let l = &r["listing"];
         for offer in l["offers"].as_array().cloned().unwrap_or_default() {
             let ex_amt = offer["exchange"]["amount"].as_f64().unwrap_or(0.0);
-            let ex_cur = offer["exchange"]["currency"].as_str().unwrap_or("").to_string();
+            let ex_cur = canonical_currency_id(offer["exchange"]["currency"].as_str().unwrap_or(""));
             let item_amt = offer["item"]["amount"].as_f64().unwrap_or(1.0).max(1.0);
             let amount = ex_amt / item_amt;
             if amount <= 0.0 || ex_cur.is_empty() { continue; }
@@ -596,6 +611,32 @@ pub fn currency_display_price(divine_per_unit: f64, divine_in_exalted: f64)
         Some((divine_per_unit * divine_in_exalted, "exalted".into()))
     } else { None }
 }
+
+fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
+                    chaos_per_divine: f64, rates: &CurrencyRates)
+    -> Result<(String, u64, Vec<Listing>), TradeError> {
+    let (status, v) = trade_post_json(&search_url(league), body)?;
+    if !(200..300).contains(&status) { return Err(http_error_status(status, &v, "search")); }
+    let id = v["id"].as_str().unwrap_or_default().to_string();
+    let total = v["total"].as_u64().unwrap_or(0);
+    let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(FETCH_SAMPLE_IDS)
+        .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    if ids.is_empty() { return Ok((id, total, vec![])); }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64).unwrap_or(0);
+    let mut listings = Vec::new();
+    for chunk in ids.chunks(FETCH_MAX_IDS) {
+        let (fs, fv) = trade_get_json(&fetch_url(chunk, &id))?;
+        if !(200..300).contains(&fs) { return Err(http_error_status(fs, &fv, "fetch")); }
+        listings.extend(parse_fetch_listings_rated(
+            &fv, divine_in_exalted, chaos_per_divine, now, rates).0);
+    }
+    Ok((id, total, listings))
+}
+fn comparable_usable(item: &Item, listings: &[Listing]) -> usize {
+    crate::pricing::comparable_listings(item, listings).iter()
+        .filter(|l| l.instant_buyout && l.price_divine > 0.0).count()
+}
 pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
     -> Result<SearchResult, TradeError> {
     // Never retry during cooldown: no stats, no rates, no search
@@ -667,6 +708,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
                         listings.extend(parse_fetch_listings_rated(
                             &fv, divine_in_exalted, chaos_per_divine, now, &rates).0);
                     }
+                    let listings = crate::pricing::comparable_listings(item, &listings);
                     return Ok(SearchResult { id: id2, listings, total: total2,
                         unmapped, relaxed: 0, similar: true,
                         currency_price: None, currency_icon_url: None, generic: false });
@@ -698,6 +740,36 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={} sample_rows={}",
         t_fetch.elapsed().as_millis(), t0.elapsed().as_millis(), listings.len()));
     crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
+    // Comparability widen (Fate Nail): exact base returned only
+    // Breach quality rings, 0 comparable. Widen to category
+    // similars with the SAME checked attributes (resistances
+    // included by default) for a realistic sample, labelled
+    // Similar items. Never price from 3 inflated noncomparable.
+    let usable = comparable_usable(item, &listings);
+    if usable < 5 {
+        if let Some(body2) = similar_body(item, &body) {
+            crate::log::log(&format!(
+                "trade widen comparable usable={usable} of {} exact, category similars {}",
+                listings.len(), body_summary(&body2)));
+            if let Ok((id2, total2, mut wider)) = search_and_fetch(
+                league, &body2, divine_in_exalted, chaos_per_divine, &rates) {
+                let seen: std::collections::HashSet<String> =
+                    listings.iter().map(|l| l.id.clone()).collect();
+                wider.retain(|l| !seen.contains(&l.id));
+                crate::log::log(&format!(
+                    "trade widen total={total2} fetched={} comparable_usable={}",
+                    wider.len(), comparable_usable(item, &wider)));
+                if comparable_usable(item, &wider) > usable {
+                    let mut merged = crate::pricing::comparable_listings(item, &listings);
+                    merged.extend(crate::pricing::comparable_listings(item, &wider));
+                    return Ok(SearchResult { id: id2, listings: merged, total: total2,
+                        unmapped, relaxed: 0, similar: true,
+                        currency_price: None, currency_icon_url: None, generic: false });
+                }
+            }
+        }
+    }
+    let listings = crate::pricing::comparable_listings(item, &listings);
     crate::log::log(&format!("trade search done listings={} skipped_currency={skipped}", listings.len()));
     Ok(SearchResult { id, listings, total, unmapped, relaxed: 0,
         similar: false, currency_price: None, currency_icon_url: None,
@@ -1208,6 +1280,22 @@ mod fetch_fixture_tests {
         assert_eq!(strip_trade_markup("36% increased [Chaos] Damage"), "36% increased Chaos Damage");
         assert_eq!(strip_trade_markup("15% increased [ItemRarity|Rarity of Items] found"), "15% increased Rarity of Items found");
         assert_eq!(strip_trade_markup("+28% to [Resistances|Lightning Resistance]"), "+28% to Lightning Resistance");
+    }
+    #[test] fn fetch_currency_ids_divine_vs_chaos_audit() {
+        let v = json!({"result":[
+            {"id":"c1","listing":{"indexed":"2026-12-24T14:50:00Z","fee":1,
+                "price":{"amount":50,"currency":"chaos"},"account":{"name":"a"}},"item":{"name":"Ring"}},
+            {"id":"d1","listing":{"indexed":"2026-12-24T14:50:00Z","fee":1,
+                "price":{"amount":65,"currency":"divine"},"account":{"name":"b"}},"item":{"name":"Ring"}},
+            {"id":"c2","listing":{"indexed":"2026-12-24T14:50:00Z","fee":1,
+                "price":{"amount":50,"currency":"chaos-orb"},"account":{"name":"c"}},"item":{"name":"Ring"}}]});
+        let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
+        let (l, _) = parse_fetch_listings(&v, 292.0, 23.57, now);
+        assert_eq!(l[0].currency, "chaos");
+        assert!((l[0].price_divine - 50.0 / 23.57).abs() < 0.001, "50 chaos is not 50 divine: {:?}", l[0].price_divine);
+        assert_eq!(l[1].currency, "divine"); assert_eq!(l[1].price_divine, 65.0);
+        assert_eq!(l[2].currency, "chaos");
+        assert!((l[2].price_divine - l[0].price_divine).abs() < 0.001);
     }
     #[test] fn exchange_fixture_per_unit() {
         // Real live shape: result is an object map id -> listing.

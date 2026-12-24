@@ -14,5 +14,5 @@ pub mod trade;
 pub mod update;
 pub mod waystones;
 pub use parser::{parse_item, Item, Modifier, Origin};
-pub use pricing::{estimate, Estimate, Listing};
+pub use pricing::{comparable_listings, estimate, estimate_comparable, Estimate, Listing};
 pub use settings::Settings;

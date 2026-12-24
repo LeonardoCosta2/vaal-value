@@ -429,7 +429,15 @@ pub fn parse_item(text: &str) -> Item {
             // copy, unique rolls) stays on. User can re-check any mod
             // and Search re-runs with the edited set.
             let tier = header.as_ref().and_then(|h| h.tier);
-            let enabled = !clean.contains("Rarity of Items")
+            // Resistances by exact type are part of the default
+            // comparable set (Leonardo): cast+chaos alone priced
+            // Fate Nail from Breach quality rings. A resistance
+            // roll defines the ring, whatever its tier/origin
+            // (crafted lightning included), runes stay optional.
+            let is_resistance = clean.contains("Resistance")
+                && !origins.contains(&Origin::Rune);
+            let enabled = is_resistance
+                || (!clean.contains("Rarity of Items")
                 && !origins.iter().any(|o| matches!(o,
                     // Ghoul Chant zeroed with rune +1, fractured
                     // gain-life and gain-mana all ANDed. EE2 first
@@ -440,7 +448,7 @@ pub fn parse_item(text: &str) -> Item {
                 && match origin {
                     Origin::Prefix | Origin::Suffix => tier.map(|t| t <= 2).unwrap_or(true),
                     _ => true,
-                };
+                });
             let clean = match (first_number(&clean), value) {
                 (Some(old), Some(new)) if old != new =>
                     clean.replacen(&format!("{old:.0}"), &format!("{new:.0}"), 1),
