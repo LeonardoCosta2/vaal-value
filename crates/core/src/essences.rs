@@ -18,31 +18,31 @@ macro_rules! essence {
 
 pub fn all_essences() -> Vec<EssenceKind> {
     vec![
-        essence!("Essence of the Body", "body.webp"),
-        essence!("Essence of the Mind", "mind.webp"),
-        essence!("Essence of Enhancement", "enhancement.webp"),
-        essence!("Essence of Abrasion", "abrasion.webp"),
-        essence!("Essence of Flames", "flames.webp"),
-        essence!("Essence of Insulation", "insulation.webp"),
-        essence!("Essence of Ice", "ice.webp"),
-        essence!("Essence of Thawing", "thawing.webp"),
-        essence!("Essence of Electricity", "electricity.webp"),
-        essence!("Essence of Grounding", "grounding.webp"),
-        essence!("Essence of Ruin", "ruin.webp"),
-        essence!("Essence of Battle", "battle.webp"),
-        essence!("Essence of Sorcery", "sorcery.webp"),
-        essence!("Essence of Haste", "haste.webp"),
-        essence!("Essence of the Infinite", "infinite.webp"),
-        essence!("Essence of Seeking", "seeking.webp"),
-        essence!("Essence of Opulence", "opulence.webp"),
-        essence!("Essence of Alacrity", "alacrity.webp"),
-        essence!("Essence of Command", "command.webp"),
-        essence!("Essence of Hysteria", "hysteria.webp"),
-        essence!("Essence of Delirium", "delirium.webp"),
-        essence!("Essence of Horror", "horror.webp"),
-        essence!("Essence of Insanity", "insanity.webp"),
-        essence!("Essence of the Abyss", "abyss.webp"),
-        essence!("Essence of the Breach", "breach.webp"),
+        essence!("Essence of the Body", "body.png"),
+        essence!("Essence of the Mind", "mind.png"),
+        essence!("Essence of Enhancement", "enhancement.png"),
+        essence!("Essence of Abrasion", "abrasion.png"),
+        essence!("Essence of Flames", "flames.png"),
+        essence!("Essence of Insulation", "insulation.png"),
+        essence!("Essence of Ice", "ice.png"),
+        essence!("Essence of Thawing", "thawing.png"),
+        essence!("Essence of Electricity", "electricity.png"),
+        essence!("Essence of Grounding", "grounding.png"),
+        essence!("Essence of Ruin", "ruin.png"),
+        essence!("Essence of Battle", "battle.png"),
+        essence!("Essence of Sorcery", "sorcery.png"),
+        essence!("Essence of Haste", "haste.png"),
+        essence!("Essence of the Infinite", "infinite.png"),
+        essence!("Essence of Seeking", "seeking.png"),
+        essence!("Essence of Opulence", "opulence.png"),
+        essence!("Essence of Alacrity", "alacrity.png"),
+        essence!("Essence of Command", "command.png"),
+        essence!("Essence of Hysteria", "hysteria.png"),
+        essence!("Essence of Delirium", "delirium.png"),
+        essence!("Essence of Horror", "horror.png"),
+        essence!("Essence of Insanity", "insanity.png"),
+        essence!("Essence of the Abyss", "abyss.png"),
+        essence!("Essence of the Breach", "breach.png"),
     ]
 }
 
@@ -53,7 +53,7 @@ pub fn essence_icon(label: &str) -> Option<&'static [u8]> {
 /// Fracturing Orb art for fractured mods, current 1.0 item.
 /// Verified against the official 2D art (FracturingOrb.webp).
 pub fn fracturing_orb_icon() -> &'static [u8] {
-    include_bytes!("../../../assets/origin/fractured.webp")
+    include_bytes!("../../../assets/origin/fractured.png")
 }
 
 /// Infer which essence guarantees this modifier text.
@@ -109,13 +109,12 @@ pub fn essence_for_mod(mod_text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn every_essence_icon_is_embedded_webp() {
+    #[test] fn every_essence_icon_is_embedded_png() {
         let all = all_essences();
         assert_eq!(all.len(), 25);
         for e in &all {
             assert!(e.icon.len() > 1000, "{} icon too small", e.label);
-            assert_eq!(&e.icon[0..4], b"RIFF", "{} not webp", e.label);
-            assert_eq!(&e.icon[8..12], b"WEBP", "{} not webp", e.label);
+            assert_eq!(&e.icon[1..4], b"PNG", "{} not png", e.label);
         }
         // Distinct art per type, never one generic reused.
         let mut seen = std::collections::HashSet::new();
@@ -124,8 +123,7 @@ mod tests {
     #[test] fn fracturing_orb_icon_embedded() {
         let icon = fracturing_orb_icon();
         assert!(icon.len() > 1000);
-        assert_eq!(&icon[0..4], b"RIFF");
-        assert_eq!(&icon[8..12], b"WEBP");
+        assert_eq!(&icon[1..4], b"PNG");
     }
     #[test] fn essence_identity_from_mod_text() {
         assert_eq!(essence_for_mod("Gain 18% of Damage as Extra Fire Damage"),

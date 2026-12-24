@@ -521,6 +521,13 @@ pub fn total_label(total: u64, _shown: usize) -> String {
     else { format!("{total} listings") }
 }
 pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8,
+    /// Stage 2: exact base had zero, these are category similars
+    /// with the SAME checked stats (Leonardo v0.1.26). Labelled
+    /// Similar items in UI, never a cheapest pool.
+    pub similar: bool,
+    /// Currency dedicated price: (amount, currency id) approx
+    /// from poe.ninja cached rates, no listings forced.
+    pub currency_price: Option<(f64, String)>,
     /// True when listings came from a no-stat generic search (base
     /// only). Generic listings must never become a suggested price:
     /// Fate Nail (>1 Divine) suggested 1 Regal from generic Pearl
@@ -548,6 +555,30 @@ fn body_summary(body: &Value) -> String {
         q["filters"].to_string())
 }
 
+/// Stage-2 body: same checked stats, exact type swapped for the
+/// item category. None when stage 1 was not exact-base or no
+/// category/stats, so similars never widen a generic pool.
+pub fn similar_body(item: &Item, body: &Value) -> Option<Value> {
+    if item.rarity == "Unique" || item.waystone_tier.is_some() { return None; }
+    let cat = category_trade_id(&item.item_class)?;
+    if body["query"].get("type").is_none() { return None; }
+    if body["query"]["stats"][0]["filters"].as_array().map(|a| a.is_empty()).unwrap_or(true) { return None; }
+    let mut b = body.clone();
+    if let Some(q) = b["query"].as_object_mut() { q.remove("type"); }
+    b["query"]["filters"]["type_filters"]["filters"]["category"] =
+        json!({ "option": cat });
+    Some(b)
+}
+/// Approx NPC-exchange style price from poe.ninja divine-per-unit:
+/// >=1 Divine stays Divine, below shows Exalted amount.
+pub fn currency_display_price(divine_per_unit: f64, divine_in_exalted: f64)
+    -> Option<(f64, String)> {
+    if divine_per_unit <= 0.0 { return None; }
+    if divine_per_unit >= 1.0 { Some((divine_per_unit, "divine".into())) }
+    else if divine_in_exalted > 0.0 {
+        Some((divine_per_unit * divine_in_exalted, "exalted".into()))
+    } else { None }
+}
 pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
     -> Result<SearchResult, TradeError> {
     // Never retry during cooldown: no stats, no rates, no search
@@ -591,9 +622,43 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!("trade search http={status} total={total} result_ids={} unmapped={}",
         ids.len(), unmapped.len()));
     if total == 0 || ids.is_empty() {
+        // Stage 2 (Leonardo): exact base first, if none then
+        // similars in the category with SAME checked attributes.
+        if let Some(body2) = similar_body(item, &body) {
+            crate::log::log(&format!("trade stage2 similar category query {}",
+                body_summary(&body2)));
+            let (status2, v2) = trade_post_json(&search_url(league), &body2)?;
+            if (200..300).contains(&status2) {
+                let total2 = v2["total"].as_u64().unwrap_or(0);
+                let id2 = v2["id"].as_str().unwrap_or_default().to_string();
+                let ids2: Vec<String> = v2["result"].as_array()
+                    .map(|a| a.iter().take(FETCH_SAMPLE_IDS)
+                        .filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                crate::log::log(&format!(
+                    "trade stage2 http={status2} total={total2} result_ids={}", ids2.len()));
+                if total2 > 0 && !ids2.is_empty() {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64).unwrap_or(0);
+                    let mut listings = Vec::new();
+                    for chunk in ids2.chunks(FETCH_MAX_IDS) {
+                        let (fs, fv) = trade_get_json(&fetch_url(chunk, &id2))?;
+                        if !(200..300).contains(&fs) {
+                            return Err(http_error_status(fs, &fv, "fetch"));
+                        }
+                        listings.extend(parse_fetch_listings_rated(
+                            &fv, divine_in_exalted, chaos_per_divine, now, &rates).0);
+                    }
+                    return Ok(SearchResult { id: id2, listings, total: total2,
+                        unmapped, relaxed: 0, similar: true,
+                        currency_price: None, generic: false });
+                }
+            }
+        }
         crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
         return Ok(SearchResult { id, listings: vec![], total, unmapped,
-            relaxed: 0, generic: is_generic_body(item, &body) });
+            relaxed: 0, similar: false, currency_price: None, generic: is_generic_body(item, &body) });
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -618,6 +683,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
     crate::log::log(&format!("trade search done listings={} skipped_currency={skipped}", listings.len()));
     Ok(SearchResult { id, listings, total, unmapped, relaxed: 0,
+        similar: false, currency_price: None,
         generic: is_generic_body(item, &body) })
 }
 
@@ -642,6 +708,20 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     -> Result<SearchResult, TradeError> {
     let id = currency_id_for_name(&item.name)
         .ok_or_else(|| TradeError::Network(format!("unknown currency {}", item.name)))?;
+    // poe.ninja cached rates first: instant approx price, no
+    // listings/mods forced into gear layout (Leonardo v0.1.26).
+    let rates = fetch_currency_rates_map(league);
+    if let Some(per) = rates.get(&id).copied()
+        .or(if id == "divine" { Some(1.0) } else { None }) {
+        if let Some(price) = currency_display_price(per, divine_in_exalted) {
+            crate::log::log(&format!(
+                "currency ninja price id={id} divine_per_unit={per} display={} {}",
+                price.0, price.1));
+            return Ok(SearchResult { id: String::new(), listings: vec![],
+                total: 0, unmapped: vec![], relaxed: 0, similar: false,
+                currency_price: Some(price), generic: false });
+        }
+    }
     crate::log::log(&format!("trade exchange currency={} id={id} path=/api/trade2/exchange/poe2/{}",
         item.name, urlencode(league)));
     let (status, v) = trade_post_json(&exchange_url(league), &exchange_body(&id))?;
@@ -652,7 +732,8 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     let total = v["total"].as_u64().unwrap_or(listings.len() as u64);
     crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
     Ok(SearchResult { id: v["id"].as_str().unwrap_or_default().into(),
-        listings, total, unmapped: vec![], relaxed: 0, generic: false })
+        listings, total, unmapped: vec![], relaxed: 0, similar: false,
+        currency_price: None, generic: false })
 }
 
 /// Days since unix epoch for a civil date (Howard Hinnant algorithm).
@@ -1008,6 +1089,25 @@ mod fetch_fixture_tests {
         assert_eq!(ex["query"]["want"][0], "greater-regal-orb");
         assert_eq!(ex["query"]["have"][0], "exalted");
     }
+
+    #[test] fn stage2_similar_same_checked_stats_category() {
+        let it=parse_item("Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 82");
+        let mut body=search_body(&it);
+        body["query"]["stats"][0]["filters"]=json!([
+            {"id":"explicit.stat_4226189338","value":{"min":4},"disabled":false},
+            {"id":"explicit.stat_2891184298","value":{"min":38},"disabled":false}]);
+        let b2=similar_body(&it,&body).expect("similar body");
+        assert!(b2["query"].get("type").is_none());
+        assert_eq!(b2["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"weapon.staff");
+        assert_eq!(b2["query"]["stats"],body["query"]["stats"],"same checked attrs");
+        // No stats = no widening.
+        assert!(similar_body(&it,&search_body(&it)).is_none());
+    }
+    #[test] fn currency_ninja_display_price() {
+        assert_eq!(currency_display_price(0.01,300.0),Some((3.0,"exalted".into())));
+        assert_eq!(currency_display_price(2.5,300.0),Some((2.5,"divine".into())));
+        assert_eq!(currency_display_price(0.0,300.0),None);
+    }
     #[test] fn fetch_fixture_parses_listings() {
         // Recorded shape of GET /api/trade2/fetch/...&realm=poe2
         let v = json!({"result":[
@@ -1166,4 +1266,5 @@ pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
     let (text, url) = parse_static_currency(&v, id)?;
     crate::log::log(&format!("currency icon static id={id} name={text} url={url}"));
     fetch_image_bytes(&url)
+
 }
