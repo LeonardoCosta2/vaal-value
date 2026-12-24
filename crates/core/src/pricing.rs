@@ -198,9 +198,10 @@ pub fn comparable_listings(item: &Item, listings: &[Listing]) -> Vec<Listing> {
         }
     }).cloned().collect()
 }
-/// Estimate only from comparable listings, and never from a tiny
-/// inflated sample: fewer than 4 comparable listings is not a
-/// price (trade search widens to category similars first).
+/// Estimate only from comparable listings. Even 1 to 3 comparable
+/// listings give a suggested price (low confidence): Leonardo
+/// v0.1.62, items with visible listings must recommend a price,
+/// the old fewer-than-4 threshold silently withheld it.
 /// Asking-price listings count: official trade proof 2026-12-24,
 /// Pearl cast/chaos cheapest 1-5 Exalted asking while securable
 /// instant-only showed 3 Breach rings at 65/100/111 Divine.
@@ -208,9 +209,9 @@ pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate
     let comparable = comparable_listings(item, listings);
     let usable = comparable.iter()
         .filter(|l| l.price_divine > 0.0).count();
-    if usable < 4 {
+    if usable == 0 {
         crate::log::log(&format!(
-            "estimate withheld: {usable} comparable listings of {} fetched, no price from tiny sample",
+            "estimate withheld: 0 comparable listings of {} fetched",
             listings.len()));
         return None;
     }
@@ -433,6 +434,17 @@ mod tests {
         assert!((30.0..=60.0).contains(&e.suggested_amount), "{e:?}");
     }
     #[test] fn empty_is_none_never_invented() { assert!(estimate(&[]).is_none()); }
+    #[test] fn one_to_three_comparable_listings_still_suggest() {
+        let item = crate::parser::parse_item("Item Class: Rings\nRarity: Rare\nWoe Loop\nPearl Ring\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n10(7-10)% increased Cast Speed");
+        for prices in [&[10.0][..], &[10.0, 12.0][..], &[10.0, 12.0, 14.0][..]] {
+            let v: Vec<Listing> = prices.iter().enumerate()
+                .map(|(i, p)| l(*p, 30.0, &format!("s{i}"))).collect();
+            let e = estimate_comparable(&item, &v)
+                .unwrap_or_else(|| panic!("{} listings must suggest", prices.len()));
+            assert!(e.suggested > 0.0 && e.suggested_amount > 0.0, "{e:?}");
+            assert_eq!(e.confidence, "low", "{e:?}");
+        }
+    }
     #[test] fn cheap_exalted_listings_never_suggest_one_divine() {
         // Rune Loop live: listings ~10 Exalted, rate 292.
         let v: Vec<Listing> = [8.0,10.0,12.0,10.0,11.0].iter().enumerate().map(|(i,ex)| {

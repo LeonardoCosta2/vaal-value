@@ -2275,8 +2275,8 @@ impl App {
                         let _ = self.settings.save();
                         std::process::exit(0);
                     }
-                    ui.add_space(10.0);
-                    ui.label(txt(&format!("Ready in tray · v{VERSION}"), 11.0, MUTED));
+                    ui.add_space(4.0);
+                    ui.label(txt(&format!("v{VERSION}"), 11.0, MUTED));
                 });
             });
             // Content, remaining width, vertical, always visible.
@@ -3469,6 +3469,10 @@ impl eframe::App for App {
             self.icon = load_texture(ctx, "cultivation-orb",
                 include_bytes!("../../assets/icon.png"));
         }
+        // Overlay-only texture work skipped in settings: cloning
+        // skill/currency image bytes and locking state every
+        // settings frame taxed the native drag (lag profile).
+        if !self.show_settings && !self.show_tray_menu {
         // Granted skill texture keyed by skill name. Fetched icon wins;
         // embedded Cast on Critical art is only its offline fallback.
         {
@@ -3508,6 +3512,7 @@ impl eframe::App for App {
                 self.exalted_icon = load_texture(ctx, "exalted-orb", bytes);
                 if self.exalted_icon.is_none() { self.texture_failures.insert("exalted-download".into()); }
             }
+        }
         }
         // Embedded critical icons offline, never wait on network:
         // Divine, Exalted, Chaos, Mirror, Vaal + origin orbs.
@@ -3822,8 +3827,10 @@ impl eframe::App for App {
             }
             // Poll while it can hide: once entered, mouse moves
             // over the game produce no egui events here.
-            if self.mouse_leave.entered && !self.overlay.pinned
-                && !self.show_settings {
+            // Poll from the moment it opens, not only after entry
+            // was sampled: entering immediately, holding Ctrl and
+            // leaving must see entered + exempt on the same clock.
+            if !self.overlay.pinned && !self.show_settings && !self.show_tray_menu {
                 ctx.request_repaint_after(std::time::Duration::from_millis(60));
             }
         }
@@ -4235,8 +4242,18 @@ unsafe extern "system" fn keyboard_hook_proc(
     if code < 0 || lparam == 0 {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
-    // KBDLLHOOKSTRUCT first field is vkCode.
+    // KBDLLHOOKSTRUCT first field is vkCode, flags at offset 8.
     let vk = *(lparam as *const u32);
+    let flags = *((lparam as *const u8).add(8) as *const u32);
+    // Injected keys are ours (simulated Ctrl+C copy, Ctrl+V chat):
+    // they must never clear the physical Ctrl hold. The copy's
+    // synthetic Ctrl release erased CTRL_HELD_HOOK while Leonardo
+    // still held Ctrl from Ctrl+D, so entering the overlay right
+    // after opening and leaving closed it; only after a fresh
+    // Ctrl press (quick view path) did the hold work.
+    if flags & 0x10 != 0 || flags & 0x02 != 0 {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
     if matches!(wparam, WM_KEYUP | WM_SYSKEYUP) {
         if matches!(vk, 0x11 | 0xA2 | 0xA3) {
             CTRL_HELD_HOOK.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -4592,7 +4609,10 @@ fn main() -> eframe::Result {
         .with_visible(!start_in_tray)
         .with_title("Vaal Value");
     if let Some(icon) = window_icon { viewport = viewport.with_icon(icon); }
-    let options = eframe::NativeOptions { viewport, vsync: true, ..Default::default() };
+    // vsync off: with vsync on, every native-drag move event
+    // redrew and waited for the next refresh, so the settings
+    // window trailed the cursor (Leonardo drag lag v0.1.61).
+    let options = eframe::NativeOptions { viewport, vsync: false, ..Default::default() };
     // Currency icons download once; textures are created in update().
     let currency_state = state.clone();
     {

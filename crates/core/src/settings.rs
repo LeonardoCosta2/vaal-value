@@ -33,12 +33,12 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { settings_version: 3, language: "en".into(), league: "Conquerors of Wraeclast".into(),
+        Self { settings_version: 4, language: "en".into(), league: "Conquerors of Wraeclast".into(),
             font_size: 13.0, overlay_opacity: 0.97, close_on_game_focus: true,
             start_with_windows: false,
             hotkey_price_check: "Ctrl+D".into(), hotkey_pin: "Ctrl+Alt+D".into(),
             hotkey_wiki: "Alt+W".into(), hotkey_menu: "Shift+Space".into(),
-            chat_commands: vec![], github_repo: String::new(),
+            chat_commands: vec![("F5".into(), "/hideout".into())], github_repo: String::new(),
             check_updates_on_open: true, instant_buyout_only: false,
             divine_rate_exalted: 0.0, divine_rate_updated_unix: 0, chaos_per_divine: 0.0,
             leagues_cache: vec![], leagues_updated_unix: 0, poe_account: String::new(), first_run_done: false }
@@ -59,17 +59,27 @@ impl Settings {
         let mut s: Self = read(Self::path())
             .or_else(|| read(Self::path().with_extension("json.bak")))
             .unwrap_or_default();
-        if s.settings_version < 3 {
+        let version = s.settings_version;
+        if version < 3 {
             // v0.1.30: asking market is the real market, old
             // instant-only default priced Fate Nail at 65 Divine.
             s.instant_buyout_only = false;
         }
-        if s.settings_version < 2 {
+        if version < 2 {
             // Clear stale cache only, keep user prefs/hotkeys/league.
-            s.settings_version = 3;
             s.leagues_cache.clear(); s.leagues_updated_unix = 0;
             s.divine_rate_exalted = 0.0; s.divine_rate_updated_unix = 0;
             s.chaos_per_divine = 0.0;
+        }
+        if version < 4 {
+            // v0.1.62: F5 hideout like Exiled Exchange was never
+            // actually a default (empty list shipped). Add it once
+            // for existing installs that never had any command;
+            // version 4 then respects a user removing it.
+            if s.chat_commands.is_empty() {
+                s.chat_commands.push(("F5".into(), "/hideout".into()));
+            }
+            s.settings_version = 4;
             let _ = s.save();
         }
         s
@@ -94,6 +104,10 @@ impl Settings {
 mod tests {
     use super::*;
     #[test] fn start_with_windows_off_by_default() { assert!(!Settings::default().start_with_windows); }
+    #[test] fn f5_hideout_is_default_chat_command() {
+        assert_eq!(Settings::default().chat_commands,
+            vec![("F5".to_string(), "/hideout".to_string())]);
+    }
     #[test] fn first_run_lands_on_welcome_settings() {
         assert!(!Settings::default().first_run_done);
         let mut s = Settings::default(); s.first_run_done = true;

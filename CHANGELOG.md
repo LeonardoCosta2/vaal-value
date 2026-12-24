@@ -1,3 +1,10 @@
+## 0.1.62
+- Suggested price always when comparable listings exist: the fewer-than-4 threshold withheld the recommendation on items with 1 to 3 comparable listings; now they suggest with low confidence. Zero comparable or generic listings still never invent a price.
+- Settings drag lag: vsync off so native-drag move events no longer wait for the next refresh, and overlay-only texture byte cloning/locking is skipped while settings is open.
+- Sidebar footer is only the version, raised slightly; "Ready in tray" text removed.
+- Ctrl hold works entering the overlay immediately after opening: injected keys (our simulated Ctrl+C copy) no longer clear the physical Ctrl state in the hook, and mouse-leave polling runs from the moment the overlay opens.
+- F5 hideout chat command actually ships: default F5 = /hideout like Exiled Exchange, added once to existing installs with no chat commands (settings version 4), PoE2 foreground only.
+
 ## 0.1.61
 - Settings drag: content stays visible while dragging (the v0.1.60 render skip that blanked the window is removed) and native sidebar/header drag stays, no full-rect interact.
 - Tray quick menu height is exactly Settings + Quit: 1 border + 8 margin + 34 + 6 gap + 34 + 8 margin + 1 border = 92, trailing space removed, no slack.
