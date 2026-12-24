@@ -14,7 +14,7 @@ pub const FOCUS_GRACE_MS: u64 = 4_000;
 /// never push off screen: Leonardo reported no visible close button
 /// in v0.1.3, where a right aligned layout inside a vertically
 /// scrolling area could be clipped by wider content below.
-pub const OVERLAY_WIDTH: f32 = 660.0;
+pub const OVERLAY_WIDTH: f32 = 620.0;
 pub const HEADER_PADDING: f32 = 10.0;
 pub const HEADER_ICON: f32 = 30.0;
 pub const HEADER_LEAGUE_MAX: f32 = 150.0;

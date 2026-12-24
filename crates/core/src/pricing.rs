@@ -83,6 +83,11 @@ pub struct Listing {
     pub gone: bool,
     pub seller: String,
     #[serde(default)] pub stock: f64,
+    /// Bulk exchange ratio exactly as listed: pay bulk_have of
+    /// `currency` for bulk_want units. Price per unit is
+    /// bulk_have / bulk_want, never rounded to 1 (v0.1.46 Omen).
+    #[serde(default)] pub bulk_have: f64,
+    #[serde(default)] pub bulk_want: f64,
     pub id: String,
     /// Official item image URL from the trade listing (item.icon).
     #[serde(default)] pub icon: String,
@@ -325,7 +330,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
 mod tests {
     use super::*;
     fn l(price: f64, age: f64, seller: &str) -> Listing {
-        Listing { price_divine: price, amount: price, currency: "divine".into(), age_minutes: age,
+        Listing { price_divine: price, amount: price, currency: "divine".into(), age_minutes: age, bulk_have: 0.0, bulk_want: 0.0,
             instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), stock: 0.0, id: seller.into(), icon: String::new(), item: ListingItem::default() }
     }
     #[test] fn inflated_and_duplicates_removed() {

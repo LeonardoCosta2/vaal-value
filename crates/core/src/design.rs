@@ -32,7 +32,7 @@ pub const FONT_XBOLD: &str = "InterExtraBold";
 /// Every text run sets this explicitly except .meta (1.5).
 pub const LINE_HEIGHT_NORMAL: f32 = 1.21;
 /// Reference overlay logical width the fixed grids are solved at.
-pub const DESIGN_WIDTH: f32 = 660.0;
+pub const DESIGN_WIDTH: f32 = 620.0;
 
 // .top
 pub const TOP_PADDING_Y: f32 = 10.0;
@@ -43,7 +43,7 @@ pub const TOP_FONT_SIZE: f32 = 11.0;
 pub const TOP_TEXT: Rgb = (0x93, 0xa5, 0xbb);
 pub const TOP_GAP: f32 = 14.0;
 pub const TOP_LEFT_GAP: f32 = 9.0;
-pub const TOP_ORB_SIZE: f32 = 28.0;
+pub const TOP_ORB_SIZE: f32 = 32.0; // logo slightly bigger (v0.1.46)
 pub const LEAGUE_COLOR: Rgb = (0xd8, 0xb4, 0x5a);
 pub const LEAGUE_FONT_SIZE: f32 = 12.0; // weight 800
 pub const RATE_GAP: f32 = 6.0;
@@ -275,16 +275,16 @@ pub const FOOT_READY_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 pub const FOOT_GROUP_WIDTHS: [f32; 4] = [96.0, 114.0, 60.0, 92.0];
 
 // Eye hover compare panel (new surface, same design language)
-pub const COMPARE_WIDTH: f32 = 560.0;
+pub const COMPARE_WIDTH: f32 = 604.0;
 pub const COMPARE_GAP_FROM_OVERLAY: f32 = 8.0;
 pub const COMPARE_PADDING: f32 = 12.0;
 pub const COMPARE_CARD_GAP: f32 = 8.0;
-pub const COMPARE_CARD_BG: Rgb = (0x23, 0x2b, 0x3a);
+pub const COMPARE_CARD_BG: Rgb = (0x28, 0x34, 0x49);
 pub const COMPARE_CARD_BORDER: Rgb = (0x48, 0x4c, 0x58);
-pub const COMPARE_CARD_PADDING: f32 = 10.0;
-pub const COMPARE_ROW_PADDING_Y: f32 = 5.0;
+pub const COMPARE_CARD_PADDING: f32 = 12.0;
+pub const COMPARE_ROW_PADDING_Y: f32 = 7.0;
 pub const COMPARE_ROW_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
-pub const COMPARE_MOD_SIZE: f32 = 10.5;
+pub const COMPARE_MOD_SIZE: f32 = 11.5;
 pub const COMPARE_BETTER_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 pub const COMPARE_WORSE_COLOR: Rgb = (0xff, 0x9a, 0x9a);
 pub const COMPARE_HOVER_GRACE_MS: u64 = 300;
@@ -359,7 +359,10 @@ pub fn compare_row_height(ours: Option<&str>, theirs: Option<&str>,
 /// misaligned from two different formulas).
 pub fn compare_mod_row_height(ours: Option<&str>, theirs: Option<&str>,
                               inner_w: f32) -> f32 {
-    compare_row_height(ours, theirs, (inner_w - 34.0).max(40.0)).max(42.0)
+    // Reserve origin icons + the fixed tier column (40) + gaps:
+    // text wraps BEFORE the tier, tier never breaks/clips (v0.1.46
+    // screenshot T3 half outside the card).
+    compare_row_height(ours, theirs, (inner_w - 66.0).max(40.0)).max(44.0)
 }
 
 /// .item grid 1fr column: 64px img, auto meta, two 12px gaps,
@@ -437,7 +440,7 @@ mod tests {
         // header columns fit inside the card.
         let l = compare_layout(524.0);
         let long = "Gain 49% of Damage as Extra Chaos Damage";
-        let longer = "+2 to Level of all Spell Skills and 38% increased Cast Speed with Minions";
+        let longer = "+2 to Level of all Spell Skills and 38% increased Cast Speed with Minions and 49% of Damage as Extra Chaos Damage";
         let h_long = compare_row_height(Some(long), Some("+38% to Cold Resistance"), l.name_w);
         let h_longer = compare_row_height(Some(longer), Some(long), l.name_w);
         assert!(h_long >= 25.0, "long mod row {h_long}");
@@ -455,7 +458,7 @@ mod tests {
         let inner = compare_layout(524.0).inner_w;
         assert_eq!(compare_mod_row_height(Some("Gain 49% of Damage as Extra Chaos Damage"), None, inner),
                    compare_mod_row_height(None, Some("Gain 49% of Damage as Extra Chaos Damage"), inner));
-        assert!(compare_mod_row_height(Some("+78 to maximum Mana"), Some("+40% to Fire Resistance"), inner) >= 42.0);
+        assert!(compare_mod_row_height(Some("+78 to maximum Mana"), Some("+40% to Fire Resistance"), inner) >= 44.0);
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (0x23, 0x2b, 0x3a));

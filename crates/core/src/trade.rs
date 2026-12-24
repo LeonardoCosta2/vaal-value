@@ -505,7 +505,7 @@ pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_d
             instant_buyout: !l["fee"].is_null(),
             in_demand: l["in_demand"].as_bool().unwrap_or(false),
             gone: r["gone"].as_bool().unwrap_or(false),
-            seller: l["account"]["name"].as_str().unwrap_or("").into(), stock: 0.0,
+            seller: l["account"]["name"].as_str().unwrap_or("").into(), stock: 0.0, bulk_have: 0.0, bulk_want: 0.0,
             id: r["id"].as_str().unwrap_or("").into(),
             icon: r["item"]["icon"].as_str().unwrap_or("").into(),
             item: parse_listing_item(&r["item"]),
@@ -517,6 +517,10 @@ pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_d
 /// Parse bulk exchange offers: price per unit in the offer currency.
 pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divine: f64,
                                now_unix: i64) -> Vec<Listing> {
+    parse_exchange_listings_rated(v, divine_in_exalted, chaos_per_divine, now_unix, &CurrencyRates::new())
+}
+pub fn parse_exchange_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_divine: f64,
+                               now_unix: i64, rates: &CurrencyRates) -> Vec<Listing> {
     let mut out = Vec::new();
     // Live exchange shape (v0.1.8 log total=38 listings=0): result is
     // an object map id -> listing, not an array. Accept both.
@@ -534,12 +538,13 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
             let amount = ex_amt / item_amt;
             if amount <= 0.0 || ex_cur.is_empty() { continue; }
             let price_divine = currency_price_divine(&ex_cur, amount,
-                divine_in_exalted, chaos_per_divine, &CurrencyRates::new()).unwrap_or(0.0);
+                divine_in_exalted, chaos_per_divine, rates).unwrap_or(0.0);
             out.push(Listing { price_divine, amount, currency: ex_cur,
                 age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
                 instant_buyout: true, in_demand: false, gone: false,
                 seller: l["account"]["name"].as_str().unwrap_or("").into(),
                 stock: offer["item"]["stock"].as_f64().unwrap_or(item_amt),
+                bulk_have: ex_amt, bulk_want: item_amt,
                 id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() },
                 icon: offer["item"]["icon"].as_str().or_else(|| offer["item"]["image"].as_str())
                     .or_else(|| r["item"]["icon"].as_str()).unwrap_or("").into(),
@@ -916,25 +921,42 @@ fn http_error_status(status: u16, v: &Value, what: &str,
     }
 }
 
+/// Exact per-unit bulk ordering: sort by Divine per unit, drop
+/// isolated bait far under the next cluster (Auric Gold 1 Chaos /
+/// 5 Exalted vs 1.7 Divine), keep a real cheap cluster (Omen of
+/// Dextral Necromancy ~0.22 Divine, many offers there). The old
+/// Divine-first rank showed only 1 Divine / 1 rows for the Omen
+/// and priced it at 1 Divine (Leonardo v0.1.46 screenshot).
+pub fn sort_bulk_offers(listings: &mut Vec<Listing>) {
+    listings.retain(|l| l.price_divine > 0.0 && l.amount > 0.0);
+    listings.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine)
+        .unwrap_or(std::cmp::Ordering::Equal));
+    while listings.len() >= 3
+        && listings[0].price_divine < 0.35 * listings[2].price_divine {
+        listings.remove(0);
+    }
+}
+
 /// Currency unit price: poe.ninja primaryValue when it values the
 /// item at 0.5 Divine+ (Auric Gold 1.69, Forgemarks type), else
 /// third cheapest Divine offer, else third cheapest overall.
 /// Bait offers in cheap currencies never price a Divine item.
-pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>)
-    -> Option<(f64, String)> {
-    if let Some(per) = ninja_divine.filter(|p| *p >= 0.5) {
-        return Some((per, "divine".into()));
+pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>,
+                           divine_in_exalted: f64) -> Option<(f64, String)> {
+    // poe.ninja primaryValue is Divine per unit at every magnitude:
+    // Omen 0.218 Divine displays as ~66 Exalted, never 1 Divine.
+    if let Some(per) = ninja_divine.filter(|p| *p > 0.0) {
+        return currency_display_price(per, divine_in_exalted);
     }
-    let divine: Vec<&Listing> = listings.iter()
-        .filter(|l| l.currency == "divine" && l.amount > 0.0).collect();
-    if divine.len() >= 3 {
-        let pick = divine[2];
-        return Some((pick.amount, "divine".into()));
-    }
-    let valid: Vec<&Listing> = listings.iter().filter(|l| l.amount > 0.0).collect();
-    let pick = valid.get(2).or_else(|| valid.first())?;
+    // No ninja value: third cheapest exact per-unit offer after
+    // bait removal, converted by magnitude.
+    let mut sorted = listings.to_vec();
+    sort_bulk_offers(&mut sorted);
+    let pick = sorted.get(2).or_else(|| sorted.first())?;
     if pick.price_divine >= 0.5 { Some((pick.price_divine, "divine".into())) }
-    else { Some((pick.amount, pick.currency.clone())) }
+    else if divine_in_exalted > 0.0 {
+        Some((pick.price_divine * divine_in_exalted, "exalted".into()))
+    } else { Some((pick.amount, pick.currency.clone())) }
 }
 
 /// Bulk exchange path for currency/stackables, by currency id.
@@ -951,13 +973,14 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
         if (200..300).contains(status) {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64).unwrap_or(0);
-            let listings = parse_exchange_listings(v, divine_in_exalted, chaos_per_divine, now);
+            let rates = fetch_currency_rates_map(league);
+            let mut listings = parse_exchange_listings_rated(v, divine_in_exalted, chaos_per_divine, now, &rates);
+            sort_bulk_offers(&mut listings);
             let total = v["total"].as_u64().unwrap_or(listings.len() as u64);
             crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
             if !listings.is_empty() {
-                let rates = fetch_currency_rates_map(league);
                 let ninja = rates.get(&id).copied();
-                let price = currency_unit_price(&listings, ninja);
+                let price = currency_unit_price(&listings, ninja, divine_in_exalted);
                 // No data/static fetch here: it blocked currency
                 // checks for seconds. Icon thread resolves art.
                 let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
@@ -1661,12 +1684,36 @@ mod fetch_fixture_tests {
         let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
         let l = parse_exchange_listings(&v, 301.0, 24.0, now);
         assert_eq!(l[0].currency, "divine", "bulk leads with Divine: {l:?}");
-        assert_eq!(currency_unit_price(&l, Some(1.69)), Some((1.69, "divine".into())));
-        assert_eq!(currency_unit_price(&l, None), Some((2.0, "divine".into())),
-            "third Divine offer, never 5 Exalted bait");
+        assert_eq!(currency_unit_price(&l, Some(1.69), 301.0), Some((1.69, "divine".into())));
+        assert_eq!(currency_unit_price(&l, None, 301.0), Some((2.0, "divine".into())),
+            "third real offer after bait removal, never 5 Exalted bait");
         let ex = exchange_body("auric-gold");
         assert_eq!(ex["query"]["want"][0], "auric-gold");
         assert_eq!(ex["query"]["have"][0], "divine");
+    }
+    #[test] fn omen_bulk_exact_per_unit_never_one_divine() {
+        // Leonardo v0.1.46: Omen of Dextral Necromancy showed
+        // 1 Divine, bulk 1/1 on every row. Real value ~0.218
+        // Divine (poe.ninja Ritual type, verified live), offers
+        // like 1 Divine for 4 and 66 Exalted for 1.
+        let offer = |cur: &str, amt: f64, want: f64, stock: f64| json!({"listing":{
+            "indexed":"2026-12-24T14:50:00Z","account":{"name":"s"},
+            "offers":[{"exchange":{"currency":cur,"amount":amt},
+                        "item":{"currency":"omen-of-dextral-necromancy","amount":want,"stock":stock}}]}});
+        let v = json!({"id":"q","total":210,"result":{
+            "a":offer("divine",1.0,1.0,1.0),"b":offer("divine",1.0,4.0,8.0),
+            "c":offer("exalted",66.0,1.0,3.0),"d":offer("exalted",70.0,1.0,2.0),
+            "e":offer("divine",1.0,5.0,10.0)}});
+        let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
+        let mut l = parse_exchange_listings(&v, 301.0, 24.0, now);
+        sort_bulk_offers(&mut l);
+        assert!(l[0].price_divine < 0.25, "cheapest per unit first: {l:?}");
+        let bulk = l.iter().find(|x| x.bulk_want == 4.0).unwrap();
+        assert_eq!((bulk.bulk_have, bulk.amount), (1.0, 0.25), "ratio kept exact");
+        let (amt, cur) = currency_unit_price(&l, Some(0.2184), 301.0).unwrap();
+        assert_eq!(cur, "exalted"); assert!((amt - 65.7).abs() < 0.2, "{amt}");
+        let (amt2, cur2) = currency_unit_price(&l, None, 301.0).unwrap();
+        assert_eq!(cur2, "exalted"); assert!(amt2 < 100.0, "never 1 Divine: {amt2}");
     }
     #[test] fn retry_only_short_429() {
         // Long restriction: never retry into it after 5s.
@@ -1741,8 +1788,11 @@ pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
     // Currency; Runes/Essences/etc cover other stackables.
     // Parallel with 3s timeout each: sequential 10s timeouts
     // left Sanguine Iron stuck on checking live (v0.1.37).
+    // Live type names only: "Omens"/"Catalysts" return empty,
+    // omens live under Ritual and catalysts under Breach.
     const NINJA_TYPES: &[&str] = &["Currency", "Forgemarks", "Runes",
-        "Essences", "Fragments", "Omens", "Catalysts"];
+        "Essences", "Fragments", "Ritual", "Breach", "Abyss",
+        "Expedition", "Delirium"];
     let mut merged = CurrencyRates::new();
     let handles: Vec<_> = NINJA_TYPES.iter().map(|typ| {
         let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}", urlencode(league));
