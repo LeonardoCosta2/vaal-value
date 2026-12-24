@@ -113,6 +113,8 @@ struct App {
     compare_panel_hovered: bool,
     compare_last_hover_ms: u64,
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    filters_dirty: bool,
+    filter_changes: Vec<String>,
     frame_count: u64,
     frame_window_start_ms: u64,
 }
@@ -294,7 +296,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         match trade::search(&settings.league, &item, settings.divine_rate_exalted, settings.chaos_per_divine) {
             Ok(result) if is_current(&state, generation) => {
                 let result_relaxed = result.relaxed;
-                let est = estimate(&result.listings);
+                // Generic no-stat listings never price the item.
+                let est = if result.generic { None } else { estimate(&result.listings) };
                 let mut s = lock_state(&state);
                 s.search_id = result.id;
                 s.unmapped = result.unmapped;
@@ -350,7 +353,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.checked_at_unix = now_unix();
                 s.last_known = None;
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
-                s.status = if s.estimate.is_some() && result_relaxed > 0 {
+                s.status = if result.generic {
+                    "No similar listings with these modifiers. No suggested price from generic listings.".into()
+                } else if s.estimate.is_some() && result_relaxed > 0 {
                     format!("Live, broader search (level {result_relaxed}): exact filters had no listings.")
                 } else if s.estimate.is_some() { "Live".into() }
                     else { "No valid instant buyout listings. No price invented.".into() };
@@ -421,6 +426,24 @@ fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::T
     let size = [img.width() as usize, img.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
+}
+
+/// Draw texture fitted inside box preserving aspect ratio, never
+/// stretched. Item art is tall/wide by slot size; forcing 60x60
+/// distorted it (Leonardo v0.1.12).
+fn draw_image_fit(ui: &egui::Ui, box_rect: egui::Rect, tex: &egui::TextureHandle) {
+    let [tw, th] = tex.size();
+    if tw == 0 || th == 0 { return; }
+    let scale = (box_rect.width() / tw as f32).min(box_rect.height() / th as f32);
+    let size = egui::vec2(tw as f32 * scale, th as f32 * scale);
+    let rect = egui::Rect::from_center_size(box_rect.center(), size);
+    ui.painter().image(tex.id(), rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE);
+}
+fn image_fit(ui: &mut egui::Ui, box_size: f32, tex: &egui::TextureHandle) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(box_size, box_size), egui::Sense::hover());
+    draw_image_fit(ui, rect, tex);
 }
 
 fn decode_rgba(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
@@ -550,7 +573,7 @@ impl App {
                 cell(ui, d::TOP_ORB_SIZE, d::TOP_ORB_SIZE,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if let Some(tex) = &self.icon {
-                        ui.image((tex.id(), egui::vec2(d::TOP_ORB_SIZE, d::TOP_ORB_SIZE)));
+                        image_fit(ui, d::TOP_ORB_SIZE, tex);
                     }
                 });
                 ui.add_space(d::TOP_LEFT_GAP);
@@ -569,7 +592,7 @@ impl App {
                             d::TOP_FONT_SIZE, col(d::TOP_TEXT))).truncate());
                         ui.add_space(d::RATE_GAP);
                         if let Some(tex) = &self.exalted_icon {
-                            ui.image((tex.id(), egui::vec2(d::RATE_ICON_SIZE, d::RATE_ICON_SIZE)));
+                            image_fit(ui, d::RATE_ICON_SIZE, tex);
                         }
                         ui.add_space(d::RATE_GAP);
                         ui.label(bold(&format!("{:.0}", self.settings.divine_rate_exalted),
@@ -578,7 +601,7 @@ impl App {
                         ui.label(txt("=", d::TOP_FONT_SIZE, col(d::TOP_TEXT)));
                         ui.add_space(d::RATE_GAP);
                         if let Some(tex) = &self.divine_icon {
-                            ui.image((tex.id(), egui::vec2(d::RATE_ICON_SIZE, d::RATE_ICON_SIZE)));
+                            image_fit(ui, d::RATE_ICON_SIZE, tex);
                         }
                     } else {
                         ui.label(txt("rate loading", d::TOP_FONT_SIZE, col(d::TOP_TEXT)));
@@ -682,6 +705,7 @@ impl App {
             });
         }
         if state.checking && state.item.is_none() {
+            self.filters_dirty = false; self.filter_changes.clear();
             band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
                 ui.set_width(total - d::ITEM_PADDING * 2.0);
                 ui.horizontal(|ui| {
@@ -731,9 +755,9 @@ impl App {
                 ui.painter().rect_stroke(rect, 0.0,
                     egui::Stroke::new(1.0_f32, col(d::ITEM_IMG_BORDER)));
                 if let Some((_, tex)) = &self.item_tex {
-                    let img_rect = egui::Rect::from_center_size(rect.center(),
+                    let img_box = egui::Rect::from_center_size(rect.center(),
                         egui::vec2(d::ITEM_IMG_MAX, d::ITEM_IMG_MAX));
-                    ui.put(img_rect, egui::Image::new((tex.id(), img_rect.size())));
+                    draw_image_fit(ui, img_box, tex);
                 }
                 ui.add_space(d::ITEM_GRID_GAP);
                 cell(ui, d::item_text_width(total), item_row_h,
@@ -748,8 +772,7 @@ impl App {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             if let Some((for_skill, tex)) = &self.skill_icon {
                                 if for_skill == skill {
-                                    ui.image((tex.id(), egui::vec2(
-                                        d::GRANTS_ICON_SIZE, d::GRANTS_ICON_SIZE)));
+                                    image_fit(ui, d::GRANTS_ICON_SIZE, tex);
                                     ui.add_space(d::GRANTS_GAP);
                                 }
                             }
@@ -924,7 +947,8 @@ impl App {
             let mut item_edit = item.clone();
             let mut dirty = false;
             for m in item_edit.modifiers.iter_mut() {
-                mod_row(ui, total, m, &mut dirty);
+                let tex = self.origin_icons.get(m.origin.label());
+                mod_row(ui, total, m, &mut dirty, tex);
             }
             if dirty { edited_item = Some(item_edit); }
         });
@@ -983,12 +1007,30 @@ impl App {
             }
         }
         if let Some(edited) = edited_item {
-            lock_state(&self.state).item = Some(edited.clone());
+            let changes = filter_changes(item, &edited);
+            for c in changes {
+                if !self.filter_changes.contains(&c) { self.filter_changes.push(c); }
+            }
+            self.filters_dirty = true;
+            lock_state(&self.state).item = Some(edited);
+        }
+        if self.filters_dirty {
+            let current = lock_state(&self.state).item.clone();
             band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
                 ui.set_width(total - d::PANEL_PADDING_X * 2.0);
-                if trade_link(ui, "Re-search live with these filters").clicked() {
-                    run_research(self.state.clone(), self.settings.clone(), edited.clone());
-                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    if trade_link(ui, "Search").clicked() {
+                        if let Some(it) = current.clone() {
+                            self.filters_dirty = false;
+                            self.filter_changes.clear();
+                            run_research(self.state.clone(), self.settings.clone(), it);
+                        }
+                    }
+                    ui.add_space(9.0);
+                    ui.label(txt(&self.filter_changes.join(" · "),
+                        11.0, col(d::TOP_TEXT)));
+                });
             });
         }
         self.footer(ui);
@@ -1473,12 +1515,17 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
 /// .tier: margin-left 7 handled by caller, padding 4/7, bg #c9971c,
 /// white 10px 900, square.
 fn tier_chip(ui: &mut egui::Ui, tier: u8) {
-    egui::Frame::none().fill(col(d::TIER_BG))
-        .inner_margin(egui::Margin::symmetric(d::TIER_PADDING_X, d::TIER_PADDING_Y))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            ui.label(xbold(&format!("T{tier}"), d::TIER_FONT_SIZE, col(d::TIER_COLOR)));
-        });
+    let (fill, text, outline) = d::tier_style(tier);
+    let mut frame = egui::Frame::none()
+        .inner_margin(egui::Margin::symmetric(d::TIER_PADDING_X, d::TIER_PADDING_Y));
+    if let Some(bg) = fill { frame = frame.fill(col(bg)); }
+    if let Some(line) = outline {
+        frame = frame.stroke(egui::Stroke::new(1.0_f32, col(line)));
+    }
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        ui.label(xbold(&format!("T{tier}"), d::TIER_FONT_SIZE, col(text)));
+    });
 }
 /// Split a modifier line around its first number, sign and percent
 /// included: "+50 to Spirit" -> ("", "+50", " to Spirit").
@@ -1524,7 +1571,8 @@ fn mod_line_job(line: &str, value_color: egui::Color32,
 /// .mod grid 18px 1fr 52px 52px gap 8, padding 7/0, border-top,
 /// align start. Inputs 52x28, bg #212228, border, centered 12px.
 fn mod_row(ui: &mut egui::Ui, total: f32,
-           m: &mut vaal_core::parser::Modifier, dirty: &mut bool) {
+           m: &mut vaal_core::parser::Modifier, dirty: &mut bool,
+           origin_tex: Option<&egui::TextureHandle>) {
     ui.add_space(d::MOD_PADDING_Y);
     let row_top = ui.cursor().top();
     let mut row_left = ui.cursor().left();
@@ -1546,7 +1594,12 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let rest = if m.enabled { col(d::MOD_LINE_COLOR) } else { col(d::ORIGIN_COLOR) };
+                let special = matches!(m.origin, Origin::Fractured | Origin::Desecrated
+                    | Origin::Essence | Origin::Corrupted | Origin::Rune
+                    | Origin::Crafted | Origin::Enchant);
+                let rest = if !m.enabled { col(d::ORIGIN_COLOR) }
+                    else if special { col(d::origin_color(m.origin.label())) }
+                    else { col(d::MOD_LINE_COLOR) };
                 ui.label(mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest));
                 if let Some(tier) = m.tier {
                     ui.add_space(d::TIER_MARGIN_LEFT);
@@ -1560,8 +1613,15 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             let range_text = m.range
                 .map(|(lo, hi)| format!(" · range {lo:.0} to {hi:.0}"))
                 .unwrap_or_default();
-            ui.label(txt(&format!("{origin_text}{range_text}"),
-                d::ORIGIN_SIZE, col(d::ORIGIN_COLOR)));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                if let Some(tex) = origin_tex {
+                    image_fit(ui, 14.0, tex);
+                    ui.add_space(4.0);
+                }
+                ui.label(txt(&format!("{origin_text}{range_text}"),
+                    d::ORIGIN_SIZE, col(d::origin_color(m.origin.label()))));
+            });
         });
         ui.add_space(d::MOD_GRID_GAP);
         for (value, hint) in [(&mut m.min, "Min"), (&mut m.max, "Max")] {
@@ -1599,6 +1659,22 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         row_top - d::MOD_PADDING_Y + 0.5,
         egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
 }
+/// Human summary of filter edits for the Search button.
+fn filter_changes(old: &Item, new: &Item) -> Vec<String> {
+    let mut out = Vec::new();
+    for (a, b) in old.modifiers.iter().zip(new.modifiers.iter()) {
+        if a.enabled != b.enabled {
+            out.push(format!("{} {}", if b.enabled { "on" } else { "off" }, b.name));
+        }
+        if a.min != b.min {
+            out.push(format!("Min {}: {}", b.min.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into()), b.name));
+        }
+        if a.max != b.max {
+            out.push(format!("Max {}: {}", b.max.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into()), b.name));
+        }
+    }
+    out
+}
 fn age_text(age_minutes: f64) -> String {
     if age_minutes < 60.0 { format!("{age_minutes:.0}m") }
     else if age_minutes < 1440.0 { format!("{:.0}h", age_minutes / 60.0) }
@@ -1611,7 +1687,7 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         if let Some(tex) = tex {
-            ui.image((tex.id(), egui::vec2(icon_size, icon_size)));
+            image_fit(ui, icon_size, tex);
             ui.add_space(gap);
         }
         ui.label(xbold(&format_amount(amount), font_size, color));
@@ -1672,9 +1748,9 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     ui.painter().rect_stroke(rect, 0.0,
                         egui::Stroke::new(1.0_f32, col(d::ITEM_IMG_BORDER)));
                     if let Some(tex) = tex {
-                        let img_rect = egui::Rect::from_center_size(rect.center(),
+                        let img_box = egui::Rect::from_center_size(rect.center(),
                             egui::vec2(d::ITEM_IMG_MAX, d::ITEM_IMG_MAX));
-                        ui.put(img_rect, egui::Image::new((tex.id(), img_rect.size())));
+                        draw_image_fit(ui, img_box, tex);
                     }
                     ui.add_space(d::ITEM_GRID_GAP);
                     ui.vertical(|ui| {
@@ -1821,14 +1897,38 @@ fn install_fonts(ctx: &egui::Context) {
 fn open_log_folder() {
     let dir = vaal_core::log::log_dir();
     let _ = std::fs::create_dir_all(&dir);
-    #[cfg(windows)] { let _ = std::process::Command::new("explorer").arg(&dir).spawn(); }
-    #[cfg(not(windows))] { let _ = std::process::Command::new("xdg-open").arg(&dir).spawn(); }
+    open_path(&dir.to_string_lossy());
 }
 
-fn open_url(url: &str) {
-    #[cfg(windows)] { let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn(); }
-    #[cfg(not(windows))] { let _ = std::process::Command::new("xdg-open").arg(url).spawn(); }
+/// Open URL/path with ShellExecuteW on Windows: no cmd window ever
+/// flashes before the browser (Leonardo v0.1.12 Open in Trade).
+fn open_path(target: &str) {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(hwnd: *mut c_void, op: *const u16, file: *const u16,
+                             params: *const u16, dir: *const u16, show: i32) -> *mut c_void;
+        }
+        let wide = |t: &str| t.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let op = wide("open");
+        let file = wide(target);
+        let result = unsafe {
+            ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(),
+                          std::ptr::null(), std::ptr::null(), 1) // SW_SHOWNORMAL
+        };
+        log(&format!("open_path ShellExecute result={} target={target}", result as isize));
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::process::CommandExt;
+        let _ = std::process::Command::new("xdg-open").arg(target)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .process_group(0).spawn();
+    }
 }
+fn open_url(url: &str) { open_path(url); }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1939,6 +2039,7 @@ impl eframe::App for App {
             }
             for (id, bytes) in [
                 ("Fractured", include_bytes!("../../assets/origin/fractured.webp").as_slice()),
+                ("Desecrated", include_bytes!("../../assets/origin/desecrated.webp").as_slice()),
                 ("Essence", include_bytes!("../../assets/origin/essence.webp").as_slice()),
                 ("Rune", include_bytes!("../../assets/origin/rune.webp").as_slice()),
                 ("Corrupted", include_bytes!("../../assets/currency/vaal.webp").as_slice()),
@@ -2236,7 +2337,8 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let anchor_tmp = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) } else { None };
         let work_tmp = vaal_core::overlay::RectI { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
-        let (w, h) = vaal_core::overlay::responsive_size(anchor_tmp, work_tmp, logical_size, scale);
+        let full_height = logical_size != SETTINGS_SIZE;
+        let (w, h) = vaal_core::overlay::responsive_size_for(anchor_tmp, work_tmp, logical_size, scale, full_height);
         let anchor = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) }
             else { None };
@@ -2786,7 +2888,7 @@ fn main() -> eframe::Result {
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
-        texture_failures: Default::default(), frame_count: 0, frame_window_start_ms: now_ms(),
+        texture_failures: Default::default(), filters_dirty: false, filter_changes: Vec::new(), frame_count: 0, frame_window_start_ms: now_ms(),
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0,
         listing_icons: Default::default() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {

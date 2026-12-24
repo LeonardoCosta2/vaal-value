@@ -1,3 +1,11 @@
+## v0.1.13
+- Overlay full PoE height minus margin, fixed beside character inventory.
+- Open in Trade via ShellExecute, no cmd window flash.
+- Search by contents: rare/magic base + mods, never name; unique name identifies, rolls price it; currency by id. Duplicate stat families merge summed, desecrated/fractured search explicit equivalent, relax drops weakest mods one by one, generic no-stat listings never become suggested price.
+- Item images preserve aspect ratio, never stretched.
+- Tier labels T1 amber, T2 gold outline, T3 light gray, T4/T5 muted; desecrated bone and fractured orb icons, fractured red.
+- Editing checkbox/Min/Max shows Search button with what changed.
+
 ## v0.1.12
 - Design fidelity rebuild: every margin, padding, gap, line height and font size from the approved pre-settings reference HTML extracted into named constants in crates/core/src/design.rs, mapping table in docs/design-fidelity.md. egui item_spacing zero everywhere in the overlay, explicit space per spec, fixed grids solved at 512 logical (item 64/1fr/auto, price 1fr plus three auto columns, modifiers 18/1fr/52/52, listings 1fr/42/82/18), border-top lines instead of separators, custom 15px check, tier chip padding 4/7, exact switch, chips, panel padding 11/12, footer fixed groups with Ready right on one line.
 - Embedded Inter Regular, Bold and ExtraBold (OFL license in assets/fonts) for weights 400, 700 and 800/900, letter-spacing .11em on small labels, explicit line heights. Default fonts feature removed, no default font dependence.

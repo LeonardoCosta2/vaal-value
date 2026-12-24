@@ -186,6 +186,31 @@ pub const TIER_PADDING_Y: f32 = 4.0;
 pub const TIER_PADDING_X: f32 = 7.0;
 pub const TIER_BG: Rgb = (0xc9, 0x97, 0x1c);
 pub const TIER_COLOR: Rgb = (0xff, 0xff, 0xff);
+/// Tier labels as agreed: T1 amber filled white text, T2 gold
+/// outline, T3 light gray, T4/T5 muted. (fill, text, outline)
+pub fn tier_style(tier: u8) -> (Option<Rgb>, Rgb, Option<Rgb>) {
+    match tier {
+        1 => (Some(TIER_BG), TIER_COLOR, None),
+        2 => (None, (0xd9, 0xb4, 0x5f), Some((0xc9, 0x97, 0x1c))),
+        3 => (None, (0xc7, 0xc3, 0xb7), Some((0x8f, 0x8b, 0x7e))),
+        4 => (None, (0x96, 0x91, 0x84), Some((0x5b, 0x5e, 0x6a))),
+        _ => (None, (0x76, 0x72, 0x66), Some((0x45, 0x47, 0x50))),
+    }
+}
+/// Origin colors: Fractured red (Leonardo), Desecrated green,
+/// Essence purple, Corrupted red, Rune blue, crafted blue.
+pub fn origin_color(origin: &str) -> Rgb {
+    match origin {
+        "Fractured" => (0xe0, 0x5a, 0x4e),
+        "Desecrated" => (0x7f, 0xc8, 0x6a),
+        "Essence" => (0xb4, 0x8a, 0xd9),
+        "Corrupted" => (0xe0, 0x5a, 0x4e),
+        "Rune" => (0x7a, 0xb8, 0xd9),
+        "Crafted" => (0x7a, 0xb8, 0xd9),
+        "Enchant" => (0xb4, 0x8a, 0xd9),
+        _ => ORIGIN_COLOR,
+    }
+}
 pub const MOD_INPUT_WIDTH: f32 = 52.0;
 pub const MOD_INPUT_HEIGHT: f32 = 28.0;
 pub const MOD_INPUT_BG: Rgb = (0x21, 0x22, 0x28);

@@ -35,8 +35,13 @@ pub fn normalize_template(s: &str) -> String {
 fn preferred_kinds(origin: &Origin) -> &'static [&'static str] {
     match origin {
         Origin::Implicit => &["implicit", "explicit"],
-        Origin::Fractured => &["fractured", "explicit"],
-        Origin::Desecrated => &["desecrated", "explicit"],
+        // EE2 principle: search by what the item contains. A
+        // desecrated/fractured roll searches the explicit stat
+        // equivalent by default, so ordinary items with the same
+        // mod compare too; exact origin family only as fallback
+        // when no explicit equivalent exists.
+        Origin::Fractured => &["explicit", "fractured"],
+        Origin::Desecrated => &["explicit", "desecrated"],
         Origin::Crafted | Origin::Essence => &["crafted", "explicit"],
         Origin::Enchant | Origin::Corrupted => &["enchant", "explicit"],
         Origin::Rune => &["rune", "augment", "explicit"],
@@ -96,7 +101,14 @@ impl StatIndex {
         for m in mods.iter().filter(|m| m.enabled) {
             match self.map_modifier(m) {
                 Some(id) => {
-                    if let Some(e) = merged.iter_mut().find(|e| e.0 == id) {
+                    // Same numeric stat in another family (implicit
+                    // cast speed + explicit cast speed on Fate Nail)
+                    // is ONE trade filter with summed mins, never two
+                    // AND filters that can zero the search.
+                    let key = id.rsplit('.').next().unwrap_or(&id).to_string();
+                    if let Some(e) = merged.iter_mut().find(|e| e.0.rsplit('.').next() == Some(key.as_str())) {
+                        // Prefer the explicit family id for the merged filter.
+                        if id.starts_with("explicit.") { e.0 = id.clone(); }
                         e.1 = match (e.1, m.min) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
                         e.2 = match (e.2, m.max) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
                     } else { merged.push((id, m.min, m.max)); }
@@ -211,13 +223,40 @@ mod tests {
         assert!(!filters.iter().any(|f| f["id"] == "explicit.stat_736967255"));
     }
 
+    #[test] fn fate_nail_duplicate_stat_merges_and_desecrated_explicit() {
+        // Fate Nail, Pearl Ring: implicit cast speed + explicit cast
+        // speed + desecrated mod. One cast-speed filter, summed mins,
+        // desecrated via explicit equivalent, never name search.
+        let mut v = json!({"result":[
+            {"id":"implicit","label":"Implicit","entries":[
+                {"id":"implicit.stat_2891184298","text":"#% increased Cast Speed","type":"implicit"}]},
+            {"id":"explicit","label":"Explicit","entries":[
+                {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"},
+                {"id":"explicit.stat_736967255","text":"#% increased Chaos Damage","type":"explicit"},
+                {"id":"explicit.stat_4220027924","text":"#% to Cold Resistance","type":"explicit"},
+                {"id":"explicit.stat_1671376347","text":"#% to Lightning Resistance","type":"explicit"}]},
+            {"id":"desecrated","label":"Desecrated","entries":[
+                {"id":"desecrated.stat_736967255","text":"#% increased Chaos Damage","type":"desecrated"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n10(8-12)% increased Cast Speed\n{ Prefix Modifier \"Chaotic\" (Tier: 1) }\n36(33-40)% increased Chaos Damage (desecrated)\n{ Suffix Modifier \"of the Skilled\" (Tier: 1) }\n20(17-20)% increased Cast Speed\n{ Suffix Modifier \"of the Ice\" (Tier: 2) }\n+24(21-25)% to Cold Resistance\n{ Suffix Modifier \"of the Storm\" (Tier: 2) }\n+34(31-35)% to Lightning Resistance";
+        let item = parse_item(t);
+        let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let cast: Vec<_> = filters.iter().filter(|f| f["id"].as_str().unwrap_or("").contains("2891184298")).collect();
+        assert_eq!(cast.len(), 1, "duplicate stat merged: {filters:?}");
+        assert_eq!(cast[0]["id"], "explicit.stat_2891184298");
+        assert_eq!(cast[0]["value"]["min"], 27.0, "9 implicit + 18 explicit summed");
+        assert!(filters.iter().any(|f| f["id"]=="explicit.stat_736967255"), "desecrated chaos via explicit: {filters:?}");
+        assert!(!filters.iter().any(|f| f["id"].as_str().unwrap_or("").starts_with("desecrated.")), "{filters:?}");
+        let _ = &mut v;
+    }
     #[test] fn origin_prefers_its_stat_family() {
         let idx = fixture();
         let t = "Item Class: Body Armours\nRarity: Rare\nX\nSacramental Robe\n--------\nItem Level: 82\n--------\n+18% to Cold Resistance (rune)\n20% increased Cast Speed (fractured)\n+30% to Fire Resistance (desecrated)";
         let item = parse_item(t);
         assert_eq!(idx.map_modifier(&item.modifiers[0]).as_deref(), Some("rune.stat_4220027924"));
-        assert_eq!(idx.map_modifier(&item.modifiers[1]).as_deref(), Some("fractured.stat_2891184298"));
-        assert_eq!(idx.map_modifier(&item.modifiers[2]).as_deref(), Some("desecrated.stat_3372524247"));
+        assert_eq!(idx.map_modifier(&item.modifiers[1]).as_deref(), Some("explicit.stat_2891184298"), "fractured searches explicit equivalent");
+        assert_eq!(idx.map_modifier(&item.modifiers[2]).as_deref(), Some("explicit.stat_3372524247"), "desecrated searches explicit equivalent");
     }
 
     #[test] fn unknown_mod_unmapped_not_dropped() {

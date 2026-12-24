@@ -217,12 +217,18 @@ mod beside_inventory_tests {
 /// Min/Max and X stay usable, UI zoom scales content to fit.
 /// Height capped to work area height minus margins.
 pub fn responsive_size(poe: Option<RectI>, work: RectI, logical: [f32;2], dpi_scale: f32) -> (i32,i32) {
+    responsive_size_for(poe, work, logical, dpi_scale, true)
+}
+/// Overlay height is the full PoE window height minus a small
+/// margin (Leonardo v0.1.12: as tall as the user screen), fixed
+/// beside the character inventory. Settings keeps a capped height.
+pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dpi_scale: f32, full_height: bool) -> (i32,i32) {
     // Physical pixels throughout. logical is the design size in egui
     // points; multiplying by DPI alone made v0.1.6 900x950 physical on
     // Leonardo 2560x1440 at 125 percent, covering most of the game.
     // Hard caps: width at most 25 percent of the PoE window width and
-    // at most 620 logical points, height at most 70 percent of PoE
-    // height and the work area. UI zoom scales content down to fit.
+    // at most 620 logical points. Overlay height: full PoE height
+    // minus 24 (12 top + 12 bottom), capped to the work area.
     let scale = dpi_scale.clamp(0.75, 2.5);
     let mut w = (logical[0].min(620.0) * scale) as i32;
     let mut h = (logical[1] * scale) as i32;
@@ -233,7 +239,8 @@ pub fn responsive_size(poe: Option<RectI>, work: RectI, logical: [f32;2], dpi_sc
         let beside = poe_w - panel - 24;
         let quarter = (poe_w as f64 * 0.25).round() as i32;
         w = w.min(beside.max(320)).min(quarter.max(320));
-        h = h.min(((poe_h as f64 * 0.70).round() as i32).max(320));
+        h = if full_height { (poe_h - 24).max(320) }
+            else { h.min(((poe_h as f64 * 0.70).round() as i32).max(320)) };
     }
     w = w.min((work.right - work.left - 12).max(320)).max(320);
     h = h.min((work.bottom - work.top - 12).max(320)).max(320);
@@ -253,7 +260,7 @@ mod responsive_tests {
         let inventory_x = poe.right - (poe_w as f64*PANEL_FRACTION).round() as i32;
         assert!(x+w <= inventory_x, "covers inventory {x}+{w} > {inventory_x} at {poe_w}x{poe_h} dpi{dpi}");
         assert!((w as f64) <= poe_w as f64 * 0.30, "too wide {w} of poe {poe_w} dpi{dpi}");
-        assert!((h as f64) <= poe_h as f64 * 0.75, "too tall {h} of poe {poe_h}");
+        assert!(h >= poe_h - 74, "overlay must be full height {h} of poe {poe_h}");
     }
     #[test] fn all_resolutions_and_dpi() {
         for (w,h) in [(1280,720),(1920,1080),(2560,1440),(3440,1440),(3840,2160)] {
@@ -266,7 +273,7 @@ mod responsive_tests {
         let work=RectI{left:0,top:0,right:2560,bottom:1390};
         let (w,h)=responsive_size(Some(poe),work,[720.0,760.0],1.25);
         let (x,_)=overlay_position_beside_panel(Some(poe),work,w,h,Some((2200,500)));
-        assert!(w<=650 && h<=950, "his size {w}x{h}");
+        assert!(w<=650 && h==1378, "his size {w}x{h} full height 1440-24 capped work 1390-12");
         assert!((1050..=1700).contains(&x) && x+w<=1702, "his rect x={x} w={w}");
     }
 }

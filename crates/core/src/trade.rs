@@ -396,7 +396,12 @@ pub fn listing_url(league: &str, search_id: &str) -> String { open_in_trade_url(
 
 fn urlencode(s: &str) -> String { s.replace(' ', "%20") }
 
-pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8 }
+pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8,
+    /// True when listings came from a no-stat generic search (base
+    /// only). Generic listings must never become a suggested price:
+    /// Fate Nail (>1 Divine) suggested 1 Regal from generic Pearl
+    /// Rings. UI shows no similar listings instead.
+    pub generic: bool }
 
 /// One search attempt body at a relaxation level. Level 0 is the
 /// EE2-like default (selected mods, 90 percent mins, rarity and
@@ -404,23 +409,44 @@ pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total:
 /// nothing: 1 lowers mins, 2 keeps the 4 strongest mods, 3 drops
 /// stat filters and corrupted, keeping base/name only.
 pub fn relaxed_body(item: &Item, stats: Option<&StatIndex>, level: u8) -> (Value, Vec<String>) {
+    // Search principle (Leonardo): never exact name for rare/magic,
+    // search by what the item contains: base + mods/rolls. Unique
+    // name only identifies the unique, price by its rolls. Currency
+    // by currency id (exchange path, never here).
     let mut it = item.clone();
-    match level {
-        0 => {}
-        1 => for m in &mut it.modifiers { if let Some(min) = m.min { m.min = Some((min * 0.8).floor()); } }
-        2 => {
-            let mut enabled: Vec<usize> = it.modifiers.iter().enumerate()
-                .filter(|(_, m)| m.enabled).map(|(i, _)| i).collect();
-            enabled.sort_by(|&a, &b| it.modifiers[b].value.unwrap_or(0.0)
-                .partial_cmp(&it.modifiers[a].value.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
-            for (rank, i) in enabled.into_iter().enumerate() {
-                if rank >= 4 { it.modifiers[i].enabled = false; }
-                else if let Some(min) = it.modifiers[i].min { it.modifiers[i].min = Some((min * 0.7).floor()); }
-            }
-        }
-        _ => { for m in &mut it.modifiers { m.enabled = false; } it.corrupted = false; it.twice_corrupted = false; }
+    // Weakest first: dead/utility mods, then high tier number, then
+    // small rolls. Dropping one by one beats jumping to generic.
+    fn weakness(m: &crate::parser::Modifier) -> (u8, u8, i64) {
+        let n = m.name.to_lowercase();
+        let dead = if n.contains("accuracy") || n.contains("evasion")
+            || n.contains("rarity of items") || n.contains("light radius") { 0 } else { 1 };
+        (dead, m.tier.unwrap_or(3), -(m.value.unwrap_or(0.0).abs() as i64))
     }
+    let mut enabled: Vec<usize> = it.modifiers.iter().enumerate()
+        .filter(|(_, m)| m.enabled).map(|(i, _)| i).collect();
+    // Implicit base mods are identity, drop them last.
+    enabled.sort_by_key(|&i| {
+        let m = &it.modifiers[i];
+        (m.origin == crate::parser::Origin::Implicit, weakness(m))
+    });
+    let drop_n = match level { 0 | 1 => 0, 2 => 1, 3 => 2, 4 => 3, _ => enabled.len().saturating_sub(1) };
+    let scale = match level { 0 => 1.0, 1 | 2 | 3 => 0.8, _ => 0.7 };
+    for (rank, i) in enabled.into_iter().enumerate() {
+        if rank < drop_n { it.modifiers[i].enabled = false; }
+        else if let Some(min) = it.modifiers[i].min {
+            it.modifiers[i].min = Some((min * scale).floor());
+        }
+    }
+    // Never relax to a no-stat generic search for an item with mods:
+    // keep at least the strongest mod at every level.
     search_body_with_stats(&it, stats)
+}
+pub const RELAX_LEVELS: u8 = 6;
+/// Generic = no stat filters while the item has enabled mods.
+pub fn is_generic_body(item: &Item, body: &Value) -> bool {
+    item.modifiers.iter().any(|m| m.enabled)
+        && body["query"]["stats"][0]["filters"].as_array().map(|a| a.is_empty()).unwrap_or(true)
+        && item.rarity != "Unique"
 }
 
 fn body_summary(body: &Value) -> String {
@@ -449,10 +475,10 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         item.modifiers.iter().filter(|m| m.enabled).count(),
         stats.as_ref().map(|s| s.len()).unwrap_or(0)));
     let mut last: Option<SearchResult> = None;
-    for level in 0..=3u8 {
+    for level in 0..RELAX_LEVELS {
         let (body, unmapped) = relaxed_body(item, stats.as_ref(), level);
-        crate::log::log(&format!("trade search attempt level={level} path=/api/trade2/search/poe2/{} {}",
-            urlencode(league), body_summary(&body)));
+        crate::log::log(&format!("trade search attempt level={level} path=/api/trade2/search/poe2/{} {} query_json={}",
+            urlencode(league), body_summary(&body), body["query"].to_string()));
         let resp = agent().post(search_url(league))
             .header("Accept", "application/json").json(&body).send()
             .map_err(|e| TradeError::Network(e.to_string()))?;
@@ -471,7 +497,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
             ids.len(), unmapped.len()));
         if total == 0 || ids.is_empty() {
             // Only a genuine zero-result search relaxes.
-            last = Some(SearchResult { id, listings: vec![], total, unmapped, relaxed: level });
+            last = Some(SearchResult { id, listings: vec![], total, unmapped, relaxed: level, generic: is_generic_body(item, &body) });
             continue;
         }
         // Fetch in chunks of at most 10 ids with realm=poe2.
@@ -499,9 +525,9 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
             listings.append(&mut rows); skipped += sk;
         }
         crate::log::log(&format!("trade search done level={level} listings={} skipped_currency={skipped}", listings.len()));
-        return Ok(SearchResult { id, listings, total, unmapped, relaxed: level });
+        return Ok(SearchResult { id, listings, total, unmapped, relaxed: level, generic: is_generic_body(item, &body) });
     }
-    Ok(last.unwrap_or(SearchResult { id: String::new(), listings: vec![], total: 0, unmapped: vec![], relaxed: 3 }))
+    Ok(last.unwrap_or(SearchResult { id: String::new(), listings: vec![], total: 0, unmapped: vec![], relaxed: RELAX_LEVELS - 1, generic: false }))
 }
 
 fn http_error_status(status: u16, v: &Value, what: &str) -> TradeError {
@@ -536,7 +562,7 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     let total = v["total"].as_u64().unwrap_or(listings.len() as u64);
     crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
     Ok(SearchResult { id: v["id"].as_str().unwrap_or_default().into(),
-        listings, total, unmapped: vec![], relaxed: 0 })
+        listings, total, unmapped: vec![], relaxed: 0, generic: false })
 }
 
 /// Days since unix epoch for a civil date (Howard Hinnant algorithm).
@@ -775,6 +801,34 @@ mod waystone_currency_tests {
         // class-only base never searches plural type
         let mut class_only=it.clone(); class_only.base="Amulets".into();
         assert!(search_body(&class_only)["query"].get("type").is_none());
+    }
+    #[test] fn fate_nail_search_by_contents_never_name_never_generic() {
+        let t="Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 82\n--------\n10% increased Cast Speed (implicit)\n36% increased Chaos Damage (desecrated)\n20% increased Cast Speed (suffix)\n+24% to Cold Resistance (suffix)\n+34% to Lightning Resistance (suffix)\n+300 to Accuracy Rating (suffix)";
+        let it=parse_item(t);
+        for level in 0..RELAX_LEVELS {
+            let (body,_)=relaxed_body(&it,None,level);
+            assert!(body["query"].get("name").is_none(), "rare never name level {level}: {body}");
+            assert_eq!(body["query"]["type"],"Pearl Ring");
+        }
+        // With a stat index, every level keeps at least one stat filter.
+        let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"explicit","label":"Explicit","entries":[
+                {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"},
+                {"id":"explicit.stat_736967255","text":"#% increased Chaos Damage","type":"explicit"},
+                {"id":"explicit.stat_4220027924","text":"#% to Cold Resistance","type":"explicit"},
+                {"id":"explicit.stat_1671376347","text":"#% to Lightning Resistance","type":"explicit"},
+                {"id":"explicit.stat_803737631","text":"+# to Accuracy Rating","type":"explicit"}]}]}));
+        for level in 0..RELAX_LEVELS {
+            let (body,_)=relaxed_body(&it,Some(&idx),level);
+            assert!(!is_generic_body(&it,&body), "level {level} generic: {body}");
+            let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
+            assert!(!filters.is_empty());
+            assert_eq!(filters.iter().filter(|f| f["id"].as_str().unwrap_or("").contains("2891184298")).count(),1);
+        }
+        // Accuracy (dead mod) drops first at level 2.
+        let (b2,_)=relaxed_body(&it,Some(&idx),2);
+        assert!(!b2["query"]["stats"][0]["filters"].as_array().unwrap().iter()
+            .any(|f| f["id"]=="explicit.stat_803737631"), "{b2}");
     }
     #[test] fn rates_and_icons() {
         let v=json!({"core":{"rates":{"exalted":292.1,"chaos":23.57}}});
