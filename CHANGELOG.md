@@ -1,3 +1,7 @@
+## 0.1.28
+- Eye compare strips [Quality]/[Chaos]/[ItemRarity|...] markup, matches quality-boosted rolls by template, aligned rows.
+- Crafted essence guaranteed mods show essence art.
+- Currency price from live trade exchange offers primary, poe.ninja fallback, unit/stack, art from exchange/static, no Item Level ?.
 ## v0.1.23
 - Live searching state audit: zero listings is a normal state, never an error. Item art is cached by base (unique by name) and kept while searching and when the icon fallback is unavailable, no empty error box, stale icon writes discarded by generation.
 - Fractured mods use the current Fracturing Orb art, verified against official 2D art and embedded. Essence mods show the respective essence: identity inferred from the guaranteed mod text, 25 essence types with distinct embedded official art and label, generic only when unknown.

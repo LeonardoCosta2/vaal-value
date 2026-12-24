@@ -457,12 +457,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 // Own base art only: a listing icon counts only
                 // when that listing is the same base (or same
                 // unique). Staff07 art for a Voltaic Staff is wrong.
-                let icon_url = result.listings.iter()
+                let icon_url = result.currency_icon_url.clone().filter(|u| !u.is_empty())
+                    .or_else(|| result.listings.iter()
                     .find(|l| !l.icon.is_empty()
                         && (l.item.base == item.base
                             || (item.waystone_tier.is_some() && l.item.base.contains("Waystone"))
                             || (item.rarity == "Unique" && l.item.name == item.name)))
-                    .map(|l| l.icon.clone());
+                    .map(|l| l.icon.clone()));
                 let currencies: Vec<String> = result.listings.iter().map(|l| l.currency.clone()).collect();
                 let result_total = result.total;
                 let result_generic = result.generic;
@@ -479,7 +480,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.last_known = None;
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
                 s.status = if s.currency_price.is_some() {
-                    "Approx price from poe.ninja (NPC exchange style).".into()
+                    "Live trade exchange price per unit.".into()
                 } else if result.similar {
                     "Similar items: no exact base listings, same checked attributes.".into()
                 } else if result_total == 0 {
@@ -996,10 +997,11 @@ impl App {
                         });
                     }
                     ui.add_space(d::ITEM_SUB_MARGIN_TOP);
-                    ui.add(egui::Label::new(txt(&format!("{} {} · Item Level {}",
-                        item.rarity, item.base,
-                        item.item_level.map(|v| v.to_string())
-                            .unwrap_or_else(|| "?".into())),
+                    let sub = match item.item_level {
+                        Some(il) => format!("{} {} · Item Level {}", item.rarity, item.base, il),
+                        None => format!("{} {}", item.rarity, item.base),
+                    };
+                    ui.add(egui::Label::new(txt(&sub,
                         d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR))).truncate());
                 });
                 ui.add_space(d::ITEM_GRID_GAP);
@@ -1069,7 +1071,7 @@ impl App {
             band(ui, col(d::PRICE_BG), d::PRICE_PADDING_X, d::PRICE_PADDING_Y,
                  Some(col(d::PRICE_BORDER_TOP)), |ui| {
                 ui.set_width(total - d::PRICE_PADDING_X * 2.0);
-                ui.label(small_caps("Approx price · poe.ninja",
+                ui.label(small_caps("Approx price · trade exchange",
                     d::PRICE_SMALL_SIZE, col(d::PRICE_SMALL_COLOR),
                     d::PRICE_SMALL_LETTER_SPACING_EM, false));
                 ui.add_space(6.0);
@@ -1077,7 +1079,7 @@ impl App {
                     self.money(ui, *amount, cur, 28.0, 24.0,
                         col(d::PRICE_MAIN_COLOR), 8.0);
                     ui.add_space(4.0);
-                    ui.label(txt("per unit, NPC exchange style. Cached rates, refreshed every 31 minutes.",
+                    ui.label(txt("per unit from live exchange offers. poe.ninja only as fallback.",
                         11.0, col(d::TOP_TEXT)));
                     let stack: f64 = item.raw_text.lines()
                         .find_map(|l| l.strip_prefix("Stack Size:"))
@@ -2114,7 +2116,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  essence_generic: &Option<egui::TextureHandle>) {
     use vaal_core::pricing::CompareVerdict;
     let total_w = ui.available_width();
-    let col_w = ((total_w - d::COMPARE_CARD_GAP) / 2.0).max(120.0);
+    let col_w = ((total_w - 12.0 - d::COMPARE_CARD_GAP) / 2.0).max(120.0); // scrollbar reserved, no left clip
     let listing = &compare.listing;
     let li = &listing.item;
     let listing_name = if !li.name.is_empty() { li.name.clone() }
@@ -2156,8 +2158,11 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 else { ui.add_space(48.0); }
                 ui.add(egui::Label::new(bold(&name, d::ITEM_NAME_SIZE,
                     col(d::ITEM_NAME_COLOR))).wrap_mode(egui::TextWrapMode::Wrap));
-                ui.add(egui::Label::new(txt(&format!("{base} · Item Level {}",
-                    ilvl.map(|v| v.to_string()).unwrap_or_else(|| "?".into())),
+                let sub = match ilvl {
+                    Some(il) => format!("{base} · Item Level {il}"),
+                    None => base.clone(),
+                };
+                ui.add(egui::Label::new(txt(&sub,
                     d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
                     .wrap_mode(egui::TextWrapMode::Wrap));
                 if let Some(g) = &grants {

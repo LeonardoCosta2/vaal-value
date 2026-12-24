@@ -222,16 +222,30 @@ pub fn currency_price_divine(currency: &str, amount: f64, divine_in_exalted: f64
 /// Strip trade markup like <<set:MS>><<set:M>><<set:S>> from names
 /// and modifier lines.
 pub fn strip_trade_markup(text: &str) -> String {
+    // <<set:S>> tags plus [Quality], [Chaos] and
+    // [ItemRarity|Rarity of Items] keyword markup (screenshot leak).
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find("<<") {
+    loop {
+        let next = [rest.find("<<"), rest.find('[')].into_iter().flatten().min();
+        let Some(start) = next else { out.push_str(rest); break };
         out.push_str(&rest[..start]);
-        match rest[start..].find(">>") {
-            Some(end) => rest = &rest[start + end + 2..],
-            None => { rest = ""; break; }
+        if rest[start..].starts_with("<<") {
+            match rest[start..].find(">>") {
+                Some(end) => rest = &rest[start + end + 2..],
+                None => break,
+            }
+        } else {
+            match rest[start..].find(']') {
+                Some(end) => {
+                    let inner = &rest[start + 1..start + end];
+                    out.push_str(inner.rsplit('|').next().unwrap_or(inner));
+                    rest = &rest[start + end + 1..];
+                }
+                None => { out.push_str(&rest[start..]); break; }
+            }
         }
     }
-    out.push_str(rest);
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 /// Modifier array from a fetch item: array of strings in the live
@@ -371,7 +385,9 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
                 age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
                 instant_buyout: true, in_demand: false, gone: false,
                 seller: l["account"]["name"].as_str().unwrap_or("").into(),
-                id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() }, icon: String::new(),
+                id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() },
+                icon: offer["item"]["icon"].as_str().or_else(|| offer["item"]["image"].as_str())
+                    .or_else(|| r["item"]["icon"].as_str()).unwrap_or("").into(),
                 item: parse_listing_item(&r["item"]) });
         }
     }
@@ -528,6 +544,7 @@ pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total:
     /// Currency dedicated price: (amount, currency id) approx
     /// from poe.ninja cached rates, no listings forced.
     pub currency_price: Option<(f64, String)>,
+    pub currency_icon_url: Option<String>,
     /// True when listings came from a no-stat generic search (base
     /// only). Generic listings must never become a suggested price:
     /// Fate Nail (>1 Divine) suggested 1 Regal from generic Pearl
@@ -652,13 +669,13 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
                     }
                     return Ok(SearchResult { id: id2, listings, total: total2,
                         unmapped, relaxed: 0, similar: true,
-                        currency_price: None, generic: false });
+                        currency_price: None, currency_icon_url: None, generic: false });
                 }
             }
         }
         crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
         return Ok(SearchResult { id, listings: vec![], total, unmapped,
-            relaxed: 0, similar: false, currency_price: None, generic: is_generic_body(item, &body) });
+            relaxed: 0, similar: false, currency_price: None, currency_icon_url: None, generic: is_generic_body(item, &body) });
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -683,7 +700,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
     crate::log::log(&format!("trade search done listings={} skipped_currency={skipped}", listings.len()));
     Ok(SearchResult { id, listings, total, unmapped, relaxed: 0,
-        similar: false, currency_price: None,
+        similar: false, currency_price: None, currency_icon_url: None,
         generic: is_generic_body(item, &body) })
 }
 
@@ -708,33 +725,52 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     -> Result<SearchResult, TradeError> {
     let id = currency_id_for_name(&item.name)
         .ok_or_else(|| TradeError::Network(format!("unknown currency {}", item.name)))?;
-    // poe.ninja cached rates first: instant approx price, no
-    // listings/mods forced into gear layout (Leonardo v0.1.26).
+    // Trade exchange live offers primary (Leonardo): poe.ninja
+    // missed Sevira/Bloodvial entirely, empty Live only.
+    crate::log::log(&format!("trade exchange currency={} id={id} path=/api/trade2/exchange/poe2/{}",
+        item.name, urlencode(league)));
+    let exchange = trade_post_json(&exchange_url(league), &exchange_body(&id));
+    if let Ok((status, v)) = &exchange {
+        if (200..300).contains(status) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64).unwrap_or(0);
+            let listings = parse_exchange_listings(v, divine_in_exalted, chaos_per_divine, now);
+            let total = v["total"].as_u64().unwrap_or(listings.len() as u64);
+            crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
+            if !listings.is_empty() {
+                // Approx unit price: third cheapest valid offer
+                // (median of top handful), in its own currency.
+                let valid: Vec<&Listing> = listings.iter().filter(|l| l.amount > 0.0).collect();
+                let pick = valid.get(2).or_else(|| valid.first());
+                let price = pick.map(|l| (l.amount, l.currency.clone()));
+                let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
+                    .or_else(|| static_currency_icon_url(&id, &item.name));
+                crate::log::log(&format!("currency exchange price id={id} pick={price:?} icon={icon:?}"));
+                return Ok(SearchResult { id: v["id"].as_str().unwrap_or_default().into(),
+                    listings, total, unmapped: vec![], relaxed: 0, similar: false,
+                    currency_price: price, currency_icon_url: icon, generic: false });
+            }
+        } else {
+            crate::log::log(&format!("trade exchange http={status} body={}, poe.ninja fallback", snippet(v)));
+        }
+    }
+    // poe.ninja fallback only.
     let rates = fetch_currency_rates_map(league);
     let slug = item.name.to_lowercase().replace(' ', "-").replace('\'', "");
     if let Some(per) = rates.get(&id).copied().or_else(|| rates.get(&slug).copied())
         .or(if id == "divine" { Some(1.0) } else { None }) {
         if let Some(price) = currency_display_price(per, divine_in_exalted) {
-            crate::log::log(&format!(
-                "currency ninja price id={id} divine_per_unit={per} display={} {}",
-                price.0, price.1));
             return Ok(SearchResult { id: String::new(), listings: vec![],
                 total: 0, unmapped: vec![], relaxed: 0, similar: false,
-                currency_price: Some(price), generic: false });
+                currency_price: Some(price),
+                currency_icon_url: static_currency_icon_url(&id, &item.name),
+                generic: false });
         }
     }
-    crate::log::log(&format!("trade exchange currency={} id={id} path=/api/trade2/exchange/poe2/{}",
-        item.name, urlencode(league)));
-    let (status, v) = trade_post_json(&exchange_url(league), &exchange_body(&id))?;
-    if !(200..300).contains(&status) { return Err(http_error_status(status, &v, "exchange")); }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64).unwrap_or(0);
-    let listings = parse_exchange_listings(&v, divine_in_exalted, chaos_per_divine, now);
-    let total = v["total"].as_u64().unwrap_or(listings.len() as u64);
-    crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
-    Ok(SearchResult { id: v["id"].as_str().unwrap_or_default().into(),
-        listings, total, unmapped: vec![], relaxed: 0, similar: false,
-        currency_price: None, generic: false })
+    match exchange {
+        Ok((status, v)) => Err(http_error_status(status, &v, "exchange")),
+        Err(e) => Err(e),
+    }
 }
 
 /// Days since unix epoch for a civil date (Howard Hinnant algorithm).
@@ -1168,6 +1204,10 @@ mod fetch_fixture_tests {
             "+2 to Level of all Spell Skills", "+20 to maximum Mana",
             "10% increased Rarity of Items found", "+18% to Cold Resistance"]);
         assert_eq!(strip_trade_markup("<<set:S>>Widowhail"), "Widowhail");
+        assert_eq!(strip_trade_markup("+20% to Maximum [Quality]"), "+20% to Maximum Quality");
+        assert_eq!(strip_trade_markup("36% increased [Chaos] Damage"), "36% increased Chaos Damage");
+        assert_eq!(strip_trade_markup("15% increased [ItemRarity|Rarity of Items] found"), "15% increased Rarity of Items found");
+        assert_eq!(strip_trade_markup("+28% to [Resistances|Lightning Resistance]"), "+28% to Lightning Resistance");
     }
     #[test] fn exchange_fixture_per_unit() {
         // Real live shape: result is an object map id -> listing.
@@ -1258,6 +1298,39 @@ pub fn parse_static_currency(v: &Value, id: &str) -> Option<(String, String)> {
         }
     }
     None
+}
+pub fn parse_static_currency_name(v: &Value, name: &str) -> Option<(String, String)> {
+    for g in v["result"].as_array()? {
+        for e in g["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if e["text"].as_str().map(|t| t.eq_ignore_ascii_case(name)).unwrap_or(false) {
+                let image = e["image"].as_str().unwrap_or("");
+                if image.is_empty() { return None; }
+                let url = if image.starts_with("http") { image.to_string() }
+                    else { format!("{TRADE_BASE}{image}") };
+                return Some((e["id"].as_str().unwrap_or("").into(), url));
+            }
+        }
+    }
+    None
+}
+fn static_currency_value() -> Option<Value> {
+    let cached = STATIC_CACHE.lock().ok().and_then(|c| c.clone());
+    match cached {
+        Some(v) => Some(v),
+        None => {
+            let (status, v) = trade_get_json(
+                &format!("{TRADE_BASE}/api/trade2/data/static")).ok()?;
+            if status != 200 { return None; }
+            if let Ok(mut cache) = STATIC_CACHE.lock() { *cache = Some(v.clone()); }
+            Some(v)
+        }
+    }
+}
+pub fn static_currency_icon_url(id: &str, name: &str) -> Option<String> {
+    if let Some(url) = currency_icon_url(id) { return Some(url.into()); }
+    let v = static_currency_value()?;
+    parse_static_currency(&v, id).map(|(_, u)| u)
+        .or_else(|| parse_static_currency_name(&v, name).map(|(_, u)| u))
 }
 static STATIC_CACHE: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
 pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {

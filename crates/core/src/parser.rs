@@ -392,6 +392,14 @@ pub fn parse_item(text: &str) -> Item {
             if affix_essence && !origins.contains(&Origin::Essence) {
                 origins.push(Origin::Essence);
             }
+            // Essence guaranteed mod under Crafted header (Fate
+            // Nail crafted lightning resistance): essence art.
+            if origins.contains(&Origin::Crafted)
+                && header.as_ref().and_then(|h| h.affix.as_deref()).is_some()
+                && crate::essences::essence_for_mod(&clean).is_some()
+                && !origins.contains(&Origin::Essence) {
+                origins.push(Origin::Essence);
+            }
             if clean.to_lowercase().contains("maximum quality") {
                 origins.retain(|o| *o != Origin::Crafted);
                 if !origins.contains(&Origin::Essence) { origins.push(Origin::Essence); }
@@ -724,6 +732,9 @@ mod fresh_validation_tests {
         assert!(it.modifiers[1].enabled);
         assert_eq!(it.modifiers[2].origin, Origin::Essence);
         assert_eq!(it.modifiers[2].essence.as_deref(), Some("Essence of Alacrity"));
+        let fate = parse_item("Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 81\n--------\n{ Crafted Suffix Modifier \"of the Maelstrom\" (Tier: 3) }\n+34(31-35)% to Lightning Resistance");
+        assert!(fate.modifiers[0].has_origin(&Origin::Essence), "{:?}", fate.modifiers[0].all_origins());
+        assert_eq!(fate.modifiers[0].essence.as_deref(), Some("Essence of Grounding"));
     }
     #[test] fn ghoul_chant_first_search_not_zeroed_by_special_origins() {
         let t = "Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 82\n--------\n{ Rune Modifier }\n+1 to Level of all Spell Skills (rune)\n{ Prefix Modifier (Tier: 1) }\n+5 to Level of all Chaos Spell Skills\n{ Fractured Suffix Modifier (Tier: 1) }\nGain 30 Life per enemy killed (fractured)\n{ Suffix Modifier (Tier: 1) }\nGain 38 Mana per enemy killed\n{ Suffix Modifier (Tier: 1) }\n43% increased Cast Speed";

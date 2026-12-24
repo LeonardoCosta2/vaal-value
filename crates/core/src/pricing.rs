@@ -299,7 +299,22 @@ mod tests {
 /// Normalized modifier template for compare matching: every number
 /// becomes #, sign and percent stay, case and spacing normalized.
 /// "+50 to Spirit" and "+38 to Spirit" share "+# to spirit".
+pub fn strip_mod_markup(line: &str) -> String {
+    let mut out = String::new(); let mut rest = line;
+    while let Some(start) = rest.find('[') {
+        out.push_str(&rest[..start]);
+        match rest[start..].find(']') {
+            Some(end) => { let inner = &rest[start+1..start+end];
+                out.push_str(inner.rsplit('|').next().unwrap_or(inner));
+                rest = &rest[start+end+1..]; }
+            None => { out.push_str(&rest[start..]); rest = ""; }
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 pub fn mod_template(line: &str) -> String {
+    let line_owned = strip_mod_markup(line); let line = &line_owned;
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
@@ -360,7 +375,9 @@ pub struct CompareRow {
 pub fn align_compare_rows(ours: &[String], theirs: &[String]) -> Vec<CompareRow> {
     let mut used = vec![false; theirs.len()];
     let mut rows = Vec::new();
-    for line in ours {
+    let ours: Vec<String> = ours.iter().map(|l| strip_mod_markup(l)).collect();
+    let theirs: Vec<String> = theirs.iter().map(|l| strip_mod_markup(l)).collect();
+    for line in &ours {
         let template = mod_template(line);
         let found = theirs.iter().enumerate()
             .find(|(i, t)| !used[*i] && mod_template(t) == template)
@@ -476,5 +493,22 @@ mod currency_tests {
         assert_eq!(currency_label("exalted").as_deref(),Some("Exalted Orb"));
         assert_eq!(currency_label("mirror").as_deref(),Some("Mirror of Kalandra"));
         assert_eq!(currency_name("perfect-jewellers-orb"),"Perfect Jewellers Orb");
+    }
+}
+
+#[cfg(test)]
+mod markup_compare_tests {
+    use super::*;
+    #[test] fn screenshot_rows_match() {
+        let ours = vec!["36% increased Chaos Damage".into(),"+129 to Accuracy Rating".into(),
+            "20% increased Cast Speed".into(),"+34% to Lightning Resistance".into()];
+        let theirs = vec!["+20% to Maximum [Quality]".into(),"36% increased [Chaos] Damage".into(),
+            "28% increased Cast Speed".into(),"15% increased [ItemRarity|Rarity of Items] found".into(),
+            "+28% to [Resistances|Lightning Resistance]".into()];
+        let rows = align_compare_rows(&ours, &theirs);
+        assert_eq!(rows[0].theirs.as_deref(), Some("36% increased Chaos Damage"));
+        assert_eq!(rows[2].theirs.as_deref(), Some("28% increased Cast Speed"));
+        assert_eq!(rows[3].theirs.as_deref(), Some("+28% to Lightning Resistance"));
+        assert!(rows.iter().all(|r| !r.theirs.as_deref().unwrap_or("").contains('[')));
     }
 }
