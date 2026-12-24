@@ -1,0 +1,70 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub language: String,          // only "en" ships until parser samples pass in another language
+    pub league: String,
+    pub font_size: f32,
+    pub overlay_opacity: f32,
+    pub close_on_game_focus: bool,
+    pub start_with_windows: bool,  // OFF by default, Leonardo 2026-12-24
+    pub hotkey_price_check: String,
+    pub hotkey_pin: String,
+    pub hotkey_wiki: String,
+    pub hotkey_menu: String,
+    pub chat_commands: Vec<(String, String)>,
+    pub github_repo: String,       // "owner/repo", filled when Leonardo creates it
+    pub check_updates_on_open: bool,
+    pub instant_buyout_only: bool,
+    pub divine_rate_exalted: f64,
+    pub divine_rate_updated_unix: i64,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self { language: "en".into(), league: "Conquerors of Wraeclast".into(),
+            font_size: 13.0, overlay_opacity: 0.97, close_on_game_focus: true,
+            start_with_windows: false,
+            hotkey_price_check: "Ctrl+D".into(), hotkey_pin: "Ctrl+Alt+D".into(),
+            hotkey_wiki: "Alt+W".into(), hotkey_menu: "Shift+Space".into(),
+            chat_commands: vec![], github_repo: String::new(),
+            check_updates_on_open: true, instant_buyout_only: true,
+            divine_rate_exalted: 0.0, divine_rate_updated_unix: 0 }
+    }
+}
+impl Settings {
+    pub fn path() -> PathBuf {
+        let base = std::env::var("APPDATA").map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")).unwrap_or_else(|_| PathBuf::from(".")));
+        base.join("VaalValue").join("settings.json")
+    }
+    pub fn load() -> Self {
+        std::fs::read_to_string(Self::path()).ok()
+            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    pub fn save(&self) -> std::io::Result<()> {
+        let p = Self::path();
+        if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
+        std::fs::write(p, serde_json::to_string_pretty(self).unwrap())
+    }
+    /// Divine rate cache: refresh about every 31 minutes.
+    pub fn rate_stale(&self, now_unix: i64) -> bool {
+        self.divine_rate_exalted <= 0.0 || now_unix - self.divine_rate_updated_unix > 31 * 60
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn start_with_windows_off_by_default() { assert!(!Settings::default().start_with_windows); }
+    #[test] fn persistence_round_trip() {
+        let mut s = Settings::default(); s.league = "Standard".into(); s.start_with_windows = true;
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.league, "Standard"); assert!(back.start_with_windows);
+    }
+    #[test] fn rate_cache_31_min() {
+        let mut s = Settings::default(); s.divine_rate_exalted = 306.0; s.divine_rate_updated_unix = 1000;
+        assert!(!s.rate_stale(1000 + 30 * 60)); assert!(s.rate_stale(1000 + 32 * 60));
+    }
+}

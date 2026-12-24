@@ -1,0 +1,21 @@
+name: Release Windows installer
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p vaal-core
+      - run: cargo build --release -p vaal-value
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+      - name: Build installer
+        run: iscc installer\vaal-value.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VaalValue-Setup
+          path: installer/Output/*.exe
