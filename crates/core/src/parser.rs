@@ -513,8 +513,24 @@ pub fn parse_item(text: &str) -> Item {
                 Origin::Crafted | Origin::Essence
                 | Origin::Fractured | Origin::Rune));
             let is_resistance = clean.contains("Resistance") && !special_off;
+            // Bramble Claw gloves (Leonardo v0.1.43): Withered
+            // Magnitude implicit, leech and gain-on-kill ANDed
+            // with mana/fire/ES zeroed the search. EE2 leaves
+            // these weak situational mods unchecked; the strong
+            // comparable set is pseudo res + mana + local ES.
+            // Gain-on-kill stays checked on weapons (Ghoul Chant
+            // EE2 checks Gain 30 Mana min 28); on armour it is a
+            // weak suffix that starves gloves/boots searches.
+            let armour_class = matches!(item.item_class.as_str(),
+                "Helmets" | "Body Armours" | "Gloves" | "Boots" | "Shields"
+                | "Tower Shields" | "Crest Shields" | "Targes" | "Bucklers");
+            let weak_off = clean.contains("Withered Magnitude")
+                || clean.to_lowercase().contains("leech")
+                || (armour_class && (clean.contains("per Enemy Killed")
+                    || clean.contains("per enemy killed")
+                    || clean.contains("on Kill")));
             let enabled = !(origin == Origin::Unique && value.is_none())
-                && !special_off && (is_resistance
+                && !special_off && !weak_off && (is_resistance
                 || (!clean.contains("Rarity of Items")
                 && match origin {
                     // EE2 staff checks 74% spell damage T3 too:

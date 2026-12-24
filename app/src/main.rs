@@ -48,6 +48,14 @@ const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
 const OVERLAY_SIZE: [f32; 2] = [660.0, 1100.0];
 const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
+/// Shared settings-open truth for the input thread: Shift+Space
+/// dispatch must resize to overlay when closing and to settings
+/// when opening. Blindly win32_show(SETTINGS) on every Menu press
+/// left the window settings-sized while UI toggled back to the
+/// overlay, and tray/gear had no shared state (Leonardo v0.1.43:
+/// settings would not open).
+static SETTINGS_OPEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 226, 214);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(179, 175, 163);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(158, 230, 174);
@@ -874,6 +882,42 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Every settings entry point (gear, footer Menu, tray,
+    /// Shift+Space) funnels here: state, shared atomic, overlay
+    /// exemptions and the Win32 resize all move together, logged.
+    fn open_settings(&mut self, ctx: &egui::Context, reason: &str) {
+        log(&format!("settings open via {reason}: was={} visible={}",
+            self.show_settings, self.overlay.visible));
+        self.show_settings = true;
+        self.overlay.settings_open = true;
+        self.overlay.show(now_ms());
+        self.mouse_leave.reset();
+        self.compare = None; self.compare_pinned = false;
+        SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(windows)] win32_show(reason, SETTINGS_SIZE, true);
+        #[cfg(not(windows))]
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                egui::vec2(SETTINGS_SIZE[0], SETTINGS_SIZE[1])));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        ctx.request_repaint();
+        log(&format!("settings open via {reason}: now=true"));
+    }
+    fn close_settings(&mut self, ctx: &egui::Context, reason: &str) {
+        log(&format!("settings close via {reason}: was={}", self.show_settings));
+        self.show_settings = false;
+        self.overlay.settings_open = false;
+        self.mouse_leave.reset();
+        SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(windows)] win32_show(reason, OVERLAY_SIZE, true);
+        #[cfg(not(windows))]
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+            egui::vec2(OVERLAY_SIZE[0], OVERLAY_SIZE[1])));
+        ctx.request_repaint();
+    }
+
     fn header(&mut self, ui: &mut egui::Ui) {
         // Rate fetched on check thread lands in shared state;
         // App.settings copy never saw it (rate loading forever).
@@ -886,12 +930,15 @@ impl App {
         // this bar drags, X hides to tray, never exits.
         let total = ui.available_width();
         let mut close_rect = egui::Rect::NOTHING;
+        let mut gear_rect = egui::Rect::NOTHING;
         let rect = band(ui, col(d::TOP_BG), d::TOP_PADDING_X, d::TOP_PADDING_Y, None, |ui| {
             let rate_w = if self.settings.divine_rate_exalted > 0.0 {
                 // icon = value icon, plus updated text budget
                 26.0 + d::RATE_GAP + 28.0 + d::RATE_GAP + 36.0 + d::RATE_GAP + 26.0 + 12.0
             } else { 76.0 };
-            let league_w = d::header_league_width(total, rate_w);
+            // Gear slot reserved like the X slot: league truncates,
+            // settings is always reachable from the overlay itself.
+            let league_w = d::header_league_width(total, rate_w + 38.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 cell(ui, d::TOP_ORB_SIZE, d::TOP_ORB_SIZE,
@@ -928,6 +975,29 @@ impl App {
                     }
                 });
                 ui.add_space(d::HEADER_CLOSE_GAP);
+                let (grect, gear) = ui.allocate_exact_size(
+                    egui::vec2(30.0, d::HEADER_CLOSE_HEIGHT), egui::Sense::click());
+                gear_rect = grect;
+                {
+                    // Lucide settings gear: center circle + spokes.
+                    let c = grect.center();
+                    let stroke = egui::Stroke::new(1.8_f32,
+                        if gear.hovered() { col(d::APP_TEXT) } else { col(d::TOP_TEXT) });
+                    ui.painter().circle_stroke(c, 3.2, stroke);
+                    for i in 0..8 {
+                        let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                        let (sin, cos) = a.sin_cos();
+                        ui.painter().line_segment([
+                            egui::pos2(c.x + cos * 5.2, c.y + sin * 5.2),
+                            egui::pos2(c.x + cos * 8.2, c.y + sin * 8.2)], stroke);
+                    }
+                    ui.painter().circle_stroke(c, 5.6, stroke);
+                }
+                if gear.on_hover_text("Settings (Shift+Space)").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.open_settings(&ctx, "gear settings");
+                }
+                ui.add_space(8.0);
                 let (rect, close) = ui.allocate_exact_size(
                     egui::vec2(d::HEADER_CLOSE_WIDTH, d::HEADER_CLOSE_HEIGHT),
                     egui::Sense::click());
@@ -947,7 +1017,8 @@ impl App {
             egui::Stroke::new(1.0_f32, col(d::TOP_BORDER_BOTTOM)));
         let drag = ui.interact(rect, egui::Id::new("header-drag"), egui::Sense::drag());
         let pointer_on_close = drag.interact_pointer_pos()
-            .map(|pos| close_rect.contains(pos)).unwrap_or(false);
+            .map(|pos| close_rect.contains(pos) || gear_rect.contains(pos))
+            .unwrap_or(false);
         if drag.drag_started() && !pointer_on_close {
             self.dragging_header = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -1698,12 +1769,24 @@ impl App {
                     ("Ctrl+Alt+D", "Pin window"), ("Alt+W", "Wiki"),
                     ("Shift+Space", "Menu")].iter().enumerate() {
                     if i > 0 { ui.add_space(d::FOOT_GAP); }
-                    cell(ui, d::FOOT_GROUP_WIDTHS[i], 14.0,
+                    let resp = cell(ui, d::FOOT_GROUP_WIDTHS[i], 14.0,
                         egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.label(bold(key, d::FOOT_FONT_SIZE, col(d::FOOT_KEY_COLOR)));
-                        ui.label(txt(&format!(" {label}"), d::FOOT_FONT_SIZE, col(d::FOOT_COLOR)));
+                        ui.label(txt(&format!(" {label}"), d::FOOT_FONT_SIZE, col(d::FOOT_COLOR)))
                     });
+                    // Footer Menu is a real settings entry point,
+                    // not dead text (Leonardo v0.1.43).
+                    if *label == "Menu" {
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(resp.rect.right() - d::FOOT_GROUP_WIDTHS[i], resp.rect.top()),
+                            egui::vec2(d::FOOT_GROUP_WIDTHS[i], 14.0));
+                        if ui.interact(rect, egui::Id::new("footer-menu"), egui::Sense::click())
+                            .on_hover_text("Open settings").clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.open_settings(&ctx, "footer settings");
+                        }
+                    }
                 }
                 ui.add_space(d::FOOT_GAP);
                 let ready_w = (total - d::FOOT_PADDING_X * 2.0
@@ -1740,8 +1823,14 @@ impl App {
             }
         }
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-        ui.label(egui::RichText::new("Settings").color(TEXT).size(16.0).strong());
-        ui.label(egui::RichText::new("Saved automatically").color(MUTED).size(11.0));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Settings").color(TEXT).size(16.0).strong());
+            ui.label(egui::RichText::new("Saved automatically").color(MUTED).size(11.0));
+            if ui.button("Back to price check").clicked() {
+                let ctx = ui.ctx().clone();
+                self.close_settings(&ctx, "settings back");
+            }
+        });
         ui.separator();
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -1944,7 +2033,8 @@ impl App {
             });
         });
         if ui.button("Back to price check").clicked() {
-            self.show_settings = false;
+            let ctx = ui.ctx().clone();
+            self.close_settings(&ctx, "settings back");
         }
     }
 }
@@ -2945,6 +3035,7 @@ impl eframe::App for App {
                     log("hotkey price check");
                     self.show_settings = false;
                     self.overlay.settings_open = false;
+                    SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                     self.overlay.show(now_ms());
                     self.mouse_leave.reset();
                     // Windows: check thread copies first with PoE2
@@ -2973,10 +3064,11 @@ impl eframe::App for App {
                     open_url(&hotkeys::wiki_url(&name));
                 }
                 AppEvent::Action(Action::Menu) => {
-                    log("hotkey menu");
-                    self.show_settings = !self.show_settings;
-                    self.overlay.settings_open = self.show_settings;
-                    self.show_overlay(ctx);
+                    if self.show_settings {
+                        self.close_settings(ctx, "menu");
+                    } else {
+                        self.open_settings(ctx, "menu");
+                    }
                 }
                 AppEvent::Action(Action::ChatCommand(text)) => {
                     std::thread::spawn(move || send_chat_command(&text));
@@ -2985,13 +3077,13 @@ impl eframe::App for App {
                     log("tray open received in UI, forcing visible");
                     self.show_settings = false;
                     self.overlay.settings_open = false;
+                    SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+                    self.overlay.show(now_ms());
+                    self.mouse_leave.reset();
                     self.show_overlay_at(ctx, true);
                 }
                 AppEvent::TraySettings => {
-                    log("tray settings received in UI, forcing visible");
-                    self.show_settings = true;
-                    self.overlay.settings_open = true;
-                    self.show_overlay_at(ctx, true);
+                    self.open_settings(ctx, "tray menu settings");
                 }
                 AppEvent::TrayLogFolder => { log("tray open log folder"); open_log_folder(); }
                 AppEvent::TrayQuit => {
@@ -3018,6 +3110,8 @@ impl eframe::App for App {
         self.overlay.settings_open = self.show_settings;
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.overlay.on_escape() {
             log("escape hide"); self.compare = None; self.compare_pinned = false;
+            self.show_settings = false; self.overlay.settings_open = false;
+            SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
             #[cfg(windows)] win32_hide("escape");
             #[cfg(not(windows))]
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -3343,7 +3437,12 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
             run_check(state.clone(), settings);
         }
         Action::PinToggle => { win32_show("pin", OVERLAY_SIZE, true); }
-        Action::Menu => { win32_show("menu", SETTINGS_SIZE, true); }
+        Action::Menu => {
+            let open = SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst);
+            log(&format!("dispatch menu: settings_open={open}"));
+            if open { win32_show("menu", OVERLAY_SIZE, true); }
+            else { win32_show("menu", SETTINGS_SIZE, true); }
+        }
         Action::Wiki => {
             let name = lock_state(state).item.as_ref()
                 .map(|i| if i.name.is_empty() { i.base.clone() } else { i.name.clone() })
@@ -3671,8 +3770,15 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     _ => None,
                 };
                 match &msg {
-                    Some(AppEvent::TrayOpen) => win32_show("tray menu open", OVERLAY_SIZE, true),
-                    Some(AppEvent::TraySettings) => win32_show("tray menu settings", SETTINGS_SIZE, true),
+                    Some(AppEvent::TrayOpen) => {
+                        SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+                        win32_show("tray menu open", OVERLAY_SIZE, true);
+                    }
+                    Some(AppEvent::TraySettings) => {
+                        SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                        log("tray settings dispatch: forcing settings visible");
+                        win32_show("tray menu settings", SETTINGS_SIZE, true);
+                    }
                     Some(AppEvent::TrayQuit) => {
                         // Fast quit, under 1s: never wait UI/network/search
                         // threads (v0.1.5 log: quit 14:15:07, exit 14:15:30).

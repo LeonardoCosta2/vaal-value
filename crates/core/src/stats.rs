@@ -94,7 +94,45 @@ impl StatIndex {
     /// Map one modifier to a trade stat id, honouring its origin so a
     /// fractured/desecrated/rune roll searches that exact stat family.
     pub fn map_modifier(&self, m: &Modifier) -> Option<String> {
+        self.map_modifier_for(m, "")
+    }
+    /// Armour/weapon local defence stats: trade text carries a
+    /// "(Local)" suffix the item text never shows. Flat ES on
+    /// gloves is explicit.stat_4052037485 "# to maximum Energy
+    /// Shield (Local)"; the plain template matched the GLOBAL
+    /// stat_3489782002, which no glove has, so Bramble Claw
+    /// matched 0 (Leonardo v0.1.43). Same for Armour/Evasion/
+    /// Accuracy flat and increased Armour/Evasion, weapon
+    /// Attack Speed / Critical Hit Chance / Block.
+    pub fn map_modifier_for(&self, m: &Modifier, item_class: &str) -> Option<String> {
         let template = normalize_template(&m.name);
+        let armour = matches!(item_class, "Helmets" | "Body Armours" | "Gloves"
+            | "Boots" | "Shields" | "Tower Shields" | "Crest Shields"
+            | "Targes" | "Bucklers" | "Foci" | "Quivers");
+        let weapon = matches!(item_class, "Bows" | "Claws" | "Daggers"
+            | "Rune Daggers" | "Sceptres" | "Staves" | "Warstaves" | "Wands"
+            | "Crossbows" | "Spears" | "Flails" | "Talismans" | "Traps"
+            | "One Hand Axes" | "One Hand Maces" | "One Hand Swords"
+            | "Two Hand Axes" | "Two Hand Maces" | "Two Hand Swords");
+        let local_template = matches!(template.as_str(),
+            "# to maximum energy shield" | "# to armour" | "# to evasion rating"
+            | "# to accuracy rating" | "#% increased armour"
+            | "#% increased evasion rating" | "#% increased attack speed"
+            | "#% to critical hit chance" | "#% increased block chance");
+        if (armour || weapon) && local_template {
+            if let Some(cands) = self.by_template.get(&format!("{template} (local)")) {
+                let mut kinds: Vec<&str> = Vec::new();
+                for o in m.all_origins() {
+                    for k in preferred_kinds(&o) { if !kinds.contains(k) { kinds.push(k); } }
+                }
+                for kind in kinds {
+                    if let Some(hit) = cands.iter().find(|c| c.kind == kind) {
+                        return Some(hit.id.clone());
+                    }
+                }
+                if let Some(hit) = cands.first() { return Some(hit.id.clone()); }
+            }
+        }
         let candidates = self.by_template.get(&template)?;
         // Multi-origin mod (desecrated + fractured): try every
         // origin family, explicit equivalent first.
@@ -119,6 +157,10 @@ impl StatIndex {
     }
     pub fn stat_filters_pseudo(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>) -> (Vec<Value>, Vec<String>) {
+        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, "")
+    }
+    pub fn stat_filters_pseudo_for(&self, mods: &[Modifier], pseudo_enabled: bool,
+                               pseudo_min: Option<f64>, item_class: &str) -> (Vec<Value>, Vec<String>) {
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
         // Evasion rolls are one total stat on trade). Two filters with
         // the same id can AND into an impossible query returning 0.
@@ -146,7 +188,7 @@ impl StatIndex {
             if use_pseudo && (m.name.contains("Fire Resistance")
                 || m.name.contains("Cold Resistance")
                 || m.name.contains("Lightning Resistance")) { continue; }
-            match self.map_modifier(m) {
+            match self.map_modifier_for(m, item_class) {
                 Some(id) => {
                     // Merge only the SAME full stat id (hybrid
                     // duplicate rolls). Implicit cast 10 min 9 and
@@ -354,5 +396,42 @@ mod tests {
         assert_eq!(hybrid["value"]["min"], 113.0, "tier floors 33 + 80 summed");
         let life = filters.iter().find(|f| f["id"] == "explicit.stat_3299347043").unwrap();
         assert_eq!(life["value"]["min"], 35.0);
+    }
+    #[test] fn bramble_claw_gloves_local_es_pseudo_weak_off() {
+        // Leonardo gloves: Q20 ES213, Withered implicit, +78 Mana,
+        // +40 Fire, leech, +50 ES, gain mana on kill, 71% inc ES.
+        // Browser proof: category Gloves pseudo>=35 mana>=65
+        // fire>=35 ES(local)>=40 incES>=55 matched 222. Our query
+        // must be that shape: pseudo, mana, LOCAL flat ES, inc ES;
+        // withered/leech/gain unchecked, never global ES.
+        let v = json!({"result":[
+            {"id":"pseudo","entries":[{"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_1050105434","text":"# to maximum Mana","type":"explicit"},
+                {"id":"explicit.stat_3372524247","text":"#% to Fire Resistance","type":"explicit"},
+                {"id":"explicit.stat_4052037485","text":"# to maximum Energy Shield (Local)","type":"explicit"},
+                {"id":"explicit.stat_3489782002","text":"# to maximum Energy Shield","type":"explicit"},
+                {"id":"explicit.stat_4015621042","text":"#% increased Energy Shield","type":"explicit"},
+                {"id":"explicit.stat_3973629633","text":"#% increased Withered Magnitude","type":"explicit"},
+                {"id":"explicit.stat_2557965901","text":"Leech #% of Physical Attack Damage as Life","type":"explicit"},
+                {"id":"explicit.stat_1368271171","text":"Gain # Mana per enemy killed","type":"explicit"}]},
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_3973629633","text":"#% increased Withered Magnitude","type":"implicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Gloves\nRarity: Rare\nBramble Claw\nSirenscale Gloves\n--------\nQuality: +20% (augmented)\nEnergy Shield: 213 (augmented)\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n20% increased Withered Magnitude\n{ Prefix Modifier (Tier: 2) }\n+78 to maximum Mana\n{ Suffix Modifier (Tier: 1) }\n+40% to Fire Resistance\n{ Suffix Modifier (Tier: 2) }\nLeech 4% of Physical Attack Damage as Life\n{ Prefix Modifier (Tier: 2) }\n+50 to maximum Energy Shield\n{ Suffix Modifier (Tier: 2) }\nGain 24 Mana per Enemy Killed\n{ Prefix Modifier (Tier: 2) }\n71% increased Energy Shield";
+        let item = parse_item(t);
+        let off: Vec<&str> = item.modifiers.iter().filter(|m| !m.enabled).map(|m| m.name.as_str()).collect();
+        assert!(off.iter().any(|n| n.contains("Withered")), "{off:?}");
+        assert!(off.iter().any(|n| n.contains("Leech")), "{off:?}");
+        assert!(off.iter().any(|n| n.contains("per Enemy Killed")), "{off:?}");
+        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, &item.item_class);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let ids: Vec<(&str, f64)> = filters.iter().map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
+        assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 36.0)), "{ids:?}");
+        assert!(ids.contains(&("explicit.stat_1050105434", 70.0)), "mana 78 min 70 {ids:?}");
+        assert!(ids.contains(&("explicit.stat_4052037485", 45.0)), "LOCAL flat ES {ids:?}");
+        assert!(!ids.iter().any(|(i,_)| *i=="explicit.stat_3489782002"), "never global ES {ids:?}");
+        assert!(ids.contains(&("explicit.stat_4015621042", 64.0)), "inc ES {ids:?}");
+        assert_eq!(ids.len(), 4, "only strong comparable set {ids:?}");
     }
 }

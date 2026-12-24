@@ -720,7 +720,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
     if let Some(idx) = stats {
-        let (filters, missing) = idx.stat_filters_pseudo(&item.modifiers, item.pseudo_resistance_enabled, item.pseudo_resistance_min);
+        let (filters, missing) = idx.stat_filters_pseudo_for(&item.modifiers, item.pseudo_resistance_enabled, item.pseudo_resistance_min, &item.item_class);
         unmapped = missing;
         query["stats"][0]["filters"] = json!(filters);
     }

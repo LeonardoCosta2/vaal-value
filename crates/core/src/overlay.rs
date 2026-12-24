@@ -386,7 +386,7 @@ mod responsive_tests {
 /// could not open inventory because overlay took foreground and focus
 /// grace kept it. Only explicit tray/settings/menu activation focuses.
 pub fn show_activates(reason: &str) -> bool {
-    matches!(reason, "tray click" | "tray menu open" | "tray menu settings" | "menu")
+    matches!(reason, "tray click" | "tray menu open" | "tray menu settings" | "menu" | "gear settings" | "footer settings" | "settings back")
 }
 #[cfg(test)]
 mod activation_tests {
@@ -396,6 +396,9 @@ mod activation_tests {
         assert!(!show_activates("pin"));
         assert!(show_activates("tray click"));
         assert!(show_activates("menu"));
+        assert!(show_activates("gear settings"));
+        assert!(show_activates("footer settings"));
+        assert!(show_activates("tray menu settings"));
     }
     #[test] fn poe_foreground_never_focus_hides() {
         // Overlay shown no-activate, PoE keeps focus: stays visible.
