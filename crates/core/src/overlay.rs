@@ -17,8 +17,8 @@ pub const FOCUS_GRACE_MS: u64 = 4_000;
 pub const OVERLAY_WIDTH: f32 = 600.0;
 pub const HEADER_PADDING: f32 = 10.0;
 pub const HEADER_ICON: f32 = 30.0;
-pub const HEADER_LEAGUE_MAX: f32 = 220.0;
-pub const HEADER_RATE_MAX: f32 = 240.0;
+pub const HEADER_LEAGUE_MAX: f32 = 150.0;
+pub const HEADER_RATE_MAX: f32 = 170.0;
 pub const HEADER_CLOSE: f32 = 30.0;
 pub fn header_fits(width: f32) -> bool {
     HEADER_PADDING * 2.0 + HEADER_ICON + HEADER_LEAGUE_MAX
@@ -116,6 +116,7 @@ mod tests {
     }
     #[test] fn header_close_button_always_fits() {
         assert!(header_fits(OVERLAY_WIDTH));
+        assert!(header_fits(512.0), "640 physical at DPI 125 percent = 512 logical");
         // Close slot starts well inside the window, never clipped.
         assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 540.0);
     }
@@ -153,12 +154,11 @@ pub fn overlay_position_beside_panel(anchor: Option<RectI>, work: RectI, width: 
         Some(a) => {
             let poe_w = (a.right - a.left).max(1);
             let panel = (poe_w as f64 * PANEL_FRACTION).round() as i32;
-            let cursor_left_panel = cursor.map(|(cx, _)| cx < a.left + panel).unwrap_or(false);
-            if cursor_left_panel {
-                (a.left + panel + 12, a.top + 12)
-            } else {
-                (a.right - panel - width - 12, a.top + 12)
-            }
+            // Fixed beside the character inventory (right panel),
+            // always. Leonardo v0.1.10: cursor on stash/vendor must
+            // not move it; overlay position is fixed.
+            let _ = cursor;
+            (a.right - panel - width - 12, a.top + 12)
         }
         None => (work.right - width - 12, work.top + 12),
     };
@@ -204,8 +204,8 @@ mod beside_inventory_tests {
         let poe = RectI{left:0,top:0,right:2560,bottom:1440};
         // inventory starts 2560-round(2560*.335)=1702; 720 wide ends 1690
         assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((2200,500))),(970,12));
-        // stash cursor left panel mirrors to right of left panel
-        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((300,500))),(870,12));
+        // stash cursor left panel: still fixed beside inventory
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((300,500))),(970,12));
         // no cursor defaults beside inventory, never 12,12
         assert_eq!(overlay_position(Some(poe),work,720,760),(970,12));
     }

@@ -40,6 +40,12 @@ impl Property {
 pub struct Item {
     pub name: String,
     pub base: String,
+    #[serde(default)] pub item_class: String,
+    /// Single header line on a Unique = unidentified: that line is the
+    /// base type (Artillery Bow), there is no unique name yet. Search
+    /// must use type + rarity unique, never name=base (HTTP 400
+    /// Unknown item name, Leonardo v0.1.10).
+    #[serde(default)] pub unidentified: bool,
     pub rarity: String,
     pub item_level: Option<u32>,
     pub quality: Option<u32>,
@@ -167,7 +173,7 @@ pub fn parse_item(text: &str) -> Item {
     for (si, sec) in sections.iter().enumerate() {
         for line in sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
             if let Some(v) = line.strip_prefix("Item Class:") {
-                if item.base.is_empty() { item.base = v.trim().into(); }
+                item.item_class = v.trim().into();
                 continue;
             }
             if let Some(v) = line.strip_prefix("Rarity:") { item.rarity = v.trim().into(); continue; }
@@ -187,6 +193,7 @@ pub fn parse_item(text: &str) -> Item {
             if let Some(v) = line.strip_prefix("Sockets:") {
                 item.sockets = v.matches('S').count() as u32; continue;
             }
+            if line == "Unidentified" { item.unidentified = true; continue; }
             if line == "Corrupted" { item.corrupted = true; continue; }
             if line == "Twice Corrupted" || line == "Double Corrupted" {
                 item.corrupted = true; item.twice_corrupted = true; continue;
@@ -240,12 +247,19 @@ pub fn parse_item(text: &str) -> Item {
         }
     }
     if header_lines.len() >= 2 {
+        // Identified rare/unique/magic: name line, then base line.
         item.name = header_lines[0].into();
-        if item.rarity != "Normal" { item.base = header_lines[1].into(); }
+        item.base = header_lines[1].into();
     } else if header_lines.len() == 1 {
+        // One line only: it is the base type. On a Unique that means
+        // unidentified (Artillery Bow / Forge Maul in Leonardo log:
+        // base=Bows plural class, search name=base, HTTP 400). Rare
+        // and magic identified items always carry name + base.
         item.name = header_lines[0].into();
-        if item.base.is_empty() { item.base = header_lines[0].into(); }
+        item.base = header_lines[0].into();
+        if item.rarity == "Unique" { item.unidentified = true; }
     }
+    if item.base.is_empty() { item.base = item.item_class.clone(); }
     if item.waystone_tier.is_none() {
         for src in [&item.name, &item.base] {
             if src.contains("Waystone") {
@@ -378,5 +392,28 @@ mod fresh_validation_tests {
         let it=parse_item(t);
         assert_eq!(it.waystone_tier, Some(16));
         assert_eq!(it.base, "Waystone");
+    }
+
+    #[test] fn unidentified_unique_weapon_base_only() {
+        for (class, base) in [("Bows","Artillery Bow"),("Two Hand Maces","Forge Maul")] {
+            let t=format!("Item Class: {class}\nRarity: Unique\n{base}\n--------\nPhysical Damage: 10-20\n--------\nItem Level: 70\n--------\nUnidentified");
+            let it=parse_item(&t);
+            assert_eq!(it.name, base); assert_eq!(it.base, base);
+            assert_eq!(it.item_class, class); assert!(it.unidentified);
+        }
+    }
+    #[test] fn identified_unique_weapon_name_and_base() {
+        let t="Item Class: Bows\nRarity: Unique\nWidowhail\nArtillery Bow\n--------\nItem Level: 70\n--------\n+50% to Critical Damage Bonus (implicit)";
+        let it=parse_item(t);
+        assert_eq!(it.name,"Widowhail"); assert_eq!(it.base,"Artillery Bow");
+        assert_eq!(it.item_class,"Bows"); assert!(!it.unidentified);
+    }
+    #[test] fn normal_magic_rare_headers() {
+        let n=parse_item("Item Class: Bows\nRarity: Normal\nArtillery Bow\n--------\nItem Level: 70");
+        assert_eq!((n.name.as_str(),n.base.as_str()),("Artillery Bow","Artillery Bow"));
+        let m=parse_item("Item Class: Rings\nRarity: Magic\nHealthy Gold Ring of the Fox\nGold Ring\n--------\nItem Level: 70");
+        assert_eq!(m.base,"Gold Ring"); assert!(!m.unidentified);
+        let r=parse_item("Item Class: Two Hand Maces\nRarity: Rare\nDoom Crusher\nForge Maul\n--------\nItem Level: 70");
+        assert_eq!((r.name.as_str(),r.base.as_str()),("Doom Crusher","Forge Maul"));
     }
 }

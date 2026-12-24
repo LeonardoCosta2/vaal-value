@@ -1,3 +1,11 @@
+## v0.1.11
+- Unidentified unique weapons (Artillery Bow, Forge Maul) search by base type + rarity unique, never name=base.
+- Single column layout: Similar listings below modifiers, fixed header with drawn X always visible at 512 logical width.
+- Overlay fixed beside character inventory regardless of cursor.
+- Item icon fallback via official trade data/items when search fails, with icon fetch logging.
+- Pricing scale fix: cheap Exalted listings suggest near cluster, never 1 Divine / 292 Exalted. Unknown listing currencies kept with name and rated via poe.ninja map. Identified unique search sends name + base type.
+- Repaint: egui animations off, single pass, idle repaint capped.
+
 # Changelog
 ## 0.1.10
 - Flicker rendering audit (log proved single show, no show/hide loop): removed dynamic zoom that fought the Win32 rect at DPI 120 (512 logical, zoom 0.85, egui resize to 600, zoom 1.0, loop every frame), removed periodic 400ms repaint wake thread, replaced egui spinner (repaint every frame, forever if item icon failed) with static markers, checking repaint capped at 4fps, visuals set once, texture decode failures cached instead of retrying every frame, stable always-visible scrollbars with fixed panel height, opaque full-rect background fill, transparent framebuffer off, resizable off, vsync on, egui Visible commands no longer fight Win32 show/hide on Windows. Repaint fps logged when above 8 (always in debug).

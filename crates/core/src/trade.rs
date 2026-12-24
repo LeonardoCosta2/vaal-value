@@ -137,8 +137,22 @@ fn snippet(v: &Value) -> String {
 /// Parse a recorded/live fetch response into listings. Pure, fixture
 /// tested. Unknown currencies are skipped and counted, never priced
 /// with a guessed conversion.
+pub type CurrencyRates = std::collections::HashMap<String, f64>; // divine per unit
+pub fn currency_price_divine(currency: &str, amount: f64, divine_in_exalted: f64,
+                             chaos_per_divine: f64, rates: &CurrencyRates) -> Option<f64> {
+    match currency {
+        "divine" => Some(amount),
+        "exalted" if divine_in_exalted > 0.0 => Some(amount / divine_in_exalted),
+        "chaos" if chaos_per_divine > 0.0 => Some(amount / chaos_per_divine),
+        other => rates.get(other).filter(|r| **r > 0.0).map(|r| amount * r),
+    }
+}
 pub fn parse_fetch_listings(v: &Value, divine_in_exalted: f64, chaos_per_divine: f64,
                             now_unix: i64) -> (Vec<Listing>, usize) {
+    parse_fetch_listings_rated(v, divine_in_exalted, chaos_per_divine, now_unix, &CurrencyRates::new())
+}
+pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_divine: f64,
+                            now_unix: i64, rates: &CurrencyRates) -> (Vec<Listing>, usize) {
     let rows = v["result"].as_array().cloned().unwrap_or_default();
     let mut listings = Vec::new(); let mut skipped = 0usize;
     for r in &rows {
@@ -146,13 +160,17 @@ pub fn parse_fetch_listings(v: &Value, divine_in_exalted: f64, chaos_per_divine:
         let l = &r["listing"];
         let amount = l["price"]["amount"].as_f64().unwrap_or(0.0);
         let currency = l["price"]["currency"].as_str().unwrap_or("").to_string();
-        let price_divine = match currency.as_str() {
-            "divine" => amount,
-            "exalted" if divine_in_exalted > 0.0 => amount / divine_in_exalted,
-            "chaos" if chaos_per_divine > 0.0 => amount / chaos_per_divine,
-            _ => { skipped += 1; continue; }
+        if amount <= 0.0 || currency.is_empty() { skipped += 1; continue; }
+        // Unknown currency rate: keep listing, show amount + name,
+        // price_divine=0 excludes it from estimate. Never skip all
+        // rows (Fairgraves Curse rows=0 skipped_currency=20).
+        let price_divine = match currency_price_divine(&currency, amount,
+            divine_in_exalted, chaos_per_divine, rates) {
+            Some(p) => p,
+            None => { skipped += 1;
+                crate::log::log(&format!("listing currency rate unknown id={currency} amount={amount}, keeping listing with name"));
+                0.0 }
         };
-        if amount <= 0.0 { skipped += 1; continue; }
         listings.push(Listing {
             price_divine, amount, currency,
             age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
@@ -185,13 +203,9 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
             let ex_cur = offer["exchange"]["currency"].as_str().unwrap_or("").to_string();
             let item_amt = offer["item"]["amount"].as_f64().unwrap_or(1.0).max(1.0);
             let amount = ex_amt / item_amt;
-            let price_divine = match ex_cur.as_str() {
-                "divine" => amount,
-                "exalted" if divine_in_exalted > 0.0 => amount / divine_in_exalted,
-                "chaos" if chaos_per_divine > 0.0 => amount / chaos_per_divine,
-                _ => continue,
-            };
-            if amount <= 0.0 { continue; }
+            if amount <= 0.0 || ex_cur.is_empty() { continue; }
+            let price_divine = currency_price_divine(&ex_cur, amount,
+                divine_in_exalted, chaos_per_divine, &CurrencyRates::new()).unwrap_or(0.0);
             out.push(Listing { price_divine, amount, currency: ex_cur,
                 age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
                 instant_buyout: true, in_demand: false, gone: false,
@@ -199,8 +213,10 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
                 id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() }, icon: String::new() });
         }
     }
-    out.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine)
-        .unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| {
+        let ka = if a.price_divine > 0.0 { a.price_divine } else { f64::INFINITY };
+        let kb = if b.price_divine > 0.0 { b.price_divine } else { f64::INFINITY };
+        ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal) });
     out.truncate(20);
     out
 }
@@ -222,11 +238,21 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         "filters": { "misc_filters": { "filters": {} } }
     });
     if item.rarity == "Unique" {
-        // Unique: name + rarity discriminates. Sending base type too
-        // can mismatch variant bases and, with the wrong search path,
-        // returned total=5401 generic results on Leonardo's PC.
-        query["name"] = json!(item.name);
         query["filters"]["misc_filters"]["filters"]["rarity"] = json!({ "option": "unique" });
+        if item.unidentified || item.name.is_empty() {
+            // Unidentified unique: clipboard has only the base line
+            // (Artillery Bow). name=base is HTTP 400 Unknown item
+            // name; type=base + rarity unique is the correct search.
+            if !item.base.is_empty() { query["type"] = json!(item.base); }
+        } else {
+            // Identified unique: EE2/trade site send name AND base
+            // type. Name alone returned total=7292 for Fairgraves'
+            // Curse (Artillery Bow) on Leonardo PC.
+            query["name"] = json!(item.name);
+            if !item.base.is_empty() && item.base != item.name {
+                query["type"] = json!(item.base);
+            }
+        }
     }
     // Base must be a singular base type (Lunar Amulet), never the
     // plural item class (Amulets) the clipboard header carries; a
@@ -326,6 +352,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         return exchange_search(league, item, divine_in_exalted, chaos_per_divine);
     }
     let stats = load_stat_index();
+    let rates = fetch_currency_rates_map(league);
     crate::log::log(&format!("trade search item={} base={} rarity={} corrupted={} mods_enabled={} stats_index={}",
         item.name, item.base, item.rarity, item.corrupted,
         item.modifiers.iter().filter(|m| m.enabled).count(),
@@ -376,7 +403,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
                     snippet(&fv), listings.len()));
                 break;
             }
-            let (mut rows, sk) = parse_fetch_listings(&fv, divine_in_exalted, chaos_per_divine, now);
+            let (mut rows, sk) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
             crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={sk}", rows.len()));
             listings.append(&mut rows); skipped += sk;
         }
@@ -470,9 +497,77 @@ pub fn parse_age_minutes(iso: &str, now_unix: i64) -> f64 {
 
 /// Download image bytes (item/currency/skill art) with a size cap.
 pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
-    let bytes = agent().get(url).send().ok()?.bytes().ok()?;
-    if bytes.len() > 2_000_000 { return None; }
-    Some(bytes.to_vec())
+    match agent().get(url).send() {
+        Ok(resp) => {
+            let status = resp.status();
+            match resp.bytes() {
+                Ok(bytes) if status.is_success() && bytes.len() <= 2_000_000 => {
+                    crate::log::log(&format!("item icon fetch ok status={status} bytes={} url={url}", bytes.len()));
+                    Some(bytes.to_vec())
+                }
+                Ok(bytes) => { crate::log::log(&format!("item icon fetch FAILED status={status} bytes={} url={url}", bytes.len())); None }
+                Err(e) => { crate::log::log(&format!("item icon fetch FAILED status={status} error={e} url={url}")); None }
+            }
+        }
+        Err(e) => { crate::log::log(&format!("item icon fetch FAILED error={e} url={url}")); None }
+    }
+}
+
+/// Fallback item art when search fails or returns no icon: official
+/// trade data/items index carries name/type/icon for bases and
+/// uniques. Match exact unique name first, then exact base type.
+pub fn parse_item_icon_from_data(v: &Value, item: &Item) -> Option<String> {
+    let groups = v["result"].as_array()?;
+    let mut base_icon = None;
+    for g in groups {
+        for e in g["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            let icon = e["icon"].as_str().filter(|u| !u.is_empty());
+            let Some(icon) = icon else { continue };
+            if !item.unidentified && e["name"].as_str() == Some(item.name.as_str()) {
+                return Some(icon.into());
+            }
+            if e["type"].as_str() == Some(item.base.as_str())
+                || e["text"].as_str() == Some(item.base.as_str()) {
+                base_icon = Some(icon.to_string());
+            }
+        }
+    }
+    base_icon
+}
+pub fn slugify(name: &str) -> String {
+    name.to_lowercase().replace(char::from(39), "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
+}
+pub fn parse_og_image(html: &str) -> Option<String> {
+    for marker in ["property=\"og:image\" content=\"", "property='og:image' content='"] {
+        if let Some(rest) = html.split(marker).nth(1) {
+            let url = rest.split(['"', '\'']).next().unwrap_or("");
+            if url.starts_with("http") { return Some(url.into()); }
+        }
+    }
+    None
+}
+pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
+    // data/items entries carry no icon in PoE2; poe2db page og:image
+    // is the official item art. Unique name first, then base.
+    let mut slugs = vec![];
+    if !item.unidentified && !item.name.is_empty() { slugs.push(slugify(&item.name)); }
+    slugs.push(slugify(&item.base));
+    for slug in slugs {
+        for page in [format!("https://poe2db.tw/us/{slug}"),
+                     format!("https://metabot.gg/en/path-of-exile-2/uniques/{slug}")] {
+            if let Ok(resp) = agent().get(&page).send() {
+                if let Ok(html) = resp.text() {
+                    if let Some(icon) = parse_og_image(&html) {
+                        crate::log::log(&format!("item icon fallback page={page} url={icon}"));
+                        if let Some(bytes) = fetch_image_bytes(&icon) { return Some(bytes); }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -613,9 +708,30 @@ mod fetch_fixture_tests {
         let it = parse_item("Item Class: Body Armours\nRarity: Unique\nThe Sunken Vessel\nKnight Armour\n--------\nItem Level: 82");
         let body = search_body(&it);
         assert_eq!(body["query"]["name"], "The Sunken Vessel");
-        assert!(body["query"].get("type").is_none(), "unique must not send type: {body}");
+        assert_eq!(body["query"]["type"], "Knight Armour");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["rarity"]["option"], "unique");
         assert_eq!(body["query"]["status"]["option"], "securable");
+    }
+    #[test] fn unidentified_unique_searches_type_not_name() {
+        for (class, base) in [("Bows","Artillery Bow"),("Two Hand Maces","Forge Maul")] {
+            let it = parse_item(&format!("Item Class: {class}\nRarity: Unique\n{base}\n--------\nItem Level: 70\n--------\nUnidentified"));
+            let body = search_body(&it);
+            assert!(body["query"].get("name").is_none(), "unidentified must not send name: {body}");
+            assert_eq!(body["query"]["type"], base);
+            assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["rarity"]["option"], "unique");
+            let (b3,_) = relaxed_body(&it, None, 3);
+            assert_eq!(b3["query"]["type"], base);
+            assert!(b3["query"].get("name").is_none());
+        }
+    }
+    #[test] fn item_icon_fallback_parse() {
+        let v=json!({"result":[{"entries":[
+            {"name":"Widowhail","type":"Artillery Bow","icon":"https://x/unique.png"},
+            {"type":"Artillery Bow","text":"Artillery Bow","icon":"https://x/base.png"}]}]});
+        let un=parse_item("Item Class: Bows\nRarity: Unique\nArtillery Bow\n--------\nItem Level: 70");
+        assert_eq!(parse_item_icon_from_data(&v,&un).as_deref(), Some("https://x/base.png"));
+        let id=parse_item("Item Class: Bows\nRarity: Unique\nWidowhail\nArtillery Bow\n--------\nItem Level: 70");
+        assert_eq!(parse_item_icon_from_data(&v,&id).as_deref(), Some("https://x/unique.png"));
     }
     #[test] fn currency_exchange_path_never_stackable_type() {
         let it = parse_item("Item Class: Stackable Currency\nRarity: Currency\nGreater Regal Orb\n--------\nStack Size: 3/20");
@@ -643,7 +759,9 @@ mod fetch_fixture_tests {
             null]});
         let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
         let (listings, skipped) = parse_fetch_listings(&v, 300.0, 24.0, now);
-        assert_eq!(listings.len(), 2); assert_eq!(skipped, 1);
+        // Unknown currency (mirror, no rate) kept with name, not skipped.
+        assert_eq!(listings.len(), 3); assert_eq!(skipped, 1);
+        assert_eq!(listings[2].currency, "mirror"); assert_eq!(listings[2].price_divine, 0.0);
         assert_eq!(listings[0].price_divine, 2.0);
         assert!(listings[0].instant_buyout && listings[0].in_demand);
         assert_eq!(listings[0].age_minutes, 10.0);
@@ -671,4 +789,50 @@ mod fetch_fixture_tests {
         assert!(e.is_rate_limited()); assert_eq!(e.retry_after_secs(), 60);
         assert!(!http_error_status(400, &json!({"error":{"message":"bad"}}), "fetch").is_rate_limited());
     }
+}
+
+/// All currency rates from poe.ninja lines: id -> Divine per unit.
+/// Covers regal/transmute/etc cheap-unique listing currencies.
+pub fn parse_currency_rates_map(v: &Value) -> CurrencyRates {
+    let mut out = CurrencyRates::new();
+    out.insert("divine".into(), 1.0);
+    if let Some(lines) = v["lines"].as_array() {
+        for l in lines {
+            if let (Some(id), Some(val)) = (l["id"].as_str(), l["primaryValue"].as_f64()) {
+                if val > 0.0 { out.insert(id.to_string(), val); }
+            }
+        }
+    }
+    out
+}
+pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
+    let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency", urlencode(league));
+    match agent().get(&url).send().and_then(|r| r.json::<Value>()) {
+        Ok(v) => { let m = parse_currency_rates_map(&v);
+            crate::log::log(&format!("currency rates map entries={}", m.len())); m }
+        Err(e) => { crate::log::log(&format!("currency rates map FAILED {e}")); CurrencyRates::new() }
+    }
+}
+/// Currency name/icon from official trade data/static.
+pub fn parse_static_currency(v: &Value, id: &str) -> Option<(String, String)> {
+    for g in v["result"].as_array()? {
+        for e in g["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if e["id"].as_str() == Some(id) {
+                let text = e["text"].as_str().unwrap_or(id).to_string();
+                let image = e["image"].as_str().unwrap_or("");
+                let url = if image.starts_with("http") { image.to_string() }
+                    else { format!("{TRADE_BASE}{image}") };
+                return Some((text, url));
+            }
+        }
+    }
+    None
+}
+pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
+    if let Some(url) = currency_icon_url(id) { return fetch_image_bytes(url); }
+    let v: Value = agent().get(&format!("{TRADE_BASE}/api/trade2/data/static"))
+        .send().ok()?.json().ok()?;
+    let (text, url) = parse_static_currency(&v, id)?;
+    crate::log::log(&format!("currency icon static id={id} name={text} url={url}"));
+    fetch_image_bytes(&url)
 }

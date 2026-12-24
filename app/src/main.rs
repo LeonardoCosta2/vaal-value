@@ -285,21 +285,24 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 let currencies: Vec<String> = result.listings.iter().map(|l| l.currency.clone()).collect();
                 s.listings = result.listings;
                 drop(s);
+                let mut got_icon = false;
                 if let Some(url) = icon_url {
+                    log(&format!("item icon from fetch listing url={url}"));
                     if let Some(bytes) = trade::fetch_image_bytes(&url) {
-                        lock_state(&state).item_image = Some(bytes);
+                        lock_state(&state).item_image = Some(bytes); got_icon = true;
                     }
+                }
+                if !got_icon {
+                    if let Some(bytes) = trade::fetch_item_icon_fallback(&item) {
+                        lock_state(&state).item_image = Some(bytes);
+                    } else { log(&format!("item icon fallback FAILED item={} base={}", item.name, item.base)); }
                 }
                 // Currency icons for every listing currency, cached in state.
                 for cur in currencies {
                     if lock_state(&state).currency_images.contains_key(&cur) { continue; }
-                    if let Some(url) = trade::currency_icon_url(&cur) {
-                        match trade::fetch_image_bytes(url) {
-                            Some(bytes) => { lock_state(&state).currency_images.insert(cur, bytes); }
-                            None => log(&format!("currency icon fetch failed currency={cur} url={url}")),
-                        }
-                    } else {
-                        log(&format!("currency icon unmapped currency={cur}, showing name text"));
+                    match trade::fetch_currency_icon(&cur) {
+                        Some(bytes) => { lock_state(&state).currency_images.insert(cur, bytes); }
+                        None => log(&format!("currency icon fetch failed currency={cur}, showing name text")),
                     }
                 }
                 let mut s = lock_state(&state);
@@ -318,6 +321,10 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             Ok(_) => { log(&format!("stale live search result discarded generation={generation}")); }
             Err(e) => {
                 if !is_current(&state, generation) { return; }
+                // Search failed: item image and parsed mods still show.
+                if let Some(bytes) = trade::fetch_item_icon_fallback(&item) {
+                    lock_state(&state).item_image = Some(bytes);
+                }
                 let mut s = lock_state(&state);
                 s.checking = false;
                 s.market = Some(if e.is_rate_limited() { MarketState::RateLimited }
@@ -489,33 +496,45 @@ impl App {
         // vaal_core::overlay: the close slot is reserved first class
         // at the top right and league/rate can never push it off
         // screen (v0.1.3 Leonardo saw no close button at all).
-        use vaal_core::overlay::{HEADER_CLOSE, HEADER_ICON, HEADER_LEAGUE_MAX};
+        use vaal_core::overlay::HEADER_CLOSE;
         let mut close_rect = egui::Rect::NOTHING;
         let bar = egui::Frame::none().fill(HEADER_BG)
             .inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.x = 9.0;
+            // Exact width: right-to-left close slot is reserved first
+            // inside this width, league truncates, rate compacts.
+            // 640 physical at DPI 125% = 512 logical; fixed 220 league
+            // + rate pushed X off screen in v0.1.10.
+            let total_w = ui.available_width();
+            ui.set_min_width(total_w); ui.set_max_width(total_w);
+            ui.spacing_mut().item_spacing.x = 8.0;
             ui.horizontal(|ui| {
                 if let Some(tex) = &self.icon {
                     ui.image((tex.id(), egui::vec2(26.0, 26.0)));
                 }
-                ui.add_sized([HEADER_LEAGUE_MAX, HEADER_ICON],
+                let league_w = (total_w - 26.0 - HEADER_CLOSE - 150.0).clamp(70.0, 220.0);
+                ui.add_sized([league_w, 26.0],
                     egui::Label::new(egui::RichText::new(&self.settings.league)
                         .color(GOLD).strong().size(12.0)).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close = ui.add_sized([HEADER_CLOSE, HEADER_CLOSE],
-                        egui::Button::new(egui::RichText::new("\u{2715}")
-                            .color(MUTED).size(14.0))
-                            .fill(egui::Color32::TRANSPARENT)
-                            .stroke(egui::Stroke::NONE));
-                    close_rect = close.rect;
+                    // Lucide X drawn as strokes in a reserved 30px slot,
+                    // always visible, never a glyph that can vanish.
+                    let (rect, close) = ui.allocate_exact_size(
+                        egui::vec2(HEADER_CLOSE, HEADER_CLOSE), egui::Sense::click());
+                    close_rect = rect;
+                    let stroke = egui::Stroke::new(2.0_f32,
+                        if close.hovered() { TEXT } else { MUTED });
+                    let c = rect.center(); let r = 7.0;
+                    ui.painter().line_segment([egui::pos2(c.x-r,c.y-r), egui::pos2(c.x+r,c.y+r)], stroke);
+                    ui.painter().line_segment([egui::pos2(c.x+r,c.y-r), egui::pos2(c.x-r,c.y+r)], stroke);
                     if close.on_hover_text("Hide to tray (Esc)").clicked() {
                         let ctx = ui.ctx().clone();
                         self.hide_overlay(&ctx);
                     }
                     if self.settings.divine_rate_exalted > 0.0 {
-                        let age = ((now_unix() - self.settings.divine_rate_updated_unix) / 60).max(0);
-                        ui.label(egui::RichText::new(format!("updated {}m ago", age)).color(MUTED).size(10.0));
+                        if total_w > 560.0 {
+                            let age = ((now_unix() - self.settings.divine_rate_updated_unix) / 60).max(0);
+                            ui.label(egui::RichText::new(format!("updated {}m ago", age)).color(MUTED).size(10.0));
+                        }
                         if let Some(tex) = &self.exalted_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
                         ui.label(egui::RichText::new(format!("{:.0}", self.settings.divine_rate_exalted)).color(TEXT).strong().size(11.0));
                         ui.label(egui::RichText::new("=").color(MUTED).size(11.0));
@@ -553,6 +572,18 @@ impl App {
             }
         });
     }
+    fn estimate_money(&self, ui: &mut egui::Ui, amount: f64, currency: &str, size: f32, color: egui::Color32) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            if let Some(tex) = self.currency_tex(currency) {
+                ui.image((tex.id(), egui::vec2(size, size)));
+            }
+            ui.label(egui::RichText::new(format_amount(amount)).color(color).size(size).strong());
+            if let Some(name) = currency_label(currency) {
+                ui.label(egui::RichText::new(name).color(color).size(11.0).strong());
+            }
+        });
+    }
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -568,10 +599,17 @@ impl App {
     }
 
     /// Faithful egui rebuild of workspace/vaal-value-overlay-original.html:
-    /// header, item band, chips, price band, Why switch, two panels
-    /// (modifiers 1.2fr, listings 0.8fr), footer. Same colors/spacing.
+    /// header fixed, then single column: item, chips, price, Why,
+    /// modifiers full width, Similar listings below, footer.
     fn overlay(&mut self, ui: &mut egui::Ui) {
+        // Fixed header outside scroll: X never scrolls away/clips.
         self.header(ui);
+        egui::ScrollArea::vertical().id_salt("overlay-body")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .show(ui, |ui| { self.overlay_body(ui); });
+    }
+    fn overlay_body(&mut self, ui: &mut egui::Ui) {
         if !self.hotkey_warning.is_empty() {
             ui.label(egui::RichText::new(&self.hotkey_warning)
                 .color(egui::Color32::from_rgb(240, 190, 150)).size(11.0));
@@ -640,7 +678,7 @@ impl App {
                         }
                     });
                 ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - 150.0).max(180.0));
+                    ui.set_width((ui.available_width() - 118.0).max(150.0));
                     ui.label(egui::RichText::new(&item.name)
                         .color(egui::Color32::from_rgb(240,212,138)).size(16.0).strong());
                     if let Some(skill) = &item.grants_skill {
@@ -698,9 +736,9 @@ impl App {
             if let Some(e) = &state.estimate {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(ui.available_width() * 0.34);
+                        ui.set_width(ui.available_width() * 0.30);
                         ui.label(egui::RichText::new("SUGGESTED PRICE TO SELL").color(MUTED).size(9.5));
-                        self.money(ui, e.suggested, 23.0, egui::Color32::WHITE);
+                        self.estimate_money(ui, e.suggested_amount, &e.currency, 23.0, egui::Color32::WHITE);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(egui::RichText::new(format!("{}% sell chance", e.sell_chance))
@@ -710,16 +748,16 @@ impl App {
                         });
                     });
                     for (label, value, color, sub) in [
-                        ("QUICK SALE", e.quick, GREEN, "below fair, with floor"),
-                        ("FAIR", e.fair, egui::Color32::WHITE, "market value"),
-                        ("PATIENT", e.patient, egui::Color32::WHITE, "several days")] {
+                        ("QUICK SALE", e.quick_amount, GREEN, "below fair, with floor"),
+                        ("FAIR", e.fair_amount, egui::Color32::WHITE, "market value"),
+                        ("PATIENT", e.patient_amount, egui::Color32::WHITE, "several days")] {
                         ui.vertical(|ui| {
-                            ui.set_width(ui.available_width() * 0.30);
+                            ui.set_width(ui.available_width() * 0.21);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                 ui.label(egui::RichText::new(label).color(MUTED).size(9.5));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                                self.money(ui, value, 17.0, color);
+                                self.estimate_money(ui, value, &e.currency, 17.0, color);
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                 ui.label(egui::RichText::new(sub).color(MUTED).size(10.0));
@@ -747,7 +785,7 @@ impl App {
                 if let Some(e) = &state.estimate {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Suggested:").color(MUTED).size(11.0));
-                        self.money(ui, e.suggested, 14.0, egui::Color32::WHITE);
+                        self.estimate_money(ui, e.suggested_amount, &e.currency, 14.0, egui::Color32::WHITE);
                         ui.label(egui::RichText::new(format!("{} valid · {} ignored · confidence {} · checked live, no cached listings",
                             e.valid, e.ignored, e.confidence)).color(MUTED).size(11.0));
                     });
@@ -756,23 +794,23 @@ impl App {
                     .color(MUTED).size(11.0));
             }
         });
-        // Two panels: modifiers 1.2fr, listings 0.8fr, scroll inside each.
+        // Single column (Leonardo v0.1.10): modifiers full width,
+        // Similar listings BELOW modifiers, never beside. Whole
+        // overlay body scrolls under the fixed header.
         let mut edited_item: Option<Item> = None;
-        let panels_w = ui.available_width();
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
+        ui.vertical(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(panels_w * 0.60);
+                ui.set_width(ui.available_width());
                 egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                     ui.label(egui::RichText::new("ITEM MODIFIERS").color(MUTED).size(10.0).strong());
-                    egui::ScrollArea::vertical().id_salt("mods").max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+                    ui.vertical(|ui| {
                         let mut item_edit = item.clone();
                         let mut dirty = false;
                         for m in item_edit.modifiers.iter_mut() {
                             ui.horizontal_top(|ui| {
                                 if ui.checkbox(&mut m.enabled, "").changed() { dirty = true; }
                                 ui.vertical(|ui| {
-                                    ui.set_width((ui.available_width() - 130.0).max(120.0));
+                                    ui.set_width((ui.available_width() - 150.0).max(140.0));
                                     ui.horizontal_wrapped(|ui| {
                                         let color = if m.enabled { TEXT } else { MUTED };
                                         ui.label(egui::RichText::new(&m.name).color(color).size(11.0));
@@ -819,7 +857,7 @@ impl App {
                 });
             });
             ui.vertical(|ui| {
-                ui.set_width(panels_w * 0.40);
+                ui.set_width(ui.available_width());
                 egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("SIMILAR LISTINGS").color(MUTED).size(10.0).strong());
@@ -829,7 +867,7 @@ impl App {
                             }
                         });
                     });
-                    egui::ScrollArea::vertical().id_salt("listings").max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+                    ui.vertical(|ui| {
                         for l in state.listings.iter().take(20) {
                             ui.horizontal(|ui| {
                                 let eye = lucide_eye(ui, 16.0, MUTED);
@@ -1114,12 +1152,17 @@ impl eframe::App for App {
             visuals.extreme_bg_color = BG; visuals.faint_bg_color = PANEL;
             visuals.override_text_color = Some(TEXT);
             ctx.set_visuals(visuals);
+            // No egui animations: hover/scroll/tooltip animation
+            // requests repaints every frame (idle fps 33 in log).
+            ctx.style_mut(|st| { st.animation_time = 0.0; });
+            ctx.options_mut(|o| { o.max_passes = std::num::NonZeroUsize::new(1).unwrap(); });
         }
         // Repaint rate diagnostic: idle must be ~0fps, checking 4fps.
         // Release logs only when something repaints faster than that,
         // which is exactly the flicker Leonardo sees.
         self.frame_count += 1;
         let frame_now = now_ms();
+        if self.frame_window_start_ms == 0 { self.frame_window_start_ms = frame_now; self.frame_count = 0; }
         if frame_now.saturating_sub(self.frame_window_start_ms) >= 1000 {
             let fps = self.frame_count;
             if cfg!(debug_assertions) || fps > 8 {
@@ -1357,7 +1400,12 @@ impl eframe::App for App {
                         self.settings_ui(ui);
                     });
                 });
-            } else { self.overlay(ui); }
+            } else {
+                // Header stays fixed (X always visible); body scrolls
+                // single column below it. Header is drawn by overlay()
+                // first, so scroll only via overlay_scroll flag below.
+                self.overlay(ui);
+            }
         });
         if lock_state(&self.state).checking {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));

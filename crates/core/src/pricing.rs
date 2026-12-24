@@ -20,6 +20,13 @@ pub struct Listing {
 pub struct Estimate {
     pub suggested: f64, pub quick: f64, pub fair: f64, pub patient: f64,
     pub sell_chance: u32, pub expected: String,
+    /// Dominant listing currency: display follows it, never forced
+    /// Divine. Amounts are in this currency.
+    #[serde(default)] pub currency: String,
+    #[serde(default)] pub suggested_amount: f64,
+    #[serde(default)] pub quick_amount: f64,
+    #[serde(default)] pub fair_amount: f64,
+    #[serde(default)] pub patient_amount: f64,
     pub valid: usize, pub ignored: usize, pub confidence: String,
 }
 
@@ -59,22 +66,49 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let fair = median(prices.clone());
     let demand = valid.iter().filter(|l| l.in_demand || l.gone).count() as f64;
     let demand_boost = (demand / valid.len() as f64).min(0.5);
-    // Suggested: about 9% below fair, less discount when demand is proven.
-    let suggested = (fair * (0.91 + demand_boost * 0.06)).max(1.0);
-    // Quick: clearly below suggested, about 17% below fair, floored by the
-    // cheapest fresh valid listing minus a bounded step, never desperation.
+    // Scale-aware: values are in Divine, a 10 Exalted ring is 0.034
+    // Divine. Flooring/rounding to 1.0 Divine made Suggested show
+    // 292 Exalted (the whole Divine rate) for Rune Loop listings at
+    // 10 Exalted. Never floor to 1; round relative to magnitude.
+    let mut suggested = fair * (0.91 + demand_boost * 0.06);
     let cheapest = prices.iter().cloned().fold(f64::INFINITY, f64::min);
     let floor = (cheapest * 0.85).max(fair * 0.70);
-    let quick = (fair * 0.83).max(floor).min(suggested - 1.0).max(1.0);
-    let patient = fair * 1.17;
+    let mut quick = (fair * 0.83).max(floor).min(suggested * 0.97);
+    let mut patient = fair * 1.17;
+    // Sanity: suggested/quick/fair/patient stay near listing cluster.
+    if fair > 0.0 && (suggested > fair * 3.0 || suggested <= 0.0) {
+        crate::log::log(&format!("estimate sanity clamp suggested={suggested} fair={fair} median={med}"));
+        suggested = fair * 0.91;
+    }
+    quick = quick.clamp(fair * 0.5, suggested * 0.99);
+    patient = patient.clamp(fair * 1.01, fair * 3.0);
+    let round_rel = |v: f64| if v >= 10.0 { v.round() }
+        else if v >= 1.0 { (v * 10.0).round() / 10.0 }
+        else { (v * 1000.0).round() / 1000.0 };
+    let (suggested, quick, fair_r, patient) =
+        (round_rel(suggested), round_rel(quick), round_rel(fair), round_rel(patient));
     let chance = (78.0 + demand_boost * 30.0).min(94.0) as u32;
+    // Dominant currency among valid listings (mode). Cheap ring
+    // listed in Exalted suggests Exalted, Chaos listings suggest
+    // Chaos, Divine only when listings/value are Divine-scale.
+    let mut counts: std::collections::HashMap<&str, usize> = Default::default();
+    for l in &valid { *counts.entry(l.currency.as_str()).or_default() += 1; }
+    let currency = counts.into_iter().max_by_key(|(_, c)| *c)
+        .map(|(c, _)| c.to_string()).unwrap_or_else(|| "divine".into());
+    let units_per_divine = median(valid.iter()
+        .filter(|l| l.currency == currency && l.price_divine > 0.0 && l.amount > 0.0)
+        .map(|l| l.amount / l.price_divine).collect());
+    let factor = if units_per_divine > 0.0 { units_per_divine } else { 1.0 };
+    let amt = |v: f64| { let a = v * factor;
+        if a >= 10.0 { a.round() } else { (a * 10.0).round() / 10.0 } };
     Some(Estimate {
-        suggested: suggested.round(), quick: quick.round().min(suggested.round() - 1.0).max(1.0),
-        fair: fair.round(), patient: patient.round(),
+        suggested, quick: quick.min(suggested), fair: fair_r, patient,
         sell_chance: chance,
         expected: if chance >= 88 { "likely within 2h".into() } else { "likely within a day".into() },
         valid: valid.len(), ignored,
         confidence: if valid.len() >= 10 { "high".into() } else if valid.len() >= 4 { "medium".into() } else { "low".into() },
+        suggested_amount: amt(suggested), quick_amount: amt(quick),
+        fair_amount: amt(fair_r), patient_amount: amt(patient), currency,
     })
 }
 
@@ -106,11 +140,46 @@ mod tests {
         assert!(e.fair >= 20.0);
     }
     #[test] fn empty_is_none_never_invented() { assert!(estimate(&[]).is_none()); }
+    #[test] fn cheap_exalted_listings_never_suggest_one_divine() {
+        // Rune Loop live: listings ~10 Exalted, rate 292.
+        let v: Vec<Listing> = [8.0,10.0,12.0,10.0,11.0].iter().enumerate().map(|(i,ex)| {
+            let mut x=l(ex/292.0,30.0,&format!("s{i}")); x.amount=*ex; x.currency="exalted".into(); x
+        }).collect();
+        let e=estimate(&v).unwrap();
+        let sug_ex=e.suggested*292.0;
+        assert!((7.0..=11.0).contains(&sug_ex), "suggested {sug_ex} exalted, never 292: {e:?}");
+        assert!(e.quick < e.suggested && e.suggested < e.fair && e.fair < e.patient, "{e:?}");
+        assert_eq!(display_price(e.suggested,292.0,23.5).currency,"exalted");
+    }
+    #[test] fn dominant_currency_display() {
+        // Exalted ring
+        let v: Vec<Listing> = [8.0,10.0,12.0].iter().enumerate().map(|(i,ex)| {
+            let mut x=l(ex/292.0,30.0,&format!("s{i}")); x.amount=*ex; x.currency="exalted".into(); x }).collect();
+        let e=estimate(&v).unwrap();
+        assert_eq!(e.currency,"exalted"); assert!((7.0..=11.0).contains(&e.suggested_amount),"{e:?}");
+        // Chaos listings
+        let v: Vec<Listing> = [20.0,24.0,28.0].iter().enumerate().map(|(i,c)| {
+            let mut x=l(c/23.5,30.0,&format!("s{i}")); x.amount=*c; x.currency="chaos".into(); x }).collect();
+        let e=estimate(&v).unwrap();
+        assert_eq!(e.currency,"chaos"); assert!((18.0..=26.0).contains(&e.suggested_amount),"{e:?}");
+        // Divine listings stay Divine
+        let v: Vec<Listing> = [40.0,42.0,44.0].iter().enumerate()
+            .map(|(i,p)| l(*p,30.0,&format!("s{i}"))).collect();
+        let e=estimate(&v).unwrap();
+        assert_eq!(e.currency,"divine"); assert!(e.suggested_amount>35.0);
+    }
+    #[test] fn mixed_divine_chaos_exalted_cluster() {
+        let mut v=vec![l(1.0,30.0,"a"),l(1.1,30.0,"b")];
+        let mut c=l(24.0/23.5,30.0,"c"); c.amount=24.0; c.currency="chaos".into(); v.push(c);
+        let mut x=l(300.0/292.0,30.0,"d"); x.amount=300.0; x.currency="exalted".into(); v.push(x);
+        let e=estimate(&v).unwrap();
+        assert!(e.suggested>0.7 && e.suggested<1.2, "{e:?}");
+    }
 }
 
 /// Display currency chosen by magnitude, never force Divine on a
 /// cheap item. Thresholds: >= 2 Divine shows Divine; below that
-/// Exalted while it is at least 10 Exalted; tiny values Chaos when
+/// Exalted while it is at least 1 Exalted; tiny values Chaos when
 /// a chaos rate is known, else Exalted with decimals.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayPrice { pub amount: f64, pub currency: String }
@@ -139,7 +208,7 @@ pub fn display_price(divine_value: f64, exalted_per_divine: f64, chaos_per_divin
         return DisplayPrice { amount: divine_value, currency: "divine".into() };
     }
     let exalted = divine_value * exalted_per_divine;
-    if exalted < 10.0 && chaos_per_divine > 0.0 {
+    if exalted < 1.0 && chaos_per_divine > 0.0 {
         return DisplayPrice { amount: divine_value * chaos_per_divine, currency: "chaos".into() };
     }
     DisplayPrice { amount: exalted, currency: "exalted".into() }
@@ -156,7 +225,7 @@ mod currency_tests {
         assert_eq!(display_price(42.0,292.0,23.5).currency,"divine");
         let cheap=display_price(0.5,292.0,23.5);
         assert_eq!(cheap.currency,"exalted"); assert!((cheap.amount-146.0).abs()<0.1);
-        assert_eq!(display_price(0.02,292.0,23.5).currency,"chaos");
+        assert_eq!(display_price(0.002,292.0,23.5).currency,"chaos");
         assert_eq!(display_price(1.5,292.0,23.5).currency,"exalted");
     }
     #[test] fn naming_rule() {
