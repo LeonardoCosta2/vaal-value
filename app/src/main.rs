@@ -2947,21 +2947,14 @@ fn main() -> eframe::Result {
     }
     let state = Arc::new(Mutex::new(CheckState::default()));
     let (event_tx, event_rx) = channel::<AppEvent>();
-    // Live league list in the background, cached into settings.
-    {
-        let state = state.clone();
-        let cached = settings.leagues_cache.clone();
-        std::thread::spawn(move || {
-            let (leagues, live) = trade::leagues_with_fallback(&cached);
-            lock_state(&state).leagues = leagues.clone();
-            if live {
-                let mut s = Settings::load();
-                s.leagues_cache = leagues;
-                s.leagues_updated_unix = now_unix();
-                let _ = s.save();
-            }
-        });
-    }
+    // Lazy leagues: no trade request at startup. Cached list or
+    // built-in fallback now, live refresh only from Settings.
+    // The old startup burst (leagues + stats + rates) spent the
+    // budget before the first Ctrl+D, which then 429'd.
+    vaal_core::ratelimit::restore_persisted();
+    lock_state(&state).leagues = if settings.leagues_cache.is_empty() {
+        trade::FALLBACK_LEAGUES.iter().map(|s| s.to_string()).collect()
+    } else { settings.leagues_cache.clone() };
     // Hotkeys + tray on a dedicated Windows input thread with its
     // own message pump and a low level keyboard hook. RegisterHotKey
     // on the eframe main thread (v0.1.1-v0.1.3) depended on the

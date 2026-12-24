@@ -152,9 +152,10 @@ pub fn load_stat_index() -> Option<StatIndex> {
 }
 fn load_stat_index_uncached() -> Option<StatIndex> {
     let path = cache_path();
-    let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
-        .and_then(|t| t.elapsed().ok())
-        .map(|age| age.as_secs() < 24 * 3600).unwrap_or(false);
+    // Lazy disk cache: any existing cache is used as-is in the
+    // search path. Refreshing data/stats right before the first
+    // search spent trade budget and helped 429 the first request.
+    let fresh = path.exists();
     if fresh {
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {

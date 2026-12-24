@@ -22,7 +22,7 @@ impl MarketState {
 pub fn http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent(concat!("VaalValue/", env!("CARGO_PKG_VERSION"), " (price check overlay)"));
+        .user_agent(concat!("VaalValue/", env!("CARGO_PKG_VERSION"), " (+https://github.com/LeonardoCosta2/vaal-value; price check overlay)"));
     // Honour the system proxy when present (corporate networks, tests).
     if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
         if let Ok(p) = reqwest::Proxy::all(&proxy) { builder = builder.proxy(p); }
@@ -42,24 +42,24 @@ pub fn trade_send_json(kind: crate::ratelimit::RequestKind,
     let _permit = crate::ratelimit::acquire(kind)
         .map_err(|secs| TradeError::RateLimited { retry_after_secs: secs })?;
     let client = agent();
-    let resp = build(&client).header("Accept", "application/json").send()
+    let resp = build(&client).header("Accept", "application/json").header("Accept-Language", "en").send()
         .map_err(|e| TradeError::Network(e.to_string()))?;
     let status = resp.status().as_u16();
-    let mut rules = Vec::new(); let mut states = Vec::new();
+    let mut raw_headers: Vec<(String, String)> = Vec::new();
     let mut retry_after = None;
     for (name, value) in resp.headers() {
         let name = name.as_str().to_lowercase();
         let Ok(value) = value.to_str() else { continue };
+        if name == "retry-after" || name.starts_with("x-rate-limit") {
+            raw_headers.push((name.clone(), value.to_string()));
+        }
         if name == "retry-after" {
-            retry_after = value.trim().parse::<u64>().ok();
-        } else if name.starts_with("x-rate-limit") {
-            if name.contains("state") { states.push(value.to_string()); }
-            else if name != "x-rate-limit-policy" && name != "x-rate-limit-rules" {
-                rules.push(value.to_string());
-            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64).unwrap_or(0);
+            retry_after = crate::ratelimit::parse_retry_after(value, now);
         }
     }
-    crate::ratelimit::note_response(status, &rules, &states, retry_after);
+    crate::ratelimit::note_response(status, &raw_headers, retry_after);
     let v: Value = resp.json().map_err(|e| TradeError::Network(e.to_string()))?;
     Ok((status, v))
 }
@@ -71,6 +71,8 @@ fn trade_post_json(url: &str, body: &Value) -> Result<(u16, Value), TradeError> 
 }
 /// Seconds until the next trade search is allowed (UI countdown).
 pub fn rate_limit_remaining_secs() -> u64 { crate::ratelimit::cooldown_remaining_secs() }
+/// Exact unlock time (unix secs) from the real GGG header, 0 = none.
+pub fn rate_limit_unlock_unix() -> i64 { crate::ratelimit::cooldown_until_unix() }
 
 pub const FALLBACK_LEAGUES: &[&str] =
     &["Conquerors of Wraeclast", "HC Conquerors of Wraeclast", "Standard", "Hardcore"];
@@ -638,8 +640,10 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
 fn http_error_status(status: u16, v: &Value, what: &str) -> TradeError {
     if status == 429 {
         let msg = v["error"]["message"].as_str().unwrap_or("");
+        // Real header cooldown only. No number in the body and no
+        // header means unlock unknown (0), never an assumed 60s.
         let wait = msg.split_whitespace().filter_map(|w| w.parse::<u64>().ok())
-            .next().unwrap_or(60).max(1)
+            .next().unwrap_or(0)
             .max(rate_limit_remaining_secs());
         crate::log::log(&format!("trade {what} http=429 rate limited retry_after={wait}s body={}", snippet(v)));
         TradeError::RateLimited { retry_after_secs: wait }
@@ -1073,7 +1077,9 @@ mod fetch_fixture_tests {
     #[test] fn rate_limit_error_parse() {
         let v = json!({"error":{"code":3,"message":"Rate limit exceeded, wait 60 seconds"}});
         let e = http_error_status(429, &v, "fetch");
-        assert!(e.is_rate_limited()); assert_eq!(e.retry_after_secs(), 60);
+        assert!(e.is_rate_limited()); assert_eq!(e.retry_after_secs(), 60, "from body text");
+        let v2 = json!({"error":{"code":3,"message":"Rate limit exceeded"}});
+        assert_eq!(http_error_status(429, &v2, "fetch").retry_after_secs(), 0, "no header, no invented 60s");
         assert!(!http_error_status(400, &json!({"error":{"message":"bad"}}), "fetch").is_rate_limited());
     }
 }
