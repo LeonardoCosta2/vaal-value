@@ -22,7 +22,7 @@ impl MarketState {
 pub fn http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("VaalValue/0.1.3 (price check overlay)");
+        .user_agent("VaalValue/0.1.7 (price check overlay)");
     // Honour the system proxy when present (corporate networks, tests).
     if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
         if let Ok(p) = reqwest::Proxy::all(&proxy) { builder = builder.proxy(p); }
@@ -73,7 +73,17 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         "filters": { "misc_filters": { "filters": {} } }
     });
     if item.rarity == "Unique" { query["name"] = json!(item.name); }
-    query["type"] = json!(item.base);
+    // Base must be a singular base type (Lunar Amulet), never the
+    // plural item class (Amulets) the clipboard header carries; a
+    // class name as type returns zero listings. When only the class
+    // is known, omit type instead of searching a wrong one.
+    const CLASSES: &[&str] = &["Amulets","Rings","Belts","Helmets","Body Armours",
+        "Gloves","Boots","Shields","Quivers","Flasks","Charms","Jewels","Waystones",
+        "Tablets","Relics","Talismans","Wands","Staves","Sceptres","Bows","Crossbows",
+        "Spears","Flails","Daggers","Claws","Foci","Bucklers","Targes"];
+    if !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
+        query["type"] = json!(item.base);
+    }
     if item.corrupted {
         query["filters"]["misc_filters"]["filters"]["corrupted"] = json!({ "option": "true" });
     }
@@ -102,27 +112,84 @@ pub fn listing_url(league: &str, search_id: &str) -> String { open_in_trade_url(
 
 fn urlencode(s: &str) -> String { s.replace(' ', "%20") }
 
-pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String> }
+pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8 }
+
+/// One search attempt body at a relaxation level. Level 0 is the
+/// EE2-like default (selected mods, 90 percent mins, rarity and
+/// ilvl off). Zero listings relax progressively instead of showing
+/// nothing: 1 lowers mins, 2 keeps the 4 strongest mods, 3 drops
+/// stat filters and corrupted, keeping base/name only.
+pub fn relaxed_body(item: &Item, stats: Option<&StatIndex>, level: u8) -> (Value, Vec<String>) {
+    let mut it = item.clone();
+    match level {
+        0 => {}
+        1 => for m in &mut it.modifiers { if let Some(min) = m.min { m.min = Some((min * 0.8).floor()); } }
+        2 => {
+            let mut enabled: Vec<usize> = it.modifiers.iter().enumerate()
+                .filter(|(_, m)| m.enabled).map(|(i, _)| i).collect();
+            enabled.sort_by(|&a, &b| it.modifiers[b].value.unwrap_or(0.0)
+                .partial_cmp(&it.modifiers[a].value.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
+            for (rank, i) in enabled.into_iter().enumerate() {
+                if rank >= 4 { it.modifiers[i].enabled = false; }
+                else if let Some(min) = it.modifiers[i].min { it.modifiers[i].min = Some((min * 0.7).floor()); }
+            }
+        }
+        _ => { for m in &mut it.modifiers { m.enabled = false; } it.corrupted = false; it.twice_corrupted = false; }
+    }
+    search_body_with_stats(&it, stats)
+}
+
+fn body_summary(body: &Value) -> String {
+    let q = &body["query"];
+    let ids: Vec<String> = q["stats"][0]["filters"].as_array().map(|a| a.iter()
+        .map(|f| format!("{}>={}", f["id"].as_str().unwrap_or("?"),
+            f["value"]["min"].as_f64().map(|v| v.to_string()).unwrap_or_else(|| "-".into())))
+        .collect()).unwrap_or_default();
+    format!("type={} name={} status={} stats=[{}] filters={}",
+        q["type"].as_str().unwrap_or("-"), q["name"].as_str().unwrap_or("-"),
+        q["status"]["option"].as_str().unwrap_or("-"), ids.join(","),
+        q["filters"].to_string())
+}
 
 pub fn search(league: &str, item: &Item, divine_in_exalted: f64) -> Result<SearchResult, String> {
     let stats = load_stat_index();
-    let (body, unmapped) = search_body_with_stats(item, stats.as_ref());
-    let resp = agent().post(&format!("{TRADE_BASE}/api/trade2/search/{}", urlencode(league)))
-        .json(&body).send().map_err(|e| e.to_string())?;
-    let v: Value = resp.json().map_err(|e| e.to_string())?;
-    let id = v["id"].as_str().unwrap_or_default().to_string();
-    let total = v["total"].as_u64().unwrap_or(0);
-    let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(20)
-        .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    if ids.is_empty() { return Ok(SearchResult { id, listings: vec![], total, unmapped }); }
-    let fetch_url = format!("{TRADE_BASE}/api/trade2/fetch/{}?query={}", ids.join(","), id);
-    let fv: Value = agent().get(&fetch_url).send().map_err(|e| e.to_string())?
-        .json().map_err(|e| e.to_string())?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64).unwrap_or(0);
-    let mut listings = Vec::new();
-    if let Some(rows) = fv["result"].as_array() {
-        for r in rows {
+    crate::log::log(&format!("trade search item={} base={} rarity={} corrupted={} mods_enabled={} stats_index={}",
+        item.name, item.base, item.rarity, item.corrupted,
+        item.modifiers.iter().filter(|m| m.enabled).count(),
+        stats.as_ref().map(|s| s.len()).unwrap_or(0)));
+    let mut last: Option<SearchResult> = None;
+    for level in 0..=3u8 {
+        let (body, unmapped) = relaxed_body(item, stats.as_ref(), level);
+        crate::log::log(&format!("trade search attempt level={level} {}", body_summary(&body)));
+        let resp = agent().post(&format!("{TRADE_BASE}/api/trade2/search/{}", urlencode(league)))
+            .json(&body).send().map_err(|e| e.to_string())?;
+        let status = resp.status();
+        let v: Value = resp.json().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            crate::log::log(&format!("trade search attempt level={level} http={status} error={}", v["error"].to_string()));
+            return Err(format!("trade http {status}"));
+        }
+        let id = v["id"].as_str().unwrap_or_default().to_string();
+        let total = v["total"].as_u64().unwrap_or(0);
+        let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(20)
+            .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        crate::log::log(&format!("trade search attempt level={level} http={status} total={total} result_ids={} unmapped={}",
+            ids.len(), unmapped.len()));
+        if ids.is_empty() {
+            last = Some(SearchResult { id, listings: vec![], total, unmapped, relaxed: level });
+            continue;
+        }
+        let fetch_url = format!("{TRADE_BASE}/api/trade2/fetch/{}?query={}", ids.join(","), id);
+        let fresp = agent().get(&fetch_url).send().map_err(|e| e.to_string())?;
+        let fstatus = fresp.status();
+        let fv: Value = fresp.json().map_err(|e| e.to_string())?;
+        let rows = fv["result"].as_array().cloned().unwrap_or_default();
+        crate::log::log(&format!("trade fetch level={level} http={fstatus} rows={}", rows.len()));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64).unwrap_or(0);
+        let mut listings = Vec::new();
+        let mut skipped_currency = 0usize;
+        for r in &rows {
             let l = &r["listing"];
             let amount = l["price"]["amount"].as_f64().unwrap_or(0.0);
             let currency = l["price"]["currency"].as_str().unwrap_or("").to_string();
@@ -130,12 +197,11 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64) -> Result<Searc
                 "divine" => amount,
                 "exalted" if divine_in_exalted > 0.0 => amount / divine_in_exalted,
                 "chaos" if divine_in_exalted > 0.0 => amount / (divine_in_exalted * 8.0),
-                _ => continue,
+                _ => { skipped_currency += 1; continue; }
             };
-            let indexed = l["indexed"].as_str().unwrap_or("");
-            let age_minutes = parse_age_minutes(indexed, now);
             listings.push(Listing {
-                price_divine, amount, currency, age_minutes,
+                price_divine, amount, currency,
+                age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now),
                 instant_buyout: !l["fee"].is_null(),
                 in_demand: l["in_demand"].as_bool().unwrap_or(false),
                 gone: r["gone"].as_bool().unwrap_or(false),
@@ -144,8 +210,14 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64) -> Result<Searc
                 icon: r["item"]["icon"].as_str().unwrap_or("").into(),
             });
         }
+        crate::log::log(&format!("trade search done level={level} listings={} skipped_currency={skipped_currency}", listings.len()));
+        if listings.is_empty() && level < 3 {
+            last = Some(SearchResult { id, listings, total, unmapped, relaxed: level });
+            continue;
+        }
+        return Ok(SearchResult { id, listings, total, unmapped, relaxed: level });
     }
-    Ok(SearchResult { id, listings, total, unmapped })
+    Ok(last.unwrap_or(SearchResult { id: String::new(), listings: vec![], total: 0, unmapped: vec![], relaxed: 3 }))
 }
 
 /// Days since unix epoch for a civil date (Howard Hinnant algorithm).
@@ -293,6 +365,20 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["min"],16);
         assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["max"],16);
         assert_eq!(body["query"]["type"],"Waystone");
+    }
+    #[test] fn marchioness_lunar_amulet_body_and_relaxation() {
+        let t="Item Class: Amulets\nRarity: Rare\nMarchioness\nLunar Amulet\n--------\nItem Level: 82\n--------\n+38 to Spirit (implicit)\n+44 to Intelligence (suffix)\n+31% to Lightning Resistance (suffix)\n27% increased Cast Speed (suffix)\n+96 to maximum Life (prefix)\n+58 to maximum Mana (prefix)\n35% increased Spell Damage (prefix)";
+        let it=parse_item(t);
+        assert_eq!(it.base,"Lunar Amulet");
+        let body=search_body(&it);
+        assert_eq!(body["query"]["type"],"Lunar Amulet");
+        assert!(body["query"].get("name").is_none(), "rare: no name filter");
+        assert!(body["query"]["filters"]["misc_filters"]["filters"].get("rarity").is_none());
+        let (b3,_)=relaxed_body(&it,None,3);
+        assert_eq!(b3["query"]["type"],"Lunar Amulet");
+        // class-only base never searches plural type
+        let mut class_only=it.clone(); class_only.base="Amulets".into();
+        assert!(search_body(&class_only)["query"].get("type").is_none());
     }
     #[test] fn rates_and_icons() {
         let v=json!({"core":{"rates":{"exalted":292.1,"chaos":23.57}}});

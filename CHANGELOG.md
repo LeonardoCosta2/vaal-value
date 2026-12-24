@@ -1,4 +1,9 @@
 # Changelog
+## 0.1.7
+- Clipboard order fixed: Ctrl+D copies the hovered item while PoE2 is still foreground, with a unique sentinel written first and retries, and only then shows the overlay beside the inventory. Stale clipboard text from a previous copy is rejected, never priced silently. Foreground process logged before and after copy.
+- Overlay size capped: width at most 25 percent of the PoE window (640 physical on 2560x1440 at 125 percent, x about 1050 beside inventory, was 900x950 at x=790), height at most 70 percent of PoE height and work area. Physical and logical sizes separated in tests.
+- Design fidelity pass against the approved reference: header padding/icon/league size and discreet X, proportional price columns and 1.2fr/0.8fr panels with no fixed-width squeeze, market dots and resistance chips and footer Settings button removed (not in reference), sell chance green, chip radius and switch knob colors matched.
+- Zero-listing search relaxation: attempts logged with type, stat ids, mins, HTTP status, total and fetch rows; mins lowered, then strongest 4 mods, then base only. Duplicate stat ids merged (hybrid rolls), plural item class never searched as base type, Marchioness Lunar Amulet fixture test.
 ## 0.1.6
 - Overlay beside the inventory panel (immediately left of the right panel, mirrored right of stash/vendor panel when cursor is there), never top-left. Cursor, PoE rect and chosen rect logged.
 - Overlay rebuilt faithfully from the approved reference: header, item band, chips, price band with market range dots, Why this price switch, modifiers and listings two panels, footer. 720px wide, scroll only inside modifier/listing panels.

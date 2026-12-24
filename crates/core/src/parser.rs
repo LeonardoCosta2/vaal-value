@@ -267,6 +267,20 @@ pub fn is_poe_item_text(text: &str) -> bool {
         && t.lines().count() >= 4
 }
 
+/// Clipboard freshness verdict. Before simulating Ctrl+C the app
+/// writes a unique sentinel; only valid item text different from the
+/// sentinel proves the game just copied the hovered item. Unchanged
+/// valid text is stale (previous Exiled Exchange copy in v0.1.6 log)
+/// and must never be priced silently. Same item checked twice still
+/// works because the sentinel replaced it in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardVerdict { Fresh, Stale, Invalid }
+pub fn clipboard_verdict(sentinel: &str, text: &str) -> ClipboardVerdict {
+    if text == sentinel || !is_poe_item_text(text) {
+        if is_poe_item_text(text) { ClipboardVerdict::Stale } else { ClipboardVerdict::Invalid }
+    } else { ClipboardVerdict::Fresh }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +363,15 @@ mod fresh_validation_tests {
         assert!(!is_poe_item_text("681730"));
         assert!(!is_poe_item_text(""));
         assert!(is_poe_item_text("Item Class: Amulets\nRarity: Rare\nLoath Collar\nAmber Amulet\n--------\nItem Level: 80"));
+    }
+    #[test] fn clipboard_sentinel_freshness() {
+        let item="Item Class: Amulets\nRarity: Rare\nMarchioness\nLunar Amulet\n--------\nItem Level: 82";
+        assert_eq!(clipboard_verdict("SENTINEL", item), ClipboardVerdict::Fresh);
+        assert_eq!(clipboard_verdict(item, item), ClipboardVerdict::Stale);
+        assert_eq!(clipboard_verdict("SENTINEL", "SENTINEL"), ClipboardVerdict::Invalid);
+        assert_eq!(clipboard_verdict("SENTINEL", "681730"), ClipboardVerdict::Invalid);
+        let it=parse_item(item);
+        assert_eq!(it.name,"Marchioness"); assert_eq!(it.base,"Lunar Amulet");
     }
     #[test] fn waystone_tier_16() {
         let t="Item Class: Waystones\nRarity: Rare\nChaos Waystone\nWaystone (Tier 16)\n--------\nWaystone Tier: 16\n--------\nItem Level: 82\n--------\n25% increased Monster Damage";

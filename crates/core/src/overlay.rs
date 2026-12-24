@@ -14,11 +14,11 @@ pub const FOCUS_GRACE_MS: u64 = 2_500;
 /// never push off screen: Leonardo reported no visible close button
 /// in v0.1.3, where a right aligned layout inside a vertically
 /// scrolling area could be clipped by wider content below.
-pub const OVERLAY_WIDTH: f32 = 720.0;
+pub const OVERLAY_WIDTH: f32 = 600.0;
 pub const HEADER_PADDING: f32 = 10.0;
 pub const HEADER_ICON: f32 = 30.0;
-pub const HEADER_LEAGUE_MAX: f32 = 260.0;
-pub const HEADER_RATE_MAX: f32 = 300.0;
+pub const HEADER_LEAGUE_MAX: f32 = 220.0;
+pub const HEADER_RATE_MAX: f32 = 240.0;
 pub const HEADER_CLOSE: f32 = 30.0;
 pub fn header_fits(width: f32) -> bool {
     HEADER_PADDING * 2.0 + HEADER_ICON + HEADER_LEAGUE_MAX
@@ -117,7 +117,7 @@ mod tests {
     #[test] fn header_close_button_always_fits() {
         assert!(header_fits(OVERLAY_WIDTH));
         // Close slot starts well inside the window, never clipped.
-        assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 660.0);
+        assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 540.0);
     }
     #[test] fn tray_reopen_after_hide() {
         let mut s = OverlayState::default();
@@ -217,16 +217,23 @@ mod beside_inventory_tests {
 /// Min/Max and X stay usable, UI zoom scales content to fit.
 /// Height capped to work area height minus margins.
 pub fn responsive_size(poe: Option<RectI>, work: RectI, logical: [f32;2], dpi_scale: f32) -> (i32,i32) {
+    // Physical pixels throughout. logical is the design size in egui
+    // points; multiplying by DPI alone made v0.1.6 900x950 physical on
+    // Leonardo 2560x1440 at 125 percent, covering most of the game.
+    // Hard caps: width at most 25 percent of the PoE window width and
+    // at most 620 logical points, height at most 70 percent of PoE
+    // height and the work area. UI zoom scales content down to fit.
     let scale = dpi_scale.clamp(0.75, 2.5);
-    let mut w = (logical[0] * scale) as i32;
+    let mut w = (logical[0].min(620.0) * scale) as i32;
     let mut h = (logical[1] * scale) as i32;
     if let Some(a) = poe {
         let poe_w = (a.right - a.left).max(1);
+        let poe_h = (a.bottom - a.top).max(1);
         let panel = (poe_w as f64 * PANEL_FRACTION).round() as i32;
         let beside = poe_w - panel - 24;
-        // On narrow windows allow covering part of centre, never inventory.
-        w = w.min(beside.max(360));
-        h = h.min((a.bottom - a.top - 24).max(360));
+        let quarter = (poe_w as f64 * 0.25).round() as i32;
+        w = w.min(beside.max(320)).min(quarter.max(320));
+        h = h.min(((poe_h as f64 * 0.70).round() as i32).max(320));
     }
     w = w.min((work.right - work.left - 12).max(320)).max(320);
     h = h.min((work.bottom - work.top - 12).max(320)).max(320);
@@ -238,13 +245,15 @@ mod responsive_tests {
     fn check(poe_w:i32,poe_h:i32,dpi:f32,left:i32) {
         let poe=RectI{left,top:0,right:left+poe_w,bottom:poe_h};
         let work=RectI{left,top:0,right:left+poe_w,bottom:poe_h-50};
-        let (w,h)=responsive_size(Some(poe),work,[720.0,760.0],dpi);
+        let (w,h)=responsive_size(Some(poe),work,[600.0,760.0],dpi);
         let (x,y)=overlay_position_beside_panel(Some(poe),work,w,h,Some((left+poe_w-100,400)));
         assert!(w>=320 && h>=320, "{poe_w}x{poe_h} dpi{dpi} -> {w}x{h}");
         assert!(x>=work.left && x+w<=work.right, "offscreen x {x}+{w} work {work:?}");
         assert!(y>=work.top && y+h<=work.bottom, "offscreen y {y}+{h}");
         let inventory_x = poe.right - (poe_w as f64*PANEL_FRACTION).round() as i32;
         assert!(x+w <= inventory_x, "covers inventory {x}+{w} > {inventory_x} at {poe_w}x{poe_h} dpi{dpi}");
+        assert!((w as f64) <= poe_w as f64 * 0.30, "too wide {w} of poe {poe_w} dpi{dpi}");
+        assert!((h as f64) <= poe_h as f64 * 0.75, "too tall {h} of poe {poe_h}");
     }
     #[test] fn all_resolutions_and_dpi() {
         for (w,h) in [(1280,720),(1920,1080),(2560,1440),(3440,1440),(3840,2160)] {
@@ -252,5 +261,12 @@ mod responsive_tests {
         }
         check(1920,1080,1.0,-1920); // second monitor negative
         check(2560,1440,1.25,0);    // Leonardo main
+        // Leonardo exact v0.1.6 regression: was 900x950 at x=790.
+        let poe=RectI{left:0,top:0,right:2560,bottom:1440};
+        let work=RectI{left:0,top:0,right:2560,bottom:1390};
+        let (w,h)=responsive_size(Some(poe),work,[720.0,760.0],1.25);
+        let (x,_)=overlay_position_beside_panel(Some(poe),work,w,h,Some((2200,500)));
+        assert!(w<=650 && h<=950, "his size {w}x{h}");
+        assert!((1050..=1700).contains(&x) && x+w<=1702, "his rect x={x} w={w}");
     }
 }

@@ -88,19 +88,28 @@ impl StatIndex {
     /// are returned separately so the UI can say they stayed out, never
     /// silently dropped.
     pub fn stat_filters(&self, mods: &[Modifier]) -> (Vec<Value>, Vec<String>) {
-        let mut filters = Vec::new();
+        // Merge duplicate stat ids (hybrid prefixes: two Armour and
+        // Evasion rolls are one total stat on trade). Two filters with
+        // the same id can AND into an impossible query returning 0.
+        let mut merged: Vec<(String, Option<f64>, Option<f64>)> = Vec::new();
         let mut unmapped = Vec::new();
         for m in mods.iter().filter(|m| m.enabled) {
             match self.map_modifier(m) {
                 Some(id) => {
-                    let mut value = json!({});
-                    if let Some(min) = m.min { value["min"] = json!(min); }
-                    if let Some(max) = m.max { value["max"] = json!(max); }
-                    filters.push(json!({ "id": id, "value": value, "disabled": false }));
+                    if let Some(e) = merged.iter_mut().find(|e| e.0 == id) {
+                        e.1 = match (e.1, m.min) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
+                        e.2 = match (e.2, m.max) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
+                    } else { merged.push((id, m.min, m.max)); }
                 }
                 None => unmapped.push(m.raw.clone()),
             }
         }
+        let filters = merged.into_iter().map(|(id, min, max)| {
+            let mut value = json!({});
+            if let Some(min) = min { value["min"] = json!(min); }
+            if let Some(max) = max { value["max"] = json!(max); }
+            json!({ "id": id, "value": value, "disabled": false })
+        }).collect();
         (filters, unmapped)
     }
 }
@@ -235,11 +244,13 @@ mod tests {
         let (filters, unmapped) = idx.stat_filters(&item.modifiers);
         assert!(unmapped.is_empty(), "{unmapped:?}");
         // Rarity off by default: 4 enabled filters, like EE2 4 of 7 stats.
-        assert_eq!(filters.len(), 4);
+        assert_eq!(filters.len(), 3, "hybrid duplicate stat ids merged");
         let ids: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
         assert!(ids.contains(&"explicit.stat_3299347043"), "life {ids:?}");
         assert!(ids.contains(&"explicit.stat_3372524247"), "fire {ids:?}");
-        assert_eq!(ids.iter().filter(|i| **i == "explicit.stat_3321629045").count(), 2);
+        assert_eq!(ids.iter().filter(|i| **i == "explicit.stat_3321629045").count(), 1);
+        let hybrid = filters.iter().find(|f| f["id"] == "explicit.stat_3321629045").unwrap();
+        assert_eq!(hybrid["value"]["min"], 101.0, "29 + 72 summed mins");
         let life = filters.iter().find(|f| f["id"] == "explicit.stat_3299347043").unwrap();
         assert_eq!(life["value"]["min"], 35.0);
     }

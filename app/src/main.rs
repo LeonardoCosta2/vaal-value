@@ -6,7 +6,7 @@
 
 use eframe::egui;
 use std::sync::{Arc, Mutex};
-use vaal_core::parser::{is_poe_item_text, parse_item, Item, Origin};
+use vaal_core::parser::{clipboard_verdict, is_poe_item_text, parse_item, ClipboardVerdict, Item, Origin};
 use vaal_core::pricing::{currency_label, display_price, estimate, format_amount, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
@@ -44,7 +44,7 @@ const BG: egui::Color32 = egui::Color32::from_rgb(43, 46, 54);      // #2b2e36 a
 const PANEL: egui::Color32 = egui::Color32::from_rgb(45, 47, 55);   // #2d2f37 approved
 const HEADER_BG: egui::Color32 = egui::Color32::from_rgb(51, 53, 62);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
-const OVERLAY_SIZE: [f32; 2] = [720.0, 760.0];
+const OVERLAY_SIZE: [f32; 2] = [600.0, 700.0];
 const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
 const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 226, 214);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(179, 175, 163);
@@ -105,39 +105,68 @@ fn now_unix() -> i64 {
 fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok()
 }
-/// Copy hovered item and accept ONLY real PoE item text that changed
-/// (or identical valid text after retries, same item checked twice).
-/// Stray clipboard numbers are rejected, never parsed/searched.
+/// Copy hovered item while PoE2 is STILL foreground. v0.1.6 showed
+/// the overlay and took foreground first, so simulated Ctrl+C went
+/// to our own window and clipboard never changed: both checks priced
+/// the stale Marchioness from the previous Exiled Exchange copy.
+/// Now: write a unique sentinel, simulate Ctrl+C with retries, and
+/// accept only valid item text different from the sentinel. The
+/// overlay is shown only after this returns.
 fn copy_hovered_item() -> Option<String> {
-    log("clipboard copy attempt: simulating Ctrl+C on hovered item");
-    let before = clipboard_text().unwrap_or_default();
     #[cfg(windows)]
     {
-        use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
-        std::thread::sleep(std::time::Duration::from_millis(70));
-        match Enigo::new(&EnigoSettings::default()) {
-            Ok(mut enigo) => {
-                let _ = enigo.key(Key::Control, Direction::Press);
-                let _ = enigo.key(Key::Unicode('c'), Direction::Click);
-                let _ = enigo.key(Key::Control, Direction::Release);
-            }
-            Err(e) => log(&format!("enigo init failed: {e:?}")),
-        }
+        let (exe, title, _) = foreground_snapshot();
+        log(&format!("clipboard copy start foreground={} ({})",
+            exe.as_deref().unwrap_or("?"), title.as_deref().unwrap_or("?")));
     }
-    for attempt in 0..8 {
-        std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 { 90 } else { 60 }));
-        if let Some(text) = clipboard_text() {
-            if is_poe_item_text(&text) && (text != before || attempt >= 4) {
-                log(&format!("clipboard read ok, {} chars, changed={}", text.len(), text != before));
-                return Some(text);
-            }
-            if attempt == 7 {
-                log(&format!("clipboard rejected: {} chars, valid_item={} changed={}",
-                    text.len(), is_poe_item_text(&text), text != before));
+    let sentinel = format!("VaalValue-copy-probe-{}", now_ms());
+    let wrote = arboard::Clipboard::new()
+        .and_then(|mut c| c.set_text(sentinel.clone())).is_ok();
+    log(&format!("clipboard sentinel written={wrote}"));
+    for attempt in 0..3 {
+        #[cfg(windows)]
+        {
+            use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
+            match Enigo::new(&EnigoSettings::default()) {
+                Ok(mut enigo) => {
+                    let _ = enigo.key(Key::Control, Direction::Press);
+                    let _ = enigo.key(Key::Unicode('c'), Direction::Click);
+                    let _ = enigo.key(Key::Control, Direction::Release);
+                }
+                Err(e) => log(&format!("enigo init failed: {e:?}")),
             }
         }
+        for poll in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(if poll == 0 { 70 } else { 50 }));
+            if let Some(text) = clipboard_text() {
+                match clipboard_verdict(&sentinel, &text) {
+                    ClipboardVerdict::Fresh => {
+                        #[cfg(windows)]
+                        {
+                            let (exe, title, _) = foreground_snapshot();
+                            log(&format!("clipboard copy ok attempt={attempt} poll={poll} chars={} changed=true foreground={} ({})",
+                                text.len(), exe.as_deref().unwrap_or("?"), title.as_deref().unwrap_or("?")));
+                        }
+                        #[cfg(not(windows))]
+                        log(&format!("clipboard copy ok attempt={attempt} chars={} changed=true", text.len()));
+                        return Some(text);
+                    }
+                    ClipboardVerdict::Stale => {
+                        log(&format!("clipboard stale text rejected attempt={attempt} chars={} changed=false", text.len()));
+                        return None;
+                    }
+                    ClipboardVerdict::Invalid => {}
+                }
+            }
+        }
+        log(&format!("clipboard copy attempt={attempt} changed=false, retrying"));
     }
-    log("clipboard copy result: no valid item text, mouse likely off item");
+    #[cfg(windows)]
+    {
+        let (exe, title, _) = foreground_snapshot();
+        log(&format!("clipboard copy failed: no fresh item text, foreground={} ({}), mouse likely off item",
+            exe.as_deref().unwrap_or("?"), title.as_deref().unwrap_or("?")));
+    }
     None
 }
 
@@ -166,11 +195,14 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
     std::thread::spawn(move || {
         let state2 = state.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let Some(text) = copy_hovered_item() else {
+            let copied = copy_hovered_item();
+            // Only now take foreground: copy needed PoE2 in front.
+            #[cfg(windows)] win32_show("ctrl+d after copy", OVERLAY_SIZE, true);
+            let Some(text) = copied else {
                 if is_current(&state, generation) {
                     let mut s = lock_state(&state);
                     s.checking = false;
-                    s.status = "No item under cursor. Hover an item and press Ctrl+D.".into();
+                    s.status = "No item copied. Hover an item in game and press Ctrl+D again.".into();
                 }
                 return;
             };
@@ -239,6 +271,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         log(&format!("live trade search start generation={generation} item={} league={}", item.name, settings.league));
         match trade::search(&settings.league, &item, settings.divine_rate_exalted) {
             Ok(result) if is_current(&state, generation) => {
+                let result_relaxed = result.relaxed;
                 let est = estimate(&result.listings);
                 let mut s = lock_state(&state);
                 s.search_id = result.id;
@@ -272,7 +305,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.checked_at_unix = now_unix();
                 s.last_known = None;
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
-                s.status = if s.estimate.is_some() { "Live".into() }
+                s.status = if s.estimate.is_some() && result_relaxed > 0 {
+                    format!("Live, broader search (level {result_relaxed}): exact filters had no listings.")
+                } else if s.estimate.is_some() { "Live".into() }
                     else { "No valid instant buyout listings. No price invented.".into() };
                 log(&format!("live trade search done generation={generation} listings={} checked_at={}", s.listings.len(), s.checked_at_unix));
             }
@@ -441,21 +476,22 @@ impl App {
         use vaal_core::overlay::{HEADER_CLOSE, HEADER_ICON, HEADER_LEAGUE_MAX};
         let mut close_rect = egui::Rect::NOTHING;
         let bar = egui::Frame::none().fill(HEADER_BG)
-            .inner_margin(egui::Margin::symmetric(10.0, 7.0)).show(ui, |ui| {
+            .inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.x = 9.0;
             ui.horizontal(|ui| {
                 if let Some(tex) = &self.icon {
-                    ui.image((tex.id(), egui::vec2(HEADER_ICON, HEADER_ICON)));
+                    ui.image((tex.id(), egui::vec2(26.0, 26.0)));
                 }
                 ui.add_sized([HEADER_LEAGUE_MAX, HEADER_ICON],
                     egui::Label::new(egui::RichText::new(&self.settings.league)
-                        .color(GOLD).strong().size(13.0)).truncate());
+                        .color(GOLD).strong().size(12.0)).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let close = ui.add_sized([HEADER_CLOSE, HEADER_CLOSE],
                         egui::Button::new(egui::RichText::new("\u{2715}")
-                            .color(egui::Color32::WHITE).size(15.0).strong())
-                            .fill(egui::Color32::from_rgb(90, 52, 52))
-                            .stroke(egui::Stroke::new(1.0_f32, BORDER)));
+                            .color(MUTED).size(14.0))
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE));
                     close_rect = close.rect;
                     if close.on_hover_text("Hide to tray (Esc)").clicked() {
                         let ctx = ui.ctx().clone();
@@ -584,7 +620,7 @@ impl App {
                         }
                     });
                 ui.vertical(|ui| {
-                    ui.set_min_width(380.0);
+                    ui.set_width((ui.available_width() - 150.0).max(180.0));
                     ui.label(egui::RichText::new(&item.name)
                         .color(egui::Color32::from_rgb(240,212,138)).size(16.0).strong());
                     if let Some(skill) = &item.grants_skill {
@@ -634,9 +670,6 @@ impl App {
                 for prop in &item.properties {
                     chip(ui, &format!("{}: {:.0} (Q20% {:.0})", prop.name, prop.value, prop.at_quality_20()), TEXT);
                 }
-                for (kind, value) in item.resistances() {
-                    if value != 0.0 { chip(ui, &format!("{kind} Resistance: {value:.0}%"), TEXT); }
-                }
             });
         });
         // Price band #32302c
@@ -645,18 +678,23 @@ impl App {
             if let Some(e) = &state.estimate {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_min_width(230.0);
+                        ui.set_width(ui.available_width() * 0.34);
                         ui.label(egui::RichText::new("SUGGESTED PRICE TO SELL").color(MUTED).size(9.5));
                         self.money(ui, e.suggested, 23.0, egui::Color32::WHITE);
-                        ui.label(egui::RichText::new(format!("{}% sell chance · {}", e.sell_chance, e.expected))
-                            .color(MUTED).size(11.0));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(egui::RichText::new(format!("{}% sell chance", e.sell_chance))
+                                .color(GREEN).size(11.0).strong());
+                            ui.label(egui::RichText::new(format!("· {}", e.expected))
+                                .color(MUTED).size(11.0));
+                        });
                     });
                     for (label, value, color, sub) in [
                         ("QUICK SALE", e.quick, GREEN, "below fair, with floor"),
                         ("FAIR", e.fair, egui::Color32::WHITE, "market value"),
                         ("PATIENT", e.patient, egui::Color32::WHITE, "several days")] {
                         ui.vertical(|ui| {
-                            ui.set_min_width(130.0);
+                            ui.set_width(ui.available_width() * 0.30);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                 ui.label(egui::RichText::new(label).color(MUTED).size(9.5));
                             });
@@ -669,26 +707,6 @@ impl App {
                         });
                     }
                 });
-                // Market range dots from valid listings.
-                if !state.listings.is_empty() {
-                    let prices: Vec<f64> = state.listings.iter().map(|l| l.price_divine).collect();
-                    let lo = prices.iter().cloned().fold(f64::INFINITY, f64::min);
-                    let hi = prices.iter().cloned().fold(0.0, f64::max).max(lo + 0.01);
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
-                    let p = ui.painter();
-                    p.line_segment([egui::pos2(rect.left(), rect.center().y),
-                                    egui::pos2(rect.right(), rect.center().y)],
-                                   egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(80,76,64)));
-                    for price in &prices {
-                        let x = rect.left() + ((price - lo) / (hi - lo)) as f32 * rect.width();
-                        p.circle_filled(egui::pos2(x, rect.center().y), 3.0, GOLD);
-                    }
-                    for (value, color) in [(e.quick, GREEN), (e.suggested, egui::Color32::WHITE), (e.fair, GOLD)] {
-                        let x = rect.left() + (((value - lo) / (hi - lo)).clamp(0.0,1.0)) as f32 * rect.width();
-                        p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                                       egui::Stroke::new(2.0_f32, color));
-                    }
-                }
             } else {
                 ui.label(egui::RichText::new(&state.status).color(MUTED).size(12.0));
             }
@@ -720,9 +738,11 @@ impl App {
         });
         // Two panels: modifiers 1.2fr, listings 0.8fr, scroll inside each.
         let mut edited_item: Option<Item> = None;
+        let panels_w = ui.available_width();
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.vertical(|ui| {
-                ui.set_width(414.0);
+                ui.set_width(panels_w * 0.60);
                 egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                     ui.label(egui::RichText::new("ITEM MODIFIERS").color(MUTED).size(10.0).strong());
                     egui::ScrollArea::vertical().id_salt("mods").max_height(300.0).show(ui, |ui| {
@@ -732,7 +752,7 @@ impl App {
                             ui.horizontal_top(|ui| {
                                 if ui.checkbox(&mut m.enabled, "").changed() { dirty = true; }
                                 ui.vertical(|ui| {
-                                    ui.set_width(230.0);
+                                    ui.set_width((ui.available_width() - 130.0).max(120.0));
                                     ui.horizontal_wrapped(|ui| {
                                         let color = if m.enabled { TEXT } else { MUTED };
                                         ui.label(egui::RichText::new(&m.name).color(color).size(11.0));
@@ -765,10 +785,10 @@ impl App {
                                 });
                                 let mut min_s = m.min.map(|v| format!("{v:.0}")).unwrap_or_default();
                                 let mut max_s = m.max.map(|v| format!("{v:.0}")).unwrap_or_default();
-                                if ui.add(egui::TextEdit::singleline(&mut min_s).desired_width(44.0).hint_text("Min")).changed() {
+                                if ui.add(egui::TextEdit::singleline(&mut min_s).desired_width(52.0).hint_text("Min")).changed() {
                                     m.min = min_s.trim().parse().ok(); dirty = true;
                                 }
-                                if ui.add(egui::TextEdit::singleline(&mut max_s).desired_width(44.0).hint_text("Max")).changed() {
+                                if ui.add(egui::TextEdit::singleline(&mut max_s).desired_width(52.0).hint_text("Max")).changed() {
                                     m.max = max_s.trim().parse().ok(); dirty = true;
                                 }
                             });
@@ -779,7 +799,7 @@ impl App {
                 });
             });
             ui.vertical(|ui| {
-                ui.set_width(282.0);
+                ui.set_width(panels_w * 0.40);
                 egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("SIMILAR LISTINGS").color(MUTED).size(10.0).strong());
@@ -854,11 +874,9 @@ impl App {
                 ui.label(egui::RichText::new(k).color(TEXT).size(11.0).strong());
                 ui.label(egui::RichText::new(v).color(MUTED).size(11.0));
             }
-            ui.label(egui::RichText::new("Ready in tray").color(GREEN).size(11.0));
-            if ui.small_button("Settings").clicked() {
-                self.show_settings = true;
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(SETTINGS_SIZE.into()));
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("Ready in tray").color(GREEN).size(11.0));
+            });
         });
         });
     }
@@ -1033,6 +1051,7 @@ fn price_value(ui: &mut egui::Ui, icon: &Option<egui::TextureHandle>, value: f64
 
 fn chip(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     egui::Frame::none().fill(egui::Color32::from_rgb(23, 24, 29))
+        .rounding(4.0)
         .inner_margin(egui::Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
             ui.label(egui::RichText::new(text).color(color).size(11.0));
         });
@@ -1046,7 +1065,7 @@ fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
     let bg = if *on { egui::Color32::from_rgb(63, 122, 77) } else { egui::Color32::from_rgb(69, 71, 80) };
     painter.rect_filled(rect, 11.5, bg);
     let cx = if *on { rect.right() - 11.5 } else { rect.left() + 11.5 };
-    painter.circle_filled(egui::pos2(cx, rect.center().y), 8.5, egui::Color32::WHITE);
+    painter.circle_filled(egui::pos2(cx, rect.center().y), 8.5, egui::Color32::from_rgb(216,210,194));
     resp.clicked()
 }
 
@@ -1173,14 +1192,16 @@ impl eframe::App for App {
                     log("hotkey price check");
                     self.show_settings = false;
                     self.overlay.settings_open = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(OVERLAY_SIZE.into()));
-                    self.show_overlay(ctx);
-                    // On Windows the input thread already set Checking,
-                    // showed the window via Win32 and started the check
-                    // before this UI sync event. Dev builds start here.
+                    self.overlay.show(now_ms());
+                    // Windows: check thread copies first with PoE2
+                    // foreground, then Win32-shows beside inventory.
+                    // UI must not show or resize here or Ctrl+C goes
+                    // to our window and clipboard stays stale.
                     #[cfg(not(windows))]
-                    { lock_state(&self.state).status = "Checking...".into();
+                    { self.show_overlay(ctx);
+                      lock_state(&self.state).status = "Checking...".into();
                       run_check(self.state.clone(), self.settings.clone()); }
+                    ctx.request_repaint();
                 }
                 AppEvent::Action(Action::PinToggle) => {
                     log("hotkey pin toggle");
@@ -1407,8 +1428,7 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
     let settings = settings_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match action {
         Action::PriceCheck => {
-            log("dispatch price check: clearing previous price, showing window beside inventory, starting fresh live check");
-            win32_show("ctrl+d", OVERLAY_SIZE, true);
+            log("dispatch price check: copying hovered item first while PoE2 foreground, overlay shows after copy");
             run_check(state.clone(), settings);
         }
         Action::PinToggle => { win32_show("pin", OVERLAY_SIZE, true); }
