@@ -67,6 +67,7 @@ struct CheckState {
     item: Option<Item>,
     estimate: Option<Estimate>,
     listings: Vec<Listing>,
+    search_total: u64,
     search_id: String,
     market: Option<MarketState>,
     status: String,
@@ -211,7 +212,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.generation += 1;
     s.checking = true;
     s.checked_at_unix = 0;
-    s.item = None; s.estimate = None; s.listings.clear();
+    s.item = None; s.estimate = None; s.listings.clear(); s.search_total = 0;
     s.listing_images.clear();
     s.search_id.clear(); s.market = None; s.unmapped.clear();
     s.item_image = None; s.skill_image = None; s.skill_image_for.clear();
@@ -273,7 +274,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
     let generation = {
         let mut s = lock_state(&state);
         s.generation += 1; s.checking = true; s.checked_at_unix = 0;
-        s.estimate = None; s.listings.clear(); s.search_id.clear();
+        s.estimate = None; s.listings.clear(); s.search_total = 0; s.search_id.clear();
         s.status = "Checking live trade...".into(); s.generation
     };
     std::thread::spawn(move || {
@@ -296,29 +297,35 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             s.skill_image = None;
             s.skill_image_for = item.grants_skill.clone().unwrap_or_default();
         }
-        // Granted skill icon by name, any skill, cached on disk.
-        if let Some(skill) = &item.grants_skill {
-            if let Some(bytes) = skills::fetch_skill_icon(skill) {
-                let mut s = lock_state(&state);
-                if s.skill_image_for == *skill { s.skill_image = Some(bytes); }
-            }
-        }
-        // Specific socketable icons by exact name, cached on disk.
-        // A named rune (Betrayal of Aldur) never shows generic art.
+        // Skill/socketable icons load in parallel, never blocking
+        // the trade search (embedded Aldur art is instant anyway).
         {
-            let mut names: Vec<String> = Vec::new();
-            for m in &item.modifiers {
-                if let Some(name) = &m.socketable {
-                    if !names.contains(name) { names.push(name.clone()); }
+            let state_icons = state.clone();
+            let item_icons = item.clone();
+            std::thread::spawn(move || {
+                let t = std::time::Instant::now();
+                if let Some(skill) = &item_icons.grants_skill {
+                    if let Some(bytes) = skills::fetch_skill_icon(skill) {
+                        let mut s = lock_state(&state_icons);
+                        if s.skill_image_for == *skill { s.skill_image = Some(bytes); }
+                    }
                 }
-            }
-            for name in names {
-                if lock_state(&state).socketable_images.contains_key(&name) { continue; }
-                match socketables::fetch_socketable_icon(&name) {
-                    Some(bytes) => { lock_state(&state).socketable_images.insert(name, bytes); }
-                    None => log(&format!("socketable icon unresolved name={name}, text only")),
+                let mut names: Vec<String> = Vec::new();
+                for m in &item_icons.modifiers {
+                    if let Some(name) = &m.socketable {
+                        let name = socketables::canonical_socketable_name(name);
+                        if !names.contains(&name) { names.push(name); }
+                    }
                 }
-            }
+                for name in names {
+                    if lock_state(&state_icons).socketable_images.contains_key(&name) { continue; }
+                    match socketables::fetch_socketable_icon(&name) {
+                        Some(bytes) => { lock_state(&state_icons).socketable_images.insert(name, bytes); }
+                        None => log(&format!("socketable icon unresolved name={name}, text only")),
+                    }
+                }
+                log(&format!("timing phase=icons_parallel ms={}", t.elapsed().as_millis()));
+            });
         }
         let mut settings = settings;
         let mut ninja_down = false;
@@ -334,6 +341,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             }
         }
         // Always a new live search. No listing/estimate cache exists.
+        let t_search = std::time::Instant::now();
         log(&format!("live trade search start generation={generation} item={} league={}", item.name, settings.league));
         match trade::search(&settings.league, &item, settings.divine_rate_exalted, settings.chaos_per_divine) {
             Ok(result) if is_current(&state, generation) => {
@@ -352,7 +360,25 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                             || (item.rarity == "Unique" && l.item.name == item.name)))
                     .map(|l| l.icon.clone());
                 let currencies: Vec<String> = result.listings.iter().map(|l| l.currency.clone()).collect();
+                let result_total = result.total;
+                let result_generic = result.generic;
                 s.listings = result.listings;
+                s.search_total = result_total;
+                // Price is ready NOW; icons fill in after. Waiting
+                // for every listing icon read as a slow search.
+                s.estimate = est.clone();
+                s.checking = false;
+                s.checked_at_unix = now_unix();
+                s.last_known = None;
+                s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
+                s.status = if result_generic {
+                    "No similar listings with these modifiers. No suggested price from generic listings.".into()
+                } else if est.is_some() && result_relaxed > 0 {
+                    format!("Live, broader search (level {result_relaxed}): exact filters had no listings.")
+                } else if est.is_some() { "Live".into() }
+                    else { "No valid instant buyout listings. No price invented.".into() };
+                log(&format!("timing phase=price_ready ms={} total={result_total} listings={}",
+                    t_search.elapsed().as_millis(), s.listings.len()));
                 drop(s);
                 let mut got_icon = false;
                 if let Some(url) = icon_url {
@@ -394,20 +420,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                         }
                     }
                 }
-                let mut s = lock_state(&state);
+                let s = lock_state(&state);
                 if s.generation != generation { return; }
-                s.estimate = est;
-                s.checking = false;
-                s.checked_at_unix = now_unix();
-                s.last_known = None;
-                s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
-                s.status = if result.generic {
-                    "No similar listings with these modifiers. No suggested price from generic listings.".into()
-                } else if s.estimate.is_some() && result_relaxed > 0 {
-                    format!("Live, broader search (level {result_relaxed}): exact filters had no listings.")
-                } else if s.estimate.is_some() { "Live".into() }
-                    else { "No valid instant buyout listings. No price invented.".into() };
-                log(&format!("live trade search done generation={generation} listings={} checked_at={}", s.listings.len(), s.checked_at_unix));
+                log(&format!("live trade search done generation={generation} listings={} checked_at={} timing_total_ms={}", s.listings.len(), s.checked_at_unix, t_search.elapsed().as_millis()));
             }
             Ok(_) => { log(&format!("stale live search result discarded generation={generation}")); }
             Err(e) => {
@@ -1041,7 +1056,9 @@ impl App {
                 // Every origin icon side by side: desecrated bone
                 // + Fracturing Orb when a mod is both (Woe Beads).
                 let texes: Vec<&egui::TextureHandle> = match &m.socketable {
-                    Some(name) => self.socketable_icons.get(name).into_iter().collect(),
+                    Some(name) => self.socketable_icons
+                        .get(&socketables::canonical_socketable_name(name))
+                        .into_iter().collect(),
                     None => m.all_origins().iter()
                         .filter_map(|o| self.origin_icons.get(o.label())).collect(),
                 };
@@ -1102,7 +1119,12 @@ impl App {
                 });
             });
             ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
-            for l in state.listings.iter().take(20) {
+            if state.search_total > 0 {
+                ui.label(txt(&trade::total_label(state.search_total,
+                    state.listings.len().min(10)), 11.0, col(d::TOP_TEXT)));
+                ui.add_space(4.0);
+            }
+            for l in state.listings.iter().take(10) {
                 if let Some(rect) = self.listing_row(ui, total, l) {
                     hovered_eye = Some((l.clone(), rect));
                 }
@@ -1208,14 +1230,14 @@ impl App {
             &compare.listing.item.explicit_all());
         let tiers: Vec<Option<u8>> = compare.item.modifiers.iter()
             .filter(|m| m.origin != Origin::Implicit).map(|m| m.tier).collect();
-        let rows_h: f32 = rows_implicit.iter().chain(rows_explicit.iter()).map(|row| {
-            let chars = row.ours.as_deref().unwrap_or("").chars().count()
-                .max(row.theirs.as_deref().unwrap_or("").chars().count());
-            let lines = ((chars as f32 * 5.6) / 244.0).ceil().max(1.0);
-            lines * d::MOD_VAL_SIZE * d::LINE_HEIGHT_NORMAL
-                + d::COMPARE_ROW_PADDING_Y * 2.0
-        }).sum();
-        let height = (210.0 + rows_h).clamp(250.0, 700.0);
+        let layout = d::compare_layout(d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0 - 12.0);
+        let rows_h: f32 = rows_implicit.iter().chain(rows_explicit.iter()).map(|row|
+            d::compare_row_height(row.ours.as_deref(), row.theirs.as_deref(), layout.name_w)
+        ).sum();
+        let groups = (!rows_implicit.is_empty() as u8 + !rows_explicit.is_empty() as u8) as f32;
+        let height = (d::COMPARE_HEADER_H + groups * d::COMPARE_GROUP_H
+            + rows_h + d::COMPARE_FOOTER_H + d::COMPARE_PADDING * 2.0 + 8.0)
+            .clamp(250.0, 760.0);
         let outer = ctx.input(|i| i.viewport().outer_rect)
             .unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(512.0, 700.0)));
         let mut x = outer.left() - d::COMPARE_WIDTH - d::COMPARE_GAP_FROM_OVERLAY;
@@ -1848,9 +1870,12 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
     // Fixed geometry, Leonardo: both cards same width, every row
     // same height on both sides, value right aligned in a fixed
     // column, tier/diff in a fixed column, footer one line.
-    let total_w = d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0;
-    let card_w = (total_w - d::COMPARE_CARD_GAP) / 2.0;
-    let inner_w = card_w - d::COMPARE_CARD_PADDING * 2.0;
+    // Solved from actual available width (scrollbar included):
+    // fixed-width math overflowed every row by the card padding.
+    let total_w = ui.available_width();
+    let layout = d::compare_layout(total_w);
+    let card_w = layout.card_w;
+    let inner_w = layout.inner_w;
     let listing = &compare.listing;
     let li = &listing.item;
     let listing_name = if !li.name.is_empty() { li.name.clone() }
@@ -1871,7 +1896,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         for (i, (title, tex, name, base, ilvl, grants, corrupted)) in headers.iter().enumerate() {
             if i == 1 { ui.add_space(d::COMPARE_CARD_GAP); }
-            cell(ui, card_w, 118.0, egui::Layout::top_down(egui::Align::Min), |ui| {
+            cell(ui, card_w, d::COMPARE_HEADER_H, egui::Layout::top_down(egui::Align::Min), |ui| {
                 let rect = ui.max_rect();
                 ui.painter().rect_filled(rect, 0.0, col(d::COMPARE_CARD_BG));
                 ui.painter().rect_stroke(rect, 0.0,
@@ -1896,7 +1921,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         }
                     });
                     ui.add_space(d::ITEM_GRID_GAP);
-                    let text_w = inner_w - d::ITEM_IMG_BOX - d::ITEM_GRID_GAP;
+                    let text_w = layout.header_text_w;
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         // Reserved fixed lines: name, base/ilvl,
@@ -1934,7 +1959,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             for i in 0..2 {
                 if i == 1 { ui.add_space(d::COMPARE_CARD_GAP); }
-                cell(ui, card_w, 24.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                cell(ui, card_w, d::COMPARE_GROUP_H, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add_space(d::COMPARE_CARD_PADDING);
                     ui.label(small_caps(group, d::PANEL_H3_SIZE, col(d::PANEL_H3_COLOR),
                         d::PANEL_H3_LETTER_SPACING_EM, true));
@@ -1946,10 +1971,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 tier_iter.next().copied().flatten()
             } else { None };
             // One fixed height for both sides from the longer line.
-            let chars = row.ours.as_deref().unwrap_or("").chars().count()
-                .max(row.theirs.as_deref().unwrap_or("").chars().count());
-            let lines = ((chars as f32) / 30.0).ceil().clamp(1.0, 3.0);
-            let row_h = lines * 15.0 + 10.0;
+            let row_h = d::compare_row_height(row.ours.as_deref(),
+                row.theirs.as_deref(), layout.name_w);
             let diff = match (&row.ours, &row.theirs) {
                 (Some(a), Some(b)) => {
                     let na = split_mod_value(a).1.trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
@@ -1985,19 +2008,19 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                 Some(line) => {
                                     let (prefix, value, suffix) = split_mod_value(line);
                                     // Value column fixed, right aligned.
-                                    cell(ui, 48.0, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                    cell(ui, d::COMPARE_VALUE_COL, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {
                                         ui.add_space(4.0);
-                                        ui.label(xbold(&format!("{prefix}{value}"),
-                                            d::COMPARE_MOD_SIZE + 1.0, value_color));
+                                        ui.add(egui::Label::new(xbold(
+                                            &format!("{prefix}{value}"),
+                                            d::COMPARE_MOD_SIZE + 1.0, value_color)).truncate());
                                     });
-                                    let name_w = inner_w - 48.0 - 44.0;
-                                    cell(ui, name_w, row_h, egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    cell(ui, layout.name_w, row_h, egui::Layout::top_down(egui::Align::Min), |ui| {
                                         ui.add_space(4.0);
                                         ui.label(txt(suffix.trim_start(),
                                             d::COMPARE_MOD_SIZE, col(d::MOD_LINE_COLOR)));
                                     });
                                     // Tier / diff column fixed, right aligned.
-                                    cell(ui, 44.0, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                    cell(ui, d::COMPARE_TIER_COL, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {
                                         ui.add_space(4.0);
                                         if side == 0 {
                                             if let Some(t) = tier { tier_chip(ui, t); }
@@ -2029,7 +2052,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         else if listing.gone { "gone" }
         else if listing.instant_buyout { "instant buyout" }
         else { "online" };
-    cell(ui, total_w, 30.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+    cell(ui, total_w, d::COMPARE_FOOTER_H, egui::Layout::left_to_right(egui::Align::Center), |ui| {
         let rect = ui.max_rect();
         ui.painter().hline(rect.x_range(), rect.top() + 0.5,
             egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP)));

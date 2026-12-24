@@ -10,21 +10,54 @@ use std::path::PathBuf;
 /// "Forged by the Betrayal of Aldur" -> "Betrayal of Aldur",
 /// "Forged by Breath of Aldur" -> "Breath of Aldur".
 /// Also accepts a bare "Socketed: X" shape. None otherwise.
+/// Canonical name: strip provenance prefixes and trailing origin
+/// tags. Log v0.1.20: name='Betrayal of Aldur (rune)' unresolved
+/// because the tag stayed in the lookup key.
+pub fn canonical_socketable_name(name: &str) -> String {
+    let mut n = name.trim().trim_end_matches('.').trim();
+    for prefix in ["Forged by the ", "Forged by ", "Socketed: ", "Socketed "] {
+        if let Some(rest) = n.strip_prefix(prefix) { n = rest.trim(); break; }
+    }
+    loop {
+        let lower = n.to_lowercase();
+        let mut stripped = false;
+        for tag in [" (rune)", " (added rune)", " (augment)", " (socketable)"] {
+            if lower.ends_with(tag) { n = n[..n.len()-tag.len()].trim(); stripped = true; }
+        }
+        if !stripped { break; }
+    }
+    n.to_string()
+}
 pub fn socketable_name_from_line(line: &str) -> Option<String> {
     let line = line.trim().trim_end_matches('.');
     for prefix in ["Forged by the ", "Forged by ", "Socketed: ", "Socketed "] {
         if let Some(rest) = line.strip_prefix(prefix) {
-            let name = rest.trim();
+            let name = canonical_socketable_name(rest);
             if !name.is_empty() && name.chars().count() <= 60 {
-                return Some(name.to_string());
+                return Some(name);
             }
         }
     }
+    // Bare tagged provenance: "Betrayal of Aldur (rune)".
+    let name = canonical_socketable_name(line);
+    if name != line && known_icon_url(&name).is_some() { return Some(name); }
     None
 }
 
 pub fn normalize_socketable_name(name: &str) -> String {
-    name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+    canonical_socketable_name(name).to_lowercase().chars()
+        .filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+/// Expedition Aldur runes embedded offline, verified WebP art.
+/// No network on the price-check path for these four.
+pub fn embedded_icon(name: &str) -> Option<&'static [u8]> {
+    Some(match normalize_socketable_name(name).as_str() {
+        "betrayalofaldur" => include_bytes!("../../../assets/socketable/aldur-chaos.webp").as_slice(),
+        "breathofaldur" => include_bytes!("../../../assets/socketable/aldur-cold.webp").as_slice(),
+        "passionofaldur" => include_bytes!("../../../assets/socketable/aldur-fire.webp").as_slice(),
+        "ireofaldur" => include_bytes!("../../../assets/socketable/aldur-lightning.webp").as_slice(),
+        _ => return None,
+    })
 }
 
 /// Verified live 2026-12-24 (200 image/webp): the four Aldur
@@ -124,7 +157,13 @@ fn prune_cache() {
 /// item art). None = unresolved: caller shows text only, never the
 /// generic rune icon in place of a named socketable.
 pub fn fetch_socketable_icon(name: &str) -> Option<Vec<u8>> {
+    let canonical = canonical_socketable_name(name);
+    let name = canonical.as_str();
     if normalize_socketable_name(name).is_empty() { return None; }
+    if let Some(bytes) = embedded_icon(name) {
+        crate::log::log(&format!("socketable icon embedded name={name} bytes={}", bytes.len()));
+        return Some(bytes.to_vec());
+    }
     let file = cache_file(name);
     if let Ok(bytes) = std::fs::read(&file) {
         if !bytes.is_empty() && bytes.len() <= MAX_ICON_BYTES {
@@ -179,6 +218,11 @@ mod tests {
                    Some("Breath of Aldur"));
         assert_eq!(socketable_name_from_line("+40% to Fire Resistance"), None);
         assert_eq!(socketable_name_from_line("Fractured Item"), None);
+        assert_eq!(socketable_name_from_line("Forged by the Betrayal of Aldur (rune)").as_deref(),
+                   Some("Betrayal of Aldur"));
+        assert_eq!(socketable_name_from_line("Betrayal of Aldur (rune)").as_deref(),
+                   Some("Betrayal of Aldur"));
+        assert_eq!(canonical_socketable_name("Ire of Aldur (added rune)"), "Ire of Aldur");
     }
     #[test] fn aldur_runes_have_verified_icons_and_own_colors() {
         for name in ["Betrayal of Aldur", "Breath of Aldur",
@@ -195,5 +239,12 @@ mod tests {
         assert_eq!(socketable_color("Greater Desert Rune"), (0xe0, 0x8a, 0x4e));
         assert_eq!(socketable_color("Greater Glacial Rune"), (0x7a, 0xb8, 0xd9));
         assert_eq!(socketable_color("Perfect Iron Rune"), (0xa8, 0xa2, 0x92));
+        for name in ["Betrayal of Aldur (rune)", "Breath of Aldur",
+                     "Passion of Aldur", "Ire of Aldur"] {
+            let b = embedded_icon(name).expect(name);
+            assert_eq!(&b[0..4], b"RIFF", "{name}");
+            assert_eq!(&b[8..12], b"WEBP", "{name}");
+            assert!(b.len() > 1000, "{name} bytes={}", b.len());
+        }
     }
 }

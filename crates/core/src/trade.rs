@@ -20,6 +20,14 @@ impl MarketState {
 }
 
 pub fn http_client() -> reqwest::blocking::Client {
+    // One pooled client for the whole run: building a client per
+    // request paid a fresh TLS handshake on every search/fetch,
+    // which read as a slow search even when the site was fast.
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> =
+        std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| build_http_client()).clone()
+}
+fn build_http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
         .user_agent(concat!("VaalValue/", env!("CARGO_PKG_VERSION"), " (+https://github.com/LeonardoCosta2/vaal-value; price check overlay)"));
@@ -502,6 +510,13 @@ pub fn open_in_trade_url(league: &str, search_id: &str) -> String {
 
 fn urlencode(s: &str) -> String { s.replace(' ', "%20") }
 
+/// "10000+ listings" info line, EE2 style: total is capped by
+/// GGG at 10000, we fetch only the cheapest 10.
+pub fn total_label(total: u64, shown: usize) -> String {
+    if total >= 10_000 { format!("10000+ listings · showing cheapest {shown}") }
+    else if total > shown as u64 { format!("{total} listings · showing cheapest {shown}") }
+    else { format!("{total} listings") }
+}
 pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8,
     /// True when listings came from a no-stat generic search (base
     /// only). Generic listings must never become a suggested price:
@@ -535,11 +550,25 @@ pub fn relaxed_body(item: &Item, stats: Option<&StatIndex>, level: u8) -> (Value
         let m = &it.modifiers[i];
         (m.origin == crate::parser::Origin::Implicit, weakness(m))
     });
-    let drop_n = match level { 0 | 1 => 0, 2 => 1, 3 => 2, 4 => 3, _ => enabled.len().saturating_sub(1) };
-    let scale = match level { 0 => 1.0, 1 | 2 | 3 => 0.8, _ => 0.7 };
+    // Smarter first try (Leonardo: weak-attribute items zeroed,
+    // then a slow relax chain). Level 0 already drops dead mods
+    // and tier 4+ noise and caps at the 5 strongest, mins at 90%
+    // of the EE2 min. At most 2 relax steps after that: level 1
+    // keeps 3 strongest at 80%, level 2 keeps 2 at 70%.
+    let keep = match level { 0 => 5, 1 => 3, _ => 2 };
+    let scale = match level { 0 => 0.9, 1 => 0.8, _ => 0.7 };
+    let total_enabled = enabled.len();
     for (rank, i) in enabled.into_iter().enumerate() {
-        if rank < drop_n { it.modifiers[i].enabled = false; }
-        else if let Some(min) = it.modifiers[i].min {
+        let m = &it.modifiers[i];
+        let dead = weakness(m).0 == 0;
+        let weak_tier = m.tier.map(|t| t >= 4).unwrap_or(false)
+            && m.origin != crate::parser::Origin::Implicit;
+        // Rank is weakest-first, so the tail is the strongest.
+        let beyond_keep = total_enabled.saturating_sub(rank) > keep;
+        if beyond_keep || (level == 0 && (dead || weak_tier)
+            && total_enabled > 2) {
+            it.modifiers[i].enabled = false;
+        } else if let Some(min) = it.modifiers[i].min {
             it.modifiers[i].min = Some((min * scale).floor());
         }
     }
@@ -547,7 +576,7 @@ pub fn relaxed_body(item: &Item, stats: Option<&StatIndex>, level: u8) -> (Value
     // keep at least the strongest mod at every level.
     search_body_with_stats(&it, stats)
 }
-pub const RELAX_LEVELS: u8 = 6;
+pub const RELAX_LEVELS: u8 = 3; // first try + at most 2 relax steps
 /// Generic = no stat filters while the item has enabled mods.
 pub fn is_generic_body(item: &Item, body: &Value) -> bool {
     item.modifiers.iter().any(|m| m.enabled)
@@ -581,8 +610,12 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     if is_currency_item(item) {
         return exchange_search(league, item, divine_in_exalted, chaos_per_divine);
     }
+    let t0 = std::time::Instant::now();
     let stats = load_stat_index();
+    let t_stats = t0.elapsed().as_millis();
     let rates = fetch_currency_rates_map(league);
+    crate::log::log(&format!("trade timing phase=prepare stats_ms={t_stats} rates_ms={}",
+        t0.elapsed().as_millis() - t_stats));
     crate::log::log(&format!("trade search item={} base={} rarity={} corrupted={} mods_enabled={} stats_index={}",
         item.name, item.base, item.rarity, item.corrupted,
         item.modifiers.iter().filter(|m| m.enabled).count(),
@@ -602,7 +635,10 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         let (body, unmapped) = relaxed_body(item, stats.as_ref(), level);
         crate::log::log(&format!("trade search attempt level={level} path=/api/trade2/search/poe2/{} {} query_json={}",
             urlencode(league), body_summary(&body), body["query"].to_string()));
+        let t_attempt = std::time::Instant::now();
         let (status, v) = trade_post_json(&search_url(league), &body)?;
+        crate::log::log(&format!("trade timing phase=search level={level} ms={}",
+            t_attempt.elapsed().as_millis()));
         if !(200..300).contains(&status) {
             // 429 or any HTTP error: stop. Relaxing after an error
             // only burns the rate limit (v0.1.7: 400s then 429 60s).
@@ -626,7 +662,10 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
             .map(|d| d.as_secs() as i64).unwrap_or(0);
         crate::log::log(&format!(
             "trade fetch path=/api/trade2/fetch/<{} ids>?query={}&realm=poe2", ids.len(), id));
+        let t_fetch = std::time::Instant::now();
         let (fstatus, fv) = trade_get_json(&fetch_url(&ids, &id))?;
+        crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={}",
+            t_fetch.elapsed().as_millis(), t0.elapsed().as_millis()));
         if !(200..300).contains(&fstatus) {
             return Err(http_error_status(fstatus, &fv, "fetch"));
         }
@@ -635,6 +674,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         crate::log::log(&format!("trade search done level={level} listings={} skipped_currency={skipped}", listings.len()));
         return Ok(SearchResult { id, listings, total, unmapped, relaxed: level, generic: is_generic_body(item, &body) });
     }
+    crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
     Ok(last.unwrap_or(SearchResult { id: String::new(), listings: vec![], total: 0, unmapped: vec![], relaxed: RELAX_LEVELS - 1, generic: false }))
 }
 
@@ -894,7 +934,7 @@ mod waystone_currency_tests {
             assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["max"],tier);
             assert!(body["query"].get("type").is_none(), "waystone must not send type: {body}");
             assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"map.waystone");
-            let (b3,_)=relaxed_body(&it,None,3);
+            let (b3,_)=relaxed_body(&it,None,2);
             assert!(b3["query"].get("type").is_none());
             assert_eq!(b3["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"map.waystone");
             assert_eq!(b3["query"]["filters"]["map_filters"]["filters"]["map_tier"]["min"],tier);
@@ -912,7 +952,7 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"nonunique");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["mirrored"]["option"],"false");
         assert!(body["query"].get("name").is_none(), "rare: no name filter");
-        let (b3,_)=relaxed_body(&it,None,3);
+        let (b3,_)=relaxed_body(&it,None,2);
         assert_eq!(b3["query"]["type"],"Lunar Amulet");
         // class-only base never searches plural type
         let mut class_only=it.clone(); class_only.base="Amulets".into();
@@ -942,8 +982,8 @@ mod waystone_currency_tests {
             assert!(!filters.is_empty());
             assert_eq!(filters.iter().filter(|f| f["id"].as_str().unwrap_or("").contains("2891184298")).count(),1);
         }
-        // Accuracy (dead mod) drops first at level 2.
-        let (b2,_)=relaxed_body(&it,Some(&idx),2);
+        // Accuracy (dead mod) drops already on the first try.
+        let (b2,_)=relaxed_body(&it,Some(&idx),0);
         assert!(!b2["query"]["stats"][0]["filters"].as_array().unwrap().iter()
             .any(|f| f["id"]=="explicit.stat_803737631"), "{b2}");
     }
@@ -963,6 +1003,13 @@ mod waystone_currency_tests {
             assert!(body["query"].get("name").is_none());
             assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none(),"{body}");
         }
+    }
+    #[test] fn total_label_10000_plus() {
+        assert_eq!(total_label(10_000, 10), "10000+ listings · showing cheapest 10");
+        assert_eq!(total_label(25_000, 10), "10000+ listings · showing cheapest 10");
+        assert_eq!(total_label(42, 10), "42 listings · showing cheapest 10");
+        assert_eq!(total_label(6, 6), "6 listings");
+        assert_eq!(RELAX_LEVELS, 3);
     }
     #[test] fn rates_and_icons() {
         let v=json!({"core":{"rates":{"exalted":292.1,"chaos":23.57}}});

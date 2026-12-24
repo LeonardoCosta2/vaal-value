@@ -12,9 +12,13 @@ use std::time::Duration;
 /// Minimum spacing between two search/exchange POSTs. Relax levels
 /// are searches too, so a zero-result item can no longer fire six
 /// searches in one second.
-pub const SEARCH_MIN_INTERVAL_MS: u64 = 5_000; // EE2 placeholder limiter is 1 search / 5s
+/// Worst-case search spacing before headers are known. Headers
+/// allow 5 searches/10s, so sustained spacing never needs more
+/// than ~2.1s; with ample budget the adaptive interval is 0 and
+/// searches never wait (Leonardo: only slow if the site is slow).
+pub const SEARCH_MIN_INTERVAL_MS: u64 = 2_100;
 /// Minimum spacing between any other trade requests (fetch, data).
-pub const REQUEST_MIN_INTERVAL_MS: u64 = 400;
+pub const REQUEST_MIN_INTERVAL_MS: u64 = 100;
 /// Ctrl+D debounce: presses closer than this are one check.
 pub const CTRL_D_DEBOUNCE_MS: u64 = 900;
 
@@ -53,7 +57,7 @@ pub fn parse_rate_states(header: &str) -> Vec<RateState> {
 
 /// Pure budget state, unit tested without sleeping or network.
 /// All times are unix milliseconds supplied by the caller.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RateBudget {
     pub cooldown_until_ms: u64,
     pub last_search_ms: u64,
@@ -61,6 +65,14 @@ pub struct RateBudget {
     /// True when the last headers show a rule at or near its cap:
     /// relax levels stop instead of spending the last hits.
     pub tight: bool,
+    /// Adaptive spacing from the last headers: 0 while budget is
+    /// ample, up to SEARCH_MIN_INTERVAL_MS near the cap.
+    pub search_interval_ms: u64,
+}
+impl Default for RateBudget {
+    fn default() -> Self { Self { cooldown_until_ms: 0, last_search_ms: 0,
+        last_request_ms: 0, tight: false,
+        search_interval_ms: SEARCH_MIN_INTERVAL_MS } }
 }
 impl RateBudget {
     /// Milliseconds the caller must wait before sending, 0 = send
@@ -70,7 +82,7 @@ impl RateBudget {
         if cooldown > 0 { return cooldown; }
         let (last, interval) = match kind {
             RequestKind::Search => (self.last_search_ms.max(self.last_request_ms),
-                                    SEARCH_MIN_INTERVAL_MS),
+                                    self.search_interval_ms),
             RequestKind::Other => (self.last_request_ms, REQUEST_MIN_INTERVAL_MS),
         };
         if last == 0 { return 0; }
@@ -106,8 +118,21 @@ impl RateBudget {
                 _ => note = Some("rate limit 429 with no Retry-After header, unlock unknown from headers".into()),
             }
         }
-        self.tight = false;
+        if !rules.is_empty() { self.tight = false; }
         for (rule, state) in rules.iter().zip(states.iter()) {
+            // Adaptive: ample budget (at least 2 hits of headroom
+            // on every rule) means no artificial wait at all. Near
+            // the cap, space at period/max + margin, capped 2.1s.
+            let needed = if state.hits + 2 <= rule.max { 0 }
+                else if rule.max > 0 {
+                    (rule.period_secs * 1000 / rule.max + 100)
+                        .min(SEARCH_MIN_INTERVAL_MS)
+                } else { SEARCH_MIN_INTERVAL_MS };
+            self.search_interval_ms = self.search_interval_ms.max(needed)
+                .min(SEARCH_MIN_INTERVAL_MS);
+            if needed == 0 && rules.len() == 1 {
+                self.search_interval_ms = 0;
+            }
             if state.restriction_remaining_secs > 0 {
                 let until = now_ms + state.restriction_remaining_secs * 1000;
                 if until > self.cooldown_until_ms {
@@ -138,6 +163,7 @@ impl RateBudget {
 
 static BUDGET: Mutex<RateBudget> = Mutex::new(RateBudget {
     cooldown_until_ms: 0, last_search_ms: 0, last_request_ms: 0, tight: false,
+    search_interval_ms: SEARCH_MIN_INTERVAL_MS,
 });
 /// Serializes every trade request: the global queue. Held across
 /// send + body read so two checks can never overlap on the wire.
@@ -269,6 +295,7 @@ pub fn note_response(status: u16, raw_headers: &[(String, String)],
         else { entry.1.extend(parse_rate_rules(value)); }
     }
     let mut b = budget();
+    b.search_interval_ms = 0; b.tight = false;
     let before = b.cooldown_until_ms;
     // Retry-After applied once, then each policy group folds in.
     if let Some(note) = b.note_headers(&[], &[], retry_after_secs, status, now_ms()) {
@@ -281,6 +308,9 @@ pub fn note_response(status: u16, raw_headers: &[(String, String)],
             crate::log::log(&format!("group={group} {note}"));
         }
     }
+    if groups.is_empty() { b.search_interval_ms = SEARCH_MIN_INTERVAL_MS; }
+    crate::log::log(&format!("rate budget adaptive search_interval_ms={} tight={}",
+        b.search_interval_ms, b.tight));
     let changed = b.cooldown_until_ms != before;
     drop(b);
     if changed { persist_cooldown(); }
@@ -308,7 +338,7 @@ mod tests {
         assert_eq!(b.wait_ms(RequestKind::Search, 10_500),
                    SEARCH_MIN_INTERVAL_MS - 500);
         assert_eq!(b.wait_ms(RequestKind::Other, 10_500), 0);
-        assert_eq!(b.wait_ms(RequestKind::Search, 15_000), 0);
+        assert_eq!(b.wait_ms(RequestKind::Search, 12_100), 0);
         b.note_sent(RequestKind::Other, 15_000);
         assert_eq!(b.wait_ms(RequestKind::Other, 15_100),
                    REQUEST_MIN_INTERVAL_MS - 100);
@@ -343,6 +373,21 @@ mod tests {
         b.note_headers(&rules, &states, None, 200, 50_000);
         assert_eq!(b.cooldown_remaining_secs(50_000), 42);
         assert!(b.tight);
+    }
+    #[test] fn adaptive_spacing_ample_budget_never_waits() {
+        let mut b = RateBudget::default();
+        // Headers: 5 searches / 10s, only 1 used. Next search now.
+        b.note_headers(&parse_rate_rules("5:10:60"),
+                       &parse_rate_states("1:10:0"), None, 200, 10_000);
+        assert_eq!(b.search_interval_ms, 0);
+        b.note_sent(RequestKind::Search, 10_000);
+        assert_eq!(b.wait_ms(RequestKind::Search, 10_050), 0);
+        // Near cap 4/5: spacing period/max+margin = 2.1s max.
+        b.note_headers(&parse_rate_rules("5:10:60"),
+                       &parse_rate_states("4:10:0"), None, 200, 10_100);
+        assert_eq!(b.search_interval_ms, 2_100);
+        assert!(b.tight);
+        assert_eq!(b.wait_ms(RequestKind::Search, 10_100), 2_000);
     }
     #[test] fn tight_budget_stops_relax() {
         let mut b = RateBudget::default();

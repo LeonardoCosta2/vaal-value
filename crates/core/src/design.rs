@@ -281,6 +281,39 @@ pub const COMPARE_MOD_SIZE: f32 = 11.0;
 pub const COMPARE_BETTER_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 pub const COMPARE_WORSE_COLOR: Rgb = (0xff, 0x9a, 0x9a);
 pub const COMPARE_HOVER_GRACE_MS: u64 = 300;
+pub const COMPARE_HEADER_H: f32 = 96.0;
+pub const COMPARE_GROUP_H: f32 = 24.0;
+pub const COMPARE_VALUE_COL: f32 = 52.0;
+pub const COMPARE_TIER_COL: f32 = 46.0;
+pub const COMPARE_FOOTER_H: f32 = 32.0;
+/// Compare geometry solved from the ACTUAL available width
+/// (scrollbar included). Old code solved from COMPARE_WIDTH and
+/// then added card padding inside the row columns, overflowing
+/// every row by the padding: the broken design Leonardo saw.
+/// Invariant: padding + value + name + tier == card_w exactly,
+/// and card_w*2 + gap == available exactly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompareLayout { pub card_w: f32, pub inner_w: f32,
+    pub name_w: f32, pub header_text_w: f32 }
+pub fn compare_layout(available: f32) -> CompareLayout {
+    let card_w = ((available - COMPARE_CARD_GAP) / 2.0).max(120.0);
+    let inner_w = card_w - COMPARE_CARD_PADDING * 2.0;
+    let name_w = (card_w - COMPARE_CARD_PADDING
+        - COMPARE_VALUE_COL - COMPARE_TIER_COL).max(40.0);
+    let header_text_w = (inner_w - ITEM_IMG_BOX - ITEM_GRID_GAP).max(40.0);
+    CompareLayout { card_w, inner_w, name_w, header_text_w }
+}
+/// One row height for both sides, from the longer line, shared by
+/// the panel renderer and the viewport height estimate so they
+/// can never disagree (old code used two different formulas).
+pub fn compare_row_height(ours: Option<&str>, theirs: Option<&str>,
+                          name_w: f32) -> f32 {
+    let chars = ours.map(|t| t.chars().count()).unwrap_or(0)
+        .max(theirs.map(|t| t.chars().count()).unwrap_or(0)) as f32;
+    let chars_per_line = (name_w / 5.6).max(8.0);
+    let lines = (chars / chars_per_line).ceil().clamp(1.0, 3.0);
+    lines * 15.0 + COMPARE_ROW_PADDING_Y * 2.0
+}
 
 /// .item grid 1fr column: 64px img, auto meta, two 12px gaps,
 /// 12px padding each side.
@@ -328,6 +361,24 @@ mod tests {
         let groups: f32 = FOOT_GROUP_WIDTHS.iter().sum();
         assert!(groups + FOOT_GAP * 4.0 + 72.0 <= w - FOOT_PADDING_X * 2.0 + 8.0,
             "footer {groups}");
+    }
+    #[test] fn compare_geometry_solves_exactly() {
+        // Screenshot-test logic: at panel width and narrower
+        // (scrollbar stolen), columns sum exact, no overflow.
+        for available in [536.0, 524.0, 488.0] {
+            let l = compare_layout(available);
+            assert_eq!(l.card_w * 2.0 + COMPARE_CARD_GAP, available);
+            assert_eq!(COMPARE_CARD_PADDING + COMPARE_VALUE_COL
+                + l.name_w + COMPARE_TIER_COL, l.card_w);
+            assert_eq!(l.inner_w + COMPARE_CARD_PADDING * 2.0, l.card_w);
+            assert!(l.header_text_w > 40.0);
+            // Same height both sides regardless of which is longer.
+            assert_eq!(compare_row_height(Some("+38% to Lightning Resistance"),
+                                          Some("+31% to Cold Resistance"), l.name_w),
+                       compare_row_height(Some("+31% to Cold Resistance"),
+                                          Some("+38% to Lightning Resistance"), l.name_w));
+            assert!(compare_row_height(None, None, l.name_w) >= 25.0);
+        }
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (43, 46, 54));

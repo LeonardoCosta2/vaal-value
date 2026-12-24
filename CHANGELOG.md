@@ -1,3 +1,10 @@
+## v0.1.21
+- Expedition Aldur rune icons embedded offline (Betrayal/Breath/Passion/Ire, verified WebP art): "Betrayal of Aldur (rune)" tag stripped from the lookup name, no network on the check path.
+- Search speed: adaptive spacing from X-Rate-Limit headers (5 searches/10s), ample budget waits 0ms, near cap at most 2.1s, never the old flat 5s. One pooled HTTP client (no TLS handshake per request), skill/socketable icons load in parallel, price shows before listing icons finish.
+- Smarter first query for weak-attribute items: dead mods and tier 4+ dropped, strongest 5 kept, mins eased; at most 2 relax steps (3 strongest, then 2). Total over the GGG cap shows "10000+ listings · showing cheapest 10", fetch only 10.
+- Compare panel rebuilt on exact geometry solved from actual available width (scrollbar included): padding+value+name+tier == card width, both cards equal, one shared row-height formula for renderer and viewport, geometry unit tests.
+- Timing log per phase: prepare stats/rates, each search attempt, fetch, price_ready, icons_parallel, total.
+
 ## v0.1.20
 - Mouse leave auto hide like Exiled Exchange: cursor enters the overlay, then leaves, it hides after 350ms grace. Never hides before first entry, Ctrl+D shows it with the mouse on the item outside the overlay. Exemptions hold it open: pinned, settings open, eye compare panel hovered or crossing to it, dragging the header, editing Min/Max. Win32 cursor tracking (GetCursorPos + window rect), log reason "mouse leave".
 
