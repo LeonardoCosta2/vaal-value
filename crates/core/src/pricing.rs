@@ -25,6 +25,10 @@ pub struct ListingItem {
     #[serde(default)] pub properties: Vec<String>,
     #[serde(default)] pub requirements: Vec<String>,
     #[serde(default)] pub grants: Vec<String>,
+    /// Socket count from trade socketedItems / Sockets property.
+    #[serde(default)] pub sockets: u32,
+    /// Names of socketed runes/augments for quick view.
+    #[serde(default)] pub socketed: Vec<String>,
 }
 impl ListingItem {
     /// Non-implicit modifier lines in display order.
@@ -36,6 +40,18 @@ impl ListingItem {
             out.extend(group.iter().cloned());
         }
         out
+    }
+    /// Origin label of a listing modifier line, for quick view
+    /// colors and icons (Desecrated green, Fractured red, ...).
+    pub fn origin_of(&self, line: &str) -> Option<&'static str> {
+        for (label, group) in [("Fractured", &self.fractured_mods),
+            ("Desecrated", &self.desecrated_mods),
+            ("Crafted", &self.crafted_mods),
+            ("Enchant", &self.enchant_mods),
+            ("Rune", &self.rune_mods)] {
+            if group.iter().any(|l| l == line) { return Some(label); }
+        }
+        None
     }
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.base.is_empty()

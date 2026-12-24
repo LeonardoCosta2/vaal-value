@@ -317,7 +317,22 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             grants.push(prop.clone());
         }
     }
+    let socketed: Vec<String> = item["socketedItems"].as_array()
+        .map(|a| a.iter().filter_map(|si| {
+            let n = strip_trade_markup(si["name"].as_str().unwrap_or(""));
+            let t = strip_trade_markup(si["typeLine"].as_str()
+                .or_else(|| si["baseType"].as_str()).unwrap_or(""));
+            let v = if !n.is_empty() { n } else { t };
+            if v.is_empty() { None } else { Some(v) }
+        }).collect()).unwrap_or_default();
+    let sockets = item["sockets"].as_array().map(|a| a.len() as u32)
+        .filter(|n| *n > 0)
+        .or_else(|| properties.iter().find(|p| p.to_lowercase().starts_with("sockets"))
+            .and_then(|p| p.split(':').nth(1))
+            .map(|v| v.matches('S').count() as u32).filter(|n| *n > 0))
+        .unwrap_or(socketed.len() as u32);
     ListingItem {
+        sockets, socketed,
         name: strip_trade_markup(item["name"].as_str().unwrap_or("")),
         base: strip_trade_markup(item["typeLine"].as_str()
             .or_else(|| item["baseType"].as_str()).unwrap_or("")),
@@ -1272,12 +1287,21 @@ mod fetch_fixture_tests {
             "craftedMods":["+20 to maximum Mana"],
             "enchantMods":["10% increased Rarity of Items found"],
             "runeMods":["+18% to Cold Resistance"],
+            "sockets":[{},{}],
+            "socketedItems":[{"name":"","typeLine":"Betrayal of Aldur"},
+                             {"name":"Greater Glacial Rune","typeLine":"Greater Glacial Rune"}],
             "implicitMods":[{"name":"+38 to Spirit"}]});
         let li = parse_listing_item(&item);
         assert_eq!(li.implicit_mods, vec!["+38 to Spirit"]);
         assert_eq!(li.explicit_all(), vec![
             "+2 to Level of all Spell Skills", "+20 to maximum Mana",
             "10% increased Rarity of Items found", "+18% to Cold Resistance"]);
+        // Quick view: sockets, rune names, origin per line.
+        assert_eq!(li.sockets, 2);
+        assert_eq!(li.socketed, vec!["Betrayal of Aldur", "Greater Glacial Rune"]);
+        assert_eq!(li.origin_of("+2 to Level of all Spell Skills"), Some("Desecrated"));
+        assert_eq!(li.origin_of("+18% to Cold Resistance"), Some("Rune"));
+        assert_eq!(li.origin_of("+38 to Spirit"), None);
         assert_eq!(strip_trade_markup("<<set:S>>Widowhail"), "Widowhail");
         assert_eq!(strip_trade_markup("+20% to Maximum [Quality]"), "+20% to Maximum Quality");
         assert_eq!(strip_trade_markup("36% increased [Chaos] Damage"), "36% increased Chaos Damage");

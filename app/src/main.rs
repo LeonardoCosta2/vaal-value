@@ -126,6 +126,9 @@ struct App {
     compare: Option<CompareData>,
     compare_panel_hovered: bool,
     compare_last_hover_ms: u64,
+    /// Quick view pinned by clicking the eye: stays until clicked
+    /// again or a new check starts. Hover alone is transient.
+    compare_pinned: bool,
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     filters_dirty: bool,
@@ -660,7 +663,7 @@ fn decode_rgba(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
 
 /// Lucide eye, drawn as vector paths (no glyph placeholder).
 fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
     let p = ui.painter();
     let c = rect.center();
     let w = size * 0.46; let h = size * 0.30;
@@ -1180,7 +1183,7 @@ impl App {
             });
         }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
-        let mut hovered_eye: Option<(Listing, egui::Rect)> = None;
+        let mut hovered_eye: Option<(Listing, egui::Rect, bool)> = None;
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y,
              Some(col(d::PANEL_BORDER)), |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
@@ -1227,8 +1230,8 @@ impl App {
             ui.add_space(4.0);
             for (idx, l) in state.listings.iter().take(10).enumerate() {
                 let _ = idx;
-                if let Some(rect) = self.listing_row(ui, total, l, idx) {
-                    hovered_eye = Some((l.clone(), rect));
+                if let Some((rect, clicked)) = self.listing_row(ui, total, l, idx) {
+                    hovered_eye = Some((l.clone(), rect, clicked));
                 }
             }
             if state.listings.is_empty() && !state.checking {
@@ -1271,21 +1274,32 @@ impl App {
         // Eye hover compare state: show while eye or panel hovered,
         // 300ms grace across the gap, one scheduled wake to close.
         let now = now_ms();
-        if let Some((listing, eye_rect)) = hovered_eye {
-            let changed = self.compare.as_ref()
-                .map(|c| c.listing.id != listing.id || c.generation != state.generation)
-                .unwrap_or(true);
-            self.compare = Some(CompareData {
-                generation: state.generation, eye_rect,
-                item: item.clone(), listing });
+        if self.compare.as_ref().map(|c| c.generation != state.generation).unwrap_or(false) {
+            self.compare = None; self.compare_pinned = false;
+        }
+        if let Some((listing, eye_rect, clicked)) = hovered_eye {
+            let same = self.compare.as_ref()
+                .map(|c| c.listing.id == listing.id && c.generation == state.generation)
+                .unwrap_or(false);
+            if clicked && same && self.compare_pinned {
+                self.compare = None; self.compare_pinned = false;
+                ui.ctx().request_repaint();
+            } else if clicked || !self.compare_pinned || same {
+                if clicked { self.compare_pinned = true; }
+                self.compare = Some(CompareData {
+                    generation: state.generation, eye_rect,
+                    item: item.clone(), listing });
+                self.compare_last_hover_ms = now;
+                if !same { ui.ctx().request_repaint(); }
+            }
+        } else if self.compare_pinned && self.compare.is_some() {
             self.compare_last_hover_ms = now;
-            if changed { ui.ctx().request_repaint(); }
         } else if self.compare_panel_hovered {
             self.compare_last_hover_ms = now;
         } else if self.compare.is_some() {
             let elapsed = now.saturating_sub(self.compare_last_hover_ms);
             if elapsed >= d::COMPARE_HOVER_GRACE_MS {
-                self.compare = None;
+                self.compare = None; self.compare_pinned = false;
                 ui.ctx().request_repaint();
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(
@@ -1298,7 +1312,7 @@ impl App {
     /// .listing grid 1fr 42px 82px gap 7, padding 7/0, no per-listing arrow link (only Open in Trade full search),
     /// border-top. Returns the eye rect while hovered.
     fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing, idx: usize)
-                   -> Option<egui::Rect> {
+                   -> Option<(egui::Rect, bool)> {
         let mut eye_hover = None;
         if idx % 2 == 0 {
             let r = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(total - d::PANEL_PADDING_X * 2.0, d::LISTING_ICON_SIZE + d::LISTING_PADDING_Y * 2.0));
@@ -1311,7 +1325,7 @@ impl App {
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let eye = lucide_eye(ui, d::EYE_SIZE, col(d::EYE_COLOR));
-                if eye.hovered() { eye_hover = Some(eye.rect); }
+                if eye.hovered() || eye.clicked() { eye_hover = Some((eye.rect, eye.clicked())); }
                 ui.add_space(d::LISTING_PRICE_GAP);
                 self.listing_money(ui, l);
             });
@@ -1393,6 +1407,8 @@ impl App {
         let currency_tex = self.currency_tex(&compare.listing.currency).cloned();
         let essence_texes = self.essence_icons.clone();
         let essence_generic = self.origin_icons.get("Essence").cloned();
+        let origin_texes = self.origin_icons.clone();
+        let socketable_texes = self.socketable_icons.clone();
         let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
         let hovered_inner = hovered.clone();
         let builder = egui::ViewportBuilder::default()
@@ -1423,7 +1439,8 @@ impl App {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         compare_panel(ui, &compare, &rows_implicit, &rows_explicit,
-                                      &tiers, &your_tex, &listing_tex, &currency_tex, &essence_texes, &essence_generic);
+                                      &tiers, &your_tex, &listing_tex, &currency_tex, &essence_texes, &essence_generic,
+                                      &origin_texes, &socketable_texes);
                     });
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
             });
@@ -2048,7 +2065,9 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  listing_tex: &Option<egui::TextureHandle>,
                  currency_tex: &Option<egui::TextureHandle>,
                  essence_texes: &std::collections::HashMap<String, egui::TextureHandle>,
-                 essence_generic: &Option<egui::TextureHandle>) {
+                 essence_generic: &Option<egui::TextureHandle>,
+                 origin_texes: &std::collections::HashMap<String, egui::TextureHandle>,
+                 socketable_texes: &std::collections::HashMap<String, egui::TextureHandle>) {
     use vaal_core::pricing::CompareVerdict;
     let total_w = ui.available_width();
     let col_w = ((total_w - 12.0 - d::COMPARE_CARD_GAP) / 2.0).max(120.0); // scrollbar reserved, no left clip
@@ -2064,9 +2083,10 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
          format!("{} {}", compare.item.rarity, compare.item.base),
          compare.item.item_level,
          compare.item.grants_skill.clone().map(|s| format!("Grants Skill: {s}")),
-         compare.item.corrupted),
+         compare.item.corrupted, compare.item.sockets,
+         compare.item.modifiers.iter().filter_map(|m| m.socketable.clone()).collect::<Vec<_>>()),
         ("Listing", listing_tex, listing_name, listing_base, li.item_level,
-         li.grants.first().cloned(), li.corrupted),
+         li.grants.first().cloned(), li.corrupted, li.sockets, li.socketed.clone()),
     ];
     // Equal side-by-side rows: fixed col width, shared row height
     // from the taller cell, same padding both sides (Leonardo).
@@ -2095,9 +2115,11 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         ui.add_space(4.0);
     };
     {
-        let mut cells: Vec<Box<dyn FnMut(&mut egui::Ui)>> = headers.iter().map(|(title, tex, name, base, ilvl, grants, corrupted)| {
-            let (title, tex, name, base, ilvl, grants, corrupted) =
-                (title.to_string(), (*tex).clone(), name.clone(), base.clone(), *ilvl, grants.clone(), *corrupted);
+        let mut cells: Vec<Box<dyn FnMut(&mut egui::Ui)>> = headers.iter().map(|(title, tex, name, base, ilvl, grants, corrupted, sockets, runes)| {
+            let (title, tex, name, base, ilvl, grants, corrupted, sockets, runes) =
+                (title.to_string(), (*tex).clone(), name.clone(), base.clone(), *ilvl, grants.clone(), *corrupted, *sockets, runes.clone());
+            let origin_texes_h = origin_texes.clone();
+            let socketable_texes_h = socketable_texes.clone();
             let is_listing = title == "Listing";
             let price_line = if is_listing {
                 let status = if listing.in_demand { "in demand" }
@@ -2144,6 +2166,31 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                             ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,
                                 col(d::CHIP_CORRUPT_COLOR)));
                         }
+                        if sockets > 0 || !runes.is_empty() {
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(5.0, 2.0);
+                                for i in 0..sockets.max(runes.len() as u32) {
+                                    let name = runes.get(i as usize);
+                                    let tex = name.and_then(|n| socketable_texes_h
+                                        .get(&vaal_core::socketables::canonical_socketable_name(n)))
+                                        .or_else(|| origin_texes_h.get("Rune"));
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(24.0, 24.0), egui::Sense::hover());
+                                    ui.painter().circle_filled(rect.center(), 12.0,
+                                        egui::Color32::from_rgb(0x11,0x18,0x27));
+                                    ui.painter().circle_stroke(rect.center(), 12.0,
+                                        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0x6f,0x81,0x99)));
+                                    if let Some(tex) = tex {
+                                        draw_image_fit(ui, egui::Rect::from_center_size(
+                                            rect.center(), egui::vec2(18.0, 18.0)), tex);
+                                    }
+                                    if let Some(name) = name {
+                                        ui.label(txt(name, 11.0, col(d::origin_color("Rune"))));
+                                    }
+                                }
+                            });
+                        }
                     });
                 });
                 // Price + status on ONE line inside the listing card.
@@ -2188,6 +2235,9 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
             let item_mods = compare.item.modifiers.clone();
             let essence_texes2 = essence_texes.clone();
             let essence_generic2 = essence_generic.clone();
+            let origin_texes2 = origin_texes.clone();
+            let origin_texes3 = origin_texes.clone();
+            let listing_item = compare.listing.item.clone();
             let mut left = move |ui: &mut egui::Ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 ui.add_space(d::COMPARE_ROW_PADDING_Y);
@@ -2197,19 +2247,25 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         let tier = m.and_then(|m| m.tier);
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            let mut line_color = col(d::MOD_LINE_COLOR);
                             if let Some(m) = m {
-                                if m.has_origin(&Origin::Essence) {
-                                    let tex = m.essence.as_ref()
-                                        .and_then(|e| essence_texes2.get(e))
-                                        .or(essence_generic2.as_ref());
+                                for o in m.all_origins() {
+                                    let tex = if o == Origin::Essence {
+                                        m.essence.as_ref()
+                                            .and_then(|e| essence_texes2.get(e))
+                                            .or(essence_generic2.as_ref())
+                                    } else { origin_texes2.get(o.label()) };
                                     if let Some(tex) = tex {
                                         image_fit(ui, 18.0, tex);
                                         ui.add_space(4.0);
                                     }
+                                    if !matches!(o, Origin::Prefix | Origin::Suffix | Origin::Implicit) {
+                                        line_color = col(d::origin_color(o.label()));
+                                    }
                                 }
                             }
                             ui.add(egui::Label::new(txt(line,
-                                d::COMPARE_MOD_SIZE, col(d::MOD_LINE_COLOR)))
+                                d::COMPARE_MOD_SIZE, line_color))
                                 .wrap_mode(egui::TextWrapMode::Wrap));
                             if let Some(t) = tier {
                                 ui.add_space(6.0);
@@ -2243,9 +2299,28 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                             }
                             None => String::new(),
                         };
-                        ui.add(egui::Label::new(txt(&format!("{line}{diff}"),
-                            d::COMPARE_MOD_SIZE, color))
-                            .wrap_mode(egui::TextWrapMode::Wrap));
+                        let origin = listing_item.origin_of(line);
+                        let color = if verdict == CompareVerdict::Neutral {
+                            origin.map(|o| col(d::origin_color(o))).unwrap_or(color)
+                        } else { color };
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            if let Some(o) = origin {
+                                if let Some(tex) = origin_texes3.get(o) {
+                                    image_fit(ui, 18.0, tex);
+                                    ui.add_space(4.0);
+                                }
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                ui.add(egui::Label::new(txt(&format!("{line}{diff}"),
+                                    d::COMPARE_MOD_SIZE, color))
+                                    .wrap_mode(egui::TextWrapMode::Wrap));
+                                if let Some(o) = origin {
+                                    ui.label(txt(o, 10.0, col(d::origin_color(o))));
+                                }
+                            });
+                        });
                     }
                     None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }
                 }
@@ -3372,7 +3447,7 @@ fn main() -> eframe::Result {
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
         texture_failures: Default::default(), filters_dirty: false, filter_changes: Vec::new(), frame_count: 0, frame_window_start_ms: now_ms(),
-        compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0,
+        compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default() };
