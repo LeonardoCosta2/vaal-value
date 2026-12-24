@@ -171,7 +171,14 @@ pub fn parse_fetch_listings(v: &Value, divine_in_exalted: f64, chaos_per_divine:
 pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divine: f64,
                                now_unix: i64) -> Vec<Listing> {
     let mut out = Vec::new();
-    for r in v["result"].as_array().cloned().unwrap_or_default() {
+    // Live exchange shape (v0.1.8 log total=38 listings=0): result is
+    // an object map id -> listing, not an array. Accept both.
+    let rows: Vec<(String, Value)> = match &v["result"] {
+        Value::Object(map) => map.iter().map(|(id, r)| (id.clone(), r.clone())).collect(),
+        Value::Array(a) => a.iter().map(|r| (r["id"].as_str().unwrap_or_default().into(), r.clone())).collect(),
+        _ => vec![],
+    };
+    for (row_id, r) in &rows {
         let l = &r["listing"];
         for offer in l["offers"].as_array().cloned().unwrap_or_default() {
             let ex_amt = offer["exchange"]["amount"].as_f64().unwrap_or(0.0);
@@ -189,7 +196,7 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
                 age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
                 instant_buyout: true, in_demand: false, gone: false,
                 seller: l["account"]["name"].as_str().unwrap_or("").into(),
-                id: r["id"].as_str().unwrap_or("").into(), icon: String::new() });
+                id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() }, icon: String::new() });
         }
     }
     out.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine)
@@ -623,14 +630,19 @@ mod fetch_fixture_tests {
         assert!(!listings[1].instant_buyout);
     }
     #[test] fn exchange_fixture_per_unit() {
-        let v = json!({"result":[{"id":"e1","listing":{"indexed":"2026-12-24T14:50:00Z",
-            "account":{"name":"bulk"},
+        // Real live shape: result is an object map id -> listing.
+        let v = json!({"id":"q1","total":38,"result":{"e1":{"listing":{"indexed":"2026-12-24T14:50:00Z",
+            "account":{"name":"bulk","online":{"status":"online"}},
             "offers":[{"exchange":{"currency":"exalted","amount":30},
-                        "item":{"currency":"greater-regal-orb","amount":3,"stock":9}}]}}]});
+                        "item":{"currency":"greater-regal-orb","amount":3,"stock":9}}]}},
+            "e2":{"listing":{"indexed":"2026-12-24T14:40:00Z","account":{"name":"bulk2"},
+            "offers":[{"exchange":{"currency":"divine","amount":1},
+                        "item":{"currency":"greater-regal-orb","amount":10,"stock":20}}]}}}});
         let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
         let l = parse_exchange_listings(&v, 300.0, 24.0, now);
-        assert_eq!(l.len(), 1); assert_eq!(l[0].amount, 10.0);
-        assert_eq!(l[0].currency, "exalted");
+        assert_eq!(l.len(), 2); assert_eq!(l[0].amount, 10.0);
+        assert_eq!(l[0].currency, "exalted"); assert_eq!(l[0].seller, "bulk");
+        assert_eq!(l[0].id, "e1"); assert_eq!(l[0].age_minutes, 10.0);
     }
     #[test] fn rate_limit_error_parse() {
         let v = json!({"error":{"code":3,"message":"Rate limit exceeded, wait 60 seconds"}});

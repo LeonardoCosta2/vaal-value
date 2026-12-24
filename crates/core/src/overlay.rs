@@ -270,3 +270,25 @@ mod responsive_tests {
         assert!((1050..=1700).contains(&x) && x+w<=1702, "his rect x={x} w={w}");
     }
 }
+
+/// v0.1.9: price-check show must never steal game keyboard. Leonardo
+/// could not open inventory because overlay took foreground and focus
+/// grace kept it. Only explicit tray/settings/menu activation focuses.
+pub fn show_activates(reason: &str) -> bool {
+    matches!(reason, "tray click" | "tray menu open" | "tray menu settings" | "menu")
+}
+#[cfg(test)]
+mod activation_tests {
+    use super::*;
+    #[test] fn price_check_never_activates() {
+        assert!(!show_activates("ctrl+d after copy"));
+        assert!(!show_activates("pin"));
+        assert!(show_activates("tray click"));
+        assert!(show_activates("menu"));
+    }
+    #[test] fn poe_foreground_never_focus_hides() {
+        // Overlay shown no-activate, PoE keeps focus: stays visible.
+        let mut s = OverlayState::default(); s.show(0);
+        assert!(!s.on_focus(false, 999_999)); assert!(s.visible);
+    }
+}

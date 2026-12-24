@@ -1,4 +1,8 @@
 # Changelog
+## 0.1.9
+- Overlay no longer traps game keyboard: price check/pin show topmost with SW_SHOWNOACTIVATE + SWP_NOACTIVATE, foreground returned to PoE HWND, inventory keys work while overlay visible beside inventory. Clicking overlay controls activates only then; Esc hides via hook, X/pin unchanged. Only tray/settings/menu explicitly activate.
+- Exchange parse fixed: live result is object map id->listing with offers (v0.1.8 Greater Regal total=38 listings=0); offers price per unit, seller, indexed, id parsed, fixture test.
+- Tray open anchors to cached PoE rect monitor (MonitorFromRect) beside inventory, ignores tray cursor on second monitor, same size cap.
 ## 0.1.8
 - Trade fetch fixed: search POST /api/trade2/search/poe2/{league} (missing /poe2/ made results generic, total=5401 for a unique), fetch GET /api/trade2/fetch/{ids}?query={id}&realm=poe2 in chunks of at most 10 ids (20 ids without realm was HTTP 400 every level in Leonardo's v0.1.7 log). Fetch path and error body snippet logged. Unique search sends name + rarity unique, no base type.
 - No relax/retry on HTTP errors: relaxation only when search total is genuinely 0. HTTP 429 stops everything, UI shows rate limit with wait seconds, no further attempts. Typed TradeError, recorded fetch/exchange fixture tests.

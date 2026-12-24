@@ -1336,6 +1336,8 @@ static SHOW_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// the same width cap instead of an uncapped work-area rect.
 #[cfg(windows)]
 static LAST_POE_RECT: std::sync::Mutex<Option<(i32,i32,i32,i32)>> = std::sync::Mutex::new(None);
+#[cfg(windows)]
+static LAST_POE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 #[cfg(windows)]
 #[repr(C)]
@@ -1354,6 +1356,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         fn GetForegroundWindow() -> *mut c_void;
         fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
         fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
+        fn MonitorFromRect(rect: *const WinRect, flags: u32) -> *mut c_void;
         fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
         fn IsIconic(hwnd: *mut c_void) -> i32;
@@ -1381,6 +1384,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
             if let Ok(mut c) = LAST_POE_RECT.lock() {
                 *c = Some((fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom));
             }
+            LAST_POE_HWND.store(fg as isize, Ordering::SeqCst);
         }
         if !have_fg && anchor_to_foreground {
             if let Ok(c) = LAST_POE_RECT.lock() {
@@ -1390,8 +1394,10 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
                 }
             }
         }
-        let monitor_src = if have_fg { fg } else { hwnd };
-        let monitor = MonitorFromWindow(monitor_src, 2); // NEAREST
+        // Tray click foreground is taskbar on second monitor; monitor
+        // must come from cached PoE rect, not cursor/taskbar monitor.
+        let monitor = if have_fg { MonitorFromRect(&fg_rect, 2) }
+            else { MonitorFromWindow(hwnd, 2) };
         let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32,
             rc_monitor: WinRect::default(), rc_work: WinRect::default(), flags: 0 };
         let have_info = !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0;
@@ -1410,7 +1416,8 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
             left: work.left, top: work.top, right: work.right, bottom: work.bottom };
         let mut cursor = [0i32; 2];
         let cursor = if GetCursorPos(&mut cursor) != 0 { Some((cursor[0], cursor[1])) } else { None };
-        let (x, y) = vaal_core::overlay::overlay_position_beside_panel(anchor, work_i, w, h, cursor);
+        let pos_cursor = if reason.starts_with("tray") { None } else { cursor };
+        let (x, y) = vaal_core::overlay::overlay_position_beside_panel(anchor, work_i, w, h, pos_cursor);
         log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} beside_panel=true",
             if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
             else { "none".into() },
@@ -1431,15 +1438,29 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         // Pre-size/position once before showing: SWP_SHOWWINDOW |
         // SWP_NOSENDCHANGING, plus NOACTIVATE when already visible
         // (move only, no focus steal, no redraw flash).
-        let flags = if was_visible_now { 0x0040 | 0x0400 | 0x0010 } else { 0x0040 | 0x0400 };
+        let activate = vaal_core::overlay::show_activates(reason);
+        // SWP_SHOWWINDOW|NOSENDCHANGING|NOACTIVATE unless explicit
+        // tray/settings/menu: price check must not trap game keyboard.
+        let flags = if activate && !was_visible_now { 0x0040 | 0x0400 }
+            else { 0x0040 | 0x0400 | 0x0010 };
         let pos_ok = SetWindowPos(hwnd, -1isize as *mut c_void, x, y, w, h, flags);
         let pos_err = GetLastError();
         let (was_visible, top_ok, fg_ok) = if was_visible_now {
-            (1, 1, 1) // already up: no Show/Bring/Foreground repeat
-        } else {
-            let cmd = if IsIconic(hwnd) != 0 { 9 } else { 5 };
+            (1, 1, 1)
+        } else if activate {
+            let cmd = if IsIconic(hwnd) != 0 { 9 } else { 5 }; // SW_RESTORE/SW_SHOW
             let wv = ShowWindow(hwnd, cmd);
             (wv, BringWindowToTop(hwnd), SetForegroundWindow(hwnd))
+        } else {
+            // SW_SHOWNOACTIVATE=4: topmost visible, PoE keeps keyboard.
+            // Clicking overlay controls activates it naturally then.
+            let wv = ShowWindow(hwnd, 4);
+            let poe = LAST_POE_HWND.load(Ordering::SeqCst) as *mut c_void;
+            let back = if !poe.is_null() && GetForegroundWindow() == hwnd {
+                SetForegroundWindow(poe)
+            } else { 1 };
+            log(&format!("win32 show ({reason}) no-activate, foreground returned to PoE={back}"));
+            (wv, 1, back)
         };
         LAST_WIN32_SHOW_MS.store(now_ms(), Ordering::SeqCst);
         log(&format!("win32 show ({reason}) count={count}"));
@@ -1622,6 +1643,19 @@ unsafe extern "system" fn keyboard_hook_proc(
     }
     // Modifier keys themselves never trigger.
     if matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5) {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    if vk == 0x1B { // Esc: overlay is no-activate, PoE has keyboard
+        #[link(name = "user32")] extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
+        let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void;
+        let (process, _t, pid) = foreground_snapshot();
+        let in_poe = process.as_deref().map(|p| p.contains("PathOfExile")).unwrap_or(false)
+            || pid == Some(std::process::id());
+        if in_poe && !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+            log("escape hide via hook (no-activate overlay)");
+            std::thread::spawn(|| win32_hide("escape hook"));
+            return 1;
+        }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     let Some(key) = vk_key_name(vk) else {
