@@ -951,6 +951,75 @@ impl eframe::App for App {
     }
 }
 
+
+/// Foreground window snapshot for the hotkey gate: process exe name,
+/// window title and pid. Direct Win32 FFI, no extra dependency.
+/// Leonardo rule 2026-12-24: hotkeys only act inside PoE2 (pin/menu
+/// also on our own window), never in another app.
+#[cfg(windows)]
+fn foreground_snapshot() -> (Option<String>, Option<String>, Option<u32>) {
+    use std::ffi::c_void;
+    type Hwnd = *mut c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> Hwnd;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+        fn GetWindowTextW(hwnd: Hwnd, buf: *mut u16, max: i32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(proc: *mut c_void, flags: u32,
+                                      buf: *mut u16, size: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() { return (None, None, None); }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let pid = if pid == 0 { None } else { Some(pid) };
+        let mut title_buf = [0u16; 512];
+        let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), 512);
+        let title = if title_len > 0 {
+            Some(String::from_utf16_lossy(&title_buf[..title_len as usize]))
+        } else { None };
+        // PROCESS_QUERY_LIMITED_INFORMATION, enough for the image
+        // name and allowed across integrity levels for our purpose.
+        let process_name = pid.and_then(|pid| {
+            let handle = OpenProcess(0x1000, 0, pid);
+            if handle.is_null() { return None; }
+            let mut buf = [0u16; 1024];
+            let mut size: u32 = 1024;
+            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+            CloseHandle(handle);
+            if ok != 0 && size > 0 {
+                Some(String::from_utf16_lossy(&buf[..size as usize]))
+            } else { None }
+        });
+        (process_name, title, pid)
+    }
+}
+
+/// True when this hotkey action may run given the current foreground
+/// window. Ignored presses are logged with the foreground process and
+/// do nothing: no clipboard copy, no overlay, no chat command.
+#[cfg(windows)]
+fn hotkey_allowed(action: &Action) -> bool {
+    let (process, title, pid) = foreground_snapshot();
+    let allowed = hotkeys::is_allowed_foreground(
+        action, process.as_deref(), title.as_deref(), pid, std::process::id());
+    if !allowed {
+        log(&format!("hotkey {action:?} ignored, foreground is {} ({})",
+            process.as_deref().unwrap_or("unknown"),
+            title.as_deref().unwrap_or("no title")));
+    }
+    allowed
+}
+#[cfg(not(windows))]
+#[allow(dead_code)] // pump only runs on Windows; kept for parity
+fn hotkey_allowed(_action: &Action) -> bool { true }
+
 /// Background pump: owns the OS hotkey/tray event receivers and wakes
 /// the UI on every event. In v0.1.1 these were polled inside update(),
 /// so a hidden window could starve them and the app looked dead.
@@ -968,7 +1037,14 @@ fn spawn_event_pump(ctx: egui::Context, tx: Sender<AppEvent>) {
                         let action = hotkey_actions().lock().ok()
                             .and_then(|map| map.get(&event.id).cloned());
                         match action {
-                            Some(a) => { let _ = tx.send(AppEvent::Action(a)); sent = true; }
+                            // Gate at press time, before anything is
+                            // queued: outside PoE2 the press is
+                            // ignored completely.
+                            Some(a) if hotkey_allowed(&a) => {
+                                let _ = tx.send(AppEvent::Action(a)); sent = true;
+                            }
+                            Some(_) => {}
+
                             None => log(&format!("hotkey id {} pressed, no action mapped", event.id)),
                         }
                     }

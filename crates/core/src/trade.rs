@@ -22,7 +22,7 @@ impl MarketState {
 pub fn http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("VaalValue/0.1.2 (price check overlay)");
+        .user_agent("VaalValue/0.1.3 (price check overlay)");
     // Honour the system proxy when present (corporate networks, tests).
     if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
         if let Ok(p) = reqwest::Proxy::all(&proxy) { builder = builder.proxy(p); }

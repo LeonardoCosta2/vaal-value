@@ -1,4 +1,6 @@
 # Changelog
+## 0.1.3
+- Hotkeys are only heard inside Path of Exile 2. Foreground window process and title are checked at press time: Ctrl+D, Alt+W and chat commands act only in the PoE2 client (standalone and Steam executables, PoE1 title rejected), pin and Shift+Space settings also work while Vaal Value itself is foreground, and every press in any other app is ignored completely and logged with the foreground process name. No clipboard copy, no overlay, no chat command outside the game. Settings remain reachable from the tray.
 ## 0.1.2
 - Crash/dead-overlay fix: hotkey and tray events now run on a background pump thread that wakes the UI, so a hidden tray window can never starve Ctrl+D or tray clicks. Tray left click and double click both reopen.
 - Focus-loss hide only after the overlay really had focus; if Windows keeps focus on the game the overlay stays up instead of vanishing like a crash.

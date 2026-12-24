@@ -73,6 +73,74 @@ pub fn action_for(settings: &Settings, pressed: &Binding) -> Option<Action> {
         .find(|(b, _)| b == pressed).map(|(_, a)| a)
 }
 
+
+/// Which app owns the foreground window when a global hotkey fires.
+/// Leonardo rule 2026-12-24: hotkeys are only heard inside Path of
+/// Exile 2, never while the user is in another app with Vaal Value
+/// sitting in the tray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Foreground { Poe2, OwnApp, Other }
+
+/// PoE2 client executables, standalone and Steam. /tmp/ee2 was not
+/// present on this machine to cross-check, so these are the known
+/// client names; the title check below separates PoE2 from PoE1,
+/// which ships under the same executable names.
+pub const POE2_EXECUTABLES: [&str; 4] = [
+    "pathofexile.exe",
+    "pathofexilesteam.exe",
+    "pathofexile_x64.exe",
+    "pathofexile_x64steam.exe",
+];
+
+/// Pure foreground classification, unit tested without Windows.
+/// `process_name` may be a bare exe name or a full path. A browser
+/// tab titled "Path of Exile 2" must never pass: the title only
+/// counts when the process name is unknown, and a known non-PoE
+/// process is always Other. A PoE executable whose title says
+/// "Path of Exile" without the 2 is the PoE1 client, also Other.
+pub fn classify_foreground(process_name: Option<&str>, title: Option<&str>,
+                           pid: Option<u32>, own_pid: u32) -> Foreground {
+    if pid == Some(own_pid) { return Foreground::OwnApp; }
+    let exe = process_name
+        .map(|n| n.rsplit(['\\', '/']).next().unwrap_or(n).trim().to_lowercase())
+        .filter(|n| !n.is_empty());
+    let title = title.map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty());
+    match exe.as_deref() {
+        Some(name) if POE2_EXECUTABLES.contains(&name) => {
+            match title.as_deref() {
+                // Loading screens can have no title yet; exe is enough.
+                None => Foreground::Poe2,
+                Some(t) if t.contains("path of exile 2") => Foreground::Poe2,
+                Some(t) if t.contains("path of exile") => Foreground::Other, // PoE1
+                Some(_) => Foreground::Poe2,
+            }
+        }
+        Some("vaal-value.exe") | Some("vaal-value") => Foreground::OwnApp,
+        Some(_) => Foreground::Other,
+        None => match title.as_deref() {
+            Some(t) if t.contains("path of exile 2") => Foreground::Poe2,
+            _ => Foreground::Other,
+        },
+    }
+}
+
+/// Gate per action. Price check, wiki and chat commands act on the
+/// game (clipboard copy, chat paste), so they are PoE2 only, chat
+/// commands strictly so. Pin and menu (Shift+Space settings) also
+/// work while Vaal Value itself is foreground, so the user is never
+/// trapped in the overlay; from any other app they are ignored too,
+/// settings stay reachable from the tray. Esc is a local egui key,
+/// only received while our window has focus, never global.
+pub fn is_allowed_foreground(action: &Action, process_name: Option<&str>,
+                             title: Option<&str>, pid: Option<u32>,
+                             own_pid: u32) -> bool {
+    match classify_foreground(process_name, title, pid, own_pid) {
+        Foreground::Poe2 => true,
+        Foreground::OwnApp => matches!(action, Action::PinToggle | Action::Menu),
+        Foreground::Other => false,
+    }
+}
+
 /// Wiki page for an item name/base.
 pub fn wiki_url(item_name: &str) -> String {
     let slug = item_name.trim().replace(' ', "_");
@@ -109,5 +177,47 @@ mod tests {
         assert_eq!(parse_binding("Shift+Space").unwrap().key, "Space");
         assert!(parse_binding("Ctrl+").is_none());
         assert!(parse_binding("").is_none());
+    }
+
+    #[test] fn foreground_gate_poe2_only() {
+        let own = 4242;
+        // Steam and standalone PoE2 clients pass every action.
+        for exe in ["PathOfExileSteam.exe", "PathOfExile_x64Steam.exe",
+                    "PathOfExile.exe", "PathOfExile_x64.exe",
+                    r"C:\Games\Path of Exile 2\PathOfExile_x64Steam.exe"] {
+            assert!(is_allowed_foreground(&Action::PriceCheck, Some(exe),
+                Some("Path of Exile 2"), Some(100), own), "{exe}");
+            assert!(is_allowed_foreground(&Action::ChatCommand("/hideout".into()),
+                Some(exe), Some("Path of Exile 2"), Some(100), own), "{exe}");
+        }
+        // PoE1 client shares exe names; its title gives it away.
+        assert!(!is_allowed_foreground(&Action::PriceCheck,
+            Some("PathOfExile_x64Steam.exe"), Some("Path of Exile"), Some(100), own));
+        // Other apps ignored completely, even with a PoE2 tab title.
+        for (exe, title) in [("chrome.exe", "Path of Exile 2 trade"),
+                             ("Discord.exe", "Discord"),
+                             ("explorer.exe", ""),
+                             ("Code.exe", "main.rs")] {
+            for action in [Action::PriceCheck, Action::PinToggle, Action::Wiki,
+                           Action::Menu, Action::ChatCommand("/hideout".into())] {
+                assert!(!is_allowed_foreground(&action, Some(exe),
+                    Some(title), Some(200), own), "{exe} {action:?}");
+            }
+        }
+        // Desktop / unknown foreground ignored.
+        assert!(!is_allowed_foreground(&Action::PriceCheck, None, None, None, own));
+        // Own overlay/settings foreground: pin and menu work so the
+        // user is not trapped; price check, wiki and chat stay PoE2 only.
+        assert!(is_allowed_foreground(&Action::PinToggle,
+            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+        assert!(is_allowed_foreground(&Action::Menu,
+            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+        assert!(!is_allowed_foreground(&Action::PriceCheck,
+            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+        assert!(!is_allowed_foreground(&Action::ChatCommand("/hideout".into()),
+            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+        // Process query failed but exact game title present: allowed.
+        assert!(is_allowed_foreground(&Action::PriceCheck, None,
+            Some("Path of Exile 2"), Some(100), own));
     }
 }
