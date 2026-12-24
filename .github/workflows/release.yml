@@ -1,29 +1,73 @@
 name: Release Windows installer
 on:
   push:
+    branches: ["main"] # warms the cargo cache on the default branch, tag runs restore it
     tags: ["v*"]
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
 jobs:
-  build:
-    runs-on: windows-latest
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace
-      - run: cargo build --release -p vaal-value
-      - name: Install Inno Setup
-        run: choco install innosetup -y
-      - name: Build installer
-        run: iscc installer\vaal-value.iss
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: vaal-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # All unit tests live in vaal-core; the Windows job proves cfg(windows) compiles.
+      - run: cargo test --locked -p vaal-core
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: vaal-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked -p vaal-value
+      - name: Build installer (Inno Setup is preinstalled on windows-latest)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            foreach ($p in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
+              if (Test-Path $p) { $iscc = $p; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          Write-Host "Using $iscc"
+          & $iscc installer\vaal-value.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: VaalValue-Setup
           path: installer/Output/*.exe
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+          compression-level: 0
+          retention-days: 1
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: installer/Output/*.exe
+          name: VaalValue-Setup
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: "*.exe"
           generate_release_notes: true
