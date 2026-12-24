@@ -55,7 +55,7 @@ impl StatIndex {
         if let Some(groups) = v["result"].as_array() {
             for g in groups {
                 let kind = g["id"].as_str().unwrap_or("").to_string();
-                if kind == "pseudo" || kind == "sanctum" { continue; }
+                if kind == "sanctum" { continue; }
                 if let Some(entries) = g["entries"].as_array() {
                     for e in entries {
                         if let (Some(id), Some(text)) = (e["id"].as_str(), e["text"].as_str()) {
@@ -104,7 +104,28 @@ impl StatIndex {
         // the same id can AND into an impossible query returning 0.
         let mut merged: Vec<(String, Option<f64>, Option<f64>)> = Vec::new();
         let mut unmapped = Vec::new();
+        // EE2 Fate Nail: cold+lightning collapse into pseudo total
+        // elemental resistance (58 -> min 52), separate AND zeroed.
+        // Exact types stay displayed; search uses total when 2+ types.
+        let res: Vec<&Modifier> = mods.iter().filter(|m|
+            (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
+             || m.name.contains("Lightning Resistance"))
+            && !m.all_origins().contains(&Origin::Rune)).collect();
+        let res_types: std::collections::HashSet<&str> = res.iter().map(|m|
+            if m.name.contains("Fire") {"fire"} else if m.name.contains("Cold") {"cold"} else {"lightning"}).collect();
+        let use_pseudo = res_types.len() >= 2;
+        if use_pseudo {
+            let total: f64 = res.iter().filter_map(|m| m.value).sum();
+            let id = self.by_template.values().flatten()
+                .find(|c| c.kind=="pseudo" && c.id.contains("total_elemental_resistance"))
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| "pseudo.pseudo_total_elemental_resistance".into());
+            merged.push((id, Some((total*0.9).round()), None));
+        }
         for m in mods.iter().filter(|m| m.enabled) {
+            if use_pseudo && (m.name.contains("Fire Resistance")
+                || m.name.contains("Cold Resistance")
+                || m.name.contains("Lightning Resistance")) { continue; }
             match self.map_modifier(m) {
                 Some(id) => {
                     // Same numeric stat in another family (implicit
@@ -219,15 +240,14 @@ mod tests {
 
     const RING: &str = "Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n+40% to Fire Resistance (suffix)\n36% increased Chaos Damage (prefix)\n+207 to maximum Mana (prefix)\n18% increased Cast Speed (suffix)\n+28% to Cold Resistance (suffix)";
 
-    #[test] fn exact_resistances_map_separately_never_pseudo() {
+    #[test] fn resistances_collapse_to_pseudo_total_ee2() {
         let idx = fixture();
         let item = parse_item(RING);
         let (filters, unmapped) = idx.stat_filters(&item.modifiers);
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let ids: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
-        assert!(ids.contains(&"explicit.stat_3372524247"), "fire: {ids:?}");
-        assert!(ids.contains(&"explicit.stat_4220027924"), "cold: {ids:?}");
-        assert!(!ids.iter().any(|i| i.starts_with("pseudo")), "no pseudo total: {ids:?}");
+        assert!(ids.iter().any(|i| i.starts_with("pseudo")), "EE2 pseudo total: {ids:?}");
+        assert!(!ids.contains(&"explicit.stat_3372524247"), "no separate fire AND: {ids:?}");
     }
 
     #[test] fn min_max_and_disabled_wired() {
@@ -237,9 +257,8 @@ mod tests {
         item.modifiers[0].max = Some(45.0);
         item.modifiers[1].enabled = false; // chaos damage excluded
         let (filters, _) = idx.stat_filters(&item.modifiers);
-        let fire = filters.iter().find(|f| f["id"] == "explicit.stat_3372524247").unwrap();
-        assert_eq!(fire["value"]["min"], 35.0);
-        assert_eq!(fire["value"]["max"], 45.0);
+        let fire = filters.iter().find(|f| f["id"].as_str().unwrap_or("").starts_with("pseudo")).unwrap();
+        assert_eq!(fire["value"]["min"], 61.0, "pseudo total 40+28=68, min 90%");
         assert!(!filters.iter().any(|f| f["id"] == "explicit.stat_736967255"));
     }
 

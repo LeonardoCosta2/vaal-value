@@ -387,7 +387,7 @@ pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_d
             instant_buyout: !l["fee"].is_null(),
             in_demand: l["in_demand"].as_bool().unwrap_or(false),
             gone: r["gone"].as_bool().unwrap_or(false),
-            seller: l["account"]["name"].as_str().unwrap_or("").into(),
+            seller: l["account"]["name"].as_str().unwrap_or("").into(), stock: 0.0,
             id: r["id"].as_str().unwrap_or("").into(),
             icon: r["item"]["icon"].as_str().unwrap_or("").into(),
             item: parse_listing_item(&r["item"]),
@@ -421,6 +421,7 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
                 age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
                 instant_buyout: true, in_demand: false, gone: false,
                 seller: l["account"]["name"].as_str().unwrap_or("").into(),
+                stock: offer["item"]["stock"].as_f64().unwrap_or(item_amt),
                 id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() },
                 icon: offer["item"]["icon"].as_str().or_else(|| offer["item"]["image"].as_str())
                     .or_else(|| r["item"]["icon"].as_str()).unwrap_or("").into(),
@@ -461,7 +462,11 @@ pub fn category_trade_id(item_class: &str) -> Option<&'static str> {
         "Jewels" => "jewel", "Abyss Jewels" => "jewel.abyss",
         "Flasks" => "flask", "Charms" => "flask.charm",
         "Waystones" => "map.waystone", "Tablets" => "map.tablet",
-        "Relics" => "sanctum.relic",
+        "Relics" => "sanctum.relic", "Shields" => "armour.shield",
+        "Traps" => "weapon.trap",
+        "Skill Gems" => "gem.activegem", "Support Gems" => "gem.supportgem",
+        "Meta Gems" => "gem.metagem", "Uncut Gems" => "gem.uncut",
+        "Augments" => "currency", "Wombgifts" => "currency", "Stackable Currency" => "currency",
         _ => return None,
     })
 }
@@ -530,8 +535,10 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     } else if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": "nonunique" } } });
-        let weapon_category = category.filter(|c| c.starts_with("weapon."));
-        if let Some(cat) = weapon_category {
+        // ALL rare/magic by EE2 category (Leonardo 16:20): ring
+        // exact Pearl Ring base zeroed Fate Nail, category
+        // accessory.ring finds the market like staff did.
+        if let Some(cat) = category.filter(|c| *c != "currency") {
             query["filters"]["type_filters"]["filters"]["category"] =
                 json!({ "option": cat });
         } else if !is_currency_item(item) && !item.base.is_empty()
@@ -541,6 +548,14 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         } else if let Some(cat) = category {
             query["filters"]["type_filters"]["filters"]["category"] =
                 json!({ "option": cat });
+        }
+    }
+    if item.rarity == "Gem" || item.item_class.contains("Gems") {
+        // Gems search by exact gem type + category, securable.
+        if !item.name.is_empty() { query["type"] = json!(item.name); }
+        if let Some(cat) = category {
+            query["filters"]["type_filters"] = json!({ "filters": {
+                "category": { "option": cat } } });
         }
     }
     let is_waystone = item.waystone_tier.is_some()
@@ -567,10 +582,11 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     } else {
         misc["corrupted"] = json!({ "option": "false" });
     }
-    if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
-        misc["mirrored"] = json!({ "option": "false" });
-        misc["sanctified"] = json!({ "option": "false" });
-    }
+    misc["mirrored"] = json!({ "option": if item.mirrored { "true" } else { "false" } });
+    misc["sanctified"] = json!({ "option": if item.sanctified { "true" } else { "false" } });
+    if item.fractured_item { misc["fractured"] = json!({ "option": "true" }); }
+    if item.desecrated_item { misc["desecrated"] = json!({ "option": "true" }); }
+    if item.unidentified { misc["identified"] = json!({ "option": "false" }); }
     // Item level is shown as a chip, not a hard filter: an exact ilvl
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
@@ -790,7 +806,7 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
                 // (median of top handful), in its own currency.
                 let valid: Vec<&Listing> = listings.iter().filter(|l| l.amount > 0.0).collect();
                 let pick = valid.get(2).or_else(|| valid.first());
-                let price = pick.map(|l| (l.amount, l.currency.clone()));
+                let price = pick.map(|l| if l.price_divine >= 0.5 { (l.price_divine, "divine".to_string()) } else { (l.amount, l.currency.clone()) });
                 let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
                     .or_else(|| static_currency_icon_url(&id, &item.name));
                 crate::log::log(&format!("currency exchange price id={id} pick={price:?} icon={icon:?}"));
@@ -1056,13 +1072,13 @@ mod waystone_currency_tests {
         let body=search_body(&it);
         // Exact base type, never name/category; rarity nonunique
         // in type_filters; mirrored/sanctified/corrupted excluded.
-        assert_eq!(body["query"]["type"],"Lunar Amulet");
-        assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none());
+        assert!(body["query"].get("type").is_none());
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.amulet");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"nonunique");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["mirrored"]["option"],"false");
         assert!(body["query"].get("name").is_none(), "rare: no name filter");
         let (b3,_)=search_body_with_stats(&it,None);
-        assert_eq!(b3["query"]["type"],"Lunar Amulet");
+        assert_eq!(b3["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.amulet");
         // class-only base never searches plural type
         let mut class_only=it.clone(); class_only.base="Amulets".into();
         assert!(search_body(&class_only)["query"].get("type").is_none());
@@ -1072,7 +1088,9 @@ mod waystone_currency_tests {
         let it=parse_item(t);
         let (body,_)=search_body_with_stats(&it,None);
         assert!(body["query"].get("name").is_none(), "rare never name: {body}");
-        assert_eq!(body["query"]["type"],"Pearl Ring");
+        assert!(body["query"].get("type").is_none());
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
+        assert_eq!(body["query"]["status"]["option"],"securable");
         // With a stat index, the single EE2 query keeps stat filters.
         let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
             {"id":"explicit","label":"Explicit","entries":[
@@ -1147,9 +1165,59 @@ mod waystone_currency_tests {
         let t="Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Fractured Desecrated Prefix Modifier \"Charged\" (Tier: 1) }\n+2 to Level of all Spell Skills\n+40% to Fire Resistance (suffix)";
         let it=parse_item(t);
         let (body,_)=search_body_with_stats(&it,None);
-        assert_eq!(body["query"]["type"],"Gold Amulet");
+        assert!(body["query"].get("type").is_none());
         assert!(body["query"].get("name").is_none());
-        assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none(),"{body}");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.amulet");
+    }
+    #[test] fn item_states_filters_each() {
+        for (line,key,val) in [("Corrupted","twice_corrupted","false"),
+            ("Twice Corrupted","twice_corrupted","true"),
+            ("Mirrored","mirrored","true"),("Sanctified","sanctified","true"),
+            ("Fractured Item","fractured","true"),("Desecrated","desecrated","true"),
+            ("Unidentified","identified","false")] {
+            let t=format!("Item Class: Rings\nRarity: Rare\nX\nPearl Ring\n--------\nItem Level: 80\n--------\n20% increased Cast Speed (suffix)\n--------\n{line}");
+            let it=crate::parser::parse_item(&t);
+            let (body,_)=search_body_with_stats(&it,None);
+            assert_eq!(body["query"]["filters"]["misc_filters"]["filters"][key]["option"],val,"{line} {body}");
+            assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
+        }
+        // clean = not corrupted, not mirrored/sanctified
+        let t="Item Class: Amulets\nRarity: Rare\nX\nSolar Amulet\n--------\nItem Level: 80\n--------\n+10 to Intelligence (suffix)";
+        let it=crate::parser::parse_item(t);
+        let (body,_)=search_body_with_stats(&it,None);
+        let misc=&body["query"]["filters"]["misc_filters"]["filters"];
+        assert_eq!(misc["corrupted"]["option"],"false");
+        assert_eq!(misc["mirrored"]["option"],"false");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.amulet");
+    }
+    #[test] fn every_category_maps_and_searches_by_category() {
+        for (class, cat) in [
+            ("Rings","accessory.ring"),("Amulets","accessory.amulet"),("Belts","accessory.belt"),
+            ("Helmets","armour.helmet"),("Body Armours","armour.chest"),("Gloves","armour.gloves"),
+            ("Boots","armour.boots"),("Quivers","armour.quiver"),("Foci","armour.focus"),
+            ("Bucklers","armour.buckler"),("Tower Shields","armour.towershield"),
+            ("Targes","armour.targe"),("Crest Shields","armour.crestshield"),("Shields","armour.shield"),
+            ("Bows","weapon.bow"),("Claws","weapon.claw"),("Daggers","weapon.dagger"),
+            ("Rune Daggers","weapon.runedagger"),("Sceptres","weapon.sceptre"),("Staves","weapon.staff"),
+            ("Warstaves","weapon.warstaff"),("Wands","weapon.wand"),("Crossbows","weapon.crossbow"),
+            ("Spears","weapon.spear"),("Flails","weapon.flail"),("Talismans","weapon.talisman"),
+            ("Traps","weapon.trap"),("One Hand Axes","weapon.oneaxe"),("One Hand Maces","weapon.onemace"),
+            ("One Hand Swords","weapon.onesword"),("Two Hand Axes","weapon.twoaxe"),
+            ("Two Hand Maces","weapon.twomace"),("Two Hand Swords","weapon.twosword"),
+            ("Jewels","jewel"),("Abyss Jewels","jewel.abyss"),("Flasks","flask"),
+            ("Charms","flask.charm"),("Waystones","map.waystone"),("Tablets","map.tablet"),
+            ("Relics","sanctum.relic"),("Wombgifts","currency"),("Skill Gems","gem.activegem"),
+            ("Support Gems","gem.supportgem"),("Meta Gems","gem.metagem")] {
+            assert_eq!(category_trade_id(class), Some(cat), "{class}");
+            let it=parse_item(&format!("Item Class: {class}\nRarity: Rare\nX\nSome Base\n--------\nItem Level: 80"));
+            let body=search_body(&it);
+            if cat!="currency" { assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],cat,"{class} {body}"); }
+            assert_eq!(body["query"]["status"]["option"],"securable","{class}");
+        }
+        // Currency goes exchange, never category search type.
+        let cur=parse_item("Item Class: Stackable Currency\nRarity: Currency\nDivine Orb\n--------\nStack Size: 1/10");
+        assert!(is_currency_item(&cur));
+        assert_eq!(exchange_body("divine")["query"]["want"][0],"divine");
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");
@@ -1220,6 +1288,7 @@ mod fetch_fixture_tests {
     #[test] fn stage2_similar_same_checked_stats_category() {
         let it=parse_item("Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 81");
         let mut body=search_body(&it);
+        body["query"]["type"]=json!("Pearl Ring");
         body["query"]["stats"][0]["filters"]=json!([
             {"id":"explicit.stat_4226189338","value":{"min":4},"disabled":false},
             {"id":"explicit.stat_2891184298","value":{"min":38},"disabled":false}]);
@@ -1228,7 +1297,8 @@ mod fetch_fixture_tests {
         assert_eq!(b2["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
         assert_eq!(b2["query"]["stats"],body["query"]["stats"],"same checked attrs");
         // No stats = no widening.
-        assert!(similar_body(&it,&search_body(&it)).is_none());
+        let mut no_stats=search_body(&it); no_stats["query"]["type"]=json!("Pearl Ring");
+        assert!(similar_body(&it,&no_stats).is_none());
     }
     #[test] fn currency_ninja_display_price() {
         assert_eq!(currency_display_price(0.01,300.0),Some((3.0,"exalted".into())));
@@ -1466,5 +1536,6 @@ pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
     let (text, url) = parse_static_currency(&v, id)?;
     crate::log::log(&format!("currency icon static id={id} name={text} url={url}"));
     fetch_image_bytes(&url)
+
 
 }

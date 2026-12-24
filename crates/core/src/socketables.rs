@@ -44,6 +44,15 @@ pub fn socketable_name_from_line(line: &str) -> Option<String> {
     None
 }
 
+/// Rune identity from its effect line when the copy names no
+/// rune: +1 spell skills in wand/staff is Hedgewitch Assandra's
+/// Rune of Wisdom (screenshot 2026-12-24, second socket empty).
+pub fn socketable_name_for_effect(line: &str) -> Option<&'static str> {
+    let l = line.to_lowercase();
+    if l.contains("to level of all spell skills") {
+        Some("Hedgewitch Assandra's Rune of Wisdom")
+    } else { None }
+}
 pub fn normalize_socketable_name(name: &str) -> String {
     canonical_socketable_name(name).to_lowercase().chars()
         .filter(|c| c.is_ascii_alphanumeric()).collect()
@@ -64,6 +73,8 @@ pub fn embedded_icon(name: &str) -> Option<&'static [u8]> {
 /// conversion runes, art path ElementalConversionRune<element>
 /// from poe2db metadata, served by the metabot CDN.
 const KNOWN_ICONS: &[(&str, &str)] = &[
+    ("hedgewitchassandrasruneofwisdom",
+     "https://metabot.gg/web/path-of-exile-2/2ditems/currency/runes/newrune1.webp"),
     ("betrayalofaldur",
      "https://metabot.gg/web/path-of-exile-2/2ditems/currency/expedition2/elementalconversionrunechaos.webp"),
     ("breathofaldur",

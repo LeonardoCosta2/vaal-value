@@ -98,6 +98,7 @@ struct CheckState {
     sample_fetched: usize,
     similar: bool,
     currency_price: Option<(f64, String)>,
+    divine_rate_exalted: f64,
 }
 
 struct App {
@@ -442,6 +443,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     settings.divine_rate_exalted = rate;
                     settings.chaos_per_divine = chaos;
                     settings.divine_rate_updated_unix = now_unix();
+                    lock_state(&state).divine_rate_exalted = rate;
                     let _ = settings.save();
                 }
                 None => ninja_down = true,
@@ -551,6 +553,22 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                             if st.listing_images.len() < 24 {
                                 st.listing_images.insert(url, bytes);
                             }
+                        }
+                    }
+                }
+                // Listing rune icons for quick view both sides.
+                {
+                    let mut names: Vec<String> = Vec::new();
+                    for l in lock_state(&state).listings.iter() {
+                        for n in &l.item.socketed {
+                            let n = socketables::canonical_socketable_name(n);
+                            if !names.contains(&n) { names.push(n); }
+                        }
+                    }
+                    for name in names {
+                        if lock_state(&state).socketable_images.contains_key(&name) { continue; }
+                        if let Some(bytes) = socketables::fetch_socketable_icon(&name) {
+                            lock_state(&state).socketable_images.insert(name, bytes);
                         }
                     }
                 }
@@ -733,7 +751,7 @@ impl App {
         self.hide_overlay_reason(ctx, "ui");
     }
     fn hide_overlay_reason(&mut self, ctx: &egui::Context, reason: &str) {
-        self.compare = None;
+        self.compare = None; self.compare_pinned = false;
         self.compare_panel_hovered = false;
         self.mouse_leave.reset();
         self.dragging_header = false;
@@ -746,6 +764,10 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
+        // Rate fetched on check thread lands in shared state;
+        // App.settings copy never saw it (rate loading forever).
+        let state_rate = lock_state(&self.state).divine_rate_exalted;
+        if state_rate > 0.0 { self.settings.divine_rate_exalted = state_rate; }
         // .top exactly: padding 10/12, orb 26, league 12px 800 gold,
         // rate icons 20 gap 6, border-bottom #484a54. Leonardo later
         // rule: X close slot reserved first at the right, league
@@ -943,18 +965,25 @@ impl App {
                     draw_image_fit(ui, img_box, tex);
                 }
                 // Sockets overlay at bottom: rune images in socket circles.
-                let rune_texes: Vec<&egui::TextureHandle> = item.modifiers.iter()
-                    .filter_map(|m| m.socketable.as_ref())
-                    .filter_map(|n| self.socketable_icons.get(&socketables::canonical_socketable_name(n)))
-                    .collect();
-                if !rune_texes.is_empty() {
+                let rune_names: Vec<String> = item.modifiers.iter()
+                    .filter_map(|m| m.socketable.clone()).collect();
+                let socket_count = item.sockets.max(rune_names.len() as u32);
+                if socket_count > 0 {
+                    let rune_texes: Vec<Option<&egui::TextureHandle>> = (0..socket_count)
+                        .map(|i| rune_names.get(i as usize)
+                            .and_then(|n| self.socketable_icons.get(
+                                &socketables::canonical_socketable_name(n)))
+                            .or_else(|| self.origin_icons.get("Rune")))
+                        .collect();
                     let n = rune_texes.len() as f32;
                     let start_x = rect.center().x - (n * 24.0 + (n - 1.0) * 4.0) / 2.0;
                     for (i, tex) in rune_texes.iter().enumerate() {
                         let c = egui::pos2(start_x + 12.0 + i as f32 * 28.0, rect.bottom() - 18.0);
                         ui.painter().circle_filled(c, 12.0, egui::Color32::from_rgb(0x11,0x18,0x27));
                         ui.painter().circle_stroke(c, 12.0, egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0x6f,0x81,0x99)));
-                        draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(18.0,18.0)), tex);
+                        if let Some(tex) = tex {
+                            draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(18.0,18.0)), tex);
+                        }
                     }
                 }
                 ui.add_space(d::ITEM_GRID_GAP);
@@ -994,8 +1023,6 @@ impl App {
                     let mut parts = vec![format!("Category {cat}")];
                     if item.sockets > 0 { parts.push(format!("Sockets {}", item.sockets)); }
                     if let Some(q) = item.quality { parts.push(format!("Quality +{q}%")); }
-                    if item.fractured_item { parts.push("Fractured".into()); }
-                    if item.twice_corrupted { parts.push("Twice Corrupted".into()); } else if item.corrupted { parts.push("Corrupted".into()); }
                     ui.add(egui::Label::new(txt(&parts.join(" · "), 12.0, col(d::TOP_TEXT))).truncate());
                 });
                 ui.add_space(d::ITEM_GRID_GAP);
@@ -1043,6 +1070,18 @@ impl App {
                 if item.fractured_item {
                     chip(ui, None, "Fractured", col(d::CHIP_CORRUPT_COLOR));
                 }
+                if item.desecrated_item {
+                    chip(ui, None, "Desecrated", col(d::CHIP_COLOR));
+                }
+                if item.mirrored {
+                    chip(ui, None, "Mirrored", col(d::CHIP_COLOR));
+                }
+                if item.sanctified {
+                    chip(ui, None, "Sanctified", col(d::CHIP_COLOR));
+                }
+                if item.unidentified {
+                    chip(ui, None, "Unidentified", col(d::CHIP_COLOR));
+                }
                 if item.twice_corrupted {
                     chip(ui, None, "Twice Corrupted", col(d::CHIP_CORRUPT_COLOR));
                 } else if item.corrupted {
@@ -1078,6 +1117,20 @@ impl App {
                         .find_map(|l| l.strip_prefix("Stack Size:"))
                         .and_then(|r| r.trim().split('/').next())
                         .and_then(|n| n.trim().parse().ok()).unwrap_or(1.0);
+                    ui.label(txt(&format!("You have x1: {:.2} · Stack x{:.0}: {:.2}", amount, stack.max(1.0), amount*stack.max(1.0)), 12.0, col(d::TOP_TEXT)));
+                    if !state.listings.is_empty() {
+                        ui.add_space(8.0);
+                        let mut curs: Vec<String> = vec![];
+                        for l in &state.listings { if !curs.contains(&l.currency) { curs.push(l.currency.clone()); } }
+                        ui.label(txt(&format!("{} matched · {}", state.search_total, curs.join(" / ")), 11.0, col(d::TOP_TEXT)));
+                        ui.label(txt("Price        Bulk        Stock        Listed", 11.0, col(d::TOP_TEXT)));
+                        for l in state.listings.iter().take(8) {
+                            ui.horizontal(|ui| {
+                                self.money(ui, l.amount, &l.currency, 13.0, 12.0, col(d::APP_TEXT), 4.0);
+                                ui.label(txt(&format!("stock {:.0} · {:.0}m", l.stock, l.age_minutes), 11.0, col(d::TOP_TEXT)));
+                            });
+                        }
+                    }
                     if stack > 1.0 {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
@@ -1228,7 +1281,7 @@ impl App {
                 });
             });
             ui.add_space(4.0);
-            for (idx, l) in state.listings.iter().take(10).enumerate() {
+            for (idx, l) in state.listings.iter().take(8).enumerate() {
                 let _ = idx;
                 if let Some((rect, clicked)) = self.listing_row(ui, total, l, idx) {
                     hovered_eye = Some((l.clone(), rect, clicked));
@@ -1246,7 +1299,7 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for (i, label) in ["Wiki", "PoEDB", "Why this price?"].iter().enumerate() {
                     if i > 0 { ui.add_space(8.0); }
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 38.0), egui::Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click());
                     ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x3a,0x4a,0x63));
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
                         inter(13.0), egui::Color32::WHITE);
@@ -2127,8 +2180,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     else if listing.instant_buyout { "instant buyout" }
                     else { "online" };
                 Some((listing.amount, listing.currency.clone(),
-                      format!("{} ago · {} · {}", age_text(listing.age_minutes),
-                              status, listing.seller),
+                      format!("{} ago · {}", age_text(listing.age_minutes), status),
                       currency_tex.clone()))
             } else { None };
             Box::new(move |ui: &mut egui::Ui| {
@@ -2209,7 +2261,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         }).collect();
         let mut right = cells.remove(1);
         let mut left = cells.remove(0);
-        row2(ui, d::COMPARE_HEADER_H + 52.0, &mut *left, &mut *right);
+        row2(ui, d::COMPARE_HEADER_H + 86.0, &mut *left, &mut *right);
     }
     for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
         if rows.is_empty() { continue; }
@@ -2227,8 +2279,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         };
         row2(ui, d::COMPARE_GROUP_H, &mut gl, &mut gr);
         for row in rows {
-            let h = d::compare_row_height(row.ours.as_deref(),
-                row.theirs.as_deref(), col_w - 8.0).max(28.0);
+            let h = (d::compare_row_height(row.ours.as_deref(),
+                row.theirs.as_deref(), col_w - 8.0) + 20.0).max(42.0);
             let ours = row.ours.clone();
             let theirs = row.theirs.clone();
             let verdict = row.verdict;
@@ -2668,7 +2720,7 @@ impl eframe::App for App {
         }
         self.overlay.settings_open = self.show_settings;
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.overlay.on_escape() {
-            log("escape hide");
+            log("escape hide"); self.compare = None; self.compare_pinned = false;
             #[cfg(windows)] win32_hide("escape");
             #[cfg(not(windows))]
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -2698,7 +2750,7 @@ impl eframe::App for App {
                 #[cfg(not(windows))] { false }
             };
             if !self.trade_hold.suppresses_hide() && !in_win32_grace && self.overlay.on_focus(focused, now_ms()) {
-                log("focus loss hide");
+                log("focus loss hide"); self.compare = None; self.compare_pinned = false;
                 #[cfg(windows)] win32_hide("focus loss");
                 #[cfg(not(windows))]
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -2731,10 +2783,10 @@ impl eframe::App for App {
                 self.overlay(ui);
             }
         });
-        if !self.show_settings {
+        if !self.show_settings && self.overlay.visible {
             self.render_compare(ctx);
         } else {
-            self.compare = None;
+            self.compare = None; self.compare_pinned = false;
             self.editing_filter = false;
         }
         // Mouse leave auto hide like EE2: cursor entered the
@@ -2753,7 +2805,6 @@ impl eframe::App for App {
                 || self.overlay.pinned
                 || self.show_settings
                 || self.compare_panel_hovered
-                || self.compare.is_some()
                 || self.dragging_header
                 || self.editing_filter;
             let inside = cursor_inside_overlay(ctx);

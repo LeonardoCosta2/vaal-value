@@ -75,6 +75,9 @@ pub struct Item {
     /// not exist as a search row (Leonardo): recorded as a chip,
     /// never a New modifier row.
     #[serde(default)] pub fractured_item: bool,
+    #[serde(default)] pub mirrored: bool,
+    #[serde(default)] pub sanctified: bool,
+    #[serde(default)] pub desecrated_item: bool,
     pub grants_skill: Option<String>,
     pub grants_skill_level: Option<u32>,
     #[serde(default)] pub waystone_tier: Option<u32>,
@@ -313,6 +316,9 @@ pub fn parse_item(text: &str) -> Item {
             }
             if line == "Unidentified" { item.unidentified = true; pending = None; continue; }
             if line == "Fractured Item" { item.fractured_item = true; pending = None; continue; }
+            if line == "Mirrored" { item.mirrored = true; pending = None; continue; }
+            if line == "Sanctified" { item.sanctified = true; pending = None; continue; }
+            if line == "Desecrated" { item.desecrated_item = true; pending = None; continue; }
             if line == "Corrupted" { item.corrupted = true; pending = None; continue; }
             if line == "Twice Corrupted" || line == "Double Corrupted" {
                 item.corrupted = true; item.twice_corrupted = true; pending = None; continue;
@@ -479,6 +485,9 @@ pub fn parse_item(text: &str) -> Item {
                     clean.replacen(&format!("{old:.0}"), &format!("{new:.0}"), 1),
                 _ => clean,
             };
+            let socketable = if origins.contains(&Origin::Rune) {
+                crate::socketables::socketable_name_for_effect(&clean).map(String::from)
+            } else { None };
             let essence = if origins.contains(&Origin::Essence) {
                 crate::essences::essence_for_mod(&clean).map(String::from)
             } else { None };
@@ -488,7 +497,7 @@ pub fn parse_item(text: &str) -> Item {
                 tier,
                 enabled, min: default_min(value, range, clean.starts_with("Gain ")), max: None,
                 affix: header.and_then(|h| h.affix), range,
-                socketable: None,
+                socketable,
                 essence,
             });
         }
@@ -780,6 +789,8 @@ mod fresh_validation_tests {
         assert!(!enabled.iter().any(|n| n.contains("Life per")));
         // Leonardo rule: runes optional, never on by default.
         assert!(it.modifiers.iter().filter(|m| m.has_origin(&Origin::Rune)).all(|m| !m.enabled));
+        assert_eq!(it.modifiers[0].socketable.as_deref(),
+            Some("Hedgewitch Assandra's Rune of Wisdom"));
     }
     #[test] fn waystone_tier_16() {
         let t="Item Class: Waystones\nRarity: Rare\nChaos Waystone\nWaystone (Tier 16)\n--------\nWaystone Tier: 16\n--------\nItem Level: 82\n--------\n25% increased Monster Damage";
