@@ -1,3 +1,6 @@
+## 0.1.41
+- Login button fix: panic in the login window thread is caught, logged and shown instead of the click looking dead; window forced visible, focused and always on top; disconnected login channel shows an error. Fallback in Settings, Market: Open login in browser (official page, Steam login) plus paste POESESSID, verified against the account profile and stored DPAPI-encrypted locally, never logged.
+
 ## 0.1.40
 - PoE account login once inside the app (Settings, Market): official login page in an in-app window, Steam login button supported, session verified against the account profile, POESESSID stored locally only and DPAPI-encrypted on Windows, never logged. Trade searches attach the session cookie so GGG uses the account rate-limit bucket instead of the stricter anonymous IP bucket. Status shows the account name, Log out clears the stored session. Honest VaalValue user agent kept, no browser UA spoof.
 - Listing table quick-view eye: real Lucide eye path, smaller (13px), with 6px padding around the hit area so it no longer sits glued to the price.

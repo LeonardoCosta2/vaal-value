@@ -145,6 +145,7 @@ struct App {
     trade_hold: vaal_core::overlay::TradeHold,
     login_rx: Option<Receiver<Result<(String, String), String>>>,
     login_status: String,
+    login_paste: String,
 }
 
 fn now_unix() -> i64 {
@@ -739,7 +740,14 @@ fn send_chat_command(text: &str) {
 #[cfg(windows)]
 fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
     let (tx, rx) = channel();
+    log("poe login button clicked, spawning login window");
     std::thread::spawn(move || {
+        // v0.1.41: a panic in this thread (tao/wry on some Windows
+        // setups) used to kill it silently: rx disconnected, UI
+        // cleared login_rx with no status, click looked dead.
+        // Catch it, log it, surface it, fallback stays available.
+        let tx2 = tx.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         use tao::{event::{Event, WindowEvent},
                   event_loop::{ControlFlow, EventLoop},
                   window::WindowBuilder};
@@ -747,16 +755,24 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
         let window = match WindowBuilder::new()
             .with_title("Log in to Path of Exile")
             .with_inner_size(tao::dpi::LogicalSize::new(900.0, 700.0))
+            .with_visible(true)
+            .with_focused(true)
+            .with_always_on_top(true)
             .build(&event_loop) {
             Ok(w) => w,
-            Err(e) => { let _ = tx.send(Err(format!("login window failed: {e}"))); return; }
+            Err(e) => { log(&format!("poe login window failed: {e}"));
+                let _ = tx.send(Err(format!("Login window failed ({e}). Use Open login in browser below, then paste the POESESSID session."))); return; }
         };
         let webview = match wry::WebViewBuilder::new()
             .with_url("https://www.pathofexile.com/login")
             .build(&window) {
             Ok(v) => v,
-            Err(e) => { let _ = tx.send(Err(format!("login webview failed: {e}"))); return; }
+            Err(e) => { log(&format!("poe login webview failed: {e}"));
+                let _ = tx.send(Err(format!("Login webview failed ({e}). Use Open login in browser below, then paste the POESESSID session."))); return; }
         };
+        window.set_visible(true);
+        window.set_focus();
+        log("poe login window open, loading official login page");
         let mut tx = Some(tx);
         let mut last_check = std::time::Instant::now()
             - std::time::Duration::from_secs(2);
@@ -788,6 +804,15 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
                 *control_flow = ControlFlow::Exit;
             }
         });
+        }));
+        if let Err(e) = result {
+            let msg = e.downcast_ref::<&str>().map(|v| v.to_string())
+                .or_else(|| e.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".into());
+            log(&format!("poe login window panicked: {msg}"));
+            let _ = tx2.send(Err(format!(
+                "Login window failed to open ({msg}). Use Open login in browser below, then paste the POESESSID session.")));
+        }
     });
     rx
 }
@@ -1695,7 +1720,11 @@ impl App {
                     self.login_rx = None;
                 }
                 Ok(Err(e)) => { self.login_status = e; self.login_rx = None; }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => { self.login_rx = None; }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    log("poe login channel disconnected without result");
+                    self.login_status = "Login window closed without a result. Try again, or use Open login in browser and paste the POESESSID session.".into();
+                    self.login_rx = None;
+                }
                 Err(_) => { ui.ctx().request_repaint_after(std::time::Duration::from_millis(500)); }
             }
         }
@@ -1802,8 +1831,33 @@ impl App {
                                 ui.label(egui::RichText::new("Login window open. Log in there, Steam button works too.").color(MUTED).size(11.0));
                             } else if ui.button("Log in to Path of Exile").clicked() {
                                 self.login_rx = Some(spawn_login_window());
-                                self.login_status.clear();
+                                self.login_status = "Opening login window...".into();
                             }
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("Window did not open? Log in in your browser, then paste the POESESSID cookie value from pathofexile.com here. It stays on this PC, encrypted, never logged.").color(MUTED).size(10.5));
+                            if ui.button("Open login in browser").clicked() {
+                                log("poe login fallback: opening official login in default browser");
+                                open_url("https://www.pathofexile.com/login");
+                                self.login_status = "Browser login opened. After logging in, paste POESESSID below.".into();
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add(egui::TextEdit::singleline(&mut self.login_paste)
+                                    .password(true).hint_text("POESESSID").desired_width(220.0));
+                                if ui.button("Use pasted session").clicked() && self.login_rx.is_none() {
+                                    let sess = self.login_paste.trim()
+                                        .trim_start_matches("POESESSID=").trim().to_string();
+                                    self.login_paste.clear();
+                                    let (tx, rx) = channel();
+                                    self.login_rx = Some(rx);
+                                    self.login_status = "Verifying session...".into();
+                                    std::thread::spawn(move || {
+                                        match vaal_core::auth::verify_session(&sess) {
+                                            Some(account) => { let _ = tx.send(Ok((sess, account))); }
+                                            None => { let _ = tx.send(Err("Session not accepted. Log in first, then copy the current POESESSID value.".into())); }
+                                        }
+                                    });
+                                }
+                            });
                         }
                         if !self.login_status.is_empty() {
                             ui.label(egui::RichText::new(&self.login_status).color(MUTED).size(11.0));
@@ -3730,7 +3784,7 @@ fn main() -> eframe::Result {
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default(),
-        login_rx: None, login_status: String::new() };
+        login_rx: None, login_status: String::new(), login_paste: String::new() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         install_fonts(&cc.egui_ctx);
         #[cfg(windows)]
