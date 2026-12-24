@@ -32,7 +32,7 @@ pub const FONT_XBOLD: &str = "InterExtraBold";
 /// Every text run sets this explicitly except .meta (1.5).
 pub const LINE_HEIGHT_NORMAL: f32 = 1.21;
 /// Reference overlay logical width the fixed grids are solved at.
-pub const DESIGN_WIDTH: f32 = 512.0;
+pub const DESIGN_WIDTH: f32 = 660.0;
 
 // .top
 pub const TOP_PADDING_Y: f32 = 10.0;
@@ -174,6 +174,8 @@ pub const TRADE_LINK_FONT_SIZE: f32 = 11.0; // weight 700
 pub const MOD_GRID_CHECK_COL: f32 = 18.0;
 pub const MOD_GRID_INPUT_COL: f32 = 52.0;
 pub const MOD_GRID_GAP: f32 = 8.0;
+/// Fixed roomy tier column, long mod names never squeeze T1.
+pub const MOD_TIER_COL: f32 = 46.0;
 pub const MOD_PADDING_Y: f32 = 7.0;
 /// Light margin-bottom between modifier items (Leonardo v0.1.15),
 /// on top of the row padding, so mods breathe without gaps.
@@ -188,11 +190,11 @@ pub const CHECK_MARGIN_TOP: f32 = 2.0;
 pub const CHECK_BG: Rgb = (0xd8, 0xb9, 0x6a);
 pub const CHECK_COLOR: Rgb = (0x1c, 0x1a, 0x14);
 pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
-pub const MOD_LINE_SIZE: f32 = 11.0;
+pub const MOD_LINE_SIZE: f32 = 10.5;
 pub const MOD_LINE_COLOR: Rgb = (0xc7, 0xc3, 0xb7);
-pub const MOD_VAL_SIZE: f32 = 12.5; // weight 800
+pub const MOD_VAL_SIZE: f32 = 12.0; // weight 800
 pub const MOD_VAL_COLOR: Rgb = (0xff, 0xff, 0xff);
-pub const ORIGIN_SIZE: f32 = 10.5;
+pub const ORIGIN_SIZE: f32 = 10.0;
 pub const ORIGIN_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const ORIGIN_MARGIN_TOP: f32 = 2.0;
 pub const TIER_MARGIN_LEFT: f32 = 7.0;
@@ -241,7 +243,7 @@ pub const LISTING_GRID_STATUS_COL: f32 = 82.0;
 pub const LISTING_GRID_GAP: f32 = 7.0;
 pub const LISTING_PADDING_Y: f32 = 7.0;
 pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
-pub const LISTING_FONT_SIZE: f32 = 12.0;
+pub const LISTING_FONT_SIZE: f32 = 11.5;
 pub const LISTING_PRICE_COLOR: Rgb = (0xff, 0xff, 0xff); // weight 900
 pub const LISTING_PRICE_GAP: f32 = 7.0;
 pub const LISTING_ICON_SIZE: f32 = 22.0;
@@ -277,7 +279,7 @@ pub const COMPARE_CARD_BORDER: Rgb = (0x48, 0x4c, 0x58);
 pub const COMPARE_CARD_PADDING: f32 = 10.0;
 pub const COMPARE_ROW_PADDING_Y: f32 = 5.0;
 pub const COMPARE_ROW_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
-pub const COMPARE_MOD_SIZE: f32 = 11.0;
+pub const COMPARE_MOD_SIZE: f32 = 10.5;
 pub const COMPARE_BETTER_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 pub const COMPARE_WORSE_COLOR: Rgb = (0xff, 0x9a, 0x9a);
 pub const COMPARE_HOVER_GRACE_MS: u64 = 300;
@@ -349,7 +351,7 @@ pub fn price_main_width(total: f32) -> f32 {
 /// .mod grid 1fr column inside panel padding.
 pub fn mod_text_width(total: f32) -> f32 {
     (total - PANEL_PADDING_X * 2.0 - MOD_GRID_CHECK_COL
-        - MOD_GRID_INPUT_COL * 2.0 - MOD_GRID_GAP * 3.0).max(80.0)
+        - MOD_TIER_COL - MOD_GRID_INPUT_COL * 2.0 - MOD_GRID_GAP * 4.0).max(80.0)
 }
 /// .listing grid 1fr price column inside panel padding.
 pub fn listing_price_width(total: f32) -> f32 {
@@ -367,14 +369,14 @@ pub fn header_league_width(total: f32, rate_width: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn grids_solve_exactly_at_512() {
+    #[test] fn grids_solve_exactly_at_design_width() {
         let w = DESIGN_WIDTH;
         assert_eq!(ITEM_PADDING * 2.0 + ITEM_IMG_BOX + item_text_width(w)
             + META_WIDTH + ITEM_GRID_GAP * 2.0, w);
         assert_eq!(PRICE_PADDING_X * 2.0 + price_main_width(w)
             + PRICE_ALT_WIDTH * 3.0 + PRICE_GRID_GAP * 3.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + MOD_GRID_CHECK_COL + mod_text_width(w)
-            + MOD_GRID_INPUT_COL * 2.0 + MOD_GRID_GAP * 3.0, w);
+            + MOD_TIER_COL + MOD_GRID_INPUT_COL * 2.0 + MOD_GRID_GAP * 4.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + listing_price_width(w)
             + LISTING_GRID_AGE_COL + LISTING_GRID_STATUS_COL
             + LISTING_GRID_GAP * 2.0, w);

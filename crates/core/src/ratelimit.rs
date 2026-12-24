@@ -21,6 +21,8 @@ pub const SEARCH_MIN_INTERVAL_MS: u64 = 2_100;
 pub const REQUEST_MIN_INTERVAL_MS: u64 = 100;
 /// Ctrl+D debounce: presses closer than this are one check.
 pub const CTRL_D_DEBOUNCE_MS: u64 = 900;
+/// UI/manual retry cap (Leonardo v0.1.25): never block 10 min.
+pub const MAX_COOLDOWN_SECS: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind { Search, Other }
@@ -111,6 +113,7 @@ impl RateBudget {
             // invent no unlock time.
             match retry_after_secs {
                 Some(wait) if wait > 0 => {
+                    let wait = wait.min(MAX_COOLDOWN_SECS);
                     self.cooldown_until_ms = self.cooldown_until_ms.max(now_ms + wait * 1000);
                     note = Some(format!("rate limit 429 cooldown {wait}s from Retry-After until_ms={}",
                                         self.cooldown_until_ms));
@@ -134,7 +137,7 @@ impl RateBudget {
                 self.search_interval_ms = 0;
             }
             if state.restriction_remaining_secs > 0 {
-                let until = now_ms + state.restriction_remaining_secs * 1000;
+                let until = now_ms + state.restriction_remaining_secs.min(MAX_COOLDOWN_SECS) * 1000;
                 if until > self.cooldown_until_ms {
                     self.cooldown_until_ms = until;
                     note = Some(format!(
@@ -190,27 +193,17 @@ static RESTORED: std::sync::Once = std::sync::Once::new();
 /// Load the persisted cooldown once per run, before any request.
 pub fn restore_persisted() {
     RESTORED.call_once(|| {
-        let until = crate::settings::Settings::load().trade_cooldown_until_unix;
-        if until > 0 {
-            let mut b = budget();
-            b.cooldown_until_ms = b.cooldown_until_ms.max((until as u64) * 1000);
-            let left = b.cooldown_remaining_secs(now_ms());
-            if left > 0 {
-                crate::log::log(&format!(
-                    "rate limit cooldown restored from settings, {left}s left, unlock_unix={until}"));
-            }
+        // v0.1.25: persisted long cooldown removed. Clear stale
+        // settings value, never block UI from old cache.
+        let mut settings = crate::settings::Settings::load();
+        if settings.trade_cooldown_until_unix != 0 {
+            settings.trade_cooldown_until_unix = 0;
+            let _ = settings.save();
+            crate::log::log("rate limit stale persisted cooldown cleared");
         }
     });
 }
-fn persist_cooldown() {
-    let until = (budget().cooldown_until_ms / 1000) as i64;
-    let mut s = crate::settings::Settings::load();
-    if s.trade_cooldown_until_unix != until {
-        s.trade_cooldown_until_unix = until;
-        let _ = s.save();
-        crate::log::log(&format!("rate limit cooldown persisted until_unix={until}"));
-    }
-}
+fn persist_cooldown() { /* in-memory only, max 10s */ }
 
 /// Retry-After is either delta-seconds or an HTTP date
 /// (IMF-fixdate). The old parser only took seconds, so a date
@@ -358,12 +351,12 @@ mod tests {
     #[test] fn cooldown_blocks_and_counts_down() {
         let mut b = RateBudget::default();
         let note = b.note_headers(&[], &[], Some(60), 429, 100_000);
-        assert!(note.unwrap().contains("60s"));
-        assert_eq!(b.cooldown_remaining_secs(100_000), 60);
-        assert_eq!(b.cooldown_remaining_secs(130_500), 30);
-        assert_eq!(b.wait_ms(RequestKind::Search, 130_000), 30_000);
-        assert!(!b.relax_allowed(130_000));
-        assert_eq!(b.cooldown_remaining_secs(160_000), 0);
+        assert!(note.unwrap().contains("10s"));
+        assert_eq!(b.cooldown_remaining_secs(100_000), 10);
+        assert_eq!(b.cooldown_remaining_secs(105_500), 5);
+        assert_eq!(b.wait_ms(RequestKind::Search, 105_000), 5_000);
+        assert!(!b.relax_allowed(105_000));
+        assert_eq!(b.cooldown_remaining_secs(110_000), 0);
         assert!(b.relax_allowed(160_000));
     }
     #[test] fn active_restriction_header_sets_cooldown() {
@@ -371,7 +364,7 @@ mod tests {
         let rules = parse_rate_rules("5:10:60");
         let states = parse_rate_states("5:10:42");
         b.note_headers(&rules, &states, None, 200, 50_000);
-        assert_eq!(b.cooldown_remaining_secs(50_000), 42);
+        assert_eq!(b.cooldown_remaining_secs(50_000), 10);
         assert!(b.tight);
     }
     #[test] fn adaptive_spacing_ample_budget_never_waits() {

@@ -63,6 +63,7 @@ pub fn fracturing_orb_icon() -> &'static [u8] {
 pub fn essence_for_mod(mod_text: &str) -> Option<&'static str> {
     let t = mod_text.to_lowercase();
     let has = |s: &str| t.contains(s);
+    if has("maximum quality") { return Some("Essence of the Breach"); }
     // Resistances first: "Fire Resistance" is Insulation, not Flames.
     if has("fire resistance") { return Some("Essence of Insulation"); }
     if has("cold resistance") { return Some("Essence of Thawing"); }
@@ -141,6 +142,7 @@ mod tests {
             Some("Essence of Ruin"));
         assert_eq!(essence_for_mod("+3 to Level of all Spell Skills"),
             Some("Essence of Sorcery"));
+        assert_eq!(essence_for_mod("+20% to Maximum Quality"), Some("Essence of the Breach"));
         assert_eq!(essence_for_mod("Something entirely unknown"), None);
     }
 }

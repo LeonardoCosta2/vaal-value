@@ -29,7 +29,7 @@ pub fn http_client() -> reqwest::blocking::Client {
 }
 fn build_http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
+        .timeout(std::time::Duration::from_secs(10))
         .user_agent(concat!("VaalValue/", env!("CARGO_PKG_VERSION"), " (+https://github.com/LeonardoCosta2/vaal-value; price check overlay)"));
     // Honour the system proxy when present (corporate networks, tests).
     if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
@@ -163,10 +163,10 @@ pub fn exchange_url(league: &str) -> String {
     format!("{TRADE_BASE}/api/trade2/exchange/poe2/{}", urlencode(league))
 }
 pub const FETCH_MAX_IDS: usize = 10;
-/// Sample size for pricing: up to 20 listings fetched in two
-/// chunks of 10, so Suggested rests on a wider sample and does
-/// not jump between checks (Leonardo v0.1.23).
-pub const FETCH_SAMPLE_IDS: usize = 20;
+/// EE2 exactly: fetch the first 10 only. Fetching 20 in two
+/// chunks spent an extra request and triggered 429
+/// Retry-After 600 in Leonardo live log (v0.1.25).
+pub const FETCH_SAMPLE_IDS: usize = 10;
 pub fn fetch_url(ids: &[String], query_id: &str) -> String {
     let ids = &ids[..ids.len().min(FETCH_MAX_IDS)];
     format!("{TRADE_BASE}/api/trade2/fetch/{}?query={}&realm=poe2", ids.join(","), query_id)
@@ -600,9 +600,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!(
         "trade fetch sample={} of total={total} in chunks of {FETCH_MAX_IDS} path=/api/trade2/fetch/<ids>?query={}&realm=poe2", ids.len(), id));
     let t_fetch = std::time::Instant::now();
-    // Two chunks of 10 when the sample is bigger than one chunk.
-    // The estimate is computed once from the full sample, never
-    // from the first chunk and then revised as more arrives.
+    // One fetch of 10, EE2 style. No extra request.
     let mut listings = Vec::new();
     let mut skipped = 0usize;
     let mut fstatus = 200u16;

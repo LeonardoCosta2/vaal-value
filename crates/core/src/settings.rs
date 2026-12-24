@@ -4,6 +4,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default)] pub settings_version: u32,
     pub language: String,          // only "en" ships until parser samples pass in another language
     pub league: String,
     pub font_size: f32,
@@ -30,7 +31,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { language: "en".into(), league: "Conquerors of Wraeclast".into(),
+        Self { settings_version: 2, language: "en".into(), league: "Conquerors of Wraeclast".into(),
             font_size: 13.0, overlay_opacity: 0.97, close_on_game_focus: true,
             start_with_windows: false,
             hotkey_price_check: "Ctrl+D".into(), hotkey_pin: "Ctrl+Alt+D".into(),
@@ -48,8 +49,18 @@ impl Settings {
         base.join("VaalValue").join("settings.json")
     }
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::path()).ok()
-            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut s: Self = std::fs::read_to_string(Self::path()).ok()
+            .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        if s.settings_version < 2 {
+            // Clear stale cache only, keep user prefs/hotkeys/league.
+            s.settings_version = 2;
+            s.trade_cooldown_until_unix = 0;
+            s.leagues_cache.clear(); s.leagues_updated_unix = 0;
+            s.divine_rate_exalted = 0.0; s.divine_rate_updated_unix = 0;
+            s.chaos_per_divine = 0.0;
+            let _ = s.save();
+        }
+        s
     }
     pub fn save(&self) -> std::io::Result<()> {
         let p = Self::path();

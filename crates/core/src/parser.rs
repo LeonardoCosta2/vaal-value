@@ -384,8 +384,16 @@ pub fn parse_item(text: &str) -> Item {
                     origins.push(o);
                 }
             }
+            // +20 Maximum Quality is Essence of the Breach mod,
+            // often Fractured+Crafted in header. Essence wins
+            // over Crafted so its icon shows beside Fractured.
+            if clean.to_lowercase().contains("maximum quality") {
+                origins.retain(|o| *o != Origin::Crafted);
+                if !origins.contains(&Origin::Essence) { origins.push(Origin::Essence); }
+            }
             origins.sort_by_key(|o| match o {
-                Origin::Desecrated => 0, Origin::Fractured => 1, _ => 2 });
+                Origin::Desecrated => 0, Origin::Essence => 1,
+                Origin::Fractured => 2, _ => 3 });
             let mut origin = origins[0].clone();
             let known = KNOWN.iter().any(|k| clean.contains(k));
             // Only plain-copy lines get the known-word guess. A brace
@@ -539,6 +547,13 @@ mod tests {
     }
 
 
+    #[test] fn woe_beads_essence_fractured_and_desecrated_fractured() {
+        let t = "Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Fractured Crafted Prefix Modifier }\n+20% to Maximum Quality\n{ Desecrated Fractured Suffix Modifier (Tier: 1) }\n+40(36-40)% to Fire Resistance";
+        let it = parse_item(t);
+        assert_eq!(it.modifiers[0].all_origins(), vec![Origin::Essence, Origin::Fractured]);
+        assert_eq!(it.modifiers[0].essence.as_deref(), Some("Essence of the Breach"));
+        assert_eq!(it.modifiers[1].all_origins(), vec![Origin::Desecrated, Origin::Fractured]);
+    }
     #[test] fn the_vertex_corruption_enhancement_header_is_metadata() {
         // Leonardo v0.1.17: { Corruption Enhancement } became a New
         // modifier row and unmapped hit 5. Header = metadata for the

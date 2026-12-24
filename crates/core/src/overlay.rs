@@ -14,7 +14,7 @@ pub const FOCUS_GRACE_MS: u64 = 4_000;
 /// never push off screen: Leonardo reported no visible close button
 /// in v0.1.3, where a right aligned layout inside a vertically
 /// scrolling area could be clipped by wider content below.
-pub const OVERLAY_WIDTH: f32 = 600.0;
+pub const OVERLAY_WIDTH: f32 = 660.0;
 pub const HEADER_PADDING: f32 = 10.0;
 pub const HEADER_ICON: f32 = 30.0;
 pub const HEADER_LEAGUE_MAX: f32 = 150.0;
@@ -334,14 +334,14 @@ pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dp
     // at most 620 logical points. Overlay height: full PoE height
     // minus 24 (12 top + 12 bottom), capped to the work area.
     let scale = dpi_scale.clamp(0.75, 2.5);
-    let mut w = (logical[0].min(620.0) * scale) as i32;
+    let mut w = (logical[0].min(680.0) * scale) as i32;
     let mut h = (logical[1] * scale) as i32;
     if let Some(a) = poe {
         let poe_w = (a.right - a.left).max(1);
         let poe_h = (a.bottom - a.top).max(1);
         let panel = (poe_w as f64 * PANEL_FRACTION).round() as i32;
         let beside = poe_w - panel - 24;
-        let quarter = (poe_w as f64 * 0.25).round() as i32;
+        let quarter = (poe_w as f64 * 0.29).round() as i32;
         w = w.min(beside.max(320)).min(quarter.max(320));
         h = if full_height { (poe_h - 24).max(320) }
             else { h.min(((poe_h as f64 * 0.70).round() as i32).max(320)) };
@@ -363,7 +363,7 @@ mod responsive_tests {
         assert!(y>=work.top && y+h<=work.bottom, "offscreen y {y}+{h}");
         let inventory_x = poe.right - (poe_w as f64*PANEL_FRACTION).round() as i32;
         assert!(x+w <= inventory_x, "covers inventory {x}+{w} > {inventory_x} at {poe_w}x{poe_h} dpi{dpi}");
-        assert!((w as f64) <= poe_w as f64 * 0.30, "too wide {w} of poe {poe_w} dpi{dpi}");
+        assert!((w as f64) <= poe_w as f64 * 0.32, "too wide {w} of poe {poe_w} dpi{dpi}");
         assert!(h >= poe_h - 74, "overlay must be full height {h} of poe {poe_h}");
     }
     #[test] fn all_resolutions_and_dpi() {
@@ -377,8 +377,8 @@ mod responsive_tests {
         let work=RectI{left:0,top:0,right:2560,bottom:1390};
         let (w,h)=responsive_size(Some(poe),work,[720.0,760.0],1.25);
         let (x,_)=overlay_position_beside_panel(Some(poe),work,w,h,Some((2200,500)));
-        assert!(w<=650 && h==1378, "his size {w}x{h} full height 1440-24 capped work 1390-12");
-        assert!((1050..=1700).contains(&x) && x+w<=1702, "his rect x={x} w={w}");
+        assert!(w<=750 && h==1378, "his size {w}x{h} full height 1440-24 capped work 1390-12");
+        assert!((900..=1700).contains(&x) && x+w<=1702, "his rect x={x} w={w}");
     }
 }
 

@@ -46,7 +46,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BG: egui::Color32 = egui::Color32::from_rgb(43, 46, 54);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(45, 47, 55);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
-const OVERLAY_SIZE: [f32; 2] = [600.0, 1100.0];
+const OVERLAY_SIZE: [f32; 2] = [660.0, 1100.0];
 const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
 const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 226, 214);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(179, 175, 163);
@@ -816,7 +816,7 @@ impl App {
                         fmt_countdown(rate_wait), rate_wait),
                         11.0, egui::Color32::from_rgb(240, 190, 150)));
                     ui.add_space(6.0);
-                    ui.label(txt("GGG caps trade searches; waiting here avoids a longer block. Nothing is retried during the countdown.",
+                    ui.label(txt("Short wait only. Press Search again after it ends; nothing auto-retries.",
                         11.0, col(d::TOP_TEXT)));
                 });
             });
@@ -1120,7 +1120,33 @@ impl App {
             }
             let mut item_edit = item.clone();
             let mut dirty = false;
-            for m in item_edit.modifiers.iter_mut() {
+            // Runes: one row side by side, image+name+checkbox,
+            // no Min/Max (Leonardo v0.1.25).
+            let rune_idx: Vec<usize> = item_edit.modifiers.iter().enumerate()
+                .filter(|(_, m)| m.socketable.is_some() || m.has_origin(&Origin::Rune))
+                .map(|(i, _)| i).collect();
+            if !rune_idx.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
+                    for i in &rune_idx {
+                        let m = &mut item_edit.modifiers[*i];
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            if mod_check(ui, &mut m.enabled) { dirty = true; }
+                            ui.add_space(5.0);
+                            let tex = m.socketable.as_ref().and_then(|n|
+                                self.socketable_icons.get(&socketables::canonical_socketable_name(n)))
+                                .or_else(|| self.origin_icons.get("Rune"));
+                            if let Some(tex) = tex { image_fit(ui, 20.0, tex); ui.add_space(5.0); }
+                            let label = m.socketable.clone().unwrap_or_else(|| m.name.clone());
+                            ui.label(txt(&label, d::MOD_LINE_SIZE, col(d::MOD_LINE_COLOR)));
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+            }
+            for m in item_edit.modifiers.iter_mut()
+                .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune)) {
                 // Named socketable: its own icon only. Generic
                 // rune art is only for unnamed rune mods.
                 // Every origin icon side by side: desecrated bone
@@ -1402,7 +1428,7 @@ impl App {
                         ui.label(txt(&format!("Rate limit {}", fmt_countdown(rate_wait)),
                             d::FOOT_FONT_SIZE, egui::Color32::from_rgb(240, 190, 150)));
                     } else {
-                        ui.label(txt("Ready in tray", d::FOOT_FONT_SIZE, col(d::FOOT_READY_COLOR)));
+                        ui.label(txt(&format!("Ready in tray · v{}", env!("CARGO_PKG_VERSION")), d::FOOT_FONT_SIZE, col(d::FOOT_READY_COLOR)));
                     }
                 });
             });
@@ -1827,10 +1853,6 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     else if special { col(d::origin_color(m.origin.label())) }
                     else { col(d::MOD_LINE_COLOR) };
                 ui.label(mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest));
-                if let Some(tier) = m.tier {
-                    ui.add_space(d::TIER_MARGIN_LEFT);
-                    tier_chip(ui, tier);
-                }
             });
             ui.add_space(d::ORIGIN_MARGIN_TOP);
             ui.horizontal(|ui| {
@@ -1864,6 +1886,12 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                         d::ORIGIN_SIZE, col(d::RANGE_COLOR)));
                 }
             });
+        });
+        ui.add_space(d::MOD_GRID_GAP);
+        // Fixed roomy tier column.
+        cell(ui, d::MOD_TIER_COL, d::MOD_INPUT_HEIGHT,
+            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            if let Some(tier) = m.tier { tier_chip(ui, tier); }
         });
         ui.add_space(d::MOD_GRID_GAP);
         for (value, hint) in [(&mut m.min, "Min"), (&mut m.max, "Max")] {
