@@ -121,19 +121,29 @@ struct BraceHeader { origin: Origin, affix: Option<String>, tier: Option<u8> }
 /// { Prefix Modifier "Aggressor's" (Tier: 2) — Life, Armour, Evasion }
 /// { Suffix Modifier "of Magma" (Tier: 2) — Elemental, Fire, Resistance }
 /// { Implicit Modifier ... } / { Fractured Prefix Modifier ... }
+/// { Enhancement } / { Corruption Enhancement \u{2014} Evasion, Energy Shield }
 fn parse_brace_header(line: &str) -> Option<BraceHeader> {
+    // EVERY brace line is advanced-description metadata for the next
+    // line, never a modifier row. Not all contain "Modifier":
+    // { Corruption Enhancement \u{2014} Evasion, Energy Shield } (The Vertex,
+    // Leonardo v0.1.17: it became a New row and inflated unmapped),
+    // { Enhancement } (anoint), { Unique Modifier }, { Rune ... }.
     let inner = line.strip_prefix('{')?.strip_suffix('}')?.trim();
-    if !inner.contains("Modifier") { return None; }
+    if inner.is_empty() { return None; }
     let lower = inner.to_lowercase();
-    let origin = if lower.contains("fractured") { Origin::Fractured }
+    let origin = if lower.contains("corruption enhancement")
+            || lower.contains("corruption enchantment") { Origin::Corrupted }
         else if lower.contains("desecrated") { Origin::Desecrated }
+        else if lower.contains("fractured") { Origin::Fractured }
+        else if lower.contains("essence") { Origin::Essence }
+        else if lower.contains("crafted") { Origin::Crafted }
+        else if lower.contains("enhancement") || lower.contains("enchant") { Origin::Enchant }
+        else if lower.contains("rune") || lower.contains("augment")
+            || lower.contains("socketable") { Origin::Rune }
         else if lower.contains("implicit") { Origin::Implicit }
         else if lower.contains("prefix") { Origin::Prefix }
         else if lower.contains("suffix") { Origin::Suffix }
-        else if lower.contains("rune") || lower.contains("augment") { Origin::Rune }
-        else if lower.contains("enchant") { Origin::Enchant }
         else if lower.contains("corrupted") { Origin::Corrupted }
-        else if lower.contains("crafted") || lower.contains("essence") { Origin::Crafted }
         else { Origin::Unknown };
     let affix = inner.split('"').nth(1).map(|s| s.to_string());
     let tier = inner.split("Tier:").nth(1)
@@ -161,13 +171,56 @@ fn clean_mod_line(line: &str) -> (String, Option<(f64, f64)>) {
             out.push(c);
         }
     }
-    (out.split_whitespace().collect::<Vec<_>>().join(" "), range)
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let joined = joined.split(" \u{2014} Unscalable Value").next().unwrap_or(&joined)
+        .split(" - Unscalable Value").next().unwrap_or(&joined).trim().to_string();
+    (joined, range)
 }
 
 /// Default search minimum: 90% of the roll, like Exiled Exchange 2
 /// (40 Fire Resistance searches from 36, +39 Life from 35).
 fn default_min(value: Option<f64>) -> Option<f64> {
     value.map(|v| if v > 0.0 { (v * 0.9).floor() } else { v })
+}
+
+
+/// Item state lines: chips/flags, never modifier rows.
+fn is_state_line(line: &str) -> bool {
+    matches!(line, "Corrupted" | "Twice Corrupted" | "Double Corrupted"
+        | "Fractured Item" | "Mirrored" | "Sanctified" | "Split"
+        | "Synthesised Item" | "Unidentified" | "Empty Socket")
+}
+
+/// Phrases the game prints inside the item that are not modifiers:
+/// flavour quotes, usage instructions, gem/support descriptions and
+/// parenthetical explanations. Real no-number mods (Has no Attribute
+/// Requirements, Cannot be Frozen) must survive, so this is a
+/// denylist of sentence shapes, never "no number = drop".
+fn is_phrase_line(line: &str) -> bool {
+    let l = line.to_lowercase();
+    line.starts_with('"') || line.starts_with('\u{201c}')
+        || (line.starts_with('(') && !line[1..].starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '-'))
+        || l.starts_with("right click") || l.starts_with("shift click")
+        || l.starts_with("place into") || l.starts_with("place this")
+        || l.starts_with("supports ") || l.starts_with("can be used")
+        || l.starts_with("travel to") || l.starts_with("opens a portal")
+        || l.starts_with("this item") || l.starts_with("drag ")
+        || l.starts_with("use this") || l.starts_with("consumes ")
+        || l.starts_with("note:") || l.starts_with("requires")
+}
+
+/// Bare socketable name line (no stat, no number): "Greater Glacial
+/// Rune", "Atziri's Soul Core of Devotion", "Carved Cunning Idol".
+/// It is provenance with its own icon/color, disabled in search,
+/// never an Unknown modifier. Stat lines carry a number or a verb
+/// phrase and never match.
+fn bare_socketable_name(line: &str) -> Option<String> {
+    if first_number(line).is_some() || line.split_whitespace().count() > 6 { return None; }
+    let l = line.to_lowercase();
+    if l.ends_with(" rune") || l.contains(" soul core") || l.ends_with(" idol")
+        || l.ends_with(" talisman") {
+        Some(line.trim().trim_end_matches('.').to_string())
+    } else { None }
 }
 
 /// Parse the text the game copies with Ctrl+C / Ctrl+Alt+C (advanced
@@ -180,6 +233,7 @@ pub fn parse_item(text: &str) -> Item {
     let mut header_lines: Vec<&str> = Vec::new();
     let mut pending: Option<BraceHeader> = None;
     for (si, sec) in sections.iter().enumerate() {
+        let mut flavour_section = false;
         for line in sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
             if let Some(v) = line.strip_prefix("Item Class:") {
                 item.item_class = v.trim().into();
@@ -202,12 +256,13 @@ pub fn parse_item(text: &str) -> Item {
             if let Some(v) = line.strip_prefix("Sockets:") {
                 item.sockets = v.matches('S').count() as u32; continue;
             }
-            if line == "Unidentified" { item.unidentified = true; continue; }
-            if line == "Fractured Item" { item.fractured_item = true; continue; }
-            if line == "Corrupted" { item.corrupted = true; continue; }
+            if line == "Unidentified" { item.unidentified = true; pending = None; continue; }
+            if line == "Fractured Item" { item.fractured_item = true; pending = None; continue; }
+            if line == "Corrupted" { item.corrupted = true; pending = None; continue; }
             if line == "Twice Corrupted" || line == "Double Corrupted" {
-                item.corrupted = true; item.twice_corrupted = true; continue;
+                item.corrupted = true; item.twice_corrupted = true; pending = None; continue;
             }
+            if is_state_line(line) { pending = None; continue; }
             if let Some(v) = line.strip_prefix("Grants Skill:") {
                 let v = v.trim();
                 if let Some(rest) = v.strip_prefix("Level ") {
@@ -215,10 +270,28 @@ pub fn parse_item(text: &str) -> Item {
                     item.grants_skill_level = it.next().and_then(|n| n.parse().ok());
                     item.grants_skill = it.next().map(|s| s.trim().into());
                 } else { item.grants_skill = Some(v.into()); }
+                pending = None;
                 continue;
             }
             if si == 0 { header_lines.push(line); continue; }
-            if line.starts_with("Requires") || line.starts_with("Note:") { continue; }
+            if flavour_section { continue; }
+            if line.starts_with('"') || line.starts_with('\u{201c}') {
+                // Flavour text section: the quote and everything
+                // after it in this section is prose, not modifiers.
+                flavour_section = true; pending = None; continue;
+            }
+            if is_phrase_line(line) { pending = None; continue; }
+            if pending.is_none() {
+                if let Some(name) = bare_socketable_name(line) {
+                    item.modifiers.push(Modifier {
+                        raw: line.to_string(), value: None, name: line.to_string(),
+                        origin: Origin::Rune, tier: None, enabled: false,
+                        min: None, max: None, affix: None, range: None,
+                        socketable: Some(name),
+                    });
+                    continue;
+                }
+            }
             // Socketable provenance: "Forged by the Betrayal of
             // Aldur" is the rune socketed in the item. It shows as
             // a Rune row with that rune's own icon and color, and
@@ -237,18 +310,26 @@ pub fn parse_item(text: &str) -> Item {
                 pending = Some(header);
                 continue;
             }
-            // Defences and other colon properties: chips, not modifiers.
-            if let Some((name, rest)) = line.split_once(':') {
-                if PROPERTIES.contains(&name.trim()) {
-                    if let Some(value) = first_number(rest) {
-                        item.properties.push(Property {
-                            name: name.trim().into(), value,
-                            augmented: rest.contains("(augmented)"),
-                        });
+            // "Name: value" lines are properties/metadata (defences,
+            // Cast Time, Mana Cost, Stack Size, Revives Available),
+            // never modifiers. Grants Skill handled above; no real
+            // modifier line carries a colon label.
+            if pending.is_none() {
+                if let Some((name, rest)) = line.split_once(':') {
+                    let name = name.trim();
+                    if !name.is_empty() && name.chars().count() <= 40
+                        && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                        if PROPERTIES.contains(&name) {
+                            if let Some(value) = first_number(rest) {
+                                item.properties.push(Property {
+                                    name: name.into(), value,
+                                    augmented: rest.contains("(augmented)"),
+                                });
+                            }
+                        }
+                        continue;
                     }
-                    continue;
                 }
-                if !line.starts_with('+') && first_number(line).is_none() { continue; }
             }
             let header = pending.take();
             let (clean, range) = clean_mod_line(line);
@@ -256,7 +337,10 @@ pub fn parse_item(text: &str) -> Item {
             let mut origin = header.as_ref().map(|h| h.origin.clone())
                 .unwrap_or_else(|| origin_of(line));
             let known = KNOWN.iter().any(|k| clean.contains(k));
-            if origin == Origin::Unknown && known { origin = Origin::Suffix; }
+            // Only plain-copy lines get the known-word guess. A brace
+            // header already told us the origin; Unknown there (unique
+            // mods) stays New instead of a fabricated Suffix.
+            if header.is_none() && origin == Origin::Unknown && known { origin = Origin::Suffix; }
             let value = first_number(&clean);
             // EE2 default selection (create-stat-filters.ts): explicit
             // prefix/suffix only when tier <= 2, desecrated/crafted off,
@@ -366,6 +450,81 @@ mod tests {
         let it = parse_item(t);
         assert_eq!(it.modifiers[0].origin, Origin::Desecrated);
         assert_eq!(it.modifiers[1].origin, Origin::Essence);
+    }
+
+
+    #[test] fn the_vertex_corruption_enhancement_header_is_metadata() {
+        // Leonardo v0.1.17: { Corruption Enhancement } became a New
+        // modifier row and unmapped hit 5. Header = metadata for the
+        // next line; flavour and state lines are not modifiers.
+        let t = "Item Class: Helmets\nRarity: Unique\nThe Vertex\nTribal Mask\n--------\nEvasion Rating: 210 (augmented)\nEnergy Shield: 72 (augmented)\n--------\nRequires: Level 33\n--------\nSockets: S \n--------\nItem Level: 82\n--------\n{ Corruption Enhancement \u{2014} Evasion, Energy Shield }\n20(15-25)% increased Evasion and Energy Shield\n--------\nHas no Attribute Requirements\n125(100-150)% increased Evasion and Energy Shield\n25(20-30)% increased Critical Hit Chance\n+15(13-17)% to Chaos Resistance\nEquipment has no Attribute Requirements\n--------\n\"A queen should be seen, admired, but never touched.\"\n--------\nCorrupted";
+        let it = parse_item(t);
+        assert_eq!(it.name, "The Vertex"); assert_eq!(it.base, "Tribal Mask");
+        assert!(it.corrupted); assert_eq!(it.properties.len(), 2);
+        let names: Vec<&str> = it.modifiers.iter().map(|m| m.name.as_str()).collect();
+        assert!(!names.iter().any(|n| n.contains('{') || n.contains("Corruption Enhancement")
+            || n.contains("queen")), "{names:?}");
+        assert_eq!(it.modifiers.len(), 6, "{names:?}");
+        let ench = &it.modifiers[0];
+        assert_eq!(ench.origin, Origin::Corrupted);
+        assert_eq!(ench.name, "20% increased Evasion and Energy Shield");
+        assert_eq!(ench.range, Some((15.0, 25.0)));
+        // Real no-number unique mods survive phrase filtering.
+        assert!(names.contains(&"Has no Attribute Requirements"));
+        assert!(names.contains(&"Equipment has no Attribute Requirements"));
+    }
+
+    #[test] fn every_advanced_header_is_metadata_never_a_row() {
+        let cases: &[(&str, Origin)] = &[
+            ("{ Implicit Modifier \u{2014} Resistance }", Origin::Implicit),
+            ("{ Prefix Modifier \"Stalwart\" (Tier: 2) \u{2014} Life }", Origin::Prefix),
+            ("{ Suffix Modifier \"of Magma\" (Tier: 1) \u{2014} Fire }", Origin::Suffix),
+            ("{ Fractured Prefix Modifier \"Charged\" (Tier: 1) }", Origin::Fractured),
+            ("{ Desecrated Suffix Modifier \"of Kurgal\" (Tier: 1) }", Origin::Desecrated),
+            ("{ Essence Prefix Modifier }", Origin::Essence),
+            ("{ Crafted Suffix Modifier }", Origin::Crafted),
+            ("{ Enhancement }", Origin::Enchant),
+            ("{ Corruption Enhancement \u{2014} Attack }", Origin::Corrupted),
+            ("{ Rune Modifier }", Origin::Rune),
+            ("{ Augment Modifier }", Origin::Rune),
+            ("{ Unique Modifier }", Origin::Unknown),
+        ];
+        for (header, want) in cases {
+            let t = format!("Item Class: Helmets\nRarity: Rare\nX\nCryptic Helm\n--------\nItem Level: 80\n--------\n{header}\n+40(36-40)% to Fire Resistance");
+            let it = parse_item(&t);
+            assert_eq!(it.modifiers.len(), 1, "{header}: {:?}", it.modifiers.iter().map(|m| &m.name).collect::<Vec<_>>());
+            assert_eq!(it.modifiers[0].origin, *want, "{header}");
+            assert_eq!(it.modifiers[0].name, "+40% to Fire Resistance");
+        }
+    }
+
+    #[test] fn ghoul_chant_headers_rune_and_state_lines() {
+        let t = "Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nSpirit: 100\n--------\nRequires: Level 78, 98 Int\n--------\nSockets: S S \n--------\nItem Level: 82\n--------\n{ Implicit Modifier \u{2014} Damage }\n44(40-50)% increased Lightning Damage\n{ Desecrated Prefix Modifier \"of Amanamu\" (Tier: 1) }\n+4(4-5) to Level of all Spell Skills\n{ Fractured Suffix Modifier \"of Finesse\" (Tier: 1) }\n38(33-40)% increased Cast Speed\nGain 12% of Damage as Extra Chaos Damage (rune)\nForged by the Betrayal of Aldur\n--------\nFractured Item";
+        let it = parse_item(t);
+        let names: Vec<&str> = it.modifiers.iter().map(|m| m.name.as_str()).collect();
+        assert!(!names.iter().any(|n| n.contains('{') || n.contains("Fractured Item")), "{names:?}");
+        assert_eq!(it.modifiers[0].origin, Origin::Implicit);
+        assert_eq!(it.modifiers[1].origin, Origin::Desecrated);
+        assert!(!it.modifiers[1].enabled, "desecrated off by default");
+        assert_eq!(it.modifiers[2].origin, Origin::Fractured);
+        assert_eq!(it.modifiers[3].origin, Origin::Rune);
+        let forged = it.modifiers.iter().find(|m| m.socketable.is_some()).unwrap();
+        assert_eq!(forged.socketable.as_deref(), Some("Betrayal of Aldur"));
+        assert!(!forged.enabled);
+        assert!(it.fractured_item);
+        assert_eq!(it.properties.len(), 1, "Spirit is a property chip");
+    }
+
+    #[test] fn phrases_properties_grants_socketables_not_modifiers() {
+        let t = "Item Class: Skill Gems\nRarity: Gem\nSpark\n--------\nCast Time: 0.70 sec\nCritical Hit Chance: 9.00%\nMana Cost: 42\n--------\nRequires: Level 70, 98 Int\n--------\nGrants Skill: Level 20 Spark\n--------\nRight click this item then left click a socket to place it.\nShift click to unstack.\nSupports any skill that hits enemies.\n(Flavour explanation in parentheses.)\nGreater Glacial Rune\n+18% to Cold Resistance (rune)\n--------\nCorrupted";
+        let it = parse_item(t);
+        assert_eq!(it.grants_skill.as_deref(), Some("Spark"));
+        let names: Vec<&str> = it.modifiers.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(it.modifiers[0].socketable.as_deref(), Some("Greater Glacial Rune"));
+        assert!(!it.modifiers[0].enabled);
+        assert_eq!(it.modifiers[1].name, "+18% to Cold Resistance");
+        assert_eq!(it.modifiers[1].origin, Origin::Rune);
     }
 
     #[test] fn dire_crown_advanced_description() {

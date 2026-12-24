@@ -1,3 +1,8 @@
+## v0.1.18
+- Parser: every advanced-description brace header is metadata for the next line, never a modifier row. { Corruption Enhancement } on The Vertex no longer becomes a New modifier (unmapped inflated); { Enhancement }, desecrated/fractured/essence/crafted/rune/augment/unique headers audited the same way.
+- Phrases inside the item are not modifiers: flavour quote sections, usage instructions, gem/support descriptions, parenthetical explanations, "Name: value" property lines (Cast Time, Mana Cost, Spirit), requirements, grants and state lines filtered; bare socketable names become disabled provenance rows with their own icon/color. Real no-number mods survive.
+- Log lists parsed modifiers with origin and enabled state. Fixtures: The Vertex corrupted, Dire Crown, Ghoul Chant.
+
 ## v0.1.17
 - Suggested block one baseline grid: Suggested/Quick/Fair/Patient labels, values and sub labels share fixed label/value/sub row heights, alt columns no longer offset 7px below the main block.
 - Quick sale anchored under the cheapest valid fresh listing: cheapest 30 with median ~47 no longer gives Quick 39. Invariant quick < suggested < fair < patient enforced in Divine and again in display currency after conversion rounding, Quick never at/above the cheapest anchor. Extreme low outlier treated as likely bait only with an explanation in Why this price, anchored under the next valid listing. Estimate inputs and outputs logged.

@@ -249,7 +249,10 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
             };
             if !is_current(&state, generation) { log("stale check discarded after clipboard"); return; }
             let item = parse_item(&text);
-            log(&format!("parsed item: {} ({})", item.name, item.base));
+            log(&format!("parsed item: {} ({}) mods=[{}]", item.name, item.base,
+                item.modifiers.iter().map(|m| format!("{}:{}{}", m.origin.label(), m.name,
+                    if m.enabled { "" } else { " (off)" }))
+                    .collect::<Vec<_>>().join(" | ")));
             search_item(state, settings, item, generation);
         }));
         if result.is_err() {
