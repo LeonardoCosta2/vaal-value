@@ -1,3 +1,8 @@
+## v0.1.17
+- Suggested block one baseline grid: Suggested/Quick/Fair/Patient labels, values and sub labels share fixed label/value/sub row heights, alt columns no longer offset 7px below the main block.
+- Quick sale anchored under the cheapest valid fresh listing: cheapest 30 with median ~47 no longer gives Quick 39. Invariant quick < suggested < fair < patient enforced in Divine and again in display currency after conversion rounding, Quick never at/above the cheapest anchor. Extreme low outlier treated as likely bait only with an explanation in Why this price, anchored under the next valid listing. Estimate inputs and outputs logged.
+- Per-listing arrow link removed; only Open in Trade full search on the PoE site. Eye compare stays.
+
 ## v0.1.15
 - Rate limit budget like EE2: one global queue for every trade request, 2s minimum between searches (relax levels included), 400ms between other trade calls, Ctrl+D debounced, X-Rate-Limit headers parsed, cooldown from Retry-After or active restriction, nothing sent during cooldown, relax stops when the header budget is tight, fetch only first 10 ids. Stats index in memory, leagues cached 1h, currency rates map cached 31min, data/static once per run.
 - Rate limit visible: countdown band under the header with next search time and why, Search button disabled with timer, footer shows the countdown instead of Ready.

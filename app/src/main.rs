@@ -527,19 +527,6 @@ fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Respo
     resp
 }
 
-/// Lucide arrow-up-right, drawn as vector paths.
-fn lucide_arrow(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-    let p = ui.painter();
-    let stroke = egui::Stroke::new(1.8_f32, color);
-    let a = egui::pos2(rect.left() + size * 0.22, rect.bottom() - size * 0.22);
-    let b = egui::pos2(rect.right() - size * 0.22, rect.top() + size * 0.22);
-    p.line_segment([a, b], stroke);
-    p.line_segment([egui::pos2(rect.left() + size * 0.28, b.y), b], stroke);
-    p.line_segment([b, egui::pos2(b.x, rect.bottom() - size * 0.28)], stroke);
-    resp
-}
-
 /// Send a chat command: clipboard + Enter, Ctrl+V, Enter. Windows only;
 /// the key press is the user's explicit trigger, nothing sends alone.
 fn send_chat_command(text: &str) {
@@ -917,18 +904,28 @@ impl App {
             if let Some(e) = &state.estimate {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    cell(ui, d::price_main_width(total), 62.0,
+                    // One baseline grid for all four columns:
+                    // label/value/sub rows fixed height, nothing
+                    // offset below the main suggested block.
+                    cell(ui, d::price_main_width(total), d::PRICE_BLOCK_H,
                         egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        ui.label(small_caps("Suggested price to sell",
-                            d::PRICE_SMALL_SIZE, col(d::PRICE_SMALL_COLOR),
-                            d::PRICE_SMALL_LETTER_SPACING_EM, false));
+                        cell(ui, d::price_main_width(total), d::PRICE_LABEL_ROW_H,
+                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(small_caps("Suggested price to sell",
+                                d::PRICE_SMALL_SIZE, col(d::PRICE_SMALL_COLOR),
+                                d::PRICE_SMALL_LETTER_SPACING_EM, false));
+                        });
                         ui.add_space(d::PRICE_SMALL_MARGIN_BOTTOM);
-                        self.money(ui, e.suggested_amount, &e.currency,
-                            d::PRICE_MAIN_ICON, d::PRICE_MAIN_SIZE,
-                            col(d::PRICE_MAIN_COLOR), d::PRICE_MAIN_GAP);
+                        cell(ui, d::price_main_width(total), d::PRICE_VALUE_ROW_H,
+                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            self.money(ui, e.suggested_amount, &e.currency,
+                                d::PRICE_MAIN_ICON, d::PRICE_MAIN_SIZE,
+                                col(d::PRICE_MAIN_COLOR), d::PRICE_MAIN_GAP);
+                        });
                         ui.add_space(d::PRICE_SUB_MARGIN_TOP);
-                        ui.horizontal_wrapped(|ui| {
+                        cell(ui, d::price_main_width(total), d::PRICE_SUB_ROW_H,
+                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             ui.label(bold(&format!("{}% sell chance", e.sell_chance),
                                 d::PRICE_SUB_SIZE, col(d::PRICE_SUB_STRONG_COLOR)));
@@ -941,23 +938,28 @@ impl App {
                         ("Fair", e.fair_amount, col(d::PRICE_MAIN_COLOR), "market value"),
                         ("Patient", e.patient_amount, col(d::PRICE_MAIN_COLOR), "several days")] {
                         ui.add_space(d::PRICE_GRID_GAP);
-                        cell(ui, d::PRICE_ALT_WIDTH, 62.0,
+                        cell(ui, d::PRICE_ALT_WIDTH, d::PRICE_BLOCK_H,
                             egui::Layout::top_down(egui::Align::Max), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            // Alt block centered in the row.
-                            ui.add_space(7.0);
-                            ui.label(small_caps(label, d::PRICE_SMALL_SIZE,
-                                col(d::PRICE_SMALL_COLOR),
-                                d::PRICE_SMALL_LETTER_SPACING_EM, false));
+                            cell(ui, d::PRICE_ALT_WIDTH, d::PRICE_LABEL_ROW_H,
+                                egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(small_caps(label, d::PRICE_SMALL_SIZE,
+                                    col(d::PRICE_SMALL_COLOR),
+                                    d::PRICE_SMALL_LETTER_SPACING_EM, false));
+                            });
                             ui.add_space(d::PRICE_SMALL_MARGIN_BOTTOM);
-                            // .alt .v right aligned, icon 20 gap 5.
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            cell(ui, d::PRICE_ALT_WIDTH, d::PRICE_VALUE_ROW_H,
+                                egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 self.money(ui, value, &e.currency, d::PRICE_ALT_ICON,
                                     d::PRICE_ALT_SIZE, color, d::PRICE_ALT_GAP);
                             });
-                            ui.label(txt(sub, d::PRICE_ALT_SPAN_SIZE,
-                                col(d::PRICE_ALT_SPAN_COLOR)));
+                            ui.add_space(d::PRICE_SUB_MARGIN_TOP);
+                            cell(ui, d::PRICE_ALT_WIDTH, d::PRICE_SUB_ROW_H,
+                                egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(txt(sub, d::PRICE_ALT_SPAN_SIZE,
+                                    col(d::PRICE_ALT_SPAN_COLOR)));
+                            });
                         });
                     }
                 });
@@ -993,6 +995,12 @@ impl App {
                             e.valid, e.ignored, e.confidence), 11.0, col(d::TOP_TEXT)));
                     });
                     ui.add_space(4.0);
+                }
+                if let Some(e) = &state.estimate {
+                    if !e.note.is_empty() {
+                        ui.label(txt(&e.note, 11.0, col(d::TOP_TEXT)));
+                        ui.add_space(4.0);
+                    }
                 }
                 ui.label(txt("Fresh instant buyout listings weighted most. Inflated, duplicate and stale listings removed. Exact resistances by type. Chance and time are estimates, never a guarantee.",
                     11.0, col(d::TOP_TEXT)));
@@ -1076,7 +1084,7 @@ impl App {
             });
             ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
             for l in state.listings.iter().take(20) {
-                if let Some(rect) = self.listing_row(ui, total, l, &state.search_id) {
+                if let Some(rect) = self.listing_row(ui, total, l) {
                     hovered_eye = Some((l.clone(), rect));
                 }
             }
@@ -1111,10 +1119,10 @@ impl App {
         self.footer(ui);
     }
 
-    /// .listing grid 1fr 42px 82px 18px gap 7, padding 7/0,
+    /// .listing grid 1fr 42px 82px gap 7, padding 7/0, no per-listing arrow link (only Open in Trade full search),
     /// border-top. Returns the eye rect while hovered.
-    fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing,
-                   search_id: &str) -> Option<egui::Rect> {
+    fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing)
+                   -> Option<egui::Rect> {
         let mut eye_hover = None;
         ui.add_space(d::LISTING_PADDING_Y);
         let row_rect = ui.horizontal(|ui| {
@@ -1148,14 +1156,6 @@ impl App {
                         egui::Sense::hover());
                     ui.painter().circle_filled(rect.center(),
                         d::STATUS_DOT_SIZE / 2.0, col(d::STATUS_DOT_COLOR));
-                }
-            });
-            ui.add_space(d::LISTING_GRID_GAP);
-            cell(ui, d::LISTING_GRID_ARROW_COL, d::LISTING_ICON_SIZE,
-                egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let arrow = lucide_arrow(ui, d::ARROW_SIZE, col(d::ARROW_COLOR));
-                if arrow.clicked() && !search_id.is_empty() {
-                    open_url(&trade::listing_url(&self.settings.league, search_id));
                 }
             });
         }).response.rect;

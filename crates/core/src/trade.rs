@@ -499,7 +499,6 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
 pub fn open_in_trade_url(league: &str, search_id: &str) -> String {
     format!("{TRADE_BASE}/trade2/search/poe2/{}/{}", urlencode(league), search_id)
 }
-pub fn listing_url(league: &str, search_id: &str) -> String { open_in_trade_url(league, search_id) }
 
 fn urlencode(s: &str) -> String { s.replace(' ', "%20") }
 

@@ -72,6 +72,9 @@ pub struct Estimate {
     #[serde(default)] pub fair_amount: f64,
     #[serde(default)] pub patient_amount: f64,
     pub valid: usize, pub ignored: usize, pub confidence: String,
+    /// Explanation when the cheapest visible listing was not used
+    /// as the quick-sale anchor (likely bait), shown in Why.
+    #[serde(default)] pub note: String,
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -110,27 +113,54 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let fair = median(prices.clone());
     let demand = valid.iter().filter(|l| l.in_demand || l.gone).count() as f64;
     let demand_boost = (demand / valid.len() as f64).min(0.5);
+    // Cheapest valid FRESH listing anchors the sell prices. The old
+    // floor max(cheapest*0.85, fair*0.70) pushed Quick UP toward the
+    // median: cheapest 30 with median ~47 gave Quick 39, above a
+    // listing anyone can buy right now. That can never sell first.
+    let mut fresh_prices: Vec<f64> = valid.iter()
+        .filter(|l| l.age_minutes <= 4320.0)
+        .map(|l| l.price_divine).collect();
+    if fresh_prices.is_empty() { fresh_prices = prices.clone(); }
+    fresh_prices.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let cheapest = fresh_prices[0];
+    // One extreme low outlier far under both median and the next
+    // listing is likely bait/price fixing: anchor on the next
+    // listing instead and say so, never silently price above a
+    // real cheapest without explanation.
+    let (anchor, note) = if fresh_prices.len() >= 4
+        && cheapest < fair * 0.5
+        && fresh_prices[1] > cheapest * 1.8 {
+        (fresh_prices[1], format!(
+            "Cheapest listing at {:.3} Divine ignored as likely bait, far under the next listing. Quick is anchored under the next valid listing instead.", cheapest))
+    } else { (cheapest, String::new()) };
     // Scale-aware: values are in Divine, a 10 Exalted ring is 0.034
-    // Divine. Flooring/rounding to 1.0 Divine made Suggested show
-    // 292 Exalted (the whole Divine rate) for Rune Loop listings at
-    // 10 Exalted. Never floor to 1; round relative to magnitude.
-    let mut suggested = fair * (0.91 + demand_boost * 0.06);
-    let cheapest = prices.iter().cloned().fold(f64::INFINITY, f64::min);
-    let floor = (cheapest * 0.85).max(fair * 0.70);
-    let mut quick = (fair * 0.83).max(floor).min(suggested * 0.97);
+    // Divine. Never floor to 1; round relative to magnitude.
+    // Suggested sits at most just above the cheapest valid listing
+    // (it must compete with it), Quick strictly below it.
+    let mut suggested = (fair * (0.91 + demand_boost * 0.06)).min(anchor * 1.05);
+    if suggested >= fair { suggested = fair * 0.91; }
+    let quick_cap = (anchor * 0.95).min(suggested * 0.92);
+    let floor = (fair * 0.70).min(quick_cap);
+    let mut quick = (fair * 0.83).clamp(floor, quick_cap);
     let mut patient = fair * 1.17;
-    // Sanity: suggested/quick/fair/patient stay near listing cluster.
     if fair > 0.0 && (suggested > fair * 3.0 || suggested <= 0.0) {
         crate::log::log(&format!("estimate sanity clamp suggested={suggested} fair={fair} median={med}"));
         suggested = fair * 0.91;
+        quick = quick.min(suggested * 0.92).min(anchor * 0.95);
     }
-    quick = quick.clamp(fair * 0.5, suggested * 0.99);
     patient = patient.clamp(fair * 1.01, fair * 3.0);
     let round_rel = |v: f64| if v >= 10.0 { v.round() }
         else if v >= 1.0 { (v * 10.0).round() / 10.0 }
         else { (v * 1000.0).round() / 1000.0 };
-    let (suggested, quick, fair_r, patient) =
-        (round_rel(suggested), round_rel(quick), round_rel(fair), round_rel(patient));
+    let step_rel = |v: f64| if v >= 10.0 { 1.0 } else if v >= 1.0 { 0.1 } else { 0.001 };
+    // Rounding must never break quick < suggested < fair < patient
+    // or lift Quick to/above the cheapest anchor.
+    let fair_r = round_rel(fair);
+    let patient = round_rel(patient).max(fair_r + step_rel(fair_r));
+    let suggested = round_rel(suggested).min(fair_r - step_rel(fair_r));
+    let quick = round_rel(quick)
+        .min(suggested - step_rel(suggested))
+        .min(anchor - step_rel(anchor));
     let chance = (78.0 + demand_boost * 30.0).min(94.0) as u32;
     // Dominant currency among valid listings (mode). Cheap ring
     // listed in Exalted suggests Exalted, Chaos listings suggest
@@ -145,14 +175,27 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let factor = if units_per_divine > 0.0 { units_per_divine } else { 1.0 };
     let amt = |v: f64| { let a = v * factor;
         if a >= 10.0 { a.round() } else { (a * 10.0).round() / 10.0 } };
+    // Same invariant in DISPLAY currency after conversion rounding:
+    // 28.5 Divine-equivalent must not round to a Quick at/above a
+    // 30 listing, and amounts stay strictly ordered.
+    let fair_amount = amt(fair_r);
+    let step_amt = if fair_amount >= 10.0 { 1.0 } else { 0.1 };
+    let patient_amount = amt(patient).max(fair_amount + step_amt);
+    let suggested_amount = amt(suggested).min(fair_amount - step_amt);
+    let anchor_amount = anchor * factor;
+    let quick_amount = amt(quick)
+        .min(suggested_amount - step_amt)
+        .min(((anchor_amount - step_amt) / step_amt).floor() * step_amt);
+    crate::log::log(&format!(
+        "estimate inputs valid_prices_divine={prices:?} fresh_cheapest={cheapest:.4} anchor={anchor:.4} fair={fair:.4} currency={currency} units_per_divine={factor:.4} outputs quick={quick:.4} suggested={suggested:.4} fair={fair_r:.4} patient={patient:.4} amounts quick={quick_amount} suggested={suggested_amount} fair={fair_amount} patient={patient_amount} note={note:?}"));
     Some(Estimate {
-        suggested, quick: quick.min(suggested), fair: fair_r, patient,
+        suggested, quick, fair: fair_r, patient,
         sell_chance: chance,
         expected: if chance >= 88 { "likely within 2h".into() } else { "likely within a day".into() },
         valid: valid.len(), ignored,
         confidence: if valid.len() >= 10 { "high".into() } else if valid.len() >= 4 { "medium".into() } else { "low".into() },
-        suggested_amount: amt(suggested), quick_amount: amt(quick),
-        fair_amount: amt(fair_r), patient_amount: amt(patient), currency,
+        suggested_amount, quick_amount,
+        fair_amount, patient_amount, currency, note,
     })
 }
 
@@ -175,6 +218,37 @@ mod tests {
         let e = estimate(&v).unwrap();
         assert!(e.quick < e.suggested && e.suggested < e.fair && e.fair < e.patient, "{e:?}");
         assert!(e.quick >= e.fair * 0.65, "quick not desperation: {e:?}");
+    }
+    #[test] fn quick_below_cheapest_30_never_39() {
+        // Leonardo live: a listing at 30, Quick showed 39.
+        let v: Vec<Listing> = [30.0,45.0,47.0,49.0,51.0,53.0].iter().enumerate()
+            .map(|(i,p)| l(*p, 30.0, &format!("s{i}"))).collect();
+        let e = estimate(&v).unwrap();
+        assert!(e.quick < 30.0 && e.quick_amount < 30.0, "{e:?}");
+        assert!(e.quick < e.suggested && e.suggested < e.fair && e.fair < e.patient, "{e:?}");
+        assert!(e.quick_amount < e.suggested_amount
+            && e.suggested_amount < e.fair_amount
+            && e.fair_amount < e.patient_amount, "{e:?}");
+    }
+    #[test] fn quick_below_cheapest_after_currency_rounding() {
+        // Cheapest 30 Exalted, cluster far above: conversion and
+        // integer rounding must not lift Quick to/above 30.
+        let v: Vec<Listing> = [30.0,45.0,47.0,49.0,51.0].iter().enumerate().map(|(i,ex)| {
+            let mut x=l(ex/292.0,30.0,&format!("s{i}")); x.amount=*ex; x.currency="exalted".into(); x
+        }).collect();
+        let e=estimate(&v).unwrap();
+        assert_eq!(e.currency,"exalted");
+        assert!(e.quick_amount < 30.0, "{e:?}");
+        assert!(e.quick_amount < e.suggested_amount
+            && e.suggested_amount < e.fair_amount
+            && e.fair_amount < e.patient_amount, "{e:?}");
+    }
+    #[test] fn bait_cheapest_explained_not_silent() {
+        let v: Vec<Listing> = [5.0,45.0,47.0,49.0,51.0].iter().enumerate()
+            .map(|(i,p)| l(*p, 30.0, &format!("s{i}"))).collect();
+        let e = estimate(&v).unwrap();
+        assert!(!e.note.is_empty(), "{e:?}");
+        assert!(e.quick < 45.0, "anchored under next valid: {e:?}");
     }
     #[test] fn stale_and_non_instant_ignored() {
         let mut v: Vec<Listing> = (0..5).map(|i| l(20.0 + i as f64, 30.0, &format!("s{i}"))).collect();

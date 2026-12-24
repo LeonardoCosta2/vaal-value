@@ -125,6 +125,14 @@ pub const PRICE_ALT_SPAN_COLOR: Rgb = (0x96, 0x91, 0x84);
 /// amount + non-Divine currency name) so the 1fr main column is
 /// solved exactly, never percent widths.
 pub const PRICE_ALT_WIDTH: f32 = 70.0;
+/// Suggested/Quick/Fair/Patient share ONE baseline grid: same
+/// label row, same value row, same sub row heights in all four
+/// columns, so no column sits below the main suggested block.
+pub const PRICE_LABEL_ROW_H: f32 = 12.0;
+pub const PRICE_VALUE_ROW_H: f32 = 25.0;
+pub const PRICE_SUB_ROW_H: f32 = 14.0;
+pub const PRICE_BLOCK_H: f32 = PRICE_LABEL_ROW_H + PRICE_SMALL_MARGIN_BOTTOM
+    + PRICE_VALUE_ROW_H + PRICE_SUB_MARGIN_TOP + PRICE_SUB_ROW_H;
 
 // .togglebar / .switchrow / .switch
 pub const TOGGLE_PADDING_Y: f32 = 10.0;
@@ -230,7 +238,6 @@ pub const MOD_INPUT_FONT_SIZE: f32 = 12.0;
 // .listing
 pub const LISTING_GRID_AGE_COL: f32 = 42.0;
 pub const LISTING_GRID_STATUS_COL: f32 = 82.0;
-pub const LISTING_GRID_ARROW_COL: f32 = 18.0;
 pub const LISTING_GRID_GAP: f32 = 7.0;
 pub const LISTING_PADDING_Y: f32 = 7.0;
 pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
@@ -245,8 +252,6 @@ pub const STATUS_DOT_SIZE: f32 = 8.0;
 pub const STATUS_DOT_COLOR: Rgb = (0x69, 0xc7, 0x79);
 pub const STATUS_LABEL_SIZE: f32 = 10.5; // weight 600, Bold cut
 pub const STATUS_LABEL_COLOR: Rgb = (0xd9, 0xb4, 0x5f);
-pub const ARROW_SIZE: f32 = 15.0;
-pub const ARROW_COLOR: Rgb = (0x8f, 0x8b, 0x7e);
 
 // .foot
 pub const FOOT_GAP: f32 = 14.0;
@@ -295,8 +300,8 @@ pub fn mod_text_width(total: f32) -> f32 {
 /// .listing grid 1fr price column inside panel padding.
 pub fn listing_price_width(total: f32) -> f32 {
     (total - PANEL_PADDING_X * 2.0 - LISTING_GRID_AGE_COL
-        - LISTING_GRID_STATUS_COL - LISTING_GRID_ARROW_COL
-        - LISTING_GRID_GAP * 3.0).max(80.0)
+        - LISTING_GRID_STATUS_COL
+        - LISTING_GRID_GAP * 2.0).max(80.0)
 }
 /// Header league 1fr space: orb, left gap, top gap, rate budget,
 /// close gap and close slot are all reserved first.
@@ -318,7 +323,7 @@ mod tests {
             + MOD_GRID_INPUT_COL * 2.0 + MOD_GRID_GAP * 3.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + listing_price_width(w)
             + LISTING_GRID_AGE_COL + LISTING_GRID_STATUS_COL
-            + LISTING_GRID_ARROW_COL + LISTING_GRID_GAP * 3.0, w);
+            + LISTING_GRID_GAP * 2.0, w);
         // Footer groups + gaps + Ready budget fit the padded width.
         let groups: f32 = FOOT_GROUP_WIDTHS.iter().sum();
         assert!(groups + FOOT_GAP * 4.0 + 72.0 <= w - FOOT_PADDING_X * 2.0 + 8.0,
