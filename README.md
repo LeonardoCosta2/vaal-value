@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon.png" alt="Vaal Value" width="128"></p>
+
 # Vaal Value
 
 Rust native price check overlay for Path of Exile 2. No Electron, no web wrapper.
