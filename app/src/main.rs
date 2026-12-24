@@ -86,6 +86,7 @@ struct App {
     quit: bool,
     hotkey_warning: String,
     hotkey_status: Arc<Mutex<HotkeyStatus>>,
+    settings_shared: Arc<Mutex<Settings>>,
 }
 
 fn now_unix() -> i64 {
@@ -95,6 +96,7 @@ fn now_unix() -> i64 {
 
 /// Simulate Ctrl+C so the game copies the hovered item, then read clipboard.
 fn copy_hovered_item() -> Option<String> {
+    log("clipboard copy attempt: simulating Ctrl+C on hovered item");
     #[cfg(windows)]
     {
         use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
@@ -122,7 +124,7 @@ fn copy_hovered_item() -> Option<String> {
             Err(e) => log(&format!("clipboard read failed: {e}")),
         }
     }
-    log("clipboard empty after retries");
+    log("clipboard copy result: empty after retries, no item text");
     None
 }
 
@@ -331,12 +333,13 @@ impl App {
     fn show_overlay(&mut self, ctx: &egui::Context) { self.show_overlay_at(ctx, false); }
     fn show_overlay_at(&mut self, ctx: &egui::Context, reset_position: bool) {
         self.overlay.show(now_ms());
-        log(&format!("show overlay (reset_position={reset_position})"));
-        if reset_position {
-            // Tray reopen always lands on screen at the known anchor,
-            // even if the window was dragged off screen or minimized.
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(12.0, 12.0)));
-        }
+        let size = if self.show_settings { SETTINGS_SIZE } else { OVERLAY_SIZE };
+        log(&format!("ui show overlay (reset_position={reset_position})"));
+        // Win32 first: egui viewport commands plus request_repaint
+        // did not make a hidden window appear on Leonardo's machine
+        // (v0.1.4 log: action sent, nothing after). egui commands
+        // below are secondary sync only.
+        #[cfg(windows)] win32_show("ui", size, reset_position);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
@@ -345,7 +348,8 @@ impl App {
     }
     fn hide_overlay(&mut self, ctx: &egui::Context) {
         self.overlay.hide();
-        log("hide overlay to tray");
+        log("ui hide overlay to tray");
+        #[cfg(windows)] win32_hide("ui");
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         ctx.request_repaint();
     }
@@ -773,7 +777,11 @@ impl App {
                         }
                     }
                 }
-                if changed { let _ = self.settings.save(); }
+                if changed {
+                    let _ = self.settings.save();
+                    *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
+                        = self.settings.clone();
+                }
             });
         });
         if ui.button("Back to price check").clicked() {
@@ -885,15 +893,20 @@ impl eframe::App for App {
         // thread, which wakes us with request_repaint even while the
         // window is hidden in the tray.
         while let Ok(event) = self.events.try_recv() {
+            log("ui received event from input thread");
             match event {
                 AppEvent::Action(Action::PriceCheck) => {
                     log("hotkey price check");
                     self.show_settings = false;
                     self.overlay.settings_open = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(OVERLAY_SIZE.into()));
-                    lock_state(&self.state).status = "Checking...".into();
                     self.show_overlay(ctx);
-                    run_check(self.state.clone(), self.settings.clone());
+                    // On Windows the input thread already set Checking,
+                    // showed the window via Win32 and started the check
+                    // before this UI sync event. Dev builds start here.
+                    #[cfg(not(windows))]
+                    { lock_state(&self.state).status = "Checking...".into();
+                      run_check(self.state.clone(), self.settings.clone()); }
                 }
                 AppEvent::Action(Action::PinToggle) => {
                     log("hotkey pin toggle");
@@ -960,14 +973,20 @@ impl eframe::App for App {
         self.overlay.settings_open = self.show_settings;
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.overlay.on_escape() {
             log("escape hide");
+            #[cfg(windows)] win32_hide("escape");
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         // Focus loss hides only if the overlay really had focus since
         // it was shown. If Windows kept focus on the game, staying up
         // is correct; hiding made Ctrl+D look like a crash in v0.1.1.
         if let Some(focused) = ctx.input(|i| i.viewport().focused) {
-            if self.overlay.on_focus(focused, now_ms()) {
+            let in_win32_grace = {
+                #[cfg(windows)] { now_ms().saturating_sub(LAST_WIN32_SHOW_MS.load(std::sync::atomic::Ordering::SeqCst)) <= vaal_core::overlay::FOCUS_GRACE_MS }
+                #[cfg(not(windows))] { false }
+            };
+            if !in_win32_grace && self.overlay.on_focus(focused, now_ms()) {
                 log("focus loss hide");
+                #[cfg(windows)] win32_hide("focus loss");
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }
         }
@@ -984,6 +1003,138 @@ impl eframe::App for App {
     }
 }
 
+
+
+/// Win32 window show/hide, the v0.1.5 fix. Leonardo's v0.1.4 log
+/// proved hook, foreground gate and tray all work: Ctrl+D allowed,
+/// swallowed, action sent, tray clicks open=true. Nothing after: the
+/// hidden egui window never became visible from viewport commands
+/// plus request_repaint. So the input thread now shows the HWND
+/// directly with ShowWindow/SetWindowPos/SetForegroundWindow and
+/// starts the price check itself; egui commands are secondary sync.
+#[cfg(windows)]
+static OVERLAY_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[cfg(windows)]
+static LAST_WIN32_SHOW_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinRect { left: i32, top: i32, right: i32, bottom: i32 }
+#[cfg(windows)]
+#[repr(C)]
+struct MonitorInfo { cb_size: u32, rc_monitor: WinRect, rc_work: WinRect, flags: u32 }
+
+#[cfg(windows)]
+fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
+        fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn IsIconic(hwnd: *mut c_void) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32,
+                        cx: i32, cy: i32, flags: u32) -> i32;
+        fn BringWindowToTop(hwnd: *mut c_void) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+        fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" { fn GetLastError() -> u32; }
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() {
+        log(&format!("win32 show ({reason}) FAILED: HWND not captured yet"));
+        return;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut fg_rect = WinRect::default();
+        let have_fg = anchor_to_foreground && !fg.is_null() && fg != hwnd
+            && GetWindowRect(fg, &mut fg_rect) != 0;
+        let monitor_src = if have_fg { fg } else { hwnd };
+        let monitor = MonitorFromWindow(monitor_src, 2); // NEAREST
+        let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect::default(), rc_work: WinRect::default(), flags: 0 };
+        let have_info = !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0;
+        let work = if have_info { info.rc_work }
+            else { WinRect { left: 0, top: 0, right: 1920, bottom: 1040 } };
+        let dpi = { let d = GetDpiForWindow(hwnd); if d == 0 { 96 } else { d } };
+        let scale = dpi as f32 / 96.0;
+        let (w, h) = ((logical_size[0] * scale) as i32, (logical_size[1] * scale) as i32);
+        let anchor = if have_fg { Some(vaal_core::overlay::RectI {
+            left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) }
+            else { None };
+        let work_i = vaal_core::overlay::RectI {
+            left: work.left, top: work.top, right: work.right, bottom: work.bottom };
+        let (x, y) = vaal_core::overlay::overlay_position(anchor, work_i, w, h);
+        log(&format!("win32 show ({reason}): poe_rect={} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{}",
+            if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
+            else { "none".into() },
+            work.left, work.top, work.right, work.bottom, x + w, y + h));
+        // SWP_SHOWWINDOW = 0x0040, HWND_TOPMOST = -1
+        let pos_ok = SetWindowPos(hwnd, -1isize as *mut c_void, x, y, w, h, 0x0040);
+        let pos_err = GetLastError();
+        let cmd = if IsIconic(hwnd) != 0 { 9 } else { 5 }; // RESTORE / SHOW
+        let was_visible = ShowWindow(hwnd, cmd);
+        let top_ok = BringWindowToTop(hwnd);
+        let fg_ok = SetForegroundWindow(hwnd);
+        LAST_WIN32_SHOW_MS.store(now_ms(), Ordering::SeqCst);
+        let mut after = WinRect::default();
+        GetWindowRect(hwnd, &mut after);
+        log(&format!("win32 show ({reason}) result: SetWindowPos={pos_ok} err={pos_err} ShowWindow was_visible={was_visible} BringToTop={top_ok} SetForeground={fg_ok} IsWindowVisible={} rect_after={},{},{},{}",
+            IsWindowVisible(hwnd), after.left, after.top, after.right, after.bottom));
+    }
+}
+
+#[cfg(windows)]
+fn win32_hide(reason: &str) {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+    }
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() { log(&format!("win32 hide ({reason}): no HWND")); return; }
+    unsafe {
+        ShowWindow(hwnd, 0); // SW_HIDE
+        log(&format!("win32 hide ({reason}): IsWindowVisible={}", IsWindowVisible(hwnd)));
+    }
+}
+
+/// Action dispatch from the input thread. Showing the window and
+/// starting work must not wait for the hidden UI to wake: shared
+/// state is set first, Win32 show second, UI sync event last.
+#[cfg(windows)]
+fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
+                   settings_shared: &Arc<Mutex<Settings>>) {
+    let settings = settings_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match action {
+        Action::PriceCheck => {
+            lock_state(state).status = "Checking...".into();
+            log("dispatch price check: shared state Checking, showing window, starting check thread");
+            win32_show("ctrl+d", OVERLAY_SIZE, true);
+            run_check(state.clone(), settings);
+        }
+        Action::PinToggle => { win32_show("pin", OVERLAY_SIZE, true); }
+        Action::Menu => { win32_show("menu", SETTINGS_SIZE, true); }
+        Action::Wiki => {
+            let name = lock_state(state).item.as_ref()
+                .map(|i| if i.name.is_empty() { i.base.clone() } else { i.name.clone() })
+                .unwrap_or_else(|| "Path of Exile 2".into());
+            open_url(&hotkeys::wiki_url(&name));
+        }
+        Action::ChatCommand(text) => {
+            std::thread::spawn(move || send_chat_command(&text));
+        }
+    }
+}
 
 /// Foreground window snapshot for the hotkey gate: process exe name,
 /// window title and pid. Direct Win32 FFI, no extra dependency.
@@ -1056,6 +1207,8 @@ struct HookState {
     tx: Option<Sender<AppEvent>>,
     ctx: Option<egui::Context>,
     status: Option<Arc<Mutex<HotkeyStatus>>>,
+    state: Option<Arc<Mutex<CheckState>>>,
+    settings_shared: Option<Arc<Mutex<Settings>>>,
     down: std::collections::HashSet<u32>,
 }
 #[cfg(windows)]
@@ -1063,7 +1216,7 @@ static HOOK_STATE: std::sync::OnceLock<Mutex<HookState>> = std::sync::OnceLock::
 #[cfg(windows)]
 fn hook_state() -> &'static Mutex<HookState> {
     HOOK_STATE.get_or_init(|| Mutex::new(HookState {
-        bindings: Vec::new(), tx: None, ctx: None, status: None,
+        bindings: Vec::new(), tx: None, ctx: None, status: None, state: None, settings_shared: None,
         down: Default::default(),
     }))
 }
@@ -1149,6 +1302,21 @@ unsafe extern "system" fn keyboard_hook_proc(
     if !allowed {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
+    // Show + start work from here, never wait for hidden UI wake.
+    // Spawned so the hook callback itself returns fast (Windows
+    // removes slow low level hooks).
+    {
+        let (state, settings_shared) = {
+            let st = hook_state().lock().unwrap_or_else(|e| e.into_inner());
+            (st.state.clone(), st.settings_shared.clone())
+        };
+        if let (Some(state), Some(settings_shared)) = (state, settings_shared) {
+            let action2 = action.clone();
+            std::thread::spawn(move || dispatch_action(action2, &state, &settings_shared));
+        } else {
+            log("dispatch skipped: shared state not wired yet");
+        }
+    }
     if let Some(tx) = tx { let _ = tx.send(AppEvent::Action(action)); }
     if let Some(ctx) = ctx { ctx.request_repaint(); }
     1 // swallow: D must not move the character
@@ -1156,12 +1324,15 @@ unsafe extern "system" fn keyboard_hook_proc(
 
 #[cfg(windows)]
 fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
-                       tx: Sender<AppEvent>) {
+                       tx: Sender<AppEvent>, state: Arc<Mutex<CheckState>>,
+                       settings_shared: Arc<Mutex<Settings>>) {
     {
         let mut st = hook_state().lock().unwrap_or_else(|e| e.into_inner());
         st.bindings = hotkeys::all_bindings(&settings);
         st.tx = Some(tx.clone());
         st.status = Some(status.clone());
+        st.state = Some(state);
+        st.settings_shared = Some(settings_shared);
         log(&format!("hotkey bindings: {}",
             st.bindings.iter().map(|(b, a)| format!("{}={a:?}", b.label()))
                 .collect::<Vec<_>>().join(", ")));
@@ -1236,8 +1407,15 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     TrayIconEvent::Click { button: MouseButton::Left,
                         button_state: MouseButtonState::Up, .. }
                     | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. });
-                log(&format!("tray icon event {event:?} open={open}"));
-                if open { let _ = tx.send(AppEvent::TrayOpen); sent = true; }
+                // No Move/Enter/Leave spam (v0.1.4 log was mostly that).
+                if matches!(event, TrayIconEvent::Click { .. }
+                    | TrayIconEvent::DoubleClick { .. }) {
+                    log(&format!("tray icon event {event:?} open={open}"));
+                }
+                if open {
+                    win32_show("tray click", OVERLAY_SIZE, false);
+                    let _ = tx.send(AppEvent::TrayOpen); sent = true;
+                }
             }
             while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
                 log(&format!("tray menu event {}", event.id.as_ref()));
@@ -1248,6 +1426,11 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     "quit" => Some(AppEvent::TrayQuit),
                     _ => None,
                 };
+                match &msg {
+                    Some(AppEvent::TrayOpen) => win32_show("tray menu open", OVERLAY_SIZE, false),
+                    Some(AppEvent::TraySettings) => win32_show("tray menu settings", SETTINGS_SIZE, false),
+                    _ => {}
+                }
                 if let Some(msg) = msg { let _ = tx.send(msg); sent = true; }
             }
             if sent {
@@ -1309,8 +1492,10 @@ fn main() -> eframe::Result {
     // outright when another app owned Ctrl+D: the character moved
     // in game and nothing opened. See spawn_windows_input.
     let hotkey_status: Arc<Mutex<HotkeyStatus>> = Arc::new(Mutex::new(HotkeyStatus::default()));
+    let settings_shared: Arc<Mutex<Settings>> = Arc::new(Mutex::new(settings.clone()));
     #[cfg(windows)]
-    spawn_windows_input(settings.clone(), hotkey_status.clone(), event_tx.clone());
+    spawn_windows_input(settings.clone(), hotkey_status.clone(), event_tx.clone(),
+                        state.clone(), settings_shared.clone());
     let hotkey_warning = String::new();
     // Update check in the background with a timeout; it used to block
     // startup on the UI thread before the window existed.
@@ -1355,10 +1540,25 @@ fn main() -> eframe::Result {
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, item_tex: None,
-        hotkey_status };
+        hotkey_status, settings_shared };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         #[cfg(windows)]
         {
+            // Capture the HWND once; the input thread shows/hides it
+            // directly via Win32 without waiting for the hidden UI.
+            {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                match cc.window_handle() {
+                    Ok(handle) => {
+                        if let RawWindowHandle::Win32(win) = handle.as_raw() {
+                            OVERLAY_HWND.store(win.hwnd.get() as isize,
+                                std::sync::atomic::Ordering::SeqCst);
+                            log(&format!("overlay HWND captured: {:#x}", win.hwnd.get()));
+                        } else { log("HWND capture: not a Win32 handle"); }
+                    }
+                    Err(e) => log(&format!("HWND capture failed: {e:?}")),
+                }
+            }
             // Give the input thread the egui context so a hotkey or
             // tray click can wake a hidden window immediately, and
             // keep waking periodically so queued events are drained

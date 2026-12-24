@@ -3708,7 +3708,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "vaal-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "reqwest",
  "serde",
@@ -3717,13 +3717,14 @@ dependencies = [
 
 [[package]]
 name = "vaal-value"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "arboard",
  "eframe",
  "egui",
  "enigo",
  "image",
+ "raw-window-handle",
  "serde_json",
  "tray-icon",
  "vaal-core",

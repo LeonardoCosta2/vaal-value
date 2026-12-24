@@ -129,3 +129,50 @@ mod tests {
         assert!(s.visible);
     }
 }
+
+/// Integer window/monitor rectangle in physical pixels. Coordinates
+/// can be negative: Leonardo's tray rect sits at x=-195, a monitor
+/// left of the primary. Absolute 12,12 anchoring put the overlay on
+/// the wrong monitor, so position is computed from the PoE2 window
+/// rect clamped into that monitor's work area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RectI { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
+
+pub fn overlay_position(anchor: Option<RectI>, work: RectI, width: i32, height: i32) -> (i32, i32) {
+    let (want_x, want_y) = match anchor {
+        Some(a) => (a.left + 12, a.top + 12),
+        None => (work.left + 12, work.top + 12),
+    };
+    let max_x = (work.right - width).max(work.left);
+    let max_y = (work.bottom - height).max(work.top);
+    (want_x.clamp(work.left, max_x), want_y.clamp(work.top, max_y))
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+    #[test] fn negative_monitor_anchor() {
+        // PoE2 on the left monitor, work area -1920..0 like the
+        // tray rect x=-195 in Leonardo's v0.1.4 log.
+        let work = RectI { left: -1920, top: 0, right: 0, bottom: 1040 };
+        let poe = RectI { left: -1920, top: 0, right: 0, bottom: 1080 };
+        assert_eq!(overlay_position(Some(poe), work, 440, 660), (-1908, 12));
+    }
+    #[test] fn clamped_inside_work_area() {
+        let work = RectI { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let poe = RectI { left: 1800, top: 900, right: 1920, bottom: 1080 };
+        assert_eq!(overlay_position(Some(poe), work, 440, 660), (1480, 380));
+    }
+    #[test] fn no_anchor_uses_work_origin_and_small_work() {
+        let work = RectI { left: -1280, top: 0, right: -880, bottom: 600 };
+        assert_eq!(overlay_position(None, work, 440, 660), (-1280, 0));
+    }
+    #[test] fn reshow_after_win32_show_never_focus_hides_in_grace() {
+        let mut s = OverlayState::default();
+        s.hide();
+        s.show(100_000); // Win32 show, UI syncs state on wake
+        assert!(!s.on_focus(false, 100_500));
+        assert!(!s.on_focus(false, 999_999)); // never focused
+        assert!(s.visible);
+    }
+}
