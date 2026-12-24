@@ -1,3 +1,4 @@
+pub mod design;
 pub mod hotkeys;
 pub mod log;
 pub mod overlay;

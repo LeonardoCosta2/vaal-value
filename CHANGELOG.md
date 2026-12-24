@@ -1,3 +1,9 @@
+## v0.1.12
+- Design fidelity rebuild: every margin, padding, gap, line height and font size from the approved pre-settings reference HTML extracted into named constants in crates/core/src/design.rs, mapping table in docs/design-fidelity.md. egui item_spacing zero everywhere in the overlay, explicit space per spec, fixed grids solved at 512 logical (item 64/1fr/auto, price 1fr plus three auto columns, modifiers 18/1fr/52/52, listings 1fr/42/82/18), border-top lines instead of separators, custom 15px check, tier chip padding 4/7, exact switch, chips, panel padding 11/12, footer fixed groups with Ready right on one line.
+- Embedded Inter Regular, Bold and ExtraBold (OFL license in assets/fonts) for weights 400, 700 and 800/900, letter-spacing .11em on small labels, explicit line heights. Default fonts feature removed, no default font dependence.
+- Eye hover compare panel replaces the tooltip: frameless panel left of the overlay with Your item vs Listing cards, official images both sides, name, base, item level, grants, aligned implicit and explicit modifier rows by normalized template, tier on yours, listing value green when better or equal and red when worse, price and status on one line at the bottom. Listing item data parsed from the trade fetch result (name, typeLine, ilvl, icon, all modifier families, properties, requirements, grants), listing icons fetched and cached by URL with a cap. Hover stays across eye and panel with a short grace, no repaint loop.
+- Kept: single column listings below modifiers, X close slot, fixed beside inventory, currency name for non-Divine, checked age.
+
 ## v0.1.11
 - Unidentified unique weapons (Artillery Bow, Forge Maul) search by base type + rarity unique, never name=base.
 - Single column layout: Similar listings below modifiers, fixed header with drawn X always visible at 512 logical width.

@@ -1,5 +1,5 @@
 use crate::parser::Item;
-use crate::pricing::Listing;
+use crate::pricing::{Listing, ListingItem};
 use crate::stats::{load_stat_index, StatIndex};
 use serde_json::{json, Value};
 
@@ -147,6 +147,95 @@ pub fn currency_price_divine(currency: &str, amount: f64, divine_in_exalted: f64
         other => rates.get(other).filter(|r| **r > 0.0).map(|r| amount * r),
     }
 }
+
+/// Strip trade markup like <<set:MS>><<set:M>><<set:S>> from names
+/// and modifier lines.
+pub fn strip_trade_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<<") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find(">>") {
+            Some(end) => rest = &rest[start + end + 2..],
+            None => { rest = ""; break; }
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+/// Modifier array from a fetch item: array of strings in the live
+/// API, objects with name/text/description tolerated.
+fn parse_mod_array(v: &Value) -> Vec<String> {
+    v.as_array().map(|a| a.iter().filter_map(|entry| {
+        let raw = entry.as_str()
+            .or_else(|| entry["name"].as_str())
+            .or_else(|| entry["text"].as_str())
+            .or_else(|| entry["description"].as_str())?;
+        let clean = strip_trade_markup(raw);
+        if clean.is_empty() { None } else { Some(clean) }
+    }).collect()).unwrap_or_default()
+}
+/// properties / requirements arrays: [{name, values: [[value, type]]}]
+/// rendered "Name: value", plain strings tolerated.
+fn parse_named_values(v: &Value) -> Vec<String> {
+    v.as_array().map(|a| a.iter().filter_map(|entry| {
+        if let Some(text) = entry.as_str() {
+            let clean = strip_trade_markup(text);
+            return if clean.is_empty() { None } else { Some(clean) };
+        }
+        let name = strip_trade_markup(entry["name"].as_str().unwrap_or(""));
+        if name.is_empty() { return None; }
+        let values: Vec<String> = entry["values"].as_array()
+            .map(|vals| vals.iter().filter_map(|pair| {
+                pair.as_array().and_then(|p| p.first())
+                    .and_then(|v| v.as_str().map(String::from)
+                        .or_else(|| v.as_f64().map(|n| format!("{n}"))))
+            }).collect()).unwrap_or_default();
+        if values.is_empty() { Some(name) }
+        else { Some(format!("{name}: {}", values.join(", "))) }
+    }).collect()).unwrap_or_default()
+}
+/// Full listing item from a fetch result item object. Every field
+/// the eye hover compare panel needs; missing fields stay empty,
+/// never invented.
+pub fn parse_listing_item(item: &Value) -> ListingItem {
+    let mut grants = parse_mod_array(&item["grants"]);
+    // Granted skill also rides in properties or explicit lines on
+    // some items; surface it once, in grants, not as a modifier.
+    let mut explicit = parse_mod_array(&item["explicitMods"]);
+    explicit.retain(|line| {
+        if line.to_lowercase().starts_with("grants skill") {
+            grants.push(line.clone()); false
+        } else { true }
+    });
+    let properties = parse_named_values(&item["properties"]);
+    for prop in &properties {
+        if prop.to_lowercase().starts_with("grants skill") && !grants.contains(prop) {
+            grants.push(prop.clone());
+        }
+    }
+    ListingItem {
+        name: strip_trade_markup(item["name"].as_str().unwrap_or("")),
+        base: strip_trade_markup(item["typeLine"].as_str()
+            .or_else(|| item["baseType"].as_str()).unwrap_or("")),
+        item_level: item["ilvl"].as_u64().map(|v| v as u32),
+        icon: item["icon"].as_str().unwrap_or("").into(),
+        rarity: item["rarity"].as_str().unwrap_or("").into(),
+        corrupted: item["corrupted"].as_bool().unwrap_or(false),
+        twice_corrupted: item["twiceCorrupted"].as_bool().unwrap_or(false),
+        implicit_mods: parse_mod_array(&item["implicitMods"]),
+        explicit_mods: explicit,
+        fractured_mods: parse_mod_array(&item["fracturedMods"]),
+        desecrated_mods: parse_mod_array(&item["desecratedMods"]),
+        crafted_mods: parse_mod_array(&item["craftedMods"]),
+        enchant_mods: parse_mod_array(&item["enchantMods"]),
+        rune_mods: parse_mod_array(&item["runeMods"]),
+        properties,
+        requirements: parse_named_values(&item["requirements"]),
+        grants,
+    }
+}
+
 pub fn parse_fetch_listings(v: &Value, divine_in_exalted: f64, chaos_per_divine: f64,
                             now_unix: i64) -> (Vec<Listing>, usize) {
     parse_fetch_listings_rated(v, divine_in_exalted, chaos_per_divine, now_unix, &CurrencyRates::new())
@@ -180,6 +269,7 @@ pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_d
             seller: l["account"]["name"].as_str().unwrap_or("").into(),
             id: r["id"].as_str().unwrap_or("").into(),
             icon: r["item"]["icon"].as_str().unwrap_or("").into(),
+            item: parse_listing_item(&r["item"]),
         });
     }
     (listings, skipped)
@@ -210,7 +300,8 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
                 age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
                 instant_buyout: true, in_demand: false, gone: false,
                 seller: l["account"]["name"].as_str().unwrap_or("").into(),
-                id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() }, icon: String::new() });
+                id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() }, icon: String::new(),
+                item: parse_listing_item(&r["item"]) });
         }
     }
     out.sort_by(|a, b| {
@@ -749,7 +840,13 @@ mod fetch_fixture_tests {
         let v = json!({"result":[
             {"id":"a1","listing":{"indexed":"2026-12-24T14:50:00Z","fee":1,"in_demand":true,
                 "price":{"amount":2,"currency":"divine"},"account":{"name":"seller1"}},
-             "item":{"icon":"https://example.invalid/i.png","name":"The Sunken Vessel"}},
+             "item":{"icon":"https://example.invalid/i.png","name":"<<set:MS>><<set:M>><<set:S>>The Sunken Vessel",
+                "typeLine":"Knight Armour","ilvl":82,"corrupted":true,
+                "implicitMods":["+50 to Spirit"],
+                "explicitMods":["+38 to Intelligence","24% increased Cast Speed","Grants Skill: Level 18 Cast on Critical"],
+                "fracturedMods":["+96 to maximum Life"],
+                "properties":[{"name":"Armour","values":[["400",1]]}],
+                "requirements":[{"name":"Level","values":[["70",0]]}]}},
             {"id":"a2","listing":{"indexed":"2026-12-24T14:00:00Z","fee":null,
                 "price":{"amount":300,"currency":"exalted"},"account":{"name":"seller2"}},
              "item":{"icon":""}},
@@ -767,6 +864,36 @@ mod fetch_fixture_tests {
         assert_eq!(listings[0].age_minutes, 10.0);
         assert_eq!(listings[1].price_divine, 1.0);
         assert!(!listings[1].instant_buyout);
+        // Eye hover compare data: full listing item, markup stripped,
+        // grants pulled out of explicit mods, never our item again.
+        let li = &listings[0].item;
+        assert_eq!(li.name, "The Sunken Vessel");
+        assert_eq!(li.base, "Knight Armour");
+        assert_eq!(li.item_level, Some(82));
+        assert!(li.corrupted);
+        assert_eq!(li.icon, "https://example.invalid/i.png");
+        assert_eq!(li.implicit_mods, vec!["+50 to Spirit"]);
+        assert_eq!(li.explicit_mods, vec!["+38 to Intelligence", "24% increased Cast Speed"]);
+        assert_eq!(li.fractured_mods, vec!["+96 to maximum Life"]);
+        assert_eq!(li.grants, vec!["Grants Skill: Level 18 Cast on Critical"]);
+        assert_eq!(li.properties, vec!["Armour: 400"]);
+        assert_eq!(li.requirements, vec!["Level: 70"]);
+        assert_eq!(li.explicit_all().len(), 3);
+        assert!(listings[1].item.is_empty());
+    }
+    #[test] fn listing_item_all_mod_families() {
+        let item = json!({"name":"X","typeLine":"Lunar Amulet","ilvl":80,
+            "desecratedMods":["+2 to Level of all Spell Skills"],
+            "craftedMods":["+20 to maximum Mana"],
+            "enchantMods":["10% increased Rarity of Items found"],
+            "runeMods":["+18% to Cold Resistance"],
+            "implicitMods":[{"name":"+38 to Spirit"}]});
+        let li = parse_listing_item(&item);
+        assert_eq!(li.implicit_mods, vec!["+38 to Spirit"]);
+        assert_eq!(li.explicit_all(), vec![
+            "+2 to Level of all Spell Skills", "+20 to maximum Mana",
+            "10% increased Rarity of Items found", "+18% to Cold Resistance"]);
+        assert_eq!(strip_trade_markup("<<set:S>>Widowhail"), "Widowhail");
     }
     #[test] fn exchange_fixture_per_unit() {
         // Real live shape: result is an object map id -> listing.

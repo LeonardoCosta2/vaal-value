@@ -1,5 +1,47 @@
 use serde::{Deserialize, Serialize};
 
+/// Full item data of one trade listing, parsed from the fetch
+/// result item object. Powers the eye hover compare panel: the
+/// listing side must show its own name, base, item level, official
+/// icon and every modifier line with numbers, never our item again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ListingItem {
+    #[serde(default)] pub name: String,
+    /// Trade typeLine, the base type.
+    #[serde(default)] pub base: String,
+    #[serde(default)] pub item_level: Option<u32>,
+    #[serde(default)] pub icon: String,
+    #[serde(default)] pub rarity: String,
+    #[serde(default)] pub corrupted: bool,
+    #[serde(default)] pub twice_corrupted: bool,
+    #[serde(default)] pub implicit_mods: Vec<String>,
+    #[serde(default)] pub explicit_mods: Vec<String>,
+    #[serde(default)] pub fractured_mods: Vec<String>,
+    #[serde(default)] pub desecrated_mods: Vec<String>,
+    #[serde(default)] pub crafted_mods: Vec<String>,
+    #[serde(default)] pub enchant_mods: Vec<String>,
+    #[serde(default)] pub rune_mods: Vec<String>,
+    #[serde(default)] pub properties: Vec<String>,
+    #[serde(default)] pub requirements: Vec<String>,
+    #[serde(default)] pub grants: Vec<String>,
+}
+impl ListingItem {
+    /// Non-implicit modifier lines in display order.
+    pub fn explicit_all(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for group in [&self.explicit_mods, &self.fractured_mods,
+                      &self.desecrated_mods, &self.crafted_mods,
+                      &self.enchant_mods, &self.rune_mods] {
+            out.extend(group.iter().cloned());
+        }
+        out
+    }
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty() && self.base.is_empty()
+            && self.implicit_mods.is_empty() && self.explicit_all().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Listing {
     pub price_divine: f64,
@@ -14,6 +56,8 @@ pub struct Listing {
     pub id: String,
     /// Official item image URL from the trade listing (item.icon).
     #[serde(default)] pub icon: String,
+    /// Full listing item for the eye hover compare panel.
+    #[serde(default)] pub item: ListingItem,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,7 +161,7 @@ mod tests {
     use super::*;
     fn l(price: f64, age: f64, seller: &str) -> Listing {
         Listing { price_divine: price, amount: price, currency: "divine".into(), age_minutes: age,
-            instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), id: seller.into(), icon: String::new() }
+            instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), id: seller.into(), icon: String::new(), item: ListingItem::default() }
     }
     #[test] fn inflated_and_duplicates_removed() {
         let mut v: Vec<Listing> = (0..8).map(|i| l(40.0 + i as f64, 60.0, &format!("s{i}"))).collect();
@@ -174,6 +218,130 @@ mod tests {
         let mut x=l(300.0/292.0,30.0,"d"); x.amount=300.0; x.currency="exalted".into(); v.push(x);
         let e=estimate(&v).unwrap();
         assert!(e.suggested>0.7 && e.suggested<1.2, "{e:?}");
+    }
+}
+
+
+/// Normalized modifier template for compare matching: every number
+/// becomes #, sign and percent stay, case and spacing normalized.
+/// "+50 to Spirit" and "+38 to Spirit" share "+# to spirit".
+pub fn mod_template(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            while chars.peek().map(|n| n.is_ascii_digit() || *n == '.').unwrap_or(false) {
+                chars.next();
+            }
+            out.push('#');
+        } else {
+            out.push(c);
+        }
+    }
+    out.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+/// Numbers in a modifier line, in order ("Adds 10 to 20 Fire
+/// Damage" gives [10, 20]).
+pub fn mod_numbers(line: &str) -> Vec<f64> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in line.chars() {
+        if c.is_ascii_digit() || (c == '.' && cur.chars().any(|d| d.is_ascii_digit())) {
+            cur.push(c);
+        } else {
+            if let Ok(v) = cur.parse::<f64>() { out.push(v); }
+            cur.clear();
+        }
+    }
+    if let Ok(v) = cur.parse::<f64>() { out.push(v); }
+    out
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareVerdict { BetterOrEqual, Worse, Neutral }
+/// Listing value against ours on the same template: green when
+/// better or equal, red when worse. First differing number decides
+/// (range mods compare low roll, then high roll). No numbers on
+/// either side is neutral, never colored by guess.
+pub fn compare_verdict(ours: &str, theirs: &str) -> CompareVerdict {
+    let (a, b) = (mod_numbers(ours), mod_numbers(theirs));
+    if a.is_empty() || b.is_empty() { return CompareVerdict::Neutral; }
+    for i in 0..a.len().min(b.len()) {
+        if (b[i] - a[i]).abs() > f64::EPSILON {
+            return if b[i] > a[i] { CompareVerdict::BetterOrEqual }
+                   else { CompareVerdict::Worse };
+        }
+    }
+    CompareVerdict::BetterOrEqual
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompareRow {
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+    pub verdict: CompareVerdict,
+}
+/// Align two modifier lists row by row on normalized template.
+/// Our order leads, each listing line matches at most once,
+/// listing-only lines append after, our-only lines keep a blank
+/// listing side. Nothing is dropped on either side.
+pub fn align_compare_rows(ours: &[String], theirs: &[String]) -> Vec<CompareRow> {
+    let mut used = vec![false; theirs.len()];
+    let mut rows = Vec::new();
+    for line in ours {
+        let template = mod_template(line);
+        let found = theirs.iter().enumerate()
+            .find(|(i, t)| !used[*i] && mod_template(t) == template)
+            .map(|(i, _)| i);
+        match found {
+            Some(i) => {
+                used[i] = true;
+                rows.push(CompareRow { ours: Some(line.clone()),
+                    theirs: Some(theirs[i].clone()),
+                    verdict: compare_verdict(line, &theirs[i]) });
+            }
+            None => rows.push(CompareRow { ours: Some(line.clone()),
+                theirs: None, verdict: CompareVerdict::Neutral }),
+        }
+    }
+    for (i, line) in theirs.iter().enumerate() {
+        if !used[i] {
+            rows.push(CompareRow { ours: None, theirs: Some(line.clone()),
+                verdict: CompareVerdict::Neutral });
+        }
+    }
+    rows
+}
+#[cfg(test)]
+mod compare_tests {
+    use super::*;
+    #[test] fn template_and_numbers() {
+        assert_eq!(mod_template("+50 to Spirit"), "+# to spirit");
+        assert_eq!(mod_template("24% increased Cast Speed"), "#% increased cast speed");
+        assert_eq!(mod_numbers("Adds 10 to 20 Fire Damage"), vec![10.0, 20.0]);
+        assert_eq!(mod_numbers("+1.5% to Critical Hit Chance"), vec![1.5]);
+        assert!(mod_numbers("Cannot be Frozen").is_empty());
+    }
+    #[test] fn verdict_green_equal_red_worse() {
+        assert_eq!(compare_verdict("+50 to Spirit", "+50 to Spirit"), CompareVerdict::BetterOrEqual);
+        assert_eq!(compare_verdict("+50 to Spirit", "+55 to Spirit"), CompareVerdict::BetterOrEqual);
+        assert_eq!(compare_verdict("+50 to Spirit", "+38 to Spirit"), CompareVerdict::Worse);
+        assert_eq!(compare_verdict("Adds 10 to 20 Fire Damage", "Adds 10 to 25 Fire Damage"), CompareVerdict::BetterOrEqual);
+        assert_eq!(compare_verdict("Adds 10 to 20 Fire Damage", "Adds 8 to 30 Fire Damage"), CompareVerdict::Worse);
+        assert_eq!(compare_verdict("Cannot be Frozen", "Cannot be Frozen"), CompareVerdict::Neutral);
+    }
+    #[test] fn alignment_matches_by_template_once() {
+        let ours = vec!["+50 to Spirit".into(), "+38 to Intelligence".into(),
+                        "24% increased Cast Speed".into()];
+        let theirs = vec!["20% increased Cast Speed".into(), "+50 to Spirit".into(),
+                          "+90 to maximum Life".into()];
+        let rows = align_compare_rows(&ours, &theirs);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].theirs.as_deref(), Some("+50 to Spirit"));
+        assert_eq!(rows[0].verdict, CompareVerdict::BetterOrEqual);
+        assert_eq!(rows[1].theirs, None);
+        assert_eq!(rows[2].theirs.as_deref(), Some("20% increased Cast Speed"));
+        assert_eq!(rows[2].verdict, CompareVerdict::Worse);
+        assert_eq!(rows[3].ours, None);
+        assert_eq!(rows[3].theirs.as_deref(), Some("+90 to maximum Life"));
     }
 }
 
