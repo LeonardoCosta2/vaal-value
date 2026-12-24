@@ -387,6 +387,11 @@ pub fn parse_item(text: &str) -> Item {
             // +20 Maximum Quality is Essence of the Breach mod,
             // often Fractured+Crafted in header. Essence wins
             // over Crafted so its icon shows beside Fractured.
+            let affix_essence = header.as_ref().and_then(|h| h.affix.as_deref())
+                .map(|a| a.to_lowercase().contains("essence")).unwrap_or(false);
+            if affix_essence && !origins.contains(&Origin::Essence) {
+                origins.push(Origin::Essence);
+            }
             if clean.to_lowercase().contains("maximum quality") {
                 origins.retain(|o| *o != Origin::Crafted);
                 if !origins.contains(&Origin::Essence) { origins.push(Origin::Essence); }
@@ -400,7 +405,15 @@ pub fn parse_item(text: &str) -> Item {
             // header already told us the origin; Unknown there (unique
             // mods) stays New instead of a fabricated Suffix.
             if header.is_none() && origin == Origin::Unknown && known { origin = Origin::Suffix; origins = vec![Origin::Suffix]; }
-            let value = first_number(&clean);
+            let mut value = first_number(&clean);
+            // Quality-boosted implicit (14% cast) must not search:
+            // no real quality line yet at mod time for jewellery,
+            // clamp implicit roll to its range top (10% Pearl Ring).
+            if origins.contains(&Origin::Implicit) {
+                if let (Some(v), Some((_, hi))) = (value, range) {
+                    if v > hi { value = Some(hi); }
+                }
+            }
             // EE2 default selection (create-stat-filters.ts): explicit
             // prefix/suffix only when tier <= 2, desecrated/crafted off,
             // implicit/fractured/enchant/rune on. Enabling every mod
@@ -420,6 +433,11 @@ pub fn parse_item(text: &str) -> Item {
                     Origin::Prefix | Origin::Suffix => tier.map(|t| t <= 2).unwrap_or(true),
                     _ => true,
                 };
+            let clean = match (first_number(&clean), value) {
+                (Some(old), Some(new)) if old != new =>
+                    clean.replacen(&format!("{old:.0}"), &format!("{new:.0}"), 1),
+                _ => clean,
+            };
             let essence = if origins.contains(&Origin::Essence) {
                 crate::essences::essence_for_mod(&clean).map(String::from)
             } else { None };

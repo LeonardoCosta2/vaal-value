@@ -711,7 +711,8 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     // poe.ninja cached rates first: instant approx price, no
     // listings/mods forced into gear layout (Leonardo v0.1.26).
     let rates = fetch_currency_rates_map(league);
-    if let Some(per) = rates.get(&id).copied()
+    let slug = item.name.to_lowercase().replace(' ', "-").replace('\'', "");
+    if let Some(per) = rates.get(&id).copied().or_else(|| rates.get(&slug).copied())
         .or(if id == "divine" { Some(1.0) } else { None }) {
         if let Some(price) = currency_display_price(per, divine_in_exalted) {
             crate::log::log(&format!(
@@ -1202,6 +1203,17 @@ pub fn parse_currency_rates_map(v: &Value) -> CurrencyRates {
         for l in lines {
             if let (Some(id), Some(val)) = (l["id"].as_str(), l["primaryValue"].as_f64()) {
                 if val > 0.0 { out.insert(id.to_string(), val); }
+            }
+        }
+    }
+    // poe.ninja ids differ from name slugs (alch vs orb-of-alchemy):
+    // also key by normalized item name so every currency resolves.
+    if let Some(items) = v["items"].as_array() {
+        for it in items {
+            if let (Some(id), Some(name)) = (it["id"].as_str(), it["name"].as_str()) {
+                if let Some(val) = out.get(id).copied() {
+                    out.insert(name.to_lowercase().replace(' ', "-").replace('\'', ""), val);
+                }
             }
         }
     }

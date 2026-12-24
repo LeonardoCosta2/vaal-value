@@ -229,7 +229,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.listing_images.clear();
     s.search_id.clear(); s.market = None; s.unmapped.clear();
     s.skill_image = None; s.skill_image_for.clear(); s.sample_fetched = 0;
-    s.similar = false; s.currency_price = None;
+    s.similar = false; s.currency_price = None; s.item_image = None;
     s.status = "Checking...".into();
     s.generation
 }
@@ -257,6 +257,14 @@ fn icon_cache_save(key: &str, bytes: &[u8]) {
         if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
         let _ = std::fs::write(path, bytes);
     }
+}
+fn embedded_base_art(base: &str) -> Option<&'static [u8]> {
+    Some(match base {
+        "Voltaic Staff" => include_bytes!("../../assets/base/voltaic-staff.webp").as_slice(),
+        "Pearl Ring" => include_bytes!("../../assets/base/pearl-ring.webp").as_slice(),
+        "Gold Amulet" => include_bytes!("../../assets/base/gold-amulet.webp").as_slice(),
+        _ => return None,
+    })
 }
 fn embedded_currency_art(name: &str) -> Option<&'static [u8]> {
     Some(match name {
@@ -343,6 +351,10 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.item_image = Some(bytes.to_vec());
                 s.item_icon_cache.insert(icon_key.clone(), bytes.to_vec());
                 log(&format!("item icon embedded instant key={icon_key} bytes={}", bytes.len()));
+            } else if let Some(bytes) = embedded_base_art(&item.base) {
+                s.item_image = Some(bytes.to_vec());
+                s.item_icon_cache.insert(icon_key.clone(), bytes.to_vec());
+                log(&format!("item icon embedded base instant base={}", item.base));
             } else if let Some(bytes) = embedded_currency_art(&item.name) {
                 s.item_image = Some(bytes.to_vec());
                 log("item icon embedded currency instant");
@@ -352,7 +364,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 log(&format!("item icon disk cache instant key={icon_key} bytes={}", bytes.len()));
                 s.item_icon_cache.insert(icon_key.clone(), bytes.clone());
                 s.item_image = Some(bytes);
-            } else if s.item.as_ref().map(|i| i.base != item.base).unwrap_or(false) {
+            } else {
+                // Never stale other-item art (ring on staff screenshot).
                 s.item_image = None;
             }
             // Never show the previous item's skill icon on this one.
@@ -437,7 +450,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         match trade::search(&settings.league, &item, settings.divine_rate_exalted, settings.chaos_per_divine) {
             Ok(result) if is_current(&state, generation) => {
                 // Generic no-stat listings never price the item.
-                let est = if result.generic { None } else { estimate(&result.listings) };
+                let est = if result.generic || result.listings.is_empty() { None } else { estimate(&result.listings) };
                 let mut s = lock_state(&state);
                 s.search_id = result.id;
                 s.unmapped = result.unmapped;
@@ -854,7 +867,7 @@ impl App {
             });
         }
         let state = lock_state(&self.state).clone();
-        let rate_wait = trade::rate_limit_remaining_secs();
+        let rate_wait = if matches!(state.market, Some(MarketState::RateLimited)) { trade::rate_limit_remaining_secs().min(5) } else { 0 };
         if rate_wait > 0 {
             // Live countdown, discreet band under the header. The
             // overlay repaints 4x/s while this is up (update loop).
@@ -870,7 +883,7 @@ impl App {
                         fmt_countdown(rate_wait), rate_wait),
                         11.0, egui::Color32::from_rgb(240, 190, 150)));
                     ui.add_space(6.0);
-                    ui.label(txt("Short wait only. Press Search again after it ends; nothing auto-retries.",
+                    ui.label(txt("GGG limit hit. Press Search again in a few seconds.",
                         11.0, col(d::TOP_TEXT)));
                 });
             });
@@ -1107,7 +1120,7 @@ impl App {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         cell(ui, main_w, d::PRICE_LABEL_ROW_H,
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(small_caps("Suggested price to sell",
+                            ui.label(small_caps("Suggested",
                                 d::PRICE_SMALL_SIZE, col(d::PRICE_SMALL_COLOR),
                                 d::PRICE_SMALL_LETTER_SPACING_EM, false));
                         });
@@ -1122,16 +1135,14 @@ impl App {
                         cell(ui, main_w, d::PRICE_SUB_ROW_H,
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            ui.label(bold(&format!("{}% sell chance", e.sell_chance),
-                                d::PRICE_SUB_SIZE, col(d::PRICE_SUB_STRONG_COLOR)));
-                            ui.label(txt(&format!(" · {}", e.expected),
+                            ui.label(txt(&format!("{}% · {}", e.sell_chance, e.expected),
                                 d::PRICE_SUB_SIZE, col(d::PRICE_SUB_COLOR)));
                         });
                     });
                     for (label, value, color, sub) in [
-                        ("Quick sale", e.quick_amount, col(d::PRICE_ALT_QUICK_COLOR), "fastest sale"),
-                        ("Fair", e.fair_amount, col(d::PRICE_MAIN_COLOR), "market value"),
-                        ("Patient", e.patient_amount, col(d::PRICE_MAIN_COLOR), "several days")] {
+                        ("Quick", e.quick_amount, col(d::PRICE_ALT_QUICK_COLOR), ""),
+                        ("Fair", e.fair_amount, col(d::PRICE_MAIN_COLOR), ""),
+                        ("Patient", e.patient_amount, col(d::PRICE_MAIN_COLOR), "")] {
                         ui.add_space(gap);
                         cell(ui, alt_w, d::PRICE_BLOCK_H,
                             egui::Layout::top_down(egui::Align::Max), |ui| {
@@ -1174,7 +1185,7 @@ impl App {
                 ui.add_space(d::SWITCHROW_GAP);
                 ui.label(bold("Why this price?", d::SWITCHROW_FONT_SIZE, col(d::APP_TEXT)));
                 ui.add_space(d::SWITCHROW_GAP);
-                ui.label(txt("test price · attributes · market proof",
+                ui.label(txt("",
                     d::SWITCHROW_SMALL_SIZE, col(d::SWITCHROW_SMALL_COLOR)));
             });
             if why {
@@ -1209,7 +1220,6 @@ impl App {
         let mut editing_filter = false;
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
-            panel_head(ui, total, "Item modifiers", None);
             if !state.unmapped.is_empty() {
                 ui.label(txt(&format!("{} new modifier(s) not in search yet, marked New below.",
                     state.unmapped.len()), d::ORIGIN_SIZE, col(d::ORIGIN_COLOR)));
@@ -1229,7 +1239,7 @@ impl App {
                         let m = &mut item_edit.modifiers[*i];
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            if mod_check(ui, &mut m.enabled) { dirty = true; }
+                            if socket_check(ui, &mut m.enabled) { dirty = true; }
                             ui.add_space(5.0);
                             let tex = m.socketable.as_ref().and_then(|n|
                                 self.socketable_icons.get(&socketables::canonical_socketable_name(n)))
@@ -1242,6 +1252,7 @@ impl App {
                 });
                 ui.add_space(6.0);
             }
+            panel_head(ui, total, "Item modifiers", None);
             for m in item_edit.modifiers.iter_mut()
                 .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune)) {
                 // Named socketable: its own icon only. Generic
@@ -1520,7 +1531,7 @@ impl App {
                     - d::FOOT_GROUP_WIDTHS.iter().sum::<f32>() - d::FOOT_GAP * 4.0).max(40.0);
                 cell(ui, ready_w, 14.0,
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let rate_wait = trade::rate_limit_remaining_secs();
+                    let rate_wait = 0u64;
                     if rate_wait > 0 {
                         ui.label(txt(&format!("Rate limit {}", fmt_countdown(rate_wait)),
                             d::FOOT_FONT_SIZE, egui::Color32::from_rgb(240, 190, 150)));
@@ -1853,6 +1864,17 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
         ui.painter().rect_stroke(rect, 0.0,
             egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER)));
     }
+    resp.clicked()
+}
+/// Rune socket circle checkbox, PoE2 socket style.
+fn socket_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0,18.0), egui::Sense::click());
+    if resp.clicked() { *enabled = !*enabled; }
+    let c = rect.center();
+    ui.painter().circle_filled(c, 8.0, col(d::MOD_INPUT_BG));
+    ui.painter().circle_stroke(c, 8.0, egui::Stroke::new(1.5_f32,
+        if *enabled { col(d::CHECK_BG) } else { col(d::MOD_INPUT_BORDER) }));
+    if *enabled { ui.painter().circle_filled(c, 4.5, col(d::CHECK_BG)); }
     resp.clicked()
 }
 /// .tier: margin-left 7 handled by caller, padding 4/7, bg #c9971c,
@@ -2419,6 +2441,22 @@ impl eframe::App for App {
         // Embedded critical icons offline, never wait on network:
         // Divine, Exalted, Chaos, Mirror, Vaal + origin orbs.
         if self.essence_icons.is_empty() {
+            for (id, bytes) in [
+                ("divine", include_bytes!("../../assets/currency/divine.webp").as_slice()),
+                ("exalted", include_bytes!("../../assets/currency/exalted.webp").as_slice()),
+                ("chaos", include_bytes!("../../assets/currency/chaos.webp").as_slice()),
+                ("mirror", include_bytes!("../../assets/currency/mirror.webp").as_slice()),
+                ("vaal", include_bytes!("../../assets/currency/vaal.webp").as_slice()),
+            ] { if let Some(t)=load_texture(ctx,id,bytes){ self.currency_icons.insert(id.into(),t);} }
+            for (label, bytes) in [
+                ("Desecrated", include_bytes!("../../assets/origin/desecrated.png").as_slice()),
+                ("Fractured", include_bytes!("../../assets/origin/fractured.png").as_slice()),
+                ("Essence", include_bytes!("../../assets/origin/essence.png").as_slice()),
+                ("Rune", include_bytes!("../../assets/origin/rune.png").as_slice()),
+                ("Corrupted", include_bytes!("../../assets/currency/vaal.webp").as_slice()),
+            ] { if let Some(t)=load_texture(ctx,label,bytes){ self.origin_icons.insert(label.into(),t);} }
+            for e in vaal_core::essences::all_essences() {
+                if let Some(t)=load_texture(ctx,e.label,e.icon){ self.essence_icons.insert(e.label.into(),t);} }
             log(&format!("embedded icons loaded currency={} origin={} essence={} origin_keys={:?}",
                 self.currency_icons.len(), self.origin_icons.len(), self.essence_icons.len(),
                 self.origin_icons.keys().collect::<Vec<_>>()));
@@ -2468,7 +2506,7 @@ impl eframe::App for App {
         }
         {
             let bytes = lock_state(&self.state).item_image.clone();
-            // Keep previous texture while searching: no empty error box.
+            if bytes.is_none() { self.item_tex = None; }
             if let Some(bytes) = bytes {
                 let key = bytes.iter().fold(bytes.len(), |a, b| a.wrapping_mul(31).wrapping_add(*b as usize));
                 let fail_key = format!("item:{key}");

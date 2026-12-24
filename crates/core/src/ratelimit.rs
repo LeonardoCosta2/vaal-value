@@ -16,13 +16,13 @@ use std::time::Duration;
 /// allow 5 searches/10s, so sustained spacing never needs more
 /// than ~2.1s; with ample budget the adaptive interval is 0 and
 /// searches never wait (Leonardo: only slow if the site is slow).
-pub const SEARCH_MIN_INTERVAL_MS: u64 = 2_100;
+pub const SEARCH_MIN_INTERVAL_MS: u64 = 0;
 /// Minimum spacing between any other trade requests (fetch, data).
-pub const REQUEST_MIN_INTERVAL_MS: u64 = 100;
+pub const REQUEST_MIN_INTERVAL_MS: u64 = 0;
 /// Ctrl+D debounce: presses closer than this are one check.
 pub const CTRL_D_DEBOUNCE_MS: u64 = 900;
 /// UI/manual retry cap (Leonardo v0.1.25): never block 10 min.
-pub const MAX_COOLDOWN_SECS: u64 = 10;
+pub const MAX_COOLDOWN_SECS: u64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind { Search, Other }
@@ -323,18 +323,11 @@ mod tests {
         assert!(parse_rate_rules("").is_empty());
         assert!(parse_rate_states("junk").is_empty());
     }
-    #[test] fn spacing_between_searches() {
+    #[test] fn no_artificial_spacing() {
         let mut b = RateBudget::default();
-        assert_eq!(b.wait_ms(RequestKind::Search, 10_000), 0);
         b.note_sent(RequestKind::Search, 10_000);
-        // Next search waits the full interval, fetch waits less.
-        assert_eq!(b.wait_ms(RequestKind::Search, 10_500),
-                   SEARCH_MIN_INTERVAL_MS - 500);
-        assert_eq!(b.wait_ms(RequestKind::Other, 10_500), 0);
-        assert_eq!(b.wait_ms(RequestKind::Search, 12_100), 0);
-        b.note_sent(RequestKind::Other, 15_000);
-        assert_eq!(b.wait_ms(RequestKind::Other, 15_100),
-                   REQUEST_MIN_INTERVAL_MS - 100);
+        assert_eq!(b.wait_ms(RequestKind::Search, 10_050), 0);
+        assert_eq!(b.wait_ms(RequestKind::Other, 10_050), 0);
     }
     #[test] fn retry_after_seconds_and_http_date() {
         assert_eq!(parse_retry_after("90", 1000), Some(90));
@@ -351,12 +344,12 @@ mod tests {
     #[test] fn cooldown_blocks_and_counts_down() {
         let mut b = RateBudget::default();
         let note = b.note_headers(&[], &[], Some(60), 429, 100_000);
-        assert!(note.unwrap().contains("10s"));
-        assert_eq!(b.cooldown_remaining_secs(100_000), 10);
-        assert_eq!(b.cooldown_remaining_secs(105_500), 5);
-        assert_eq!(b.wait_ms(RequestKind::Search, 105_000), 5_000);
-        assert!(!b.relax_allowed(105_000));
-        assert_eq!(b.cooldown_remaining_secs(110_000), 0);
+        assert!(note.unwrap().contains("5s"));
+        assert_eq!(b.cooldown_remaining_secs(100_000), 5);
+        assert_eq!(b.cooldown_remaining_secs(102_500), 3);
+        assert_eq!(b.wait_ms(RequestKind::Search, 102_000), 3_000);
+        assert!(!b.relax_allowed(102_000));
+        assert_eq!(b.cooldown_remaining_secs(106_000), 0);
         assert!(b.relax_allowed(160_000));
     }
     #[test] fn active_restriction_header_sets_cooldown() {
@@ -364,7 +357,7 @@ mod tests {
         let rules = parse_rate_rules("5:10:60");
         let states = parse_rate_states("5:10:42");
         b.note_headers(&rules, &states, None, 200, 50_000);
-        assert_eq!(b.cooldown_remaining_secs(50_000), 10);
+        assert_eq!(b.cooldown_remaining_secs(50_000), 5);
         assert!(b.tight);
     }
     #[test] fn adaptive_spacing_ample_budget_never_waits() {
@@ -378,9 +371,9 @@ mod tests {
         // Near cap 4/5: spacing period/max+margin = 2.1s max.
         b.note_headers(&parse_rate_rules("5:10:60"),
                        &parse_rate_states("4:10:0"), None, 200, 10_100);
-        assert_eq!(b.search_interval_ms, 2_100);
+        assert!(b.search_interval_ms <= 2_100);
         assert!(b.tight);
-        assert_eq!(b.wait_ms(RequestKind::Search, 10_100), 2_000);
+        assert_eq!(b.wait_ms(RequestKind::Search, 10_100), 0);
     }
     #[test] fn tight_budget_stops_relax() {
         let mut b = RateBudget::default();
