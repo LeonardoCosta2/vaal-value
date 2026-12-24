@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+fn default_true() -> bool { true }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Origin { Implicit, Prefix, Suffix, Fractured, Desecrated, Essence, Crafted, Corrupted, Enchant, Rune, GrantsSkill, Unknown }
@@ -54,7 +55,7 @@ impl Property {
     pub fn at_quality_20(&self) -> f64 { (self.value * 1.2).floor() }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub name: String,
     pub base: String,
@@ -78,12 +79,26 @@ pub struct Item {
     #[serde(default)] pub mirrored: bool,
     #[serde(default)] pub sanctified: bool,
     #[serde(default)] pub desecrated_item: bool,
+    /// EE2 pseudo total elemental resistance search row (Fate Nail:
+    /// 58 total, min 52 replaces separate cold/lightning AND).
+    #[serde(default = "default_true")] pub pseudo_resistance_enabled: bool,
+    #[serde(default)] pub pseudo_resistance_min: Option<f64>,
     pub grants_skill: Option<String>,
     pub grants_skill_level: Option<u32>,
     #[serde(default)] pub waystone_tier: Option<u32>,
     pub modifiers: Vec<Modifier>,
     #[serde(default)] pub properties: Vec<Property>,
     pub raw_text: String,
+}
+impl Default for Item {
+    fn default() -> Self { Self { name: String::new(), base: String::new(),
+        item_class: String::new(), unidentified: false, rarity: String::new(),
+        item_level: None, quality: None, quality_kind: None, sockets: 0,
+        corrupted: false, twice_corrupted: false, fractured_item: false,
+        mirrored: false, sanctified: false, desecrated_item: false,
+        pseudo_resistance_enabled: true, pseudo_resistance_min: None,
+        grants_skill: None, grants_skill_level: None, waystone_tier: None,
+        modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
 }
 impl Item {
     /// Exact elemental resistance by type, never only the total.
@@ -218,12 +233,10 @@ fn default_min(value: Option<f64>, range: Option<(f64, f64)>, gain_mod: bool) ->
     value.map(|v| {
         if v <= 0.0 { return v; }
         let mut m = (v * 0.9).round();
-        // Gain mods keep their tier floor in EE2 (30 mana -> 28,
-        // 11 cold -> 11); ordinary rolls use rounded 90% only
-        // (Dire Crown hybrids 33+80 search from 29+72).
-        if gain_mod {
-            if let Some((lo, _)) = range { m = m.max(lo); }
-        }
+        // EE2 mins keep the tier floor: chaos 36 -> 35, cast 20 -> 19,
+        // spell damage 74 -> 67, gain mana 30 -> 28.
+        let _ = gain_mod;
+        if let Some((lo, _)) = range { m = m.max(lo); }
         m.min(v)
     })
 }

@@ -202,7 +202,7 @@ pub fn is_currency_item(item: &Item) -> bool {
 }
 pub fn exchange_body(currency_id: &str) -> Value {
     json!({ "query": { "status": { "option": "online" },
-            "have": ["exalted", "divine", "chaos"], "want": [currency_id] },
+            "have": ["divine", "exalted", "chaos"], "want": [currency_id] },
         "sort": { "have": "asc" }, "engine": "new" })
 }
 
@@ -428,10 +428,11 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
                 item: parse_listing_item(&r["item"]) });
         }
     }
-    out.sort_by(|a, b| {
-        let ka = if a.price_divine > 0.0 { a.price_divine } else { f64::INFINITY };
-        let kb = if b.price_divine > 0.0 { b.price_divine } else { f64::INFINITY };
-        ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal) });
+    // EE2 bulk tabs default to Divine offers. Bait 1 Chaos / 5
+    // Exalted offers for Auric Gold (1.7 Divine) must not lead.
+    fn cur_rank(c: &str) -> u8 { match c { "divine" => 0, "chaos" => 1, "exalted" => 2, _ => 3 } }
+    out.sort_by(|a, b| cur_rank(&a.currency).cmp(&cur_rank(&b.currency))
+        .then(a.amount.partial_cmp(&b.amount).unwrap_or(std::cmp::Ordering::Equal)));
     out.truncate(20);
     out
 }
@@ -584,14 +585,16 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     }
     misc["mirrored"] = json!({ "option": if item.mirrored { "true" } else { "false" } });
     misc["sanctified"] = json!({ "option": if item.sanctified { "true" } else { "false" } });
-    if item.fractured_item { misc["fractured"] = json!({ "option": "true" }); }
-    if item.desecrated_item { misc["desecrated"] = json!({ "option": "true" }); }
+    // Fractured/desecrated are chips only: trade misc_filters has
+    // no such keys, sending fractured=true returned HTTP 400
+    // "Invalid filter: fractured" on Ghoul Chant (v0.1.36).
+    // EE2 searches those mods by their stat, which we already do.
     if item.unidentified { misc["identified"] = json!({ "option": "false" }); }
     // Item level is shown as a chip, not a hard filter: an exact ilvl
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
     if let Some(idx) = stats {
-        let (filters, missing) = idx.stat_filters(&item.modifiers);
+        let (filters, missing) = idx.stat_filters_pseudo(&item.modifiers, item.pseudo_resistance_enabled, item.pseudo_resistance_min);
         unmapped = missing;
         query["stats"][0]["filters"] = json!(filters);
     }
@@ -780,8 +783,30 @@ fn http_error_status(status: u16, v: &Value, what: &str) -> TradeError {
         TradeError::RateLimited { retry_after_secs: wait }
     } else {
         crate::log::log(&format!("trade {what} http={status} body={}", snippet(v)));
-        TradeError::Http { status, detail: snippet(v) }
+        // Raw JSON never reaches the UI (Leonardo v0.1.36 screenshot).
+        TradeError::Http { status, detail: "trade rejected the search".into() }
     }
+}
+
+/// Currency unit price: poe.ninja primaryValue when it values the
+/// item at 0.5 Divine+ (Auric Gold 1.69, Forgemarks type), else
+/// third cheapest Divine offer, else third cheapest overall.
+/// Bait offers in cheap currencies never price a Divine item.
+pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>)
+    -> Option<(f64, String)> {
+    if let Some(per) = ninja_divine.filter(|p| *p >= 0.5) {
+        return Some((per, "divine".into()));
+    }
+    let divine: Vec<&Listing> = listings.iter()
+        .filter(|l| l.currency == "divine" && l.amount > 0.0).collect();
+    if divine.len() >= 3 {
+        let pick = divine[2];
+        return Some((pick.amount, "divine".into()));
+    }
+    let valid: Vec<&Listing> = listings.iter().filter(|l| l.amount > 0.0).collect();
+    let pick = valid.get(2).or_else(|| valid.first())?;
+    if pick.price_divine >= 0.5 { Some((pick.price_divine, "divine".into())) }
+    else { Some((pick.amount, pick.currency.clone())) }
 }
 
 /// Bulk exchange path for currency/stackables, by currency id.
@@ -802,11 +827,9 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
             let total = v["total"].as_u64().unwrap_or(listings.len() as u64);
             crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
             if !listings.is_empty() {
-                // Approx unit price: third cheapest valid offer
-                // (median of top handful), in its own currency.
-                let valid: Vec<&Listing> = listings.iter().filter(|l| l.amount > 0.0).collect();
-                let pick = valid.get(2).or_else(|| valid.first());
-                let price = pick.map(|l| if l.price_divine >= 0.5 { (l.price_divine, "divine".to_string()) } else { (l.amount, l.currency.clone()) });
+                let rates = fetch_currency_rates_map(league);
+                let ninja = rates.get(&id).copied();
+                let price = currency_unit_price(&listings, ninja);
                 let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
                     .or_else(|| static_currency_icon_url(&id, &item.name));
                 crate::log::log(&format!("currency exchange price id={id} pick={price:?} icon={icon:?}"));
@@ -1130,6 +1153,9 @@ mod waystone_currency_tests {
         assert!(item.modifiers.iter().filter(|m| m.has_origin(&crate::parser::Origin::Rune)).all(|m| !m.enabled));
         assert!(item.modifiers.iter().filter(|m| m.has_origin(&crate::parser::Origin::Fractured)).all(|m| !m.enabled));
         assert_eq!(body["query"]["status"]["option"], "securable", "instant like EE2, online excludes instant: {body}");
+        let misc = &body["query"]["filters"]["misc_filters"]["filters"];
+        assert!(misc.get("fractured").is_none(), "invalid fractured filter 400: {body}");
+        assert!(misc.get("desecrated").is_none(), "{body}");
         // Exact EE2 query JSON with live stat ids.
         let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
             {"id":"explicit","entries":[
@@ -1161,6 +1187,33 @@ mod waystone_currency_tests {
         assert_eq!(listings.iter().filter(|l| l.price_divine > 0.0).count(), 2);
         assert_eq!(crate::pricing::currency_name("waystone1"), "Waystone Tier 1");
     }
+    #[test] fn fate_nail_exact_ee2_query() {
+        // EE2 screenshot: Category Ring, Not Corrupted, 4 of 9 stats,
+        // pseudo 58 min 52, implicit cast 10 min 9, chaos 36 min 35,
+        // explicit cast 20 min 19, matched 21 at 1-10 Divine.
+        let t="Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n10(7-10)% increased Cast Speed\n{ Prefix Modifier (Tier: 1) }\n36(35-40)% increased Chaos Damage\n{ Desecrated Prefix Modifier (Tier: 4) }\n+129(124-167) to Accuracy Rating\n{ Prefix Modifier (Tier: 3) }\n+145(142-174) to Evasion Rating\n{ Suffix Modifier (Tier: 1) }\n20(19-20)% increased Cast Speed\n{ Suffix Modifier (Tier: 5) }\n+24(21-25)% to Cold Resistance\n{ Essence Suffix Modifier (Tier: 3) }\n+34(31-35)% to Lightning Resistance (essence)";
+        let item=parse_item(t);
+        assert!(item.modifiers.iter().filter(|m| m.has_origin(&crate::parser::Origin::Essence)).all(|m| !m.enabled), "essence unchecked");
+        let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"pseudo","entries":[{"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"}]},
+            {"id":"implicit","entries":[{"id":"implicit.stat_2891184298","text":"#% increased Cast Speed","type":"implicit"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"},
+                {"id":"explicit.stat_736967255","text":"#% increased Chaos Damage","type":"explicit"},
+                {"id":"explicit.stat_4220027924","text":"#% to Cold Resistance","type":"explicit"},
+                {"id":"explicit.stat_1671376347","text":"#% to Lightning Resistance","type":"explicit"}]}]}));
+        let (body, unmapped)=search_body_with_stats(&item,Some(&idx));
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"],"false");
+        let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
+        let got: Vec<(&str,f64)>=filters.iter().map(|f|(f["id"].as_str().unwrap(),f["value"]["min"].as_f64().unwrap())).collect();
+        assert_eq!(got, vec![
+            ("pseudo.pseudo_total_elemental_resistance",52.0),
+            ("implicit.stat_2891184298",9.0),
+            ("explicit.stat_736967255",35.0),
+            ("explicit.stat_2891184298",19.0)], "{body}");
+    }
     #[test] fn woe_beads_gold_amulet_exact_base() {
         let t="Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Fractured Desecrated Prefix Modifier \"Charged\" (Tier: 1) }\n+2 to Level of all Spell Skills\n+40% to Fire Resistance (suffix)";
         let it=parse_item(t);
@@ -1173,7 +1226,6 @@ mod waystone_currency_tests {
         for (line,key,val) in [("Corrupted","twice_corrupted","false"),
             ("Twice Corrupted","twice_corrupted","true"),
             ("Mirrored","mirrored","true"),("Sanctified","sanctified","true"),
-            ("Fractured Item","fractured","true"),("Desecrated","desecrated","true"),
             ("Unidentified","identified","false")] {
             let t=format!("Item Class: Rings\nRarity: Rare\nX\nPearl Ring\n--------\nItem Level: 80\n--------\n20% increased Cast Speed (suffix)\n--------\n{line}");
             let it=crate::parser::parse_item(&t);
@@ -1282,7 +1334,7 @@ mod fetch_fixture_tests {
         assert_ne!(body["query"]["type"], "Stackable Currency");
         let ex = exchange_body("greater-regal-orb");
         assert_eq!(ex["query"]["want"][0], "greater-regal-orb");
-        assert_eq!(ex["query"]["have"][0], "exalted");
+        assert_eq!(ex["query"]["have"][0], "divine");
     }
 
     #[test] fn stage2_similar_same_checked_stats_category() {
@@ -1405,9 +1457,33 @@ mod fetch_fixture_tests {
                         "item":{"currency":"greater-regal-orb","amount":10,"stock":20}}]}}}});
         let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
         let l = parse_exchange_listings(&v, 300.0, 24.0, now);
-        assert_eq!(l.len(), 2); assert_eq!(l[0].amount, 10.0);
-        assert_eq!(l[0].currency, "exalted"); assert_eq!(l[0].seller, "bulk");
-        assert_eq!(l[0].id, "e1"); assert_eq!(l[0].age_minutes, 10.0);
+        assert_eq!(l.len(), 2);
+        // Divine offers lead the bulk table (EE2 tab default).
+        assert_eq!(l[0].currency, "divine"); assert_eq!(l[0].amount, 0.1);
+        assert_eq!(l[1].amount, 10.0); assert_eq!(l[1].currency, "exalted");
+        assert_eq!(l[1].seller, "bulk"); assert_eq!(l[1].id, "e1");
+        assert_eq!(l[1].age_minutes, 10.0);
+    }
+    #[test] fn auric_gold_bait_offers_never_price_it() {
+        // Leonardo v0.1.36: Auric Gold showed 5.1 Exalted from bait
+        // offers; EE2 shows 1.7 Divine, bulk table 1 Divine rows.
+        let offer = |cur: &str, amt: f64, stock: f64| json!({"listing":{
+            "indexed":"2026-12-24T14:50:00Z","account":{"name":"s"},
+            "offers":[{"exchange":{"currency":cur,"amount":amt},
+                        "item":{"currency":"auric-gold","amount":1,"stock":stock}}]}});
+        let v = json!({"id":"q","total":126,"result":{
+            "a":offer("exalted",5.0,1.0),"b":offer("chaos",1.0,1.0),
+            "c":offer("divine",1.0,1.0),"d":offer("divine",1.0,2.0),
+            "e":offer("divine",2.0,1.0)}});
+        let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
+        let l = parse_exchange_listings(&v, 301.0, 24.0, now);
+        assert_eq!(l[0].currency, "divine", "bulk leads with Divine: {l:?}");
+        assert_eq!(currency_unit_price(&l, Some(1.69)), Some((1.69, "divine".into())));
+        assert_eq!(currency_unit_price(&l, None), Some((2.0, "divine".into())),
+            "third Divine offer, never 5 Exalted bait");
+        let ex = exchange_body("auric-gold");
+        assert_eq!(ex["query"]["want"][0], "auric-gold");
+        assert_eq!(ex["query"]["have"][0], "divine");
     }
     #[test] fn rate_limit_error_parse() {
         let v = json!({"error":{"code":3,"message":"Rate limit exceeded, wait 60 seconds"}});
@@ -1458,9 +1534,17 @@ pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
             }
         }
     }
-    let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency", urlencode(league));
-    match agent().get(&url).send().and_then(|r| r.json::<Value>()) {
-        Ok(v) => { let m = parse_currency_rates_map(&v);
+    // Auric Gold lives under Forgemarks, not Currency (1.69 Divine
+    // live); Runes covers socketable stackables. Merge all three.
+    let mut merged = CurrencyRates::new();
+    for typ in ["Currency", "Forgemarks", "Runes"] {
+        let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}", urlencode(league));
+        if let Ok(v) = agent().get(&url).send().and_then(|r| r.json::<Value>()) {
+            for (k, val) in parse_currency_rates_map(&v) { merged.entry(k).or_insert(val); }
+        }
+    }
+    match if merged.is_empty() { Err("no rates") } else { Ok(merged) } {
+        Ok(m) => {
             crate::log::log(&format!("currency rates map entries={}", m.len()));
             if let Ok(mut cache) = RATES_MAP_CACHE.lock() {
                 *cache = Some((league.to_string(), crate::ratelimit::now_ms(), m.clone()));

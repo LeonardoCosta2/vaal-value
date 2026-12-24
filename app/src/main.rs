@@ -455,7 +455,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         match trade::search(&settings.league, &item, settings.divine_rate_exalted, settings.chaos_per_divine) {
             Ok(result) if is_current(&state, generation) => {
                 // Generic no-stat listings never price the item.
-                let est = if result.generic || result.listings.is_empty() { None } else { estimate_comparable(&item, &result.listings) };
+                let est = if result.generic || result.listings.is_empty() || result.currency_price.is_some() { None } else { estimate_comparable(&item, &result.listings) };
                 let mut s = lock_state(&state);
                 s.search_id = result.id;
                 s.unmapped = result.unmapped;
@@ -595,13 +595,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     s.status = if e.is_rate_limited() {
                         format!("Trade rate limit: GGG caps searches, so Vaal Value waits instead of retrying. Next search in {} ({}s). Last known price for {name}, checked {age_min}m ago. Not live.", fmt_countdown(e.retry_after_secs()), e.retry_after_secs())
                     } else {
-                        format!("Trade unavailable ({e}). Last known price for {name}, checked {age_min}m ago. Not live.")
+                        format!("Trade unavailable. Last known price for {name}, checked {age_min}m ago. Not live.")
                     };
                 } else {
                     s.status = if e.is_rate_limited() {
                         format!("Trade rate limit: GGG caps searches, so Vaal Value waits instead of retrying. Next search in {} ({}s). No price invented.", fmt_countdown(e.retry_after_secs()), e.retry_after_secs())
                     } else {
-                        format!("Trade unavailable ({e}). No live price, nothing invented.")
+                        "Trade unavailable. No live price, nothing invented.".into()
                     };
                 }
             }
@@ -778,7 +778,7 @@ impl App {
         let rect = band(ui, col(d::TOP_BG), d::TOP_PADDING_X, d::TOP_PADDING_Y, None, |ui| {
             let rate_w = if self.settings.divine_rate_exalted > 0.0 {
                 // icon = value icon, plus updated text budget
-                d::RATE_ICON_SIZE + d::RATE_GAP + 24.0 + d::RATE_GAP + 34.0 + d::RATE_GAP + d::RATE_ICON_SIZE + 20.0
+                26.0 + d::RATE_GAP + 28.0 + d::RATE_GAP + 36.0 + d::RATE_GAP + 26.0 + 12.0
             } else { 76.0 };
             let league_w = d::header_league_width(total, rate_w);
             ui.horizontal(|ui| {
@@ -797,19 +797,21 @@ impl App {
                 });
                 ui.add_space(d::TOP_GAP);
                 cell(ui, rate_w, d::TOP_ORB_SIZE,
-                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     if self.settings.divine_rate_exalted > 0.0 {
-                        // Conversion pill: Divine img 1 = 298 Exalted img.
+                        // Conversion pill, left to right exactly:
+                        // Divine image, 1, =, 301, Exalted image.
                         let pill = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(rate_w, 32.0));
                         ui.painter().rect_filled(pill, 0.0, egui::Color32::from_rgb(0x15,0x1d,0x2b));
-                        if let Some(tex) = &self.exalted_icon { image_fit(ui, d::RATE_ICON_SIZE, tex); }
+                        ui.add_space(6.0);
+                        if let Some(tex) = &self.divine_icon { image_fit(ui, 26.0, tex); }
                         ui.add_space(d::RATE_GAP);
-                        ui.label(bold(&format!("{:.0}", self.settings.divine_rate_exalted), d::TOP_FONT_SIZE, col(d::RATE_VALUE_COLOR)));
+                        ui.label(bold("1 =", 13.0, col(d::TOP_TEXT)));
                         ui.add_space(d::RATE_GAP);
-                        ui.label(txt("= 1", d::TOP_FONT_SIZE, col(d::TOP_TEXT)));
+                        ui.label(bold(&format!("{:.0}", self.settings.divine_rate_exalted), 13.0, col(d::RATE_VALUE_COLOR)));
                         ui.add_space(d::RATE_GAP);
-                        if let Some(tex) = &self.divine_icon { image_fit(ui, d::RATE_ICON_SIZE, tex); }
+                        if let Some(tex) = &self.exalted_icon { image_fit(ui, 26.0, tex); }
                     } else {
                         ui.label(txt("rate loading", d::TOP_FONT_SIZE, col(d::TOP_TEXT)));
                     }
@@ -1113,21 +1115,36 @@ impl App {
                     ui.add_space(4.0);
                     ui.label(txt("per unit from live exchange offers. poe.ninja only as fallback.",
                         11.0, col(d::TOP_TEXT)));
-                    let stack: f64 = item.raw_text.lines()
+                    // Stack Size: have/full, e.g. 1/20 Auric Gold.
+                    let (have, stack) = item.raw_text.lines()
                         .find_map(|l| l.strip_prefix("Stack Size:"))
-                        .and_then(|r| r.trim().split('/').next())
-                        .and_then(|n| n.trim().parse().ok()).unwrap_or(1.0);
-                    ui.label(txt(&format!("You have x1: {:.2} · Stack x{:.0}: {:.2}", amount, stack.max(1.0), amount*stack.max(1.0)), 12.0, col(d::TOP_TEXT)));
+                        .map(|r| { let mut it = r.trim().split('/');
+                            (it.next().and_then(|n| n.trim().parse::<f64>().ok()).unwrap_or(1.0),
+                             it.next().and_then(|n| n.trim().parse::<f64>().ok()).unwrap_or(1.0)) })
+                        .unwrap_or((1.0, 1.0));
+                    ui.label(txt(&format!("You have x{have:.0}: {:.2} · Stack x{stack:.0}: {:.2}", amount*have, amount*stack), 12.0, col(d::TOP_TEXT)));
                     if !state.listings.is_empty() {
                         ui.add_space(8.0);
                         let mut curs: Vec<String> = vec![];
                         for l in &state.listings { if !curs.contains(&l.currency) { curs.push(l.currency.clone()); } }
                         ui.label(txt(&format!("{} matched · {}", state.search_total, curs.join(" / ")), 11.0, col(d::TOP_TEXT)));
-                        ui.label(txt("Price        Bulk        Stock        Listed", 11.0, col(d::TOP_TEXT)));
+                        // Aligned bulk columns, human age (EE2).
+                        let cols = [150.0, 70.0, 70.0, 80.0];
+                        ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            for (i, h) in ["Price", "Bulk", "Stock", "Listed"].iter().enumerate() {
+                                cell(ui, cols[i], 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.label(small_caps(h, 11.0, col(d::TOP_TEXT), 0.0, false)); });
+                            } });
                         for l in state.listings.iter().take(8) {
-                            ui.horizontal(|ui| {
-                                self.money(ui, l.amount, &l.currency, 13.0, 12.0, col(d::APP_TEXT), 4.0);
-                                ui.label(txt(&format!("stock {:.0} · {:.0}m", l.stock, l.age_minutes), 11.0, col(d::TOP_TEXT)));
+                            ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                cell(ui, cols[0], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    self.money(ui, l.amount, &l.currency, 16.0, 12.0, col(d::APP_TEXT), 4.0); });
+                                cell(ui, cols[1], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.label(txt(&format!("{:.0}/1", l.amount.max(1.0)), 11.0, col(d::TOP_TEXT))); });
+                                cell(ui, cols[2], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.label(txt(&format!("{:.0}", l.stock), 11.0, col(d::TOP_TEXT))); });
+                                cell(ui, cols[3], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.label(txt(&age_text(l.age_minutes), 11.0, col(d::TOP_TEXT))); });
                             });
                         }
                     }
@@ -1184,8 +1201,27 @@ impl App {
                 });
                 ui.add_space(22.0);
             }
+            // EE2 pseudo row replaces separate resistance rows.
+            let pseudo = vaal_core::stats::pseudo_resistance(&item_edit.modifiers);
+            if let Some((total_res, default_min)) = pseudo {
+                let mut pm = vaal_core::parser::Modifier {
+                    raw: format!("{total_res:.0}% total Elemental Resistance"),
+                    value: Some(total_res),
+                    name: format!("{total_res:.0}% total Elemental Resistance"),
+                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    enabled: item_edit.pseudo_resistance_enabled,
+                    min: Some(item_edit.pseudo_resistance_min.unwrap_or(default_min)),
+                    max: None, affix: Some("Pseudo".into()), range: None,
+                    socketable: None, essence: None };
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[]);
+                item_edit.pseudo_resistance_enabled = pm.enabled;
+                item_edit.pseudo_resistance_min = pm.min;
+            }
             for m in item_edit.modifiers.iter_mut()
-                .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune)) {
+                .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune))
+                .filter(|m| pseudo.is_none() || !(m.name.contains("Fire Resistance")
+                    || m.name.contains("Cold Resistance")
+                    || m.name.contains("Lightning Resistance"))) {
                 // Named socketable: its own icon only. Generic
                 // rune art is only for unnamed rune mods.
                 // Every origin icon side by side: desecrated bone
@@ -2070,6 +2106,14 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
 /// Human summary of filter edits for the Search button.
 fn filter_changes(old: &Item, new: &Item) -> Vec<String> {
     let mut out = Vec::new();
+    if old.pseudo_resistance_enabled != new.pseudo_resistance_enabled {
+        out.push(format!("{} total Elemental Resistance",
+            if new.pseudo_resistance_enabled { "on" } else { "off" }));
+    }
+    if old.pseudo_resistance_min != new.pseudo_resistance_min {
+        out.push(format!("Min {}: total Elemental Resistance",
+            new.pseudo_resistance_min.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into())));
+    }
     for (a, b) in old.modifiers.iter().zip(new.modifiers.iter()) {
         if a.enabled != b.enabled {
             out.push(format!("{} {}", if b.enabled { "on" } else { "off" }, b.name));

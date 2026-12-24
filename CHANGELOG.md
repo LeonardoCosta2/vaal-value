@@ -1,3 +1,9 @@
+## 0.1.37
+- Staff search fixed: invalid fractured/desecrated misc filters removed (trade HTTP 400), raw JSON errors never shown in the UI.
+- Fate Nail ring exactly like EE2: pseudo total elemental resistance 58 min 52 replaces separate cold/lightning, implicit cast min 9 and explicit cast min 19 stay separate, chaos min 35, essence unchecked.
+- Currency: Auric Gold prices in Divine (poe.ninja Forgemarks type, bait Exalted/Chaos offers ignored), bulk table aligned Price/Bulk/Stock/Listed with human ages, stack uses full stack size.
+- Header conversion: Divine image, 1 = 301, Exalted image, larger icons.
+
 ## 0.1.35
 - Quick view per listing: hover the Lucide eye on any listing row to compare it beside the overlay, click the eye to pin the panel (click again to close). Both items with image, name, base, item level, sockets with rune images in socket circles and rune names, all modifiers aligned with tier labels glued to your mods, origin colors and images on both sides (Desecrated, Fractured, Essence, Crafted, Rune), green/red roll diffs, listing price with currency image and listed age. No need to open the trade site.
 

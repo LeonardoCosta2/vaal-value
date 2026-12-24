@@ -49,6 +49,19 @@ fn preferred_kinds(origin: &Origin) -> &'static [&'static str] {
     }
 }
 
+/// EE2 pseudo row data: (total, default min) when 2+ elemental
+/// resistance types present, essence/crafted included in total.
+pub fn pseudo_resistance(mods: &[Modifier]) -> Option<(f64, f64)> {
+    let res: Vec<&Modifier> = mods.iter().filter(|m|
+        (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
+         || m.name.contains("Lightning Resistance"))
+        && !m.all_origins().contains(&Origin::Rune)).collect();
+    let types: std::collections::HashSet<&str> = res.iter().map(|m|
+        if m.name.contains("Fire") {"fire"} else if m.name.contains("Cold") {"cold"} else {"lightning"}).collect();
+    if types.len() < 2 { return None; }
+    let total: f64 = res.iter().filter_map(|m| m.value).sum();
+    Some((total, (total * 0.9).round()))
+}
 impl StatIndex {
     pub fn from_stats_json(v: &Value) -> Self {
         let mut by_template: HashMap<String, Vec<StatDef>> = HashMap::new();
@@ -99,6 +112,10 @@ impl StatIndex {
     /// are returned separately so the UI can say they stayed out, never
     /// silently dropped.
     pub fn stat_filters(&self, mods: &[Modifier]) -> (Vec<Value>, Vec<String>) {
+        self.stat_filters_pseudo(mods, true, None)
+    }
+    pub fn stat_filters_pseudo(&self, mods: &[Modifier], pseudo_enabled: bool,
+                               pseudo_min: Option<f64>) -> (Vec<Value>, Vec<String>) {
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
         // Evasion rolls are one total stat on trade). Two filters with
         // the same id can AND into an impossible query returning 0.
@@ -114,13 +131,13 @@ impl StatIndex {
         let res_types: std::collections::HashSet<&str> = res.iter().map(|m|
             if m.name.contains("Fire") {"fire"} else if m.name.contains("Cold") {"cold"} else {"lightning"}).collect();
         let use_pseudo = res_types.len() >= 2;
-        if use_pseudo {
+        if use_pseudo && pseudo_enabled {
             let total: f64 = res.iter().filter_map(|m| m.value).sum();
             let id = self.by_template.values().flatten()
                 .find(|c| c.kind=="pseudo" && c.id.contains("total_elemental_resistance"))
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "pseudo.pseudo_total_elemental_resistance".into());
-            merged.push((id, Some((total*0.9).round()), None));
+            merged.push((id, Some(pseudo_min.unwrap_or_else(|| (total*0.9).round())), None));
         }
         for m in mods.iter().filter(|m| m.enabled) {
             if use_pseudo && (m.name.contains("Fire Resistance")
@@ -128,14 +145,12 @@ impl StatIndex {
                 || m.name.contains("Lightning Resistance")) { continue; }
             match self.map_modifier(m) {
                 Some(id) => {
-                    // Same numeric stat in another family (implicit
-                    // cast speed + explicit cast speed on Fate Nail)
-                    // is ONE trade filter with summed mins, never two
-                    // AND filters that can zero the search.
-                    let key = id.rsplit('.').next().unwrap_or(&id).to_string();
-                    if let Some(e) = merged.iter_mut().find(|e| e.0.rsplit('.').next() == Some(key.as_str())) {
-                        // Prefer the explicit family id for the merged filter.
-                        if id.starts_with("explicit.") { e.0 = id.clone(); }
+                    // Merge only the SAME full stat id (hybrid
+                    // duplicate rolls). Implicit cast 10 min 9 and
+                    // explicit cast 20 min 19 stay separate EE2
+                    // filters; summing into explicit min 27 matched
+                    // only 1 ring at 350 Divine (Leonardo v0.1.36).
+                    if let Some(e) = merged.iter_mut().find(|e| e.0 == id) {
                         e.1 = match (e.1, m.min) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
                         e.2 = match (e.2, m.max) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
                     } else { merged.push((id, m.min, m.max)); }
@@ -285,9 +300,11 @@ mod tests {
         let (filters, unmapped) = idx.stat_filters(&item.modifiers);
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let cast: Vec<_> = filters.iter().filter(|f| f["id"].as_str().unwrap_or("").contains("2891184298")).collect();
-        assert_eq!(cast.len(), 1, "duplicate stat merged: {filters:?}");
-        assert_eq!(cast[0]["id"], "explicit.stat_2891184298");
-        assert_eq!(cast[0]["value"]["min"], 27.0, "9 implicit + 18 explicit summed");
+        assert_eq!(cast.len(), 2, "implicit and explicit separate EE2: {filters:?}");
+        assert!(cast.iter().any(|f| f["id"]=="implicit.stat_2891184298" && f["value"]["min"]==9.0));
+        assert!(cast.iter().any(|f| f["id"]=="explicit.stat_2891184298"));
+        assert!(filters.iter().any(|f| f["id"]=="pseudo.pseudo_total_elemental_resistance" && f["value"]["min"]==52.0), "pseudo 58 min 52: {filters:?}");
+        assert!(!filters.iter().any(|f| f["id"]=="explicit.stat_4220027924" || f["id"]=="explicit.stat_1671376347"), "no separate cold/lightning: {filters:?}");
         assert!(filters.iter().any(|f| f["id"]=="explicit.stat_736967255"), "desecrated chaos via explicit: {filters:?}");
         assert!(!filters.iter().any(|f| f["id"].as_str().unwrap_or("").starts_with("desecrated.")), "{filters:?}");
         let _ = &mut v;
@@ -331,7 +348,7 @@ mod tests {
         assert!(ids.contains(&"explicit.stat_3372524247"), "fire {ids:?}");
         assert_eq!(ids.iter().filter(|i| **i == "explicit.stat_3321629045").count(), 1);
         let hybrid = filters.iter().find(|f| f["id"] == "explicit.stat_3321629045").unwrap();
-        assert_eq!(hybrid["value"]["min"], 102.0, "30 + 72 summed mins, EE2 rounding");
+        assert_eq!(hybrid["value"]["min"], 113.0, "tier floors 33 + 80 summed");
         let life = filters.iter().find(|f| f["id"] == "explicit.stat_3299347043").unwrap();
         assert_eq!(life["value"]["min"], 35.0);
     }
