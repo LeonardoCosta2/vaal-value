@@ -1,3 +1,7 @@
+## 0.1.47
+- Embedded login opens: login thread EventLoop now built with Windows any_thread (tao panicked outside main thread, window never opened). Already logged in session capture unchanged.
+- Preview tier smaller (9.5px), aligned right after mod text with 6px gap, and listing tier from trade extended.mods shown beside ours for direct comparison.
+
 ## 0.1.46
 - Quick view redesigned stronger and clean: title strip with listing price and age, gold rule, wider panel, larger art and name in a fixed text cell, lighter cards, bigger modifier type. Tier chips sit in a reserved fixed column in quick view and in the modifier list, mod text wraps before the tier so T1-T5 never break or clip at the card edge.
 - Currency exact per unit: bulk offers keep the listed pay/get ratio (Bulk shows 1/4, never amount/1), offers sort by Divine per unit with isolated bait removed, and poe.ninja types fixed live (omens under Ritual, catalysts under Breach; Omens/Catalysts returned empty). Omen of Dextral Necromancy prices near 0.218 Divine, shown in Exalted, never 1 Divine.

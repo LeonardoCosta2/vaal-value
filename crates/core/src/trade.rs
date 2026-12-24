@@ -449,8 +449,40 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             .map(|a| (a.len() as u32).saturating_sub(skill_socketed))
             .filter(|n| *n > 0))
         .unwrap_or(socketed.len() as u32);
+    let implicit_mods = parse_mod_array(&item["implicitMods"]);
+    let fractured_mods = parse_mod_array(&item["fracturedMods"]);
+    let desecrated_mods = parse_mod_array(&item["desecratedMods"]);
+    let crafted_mods = parse_mod_array(&item["craftedMods"]);
+    let enchant_mods = parse_mod_array(&item["enchantMods"]);
+    // Listing tiers from extended.mods (same order as the mod
+    // arrays) so preview compares tier vs tier both sides.
+    let mut mod_tiers: Vec<(String, u8)> = Vec::new();
+    let tier_of = |v: &Value| -> Option<u8> {
+        v["tier"].as_str().and_then(|t| t.trim().trim_start_matches('T').parse().ok())
+            .or_else(|| v["tier"].as_u64().map(|t| t as u8))
+    };
+    for (key, lines) in [("implicit", &implicit_mods), ("explicit", &explicit),
+        ("fractured", &fractured_mods), ("desecrated", &desecrated_mods),
+        ("crafted", &crafted_mods), ("enchant", &enchant_mods)] {
+        if let Some(a) = item["extended"]["mods"][key].as_array() {
+            for (line, ext) in lines.iter().zip(a.iter()) {
+                if let Some(t) = tier_of(ext) { mod_tiers.push((line.clone(), t)); }
+            }
+        }
+    }
+    // Some items only carry extended explicit covering every
+    // non-implicit family in compare order.
+    if mod_tiers.is_empty() {
+        if let Some(a) = item["extended"]["mods"]["explicit"].as_array() {
+            let lines: Vec<&String> = explicit.iter().chain(&fractured_mods)
+                .chain(&desecrated_mods).chain(&crafted_mods).chain(&enchant_mods).collect();
+            for (line, ext) in lines.iter().zip(a.iter()) {
+                if let Some(t) = tier_of(ext) { mod_tiers.push(((*line).clone(), t)); }
+            }
+        }
+    }
     ListingItem {
-        sockets, socketed,
+        sockets, socketed, mod_tiers,
         name: strip_trade_markup(item["name"].as_str().unwrap_or("")),
         base: strip_trade_markup(item["typeLine"].as_str()
             .or_else(|| item["baseType"].as_str()).unwrap_or("")),
@@ -459,12 +491,8 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
         rarity: item["rarity"].as_str().unwrap_or("").into(),
         corrupted: item["corrupted"].as_bool().unwrap_or(false),
         twice_corrupted: item["twiceCorrupted"].as_bool().unwrap_or(false),
-        implicit_mods: parse_mod_array(&item["implicitMods"]),
-        explicit_mods: explicit,
-        fractured_mods: parse_mod_array(&item["fracturedMods"]),
-        desecrated_mods: parse_mod_array(&item["desecratedMods"]),
-        crafted_mods: parse_mod_array(&item["craftedMods"]),
-        enchant_mods: parse_mod_array(&item["enchantMods"]),
+        implicit_mods, explicit_mods: explicit, fractured_mods,
+        desecrated_mods, crafted_mods, enchant_mods,
         rune_mods,
         properties,
         requirements: parse_named_values(&item["requirements"]),
@@ -1603,7 +1631,9 @@ mod fetch_fixture_tests {
             "sockets":[{},{}],
             "socketedItems":[{"name":"","typeLine":"Betrayal of Aldur"},
                              {"name":"Greater Glacial Rune","typeLine":"Greater Glacial Rune"}],
-            "implicitMods":[{"name":"+38 to Spirit"}]});
+            "implicitMods":[{"name":"+38 to Spirit"}],
+            "extended":{"mods":{"desecrated":[{"name":"x","tier":"1"}],
+              "crafted":[{"name":"y","tier":2}]}}});
         let li = parse_listing_item(&item);
         assert_eq!(li.implicit_mods, vec!["+38 to Spirit"]);
         assert_eq!(li.explicit_all(), vec![
@@ -1618,6 +1648,8 @@ mod fetch_fixture_tests {
         assert!(!li.explicit_compare().iter().any(|l| l.contains("Cold Resistance")),
             "{:?}", li.explicit_compare());
         assert_eq!(li.origin_of("+38 to Spirit"), None);
+        assert_eq!(li.tier_of("+2 to Level of all Spell Skills"), Some(1));
+        assert_eq!(li.tier_of("+20 to maximum Mana"), Some(2));
         // Sigil of Power in socketedItems is granted skill, not rune.
         let sigil = parse_listing_item(&json!({"name":"Grim Branch","typeLine":"Chiming Staff",
             "sockets":[{},{},{}],

@@ -301,7 +301,10 @@ pub fn compare_header_height(rune_rows: usize) -> f32 {
 }
 pub const COMPARE_GROUP_H: f32 = 24.0;
 pub const COMPARE_VALUE_COL: f32 = 52.0;
-pub const COMPARE_TIER_COL: f32 = 46.0;
+pub const COMPARE_TIER_COL: f32 = 30.0;
+pub const COMPARE_TIER_GAP: f32 = 6.0;
+pub const COMPARE_TIER_FONT_SIZE: f32 = 9.5;
+pub const COMPARE_TIER_PADDING_X: f32 = 4.0;
 pub const COMPARE_FOOTER_H: f32 = 32.0;
 /// Compare geometry solved from the ACTUAL available width
 /// (scrollbar included). Old code solved from COMPARE_WIDTH and
@@ -362,7 +365,7 @@ pub fn compare_mod_row_height(ours: Option<&str>, theirs: Option<&str>,
     // Reserve origin icons + the fixed tier column (40) + gaps:
     // text wraps BEFORE the tier, tier never breaks/clips (v0.1.46
     // screenshot T3 half outside the card).
-    compare_row_height(ours, theirs, (inner_w - 66.0).max(40.0)).max(44.0)
+    compare_row_height(ours, theirs, (inner_w - 62.0).max(40.0)).max(44.0)
 }
 
 /// .item grid 1fr column: 64px img, auto meta, two 12px gaps,

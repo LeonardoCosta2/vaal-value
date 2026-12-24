@@ -769,8 +769,14 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         use tao::{event::{Event, WindowEvent},
                   event_loop::{ControlFlow, EventLoop},
+                  platform::windows::EventLoopBuilderExtWindows,
                   window::WindowBuilder};
-        let event_loop = EventLoop::new();
+        // Login runs on its own thread (eframe owns the main
+        // thread): without any_thread tao panics on Windows
+        // before the window ever opens (Leonardo v0.1.46).
+        let mut builder = EventLoop::builder();
+        builder.with_any_thread(true);
+        let event_loop = builder.build();
         let window = match WindowBuilder::new()
             .with_title("Log in to Path of Exile")
             .with_inner_size(tao::dpi::LogicalSize::new(900.0, 700.0))
@@ -2330,6 +2336,19 @@ fn tier_chip(ui: &mut egui::Ui, tier: u8) {
         ui.label(bold(&format!("T{tier}"), d::TIER_FONT_SIZE, col(text)));
     });
 }
+/// Preview tier: smaller than the overlay chip, sits right
+/// after the mod text with a gap (Leonardo v0.1.47).
+fn tier_chip_small(ui: &mut egui::Ui, tier: u8) {
+    let (fill, text, outline) = d::tier_style(tier);
+    let mut frame = egui::Frame::none().rounding(3.0)
+        .inner_margin(egui::Margin::symmetric(d::COMPARE_TIER_PADDING_X, 1.0));
+    if let Some(bg) = fill { frame = frame.fill(col(bg)); }
+    if let Some(line) = outline { frame = frame.stroke(egui::Stroke::new(1.0_f32, col(line))); }
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        ui.label(bold(&format!("T{tier}"), d::COMPARE_TIER_FONT_SIZE, col(text)));
+    });
+}
 /// Split a modifier line around its first number, sign and percent
 /// included: "+50 to Spirit" -> ("", "+50", " to Spirit").
 fn split_mod_value(line: &str) -> (String, String, String) {
@@ -2815,7 +2834,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         // (v0.1.46 screenshot T3 cut in half).
                         let inner = col_w - d::COMPARE_CARD_PADDING * 2.0;
                         let icon_w = m.map(|m| m.all_origins().len() as f32 * 22.0).unwrap_or(0.0);
-                        let tier_w = if tier.is_some() { 42.0 } else { 0.0 };
+                        let tier_w = if tier.is_some() { d::COMPARE_TIER_COL } else { 0.0 };
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             let mut line_color = col(d::MOD_LINE_COLOR);
@@ -2835,16 +2854,17 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                     }
                                 }
                             }
-                            cell(ui, (inner - icon_w - tier_w).max(40.0), 18.0,
+                            cell(ui, (inner - icon_w - tier_w - if tier.is_some() { d::COMPARE_TIER_GAP } else { 0.0 }).max(40.0), 18.0,
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(txt(line,
                                     d::COMPARE_MOD_SIZE, line_color))
                                     .wrap_mode(egui::TextWrapMode::Wrap));
                             });
                             if let Some(t) = tier {
+                                ui.add_space(d::COMPARE_TIER_GAP);
                                 cell(ui, tier_w, 18.0,
-                                    egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                    tier_chip(ui, t);
+                                    egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                                    tier_chip_small(ui, t);
                                 });
                             }
                         });
@@ -2881,6 +2901,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         } else { color };
                         let inner = col_w - d::COMPARE_CARD_PADDING * 2.0;
                         let icon_w = if origin.is_some() { 22.0 } else { 0.0 };
+                        let tier = listing_item.tier_of(line);
+                        let tier_w = if tier.is_some() { d::COMPARE_TIER_COL } else { 0.0 };
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             if let Some(o) = origin {
@@ -2889,12 +2911,19 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                     ui.add_space(4.0);
                                 }
                             }
-                            cell(ui, (inner - icon_w).max(40.0), 18.0,
+                            cell(ui, (inner - icon_w - tier_w - if tier.is_some() { d::COMPARE_TIER_GAP } else { 0.0 }).max(40.0), 18.0,
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(txt(&format!("{line}{diff}"),
                                     d::COMPARE_MOD_SIZE, color))
                                     .wrap_mode(egui::TextWrapMode::Wrap));
                             });
+                            if let Some(t) = tier {
+                                ui.add_space(d::COMPARE_TIER_GAP);
+                                cell(ui, tier_w, 18.0,
+                                    egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                                    tier_chip_small(ui, t);
+                                });
+                            }
                         });
                     }
                     None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }

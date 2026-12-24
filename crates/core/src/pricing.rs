@@ -29,6 +29,9 @@ pub struct ListingItem {
     #[serde(default)] pub sockets: u32,
     /// Names of socketed runes/augments for quick view.
     #[serde(default)] pub socketed: Vec<String>,
+    /// Tier per modifier line from trade extended.mods, so the
+    /// preview shows the listing tier beside ours.
+    #[serde(default)] pub mod_tiers: Vec<(String, u8)>,
 }
 impl ListingItem {
     /// Non-implicit modifier lines in display order.
@@ -64,6 +67,9 @@ impl ListingItem {
             if group.iter().any(|l| l == line) { return Some(label); }
         }
         None
+    }
+    pub fn tier_of(&self, line: &str) -> Option<u8> {
+        self.mod_tiers.iter().find(|(l, _)| l == line).map(|(_, t)| *t)
     }
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.base.is_empty()
