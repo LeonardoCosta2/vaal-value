@@ -32,7 +32,7 @@ pub const FONT_XBOLD: &str = "InterExtraBold";
 /// Every text run sets this explicitly except .meta (1.5).
 pub const LINE_HEIGHT_NORMAL: f32 = 1.21;
 /// Reference overlay logical width the fixed grids are solved at.
-pub const DESIGN_WIDTH: f32 = 620.0;
+pub const DESIGN_WIDTH: f32 = 560.0;
 
 // .top
 pub const TOP_PADDING_Y: f32 = 10.0;

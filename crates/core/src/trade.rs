@@ -454,30 +454,56 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     let desecrated_mods = parse_mod_array(&item["desecratedMods"]);
     let crafted_mods = parse_mod_array(&item["craftedMods"]);
     let enchant_mods = parse_mod_array(&item["enchantMods"]);
-    // Listing tiers from extended.mods (same order as the mod
-    // arrays) so preview compares tier vs tier both sides.
+    // Listing tiers from extended.mods so preview compares tier
+    // vs tier both sides. Trade tier strings carry the affix
+    // letter, P4 prefix and S2 suffix (v0.1.52 screenshot: every
+    // listing tier missing because only a bare number parsed).
     let mut mod_tiers: Vec<(String, u8)> = Vec::new();
     let tier_of = |v: &Value| -> Option<u8> {
-        v["tier"].as_str().and_then(|t| t.trim().trim_start_matches('T').parse().ok())
-            .or_else(|| v["tier"].as_u64().map(|t| t as u8))
+        v["tier"].as_u64().map(|t| t as u8).filter(|t| *t > 0)
+            .or_else(|| v["tier"].as_str().and_then(|t| {
+                let digits: String = t.chars()
+                    .filter(|c| c.is_ascii_digit()).collect();
+                digits.parse::<u8>().ok().filter(|t| *t > 0)
+            }))
     };
-    for (key, lines) in [("implicit", &implicit_mods), ("explicit", &explicit),
-        ("fractured", &fractured_mods), ("desecrated", &desecrated_mods),
-        ("crafted", &crafted_mods), ("enchant", &enchant_mods)] {
-        if let Some(a) = item["extended"]["mods"][key].as_array() {
-            for (line, ext) in lines.iter().zip(a.iter()) {
-                if let Some(t) = tier_of(ext) { mod_tiers.push((line.clone(), t)); }
+    let mut push_tiers = |lines: &[&String], ext: &[Value],
+                          out: &mut Vec<(String, u8)>| {
+        for (line, e) in lines.iter().zip(ext.iter()) {
+            if let Some(t) = tier_of(e) { out.push(((*line).clone(), t)); }
+        }
+    };
+    if let Some(a) = item["extended"]["mods"]["implicit"].as_array() {
+        let lines: Vec<&String> = implicit_mods.iter().collect();
+        push_tiers(&lines, a, &mut mod_tiers);
+    }
+    // Extended explicit sometimes covers every non-implicit family
+    // in compare order, fractured and desecrated included, while
+    // the lines sit in their own arrays. Length decides the
+    // mapping, never zip a longer extended array onto explicit
+    // alone and shift every tier after it.
+    let compare_lines: Vec<&String> = explicit.iter().chain(&fractured_mods)
+        .chain(&desecrated_mods).chain(&crafted_mods).chain(&enchant_mods).collect();
+    let ext_explicit = item["extended"]["mods"]["explicit"].as_array();
+    let explicit_covers_all = ext_explicit
+        .map(|a| a.len() == compare_lines.len() && a.len() != explicit.len())
+        .unwrap_or(false);
+    if explicit_covers_all {
+        push_tiers(&compare_lines, ext_explicit.unwrap(), &mut mod_tiers);
+    } else {
+        for (key, lines) in [("explicit", &explicit),
+            ("fractured", &fractured_mods), ("desecrated", &desecrated_mods),
+            ("crafted", &crafted_mods), ("enchant", &enchant_mods)] {
+            if let Some(a) = item["extended"]["mods"][key].as_array() {
+                let refs: Vec<&String> = lines.iter().collect();
+                push_tiers(&refs, a, &mut mod_tiers);
             }
         }
-    }
-    // Some items only carry extended explicit covering every
-    // non-implicit family in compare order.
-    if mod_tiers.is_empty() {
-        if let Some(a) = item["extended"]["mods"]["explicit"].as_array() {
-            let lines: Vec<&String> = explicit.iter().chain(&fractured_mods)
-                .chain(&desecrated_mods).chain(&crafted_mods).chain(&enchant_mods).collect();
-            for (line, ext) in lines.iter().zip(a.iter()) {
-                if let Some(t) = tier_of(ext) { mod_tiers.push(((*line).clone(), t)); }
+        // No per family tiers at all: fall back to extended
+        // explicit over compare order.
+        if mod_tiers.iter().all(|(l, _)| implicit_mods.contains(l)) {
+            if let Some(a) = ext_explicit {
+                push_tiers(&compare_lines, a, &mut mod_tiers);
             }
         }
     }
@@ -1677,8 +1703,8 @@ mod fetch_fixture_tests {
             "socketedItems":[{"name":"","typeLine":"Betrayal of Aldur"},
                              {"name":"Greater Glacial Rune","typeLine":"Greater Glacial Rune"}],
             "implicitMods":[{"name":"+38 to Spirit"}],
-            "extended":{"mods":{"desecrated":[{"name":"x","tier":"1"}],
-              "crafted":[{"name":"y","tier":2}]}}});
+            "extended":{"mods":{"desecrated":[{"name":"x","tier":"P1"}],
+              "crafted":[{"name":"y","tier":"S2"}]}}});
         let li = parse_listing_item(&item);
         assert_eq!(li.implicit_mods, vec!["+38 to Spirit"]);
         assert_eq!(li.explicit_all(), vec![
@@ -1712,6 +1738,23 @@ mod fetch_fixture_tests {
         assert_eq!(strip_trade_markup("36% increased [Chaos] Damage"), "36% increased Chaos Damage");
         assert_eq!(strip_trade_markup("15% increased [ItemRarity|Rarity of Items] found"), "15% increased Rarity of Items found");
         assert_eq!(strip_trade_markup("+28% to [Resistances|Lightning Resistance]"), "+28% to Lightning Resistance");
+    }
+    #[test] fn listing_tiers_affix_letter_and_extended_covers_all() {
+        // Screenshot v0.1.52: Pandemonium Grip listing side had
+        // no tier chips at all. Trade sends P4/S2, and extended
+        // explicit covers fractured lines living in their array.
+        let li = parse_listing_item(&json!({
+            "name":"Pandemonium Grip","typeLine":"Sirenscale Gloves","ilvl":81,
+            "explicitMods":["+95 to maximum Mana","+48 to maximum Energy Shield",
+                "+36 to Dexterity"],
+            "fracturedMods":["+38% to Cold Resistance"],
+            "extended":{"mods":{"explicit":[
+                {"name":"a","tier":"P3"},{"name":"b","tier":"P1"},
+                {"name":"c","tier":"S2"},{"name":"d","tier":"S2"}]}}}));
+        assert_eq!(li.tier_of("+95 to maximum Mana"), Some(3));
+        assert_eq!(li.tier_of("+48 to maximum Energy Shield"), Some(1));
+        assert_eq!(li.tier_of("+36 to Dexterity"), Some(2));
+        assert_eq!(li.tier_of("+38% to Cold Resistance"), Some(2));
     }
     #[test] fn fetch_currency_ids_divine_vs_chaos_audit() {
         let v = json!({"result":[

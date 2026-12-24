@@ -51,7 +51,7 @@ const SOFT_GOLD: egui::Color32 = egui::Color32::from_rgb(0xd8, 0xb4, 0x5a);
 const SETTINGS_BORDER: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x4a, 0x66);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
-const OVERLAY_SIZE: [f32; 2] = [620.0, 1100.0]; // slightly narrower (Leonardo v0.1.46)
+const OVERLAY_SIZE: [f32; 2] = [560.0, 1100.0]; // narrower overlay (Leonardo v0.1.52)
 const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
