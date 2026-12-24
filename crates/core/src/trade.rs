@@ -316,6 +316,33 @@ pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divi
 /// as separate stat filters when the caller supplies stat ids; the name/base
 /// search always works, and unknown mods are never silently dropped from the
 /// UI even when they cannot enter the query yet.
+/// EE2 CATEGORY_TO_TRADE_ID by clipboard Item Class.
+pub fn category_trade_id(item_class: &str) -> Option<&'static str> {
+    Some(match item_class.trim() {
+        "Rings" => "accessory.ring", "Amulets" => "accessory.amulet",
+        "Belts" => "accessory.belt", "Helmets" => "armour.helmet",
+        "Body Armours" => "armour.chest", "Gloves" => "armour.gloves",
+        "Boots" => "armour.boots", "Quivers" => "armour.quiver",
+        "Foci" => "armour.focus", "Bucklers" => "armour.buckler",
+        "Tower Shields" => "armour.towershield", "Targes" => "armour.targe",
+        "Crest Shields" => "armour.crestshield",
+        "Bows" => "weapon.bow", "Claws" => "weapon.claw",
+        "Daggers" => "weapon.dagger", "Rune Daggers" => "weapon.runedagger",
+        "Sceptres" => "weapon.sceptre", "Staves" => "weapon.staff",
+        "Warstaves" => "weapon.warstaff", "Wands" => "weapon.wand",
+        "Crossbows" => "weapon.crossbow", "Spears" => "weapon.spear",
+        "Flails" => "weapon.flail", "Talismans" => "weapon.talisman",
+        "One Hand Axes" => "weapon.oneaxe", "One Hand Maces" => "weapon.onemace",
+        "One Hand Swords" => "weapon.onesword", "Two Hand Axes" => "weapon.twoaxe",
+        "Two Hand Maces" => "weapon.twomace", "Two Hand Swords" => "weapon.twosword",
+        "Jewels" => "jewel", "Abyss Jewels" => "jewel.abyss",
+        "Flasks" => "flask", "Charms" => "flask.charm",
+        "Waystones" => "map.waystone", "Tablets" => "map.tablet",
+        "Relics" => "sanctum.relic",
+        _ => return None,
+    })
+}
+
 pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 }
 
 /// Search body with per-modifier stat filters when a stat index is
@@ -328,55 +355,74 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         "stats": [{ "type": "and", "filters": [] }],
         "filters": { "misc_filters": { "filters": {} } }
     });
-    if item.rarity == "Unique" {
-        query["filters"]["misc_filters"]["filters"]["rarity"] = json!({ "option": "unique" });
-        if item.unidentified || item.name.is_empty() {
-            // Unidentified unique: clipboard has only the base line
-            // (Artillery Bow). name=base is HTTP 400 Unknown item
-            // name; type=base + rarity unique is the correct search.
-            if !item.base.is_empty() { query["type"] = json!(item.base); }
-        } else {
-            // Identified unique: EE2/trade site send name AND base
-            // type. Name alone returned total=7292 for Fairgraves'
-            // Curse (Artillery Bow) on Leonardo PC.
-            query["name"] = json!(item.name);
-            if !item.base.is_empty() && item.base != item.name {
-                query["type"] = json!(item.base);
-            }
-        }
-    }
-    // Base must be a singular base type (Lunar Amulet), never the
-    // plural item class (Amulets) the clipboard header carries; a
-    // class name as type returns zero listings. When only the class
-    // is known, omit type instead of searching a wrong one.
     const CLASSES: &[&str] = &["Amulets","Rings","Belts","Helmets","Body Armours",
         "Gloves","Boots","Shields","Quivers","Flasks","Charms","Jewels","Waystones",
         "Tablets","Relics","Talismans","Wands","Staves","Sceptres","Bows","Crossbows",
         "Spears","Flails","Daggers","Claws","Foci","Bucklers","Targes"];
-    // Waystone is NOT a trade base type: type="Waystone" returns
-    // HTTP 400 "Unknown item base type" (Leonardo v0.1.9, Tier 15).
-    // EE2 searches Waystones by category + exact map_tier, the same
-    // shape the trade site Endgame filters produce.
+    // EE2 createTradeRequest + createFilters, audited 2026-12-24:
+    // rarity lives in type_filters (misc_filters rarity was ignored,
+    // totals in the thousands), rare/magic default to the RELAXED
+    // category search (accessory.ring), not exact base type, unique
+    // sends name + base type, status securable, sort price asc,
+    // stat group type "and", min = 90% of roll, no max.
+    // Exact resistances stay separate stat ids, never pseudo total
+    // (Leonardo rule, EE2 pseudo total deliberately not used).
+    let category = category_trade_id(&item.item_class);
+    if item.rarity == "Unique" {
+        query["filters"]["type_filters"] = json!({ "filters": {
+            "rarity": { "option": "unique" } } });
+        if item.unidentified || item.name.is_empty() {
+            if !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
+                query["type"] = json!(item.base);
+            } else if let Some(cat) = category {
+                query["filters"]["type_filters"]["filters"]["category"] =
+                    json!({ "option": cat });
+            }
+        } else {
+            query["name"] = json!(item.name);
+            if !item.base.is_empty() && item.base != item.name
+                && !CLASSES.contains(&item.base.as_str()) {
+                query["type"] = json!(item.base);
+            }
+        }
+    } else if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
+        query["filters"]["type_filters"] = json!({ "filters": {
+            "rarity": { "option": "nonunique" } } });
+        if let Some(cat) = category {
+            query["filters"]["type_filters"]["filters"]["category"] =
+                json!({ "option": cat });
+        } else if !is_currency_item(item) && !item.base.is_empty()
+            && !CLASSES.contains(&item.base.as_str())
+            && item.base != "Stackable Currency" {
+            query["type"] = json!(item.base);
+        }
+    }
     let is_waystone = item.waystone_tier.is_some()
         || item.base == "Waystone"
         || item.raw_text.contains("Item Class: Waystones");
     if is_waystone {
         query["filters"]["type_filters"] = json!({ "filters": {
             "category": { "option": "map.waystone" } } });
-    } else if item.rarity != "Unique" && !is_currency_item(item)
-        && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str())
-        && item.base != "Stackable Currency" {
-        query["type"] = json!(item.base);
+        if let Some(tier) = item.waystone_tier {
+            query["filters"]["map_filters"] = json!({ "filters": {
+                "map_tier": { "min": tier, "max": tier } } });
+        }
     }
-    if item.corrupted {
-        query["filters"]["misc_filters"]["filters"]["corrupted"] = json!({ "option": "true" });
-    }
-    if let Some(tier) = item.waystone_tier {
-        query["filters"]["map_filters"] = json!({ "filters": {
-            "map_tier": { "min": tier, "max": tier } } });
-    }
+    // EE2 misc: corrupted item only excludes twice-corrupted unless
+    // twice; clean item excludes corrupted. Mirrored/sanctified
+    // excluded for normal/magic/rare. Sending corrupted=true (old
+    // code) over-narrowed every corrupted search.
+    let misc = &mut query["filters"]["misc_filters"]["filters"];
     if item.twice_corrupted {
-        query["filters"]["misc_filters"]["filters"]["twice_corrupted"] = json!({ "option": "true" });
+        misc["twice_corrupted"] = json!({ "option": "true" });
+    } else if item.corrupted {
+        misc["twice_corrupted"] = json!({ "option": "false" });
+    } else {
+        misc["corrupted"] = json!({ "option": "false" });
+    }
+    if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
+        misc["mirrored"] = json!({ "option": "false" });
+        misc["sanctified"] = json!({ "option": "false" });
     }
     // Item level is shown as a chip, not a hard filter: an exact ilvl
     // minimum starves listings for ordinary gear.
@@ -793,11 +839,15 @@ mod waystone_currency_tests {
         let it=parse_item(t);
         assert_eq!(it.base,"Lunar Amulet");
         let body=search_body(&it);
-        assert_eq!(body["query"]["type"],"Lunar Amulet");
+        // EE2 relaxed: category, not exact base type; rarity nonunique
+        // in type_filters; mirrored/sanctified/corrupted excluded.
+        assert!(body["query"].get("type").is_none(), "rare relaxed category: {body}");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.amulet");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"nonunique");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["mirrored"]["option"],"false");
         assert!(body["query"].get("name").is_none(), "rare: no name filter");
-        assert!(body["query"]["filters"]["misc_filters"]["filters"].get("rarity").is_none());
         let (b3,_)=relaxed_body(&it,None,3);
-        assert_eq!(b3["query"]["type"],"Lunar Amulet");
+        assert_eq!(b3["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.amulet");
         // class-only base never searches plural type
         let mut class_only=it.clone(); class_only.base="Amulets".into();
         assert!(search_body(&class_only)["query"].get("type").is_none());
@@ -808,7 +858,7 @@ mod waystone_currency_tests {
         for level in 0..RELAX_LEVELS {
             let (body,_)=relaxed_body(&it,None,level);
             assert!(body["query"].get("name").is_none(), "rare never name level {level}: {body}");
-            assert_eq!(body["query"]["type"],"Pearl Ring");
+            assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
         }
         // With a stat index, every level keeps at least one stat filter.
         let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
@@ -854,7 +904,7 @@ mod fetch_fixture_tests {
         let body = search_body(&it);
         assert_eq!(body["query"]["name"], "The Sunken Vessel");
         assert_eq!(body["query"]["type"], "Knight Armour");
-        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["rarity"]["option"], "unique");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "unique");
         assert_eq!(body["query"]["status"]["option"], "securable");
     }
     #[test] fn unidentified_unique_searches_type_not_name() {
@@ -863,7 +913,7 @@ mod fetch_fixture_tests {
             let body = search_body(&it);
             assert!(body["query"].get("name").is_none(), "unidentified must not send name: {body}");
             assert_eq!(body["query"]["type"], base);
-            assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["rarity"]["option"], "unique");
+            assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "unique");
             let (b3,_) = relaxed_body(&it, None, 3);
             assert_eq!(b3["query"]["type"], base);
             assert!(b3["query"].get("name").is_none());

@@ -1,3 +1,8 @@
+## v0.1.14
+- EE2-equivalent query: category relaxed search, rarity in type_filters, mirrored/sanctified/corrupted EE2 rules, explicit T1/T2 default, desecrated/crafted off by default, exact resistances separate.
+- Overlay full screen height: resizable window no longer restores 887px over Win32 rect.
+- Origin icons 18px with decode test and load log. Search button under modifiers, re-search logs edited set.
+
 ## v0.1.13
 - Overlay full PoE height minus margin, fixed beside character inventory.
 - Open in Trade via ShellExecute, no cmd window flash.

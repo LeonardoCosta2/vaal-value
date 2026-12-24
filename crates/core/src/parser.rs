@@ -234,13 +234,22 @@ pub fn parse_item(text: &str) -> Item {
             let known = KNOWN.iter().any(|k| clean.contains(k));
             if origin == Origin::Unknown && known { origin = Origin::Suffix; }
             let value = first_number(&clean);
-            // Rarity is off by default, like EE2: it rarely decides price
-            // and over-constrains the search. Everything else starts on.
-            let enabled = !clean.contains("Rarity of Items");
+            // EE2 default selection (create-stat-filters.ts): explicit
+            // prefix/suffix only when tier <= 2, desecrated/crafted off,
+            // implicit/fractured/enchant/rune on. Enabling every mod
+            // ANDs the query to zero (Fate Nail). Unknown tier (plain
+            // copy, unique rolls) stays on. User can re-check any mod
+            // and Search re-runs with the edited set.
+            let tier = header.as_ref().and_then(|h| h.tier);
+            let enabled = !clean.contains("Rarity of Items") && match origin {
+                Origin::Desecrated | Origin::Crafted | Origin::Essence => false,
+                Origin::Prefix | Origin::Suffix => tier.map(|t| t <= 2).unwrap_or(true),
+                _ => true,
+            };
             item.modifiers.push(Modifier {
                 raw: line.to_string(), value, name: clean,
                 origin,
-                tier: header.as_ref().and_then(|h| h.tier),
+                tier,
                 enabled, min: default_min(value), max: None,
                 affix: header.and_then(|h| h.affix), range,
             });

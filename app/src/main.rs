@@ -45,7 +45,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BG: egui::Color32 = egui::Color32::from_rgb(43, 46, 54);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(45, 47, 55);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
-const OVERLAY_SIZE: [f32; 2] = [600.0, 700.0];
+const OVERLAY_SIZE: [f32; 2] = [600.0, 1100.0];
 const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
 const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 226, 214);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(179, 175, 163);
@@ -245,6 +245,8 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
 /// Search with the current modifier enabled/Min/Max state. Used by Ctrl+D
 /// and by the re-search button after editing modifier filters.
 fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
+    log(&format!("re-search after filter edit item={} enabled={}/{}",
+        item.name, item.modifiers.iter().filter(|m| m.enabled).count(), item.modifiers.len()));
     let generation = {
         let mut s = lock_state(&state);
         s.generation += 1; s.checking = true; s.checked_at_unix = 0;
@@ -952,6 +954,33 @@ impl App {
             }
             if dirty { edited_item = Some(item_edit); }
         });
+        if let Some(edited) = edited_item {
+            let changes = filter_changes(item, &edited);
+            for c in changes {
+                if !self.filter_changes.contains(&c) { self.filter_changes.push(c); }
+            }
+            self.filters_dirty = true;
+            lock_state(&self.state).item = Some(edited);
+        }
+        if self.filters_dirty {
+            let current = lock_state(&self.state).item.clone();
+            band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
+                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    if trade_link(ui, "Search").clicked() {
+                        if let Some(it) = current.clone() {
+                            self.filters_dirty = false;
+                            self.filter_changes.clear();
+                            run_research(self.state.clone(), self.settings.clone(), it);
+                        }
+                    }
+                    ui.add_space(9.0);
+                    ui.label(txt(&self.filter_changes.join(" · "),
+                        11.0, col(d::TOP_TEXT)));
+                });
+            });
+        }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
         let mut hovered_eye: Option<(Listing, egui::Rect)> = None;
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y,
@@ -1005,33 +1034,6 @@ impl App {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(
                     d::COMPARE_HOVER_GRACE_MS - elapsed));
             }
-        }
-        if let Some(edited) = edited_item {
-            let changes = filter_changes(item, &edited);
-            for c in changes {
-                if !self.filter_changes.contains(&c) { self.filter_changes.push(c); }
-            }
-            self.filters_dirty = true;
-            lock_state(&self.state).item = Some(edited);
-        }
-        if self.filters_dirty {
-            let current = lock_state(&self.state).item.clone();
-            band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
-                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    if trade_link(ui, "Search").clicked() {
-                        if let Some(it) = current.clone() {
-                            self.filters_dirty = false;
-                            self.filter_changes.clear();
-                            run_research(self.state.clone(), self.settings.clone(), it);
-                        }
-                    }
-                    ui.add_space(9.0);
-                    ui.label(txt(&self.filter_changes.join(" · "),
-                        11.0, col(d::TOP_TEXT)));
-                });
-            });
         }
         self.footer(ui);
     }
@@ -1141,7 +1143,7 @@ impl App {
             .with_inner_size([d::COMPARE_WIDTH, height])
             .with_position([x, y])
             .with_decorations(false)
-            .with_resizable(false)
+            .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
             .with_transparent(false)
             .with_always_on_top()
             .with_taskbar(false)
@@ -1616,7 +1618,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 if let Some(tex) = origin_tex {
-                    image_fit(ui, 14.0, tex);
+                    image_fit(ui, 18.0, tex);
                     ui.add_space(4.0);
                 }
                 ui.label(txt(&format!("{origin_text}{range_text}"),
@@ -2049,6 +2051,9 @@ impl eframe::App for App {
                     None => log(&format!("embedded origin icon decode FAILED id={id}")),
                 }
             }
+            log(&format!("embedded icons loaded currency={} origin={} origin_keys={:?}",
+                self.currency_icons.len(), self.origin_icons.len(),
+                self.origin_icons.keys().collect::<Vec<_>>()));
             if self.divine_icon.is_none() { self.divine_icon = self.currency_icons.get("divine").cloned(); }
             if self.exalted_icon.is_none() { self.exalted_icon = self.currency_icons.get("exalted").cloned(); }
         }
@@ -2862,7 +2867,7 @@ fn main() -> eframe::Result {
         .with_inner_size(OVERLAY_SIZE)
         .with_position([12.0, 12.0])
         .with_decorations(false)
-        .with_resizable(false)
+        .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
         .with_transparent(false)
         .with_always_on_top()
         .with_visible(!start_in_tray)
@@ -2930,4 +2935,21 @@ fn main() -> eframe::Result {
     }));
     log("event loop exited");
     result
+}
+
+#[cfg(test)]
+mod embedded_icon_tests {
+    #[test] fn origin_icons_decode() {
+        for (name, bytes) in [
+            ("desecrated", include_bytes!("../../assets/origin/desecrated.webp").as_slice()),
+            ("fractured", include_bytes!("../../assets/origin/fractured.webp").as_slice()),
+            ("rune", include_bytes!("../../assets/origin/rune.webp").as_slice()),
+            ("essence", include_bytes!("../../assets/origin/essence.webp").as_slice()),
+        ] {
+            let img = image::load_from_memory(bytes)
+                .unwrap_or_else(|e| panic!("{name} decode: {e}")).to_rgba8();
+            assert!(img.width() >= 64 && img.height() >= 64, "{name} {}x{}", img.width(), img.height());
+            assert!(img.pixels().any(|p| p[3] > 16), "{name} fully transparent");
+        }
+    }
 }
