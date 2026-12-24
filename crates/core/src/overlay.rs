@@ -344,7 +344,7 @@ pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dp
         let quarter = (poe_w as f64 * 0.29).round() as i32;
         if full_height { w = w.min(beside.max(320)).min(quarter.max(320)); }
         h = if full_height { (poe_h - 24).max(320) }
-            else { h.min(((poe_h as f64 * 0.70).round() as i32).max(320)) };
+            else { h }; // settings exact size, clamped to work area below
     }
     w = w.min((work.right - work.left - 12).max(320)).max(320);
     h = h.min((work.bottom - work.top - 12).max(320)).max(320);

@@ -238,7 +238,7 @@ pub const MOD_INPUT_BORDER: Rgb = (0x50, 0x52, 0x5e);
 pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const MOD_INPUT_PADDING_Y: f32 = 3.0;
 pub const MOD_INPUT_PADDING_X: f32 = 3.0;
-pub const MOD_INPUT_FONT_SIZE: f32 = 12.0;
+pub const MOD_INPUT_FONT_SIZE: f32 = 10.5;
 
 // .listing
 pub const LISTING_GRID_AGE_COL: f32 = 70.0;
@@ -284,7 +284,7 @@ pub const COMPARE_CARD_GAP: f32 = 8.0;
 pub const COMPARE_CARD_BG: Rgb = (0x28, 0x34, 0x49);
 pub const COMPARE_CARD_BORDER: Rgb = (0x48, 0x4c, 0x58);
 pub const COMPARE_CARD_PADDING: f32 = 12.0;
-pub const COMPARE_ROW_PADDING_Y: f32 = 7.0;
+pub const COMPARE_ROW_PADDING_Y: f32 = 10.0;
 pub const COMPARE_ROW_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
 pub const COMPARE_MOD_SIZE: f32 = 11.5;
 pub const COMPARE_BETTER_COLOR: Rgb = (0x9e, 0xe6, 0xae);

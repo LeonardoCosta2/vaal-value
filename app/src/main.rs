@@ -53,7 +53,7 @@ const SETTINGS_BORDER: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x4a, 0x66)
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
 const OVERLAY_SIZE: [f32; 2] = [520.0, 1100.0]; // narrower overlay (Leonardo v0.1.54)
-const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
+const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
 const TRAY_MENU_SIZE: [f32; 2] = [248.0, 232.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
@@ -576,12 +576,25 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     }
                 }
                 // Currency icons for every listing currency, cached in state.
-                for cur in currencies {
-                    if lock_state(&state).currency_images.contains_key(&cur) { continue; }
-                    match trade::fetch_currency_icon(&cur) {
-                        Some(bytes) => { lock_state(&state).currency_images.insert(cur, bytes); }
-                        None => log(&format!("currency icon fetch failed currency={cur}, showing name text")),
-                    }
+                {
+                    let mut uniq: Vec<String> = Vec::new();
+                    for c in currencies { if !uniq.contains(&c) { uniq.push(c); } }
+                    let handles: Vec<_> = uniq.into_iter().map(|cur| {
+                        let st = state.clone();
+                        std::thread::spawn(move || {
+                            if lock_state(&st).currency_images.contains_key(&cur) { return; }
+                            let key = format!("currency-{cur}");
+                            let bytes = icon_cache_load(&key).or_else(|| {
+                                let b = trade::fetch_currency_icon(&cur)?;
+                                icon_cache_save(&key, &b); Some(b)
+                            });
+                            match bytes {
+                                Some(bytes) => { lock_state(&st).currency_images.insert(cur, bytes); }
+                                None => log(&format!("currency icon fetch failed currency={cur}, showing name text")),
+                            }
+                        })
+                    }).collect();
+                    for h in handles { let _ = h.join(); }
                 }
                 // Listing item icons for the eye hover compare
                 // panel: distinct URLs only, capped at 20, same
@@ -1085,7 +1098,8 @@ fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 /// Dark secondary button, settings border, white text, no icon.
 /// Min width so Log in never squeezes (Leonardo screenshot).
 fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    pointer(ui.add_sized([104.0, 38.0],
+    let width = (label.chars().count() as f32 * 7.2 + 36.0).max(116.0);
+    pointer(ui.add_sized([width, 40.0],
         egui::Button::new(bold(label, 13.0, TEXT))
             .fill(INPUT_BG).stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
             .rounding(0.0)))
@@ -2082,7 +2096,7 @@ impl App {
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
                 egui::ScrollArea::vertical().id_salt("compare-body")
                     .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         compare_panel(ui, &compare, &rows_implicit, &rows_explicit,
@@ -2203,8 +2217,17 @@ impl App {
                     ui.set_min_width(172.0);
                     ui.set_max_width(172.0);
                     ui.set_min_height(total_h - 40.0);
-                    ui.label(xbold("Vaal Value", 18.0, TEXT));
-                    ui.label(txt("Settings", 12.0, MUTED));
+                    // Draggable frameless settings: title/logo area drags window.
+                    let drag_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(172.0, 52.0));
+                    ui.horizontal(|ui| {
+                        if let Some(tex) = &self.icon { image_fit(ui, 34.0, tex); }
+                        ui.vertical(|ui| {
+                            ui.label(xbold("Vaal Value", 18.0, TEXT));
+                            ui.label(txt("Settings", 12.0, MUTED));
+                        });
+                    });
+                    let drag = ui.interact(drag_rect, egui::Id::new("settings-drag"), egui::Sense::click_and_drag());
+                    if drag.drag_started() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag); }
                     ui.add_space(18.0);
                     for (tab, icon) in [("General", "settings"), ("Price check", "gem"),
                                         ("Hotkeys", "keyboard"), ("Market", "store"),
@@ -2367,19 +2390,19 @@ impl App {
                         #[cfg(windows)]
                         {
                             let (process, title, _pid) = foreground_snapshot();
-                            ui.label(txt(&format!("Foreground now: {} ({})",
-                                process.as_deref().unwrap_or("unknown"),
-                                title.as_deref().unwrap_or("no title")), 11.0, MUTED));
+                            let _ = title;
+                            ui.label(txt(&format!("Foreground app: {} (diagnostic only, not an error)",
+                                process.as_deref().map(|p| p.rsplit(['\\','/']).next().unwrap_or(p)).unwrap_or("unknown")), 11.0, MUTED));
                         }
                         if status.last_event_unix > 0 {
-                            ui.label(txt(&format!("Last hotkey: {} {}s ago, foreground {}, {}",
+                            ui.label(txt(&format!("Last hotkey worked: {} {}s ago ({})",
                                 status.last_action,
                                 (now_unix() - status.last_event_unix).max(0),
-                                status.last_foreground, status.last_decision), 11.0, MUTED));
+                                status.last_decision), 11.0, MUTED));
                         } else {
                             ui.label(txt("Last hotkey: none seen yet. Press Ctrl+D in game, then check here.", 11.0, MUTED));
                         }
-                        ui.label(txt(&format!("Log: {}", vaal_core::log::log_path().display()), 10.5, MUTED));
+                        ui.label(txt("Diagnostic log is available from Open log folder.", 10.5, MUTED));
                         if secondary_button(ui, "Open log folder").clicked() { open_log_folder(); }
                     }
                     "Market" => {
@@ -2629,8 +2652,9 @@ fn trade_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
 fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color32) {
     // Never push past the row edge: if the chip does not fit the
     // remaining width, egui wraps it to the next line whole.
-    let text_w = label.map(|l| l.len()).unwrap_or(0) as f32 * 6.2
-        + value.len() as f32 * 6.2 + d::CHIP_PADDING_X * 2.0;
+    let text_w = ui.painter().layout(format!("{}{}", label.unwrap_or(""), value),
+        inter(d::CHIP_FONT_SIZE), color, f32::INFINITY).size().x
+        + d::CHIP_PADDING_X * 2.0 + 4.0;
     if text_w > ui.available_width() && ui.available_width() > 40.0 {
         ui.end_row();
     }
@@ -2929,7 +2953,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 .margin(egui::Margin::symmetric(
                     d::MOD_INPUT_PADDING_X, d::MOD_INPUT_PADDING_Y))
                 .desired_width(d::MOD_INPUT_WIDTH)
-                .hint_text(hint);
+                .hint_text(egui::RichText::new(hint).font(inter(9.5)).color(col(d::ORIGIN_COLOR)));
             // Exact input colors, never egui default widget fill.
             let visuals = ui.visuals_mut();
             visuals.extreme_bg_color = col(d::MOD_INPUT_BG);
@@ -3234,7 +3258,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
         };
         row2(ui, d::COMPARE_GROUP_H, &mut gl, &mut gr);
-        for row in rows {
+        for (row_idx, row) in rows.iter().enumerate() {
             let h = d::compare_mod_row_height(row.ours.as_deref(),
                 row.theirs.as_deref(), col_w - d::COMPARE_CARD_PADDING * 2.0);
             let ours = row.ours.clone();
@@ -3337,9 +3361,11 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 }
             };
             row2(ui, h, &mut left, &mut right);
-            let y = ui.cursor().top();
-            ui.painter().hline(ui.available_rect_before_wrap().x_range(), y,
-                egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP)));
+            if row_idx + 1 < rows.len() {
+                let y = ui.cursor().top();
+                ui.painter().hline(ui.available_rect_before_wrap().x_range(), y,
+                    egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP)));
+            }
         }
     }
     if li.is_empty() {
@@ -3758,10 +3784,8 @@ impl eframe::App for App {
             if self.show_tray_menu {
                 self.tray_menu_ui(ui);
             } else if self.show_settings {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
-                    egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
-                        self.settings_ui(ui);
-                    });
+                egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                    self.settings_ui(ui);
                 });
             } else {
                 // Header stays fixed (X always visible); body scrolls
@@ -4233,7 +4257,7 @@ unsafe extern "system" fn keyboard_hook_proc(
     let allowed = hotkeys::is_allowed_foreground(
         &action, process.as_deref(), title.as_deref(), pid, std::process::id());
     let foreground = format!("{} ({})",
-        process.as_deref().unwrap_or("unknown"),
+        process.as_deref().map(|p| p.rsplit(['\\','/']).next().unwrap_or(p)).unwrap_or("unknown"),
         title.as_deref().unwrap_or("no title"));
     let decision = if allowed { "allowed, swallowed, overlay action sent" }
         else { "ignored outside PoE2, passed through" };
@@ -4309,7 +4333,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                 // popup (Open, Settings, log folder, Quit), left
                 // click opens the overlay.
                 tray_icon::TrayIconBuilder::new().with_icon(icon)
-                    .with_tooltip("Vaal Value - left click: open, right click: menu")
+                    .with_tooltip("Vaal Value - left click: price check, right click: Settings")
                     .build().map_err(|e| log(&format!("tray build failed: {e}"))).ok()
             });
         log(if tray.is_some() { "tray icon created on input thread" }
@@ -4345,20 +4369,15 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                 if matches!(event, TrayIconEvent::Click { button: MouseButton::Right,
                         button_state: MouseButtonState::Up, .. }) {
                     last_tray_menu_ms = now_ms();
-                    log("tray right click: opening tray menu popup");
-                    win32_show("tray menu popup", TRAY_MENU_SIZE, false);
-                    let _ = tx.send(AppEvent::TrayMenu); sent = true;
+                    log("tray right click: opening Settings (previous behavior)");
+                    SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                    win32_show("tray menu settings", SETTINGS_SIZE, true);
+                    let _ = tx.send(AppEvent::TraySettings); sent = true;
                 }
-                let mut open = matches!(event,
+                let open = matches!(event,
                     TrayIconEvent::Click { button: MouseButton::Left,
                         button_state: MouseButtonState::Up, .. }
                     | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. });
-                if open && now_ms().saturating_sub(last_tray_menu_ms) < 1200 {
-                    // Left release right after the tray menu (e.g.
-                    // choosing Quit) must not reopen the overlay.
-                    log("tray left click suppressed: menu was just open");
-                    open = false;
-                }
                 // No Move/Enter/Leave spam (v0.1.4 log was mostly that).
                 if matches!(event, TrayIconEvent::Click { .. }
                     | TrayIconEvent::DoubleClick { .. }) {
@@ -4519,11 +4538,15 @@ fn main() -> eframe::Result {
     // (Leonardo 2026-12-24). Tray autostart stays hidden, settings
     // is what opens first from tray/Shift+Space then.
     let first_run = !settings.first_run_done;
+    // Installer/manual launch lands on Settings config first,
+    // never empty overlay. Only --tray autostart stays hidden.
+    let open_settings_first = !start_in_tray;
     if first_run { log("first run: opening Welcome settings"); }
-    SETTINGS_OPEN.store(first_run, std::sync::atomic::Ordering::SeqCst);
+    else if open_settings_first { log("manual/install launch: opening Settings first"); }
+    SETTINGS_OPEN.store(open_settings_first, std::sync::atomic::Ordering::SeqCst);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size(if first_run { SETTINGS_SIZE } else { OVERLAY_SIZE })
-        .with_position(if first_run { [280.0, 140.0] } else { [12.0, 12.0] })
+        .with_inner_size(if open_settings_first { SETTINGS_SIZE } else { OVERLAY_SIZE })
+        .with_position(if open_settings_first { [280.0, 140.0] } else { [12.0, 12.0] })
         .with_decorations(false)
         .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
         .with_transparent(false)
@@ -4534,6 +4557,22 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions { viewport, vsync: true, ..Default::default() };
     // Currency icons download once; textures are created in update().
     let currency_state = state.clone();
+    {
+        let st = state.clone();
+        std::thread::spawn(move || {
+            for id in ["divine","exalted","chaos","regal","vaal","mirror","greater-regal-orb","perfect-regal-orb","greater-exalted-orb","perfect-exalted-orb","greater-chaos-orb","perfect-chaos-orb","annulment","transmute","augmentation","alchemy","chance","fracturing-orb"] {
+                let key = format!("currency-{id}");
+                let bytes = icon_cache_load(&key).or_else(|| {
+                    let b = trade::fetch_currency_icon(id)?;
+                    icon_cache_save(&key, &b); Some(b)
+                });
+                if let Some(bytes) = bytes {
+                    lock_state(&st).currency_images.insert(id.into(), bytes);
+                }
+            }
+            log("currency icons preloaded cache");
+        });
+    }
     std::thread::spawn(move || {
         let divine = trade::fetch_image_bytes(
             "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencymodvalues.webp");
@@ -4545,9 +4584,9 @@ fn main() -> eframe::Result {
     });
     let mut overlay = OverlayState::default();
     overlay.visible = !start_in_tray;
-    overlay.settings_open = first_run;
+    overlay.settings_open = open_settings_first;
     overlay.shown_at_ms = now_ms();
-    let app = App { settings, state, show_settings: first_run, show_tray_menu: false, settings_tab: "General".into(),
+    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false, settings_tab: "General".into(),
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,

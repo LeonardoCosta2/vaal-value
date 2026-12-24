@@ -490,9 +490,16 @@ pub fn parse_item(text: &str) -> Item {
                 origins.retain(|o| *o != Origin::Crafted);
                 if !origins.contains(&Origin::Essence) { origins.push(Origin::Essence); }
             }
+            // 1.0 marks replace plain fractured display: a
+            // Forgemark/Bloodmark mod is red with its material
+            // icon, never yellow Fracturing Orb (Ghoul Chant).
+            if origins.iter().any(|o| matches!(o, Origin::Forgemark | Origin::Bloodmark)) {
+                origins.retain(|o| *o != Origin::Fractured);
+            }
             origins.sort_by_key(|o| match o {
-                Origin::Desecrated => 0, Origin::Essence => 1,
-                Origin::Fractured => 2, _ => 3 });
+                Origin::Forgemark | Origin::Bloodmark => 0,
+                Origin::Desecrated => 1, Origin::Essence => 2,
+                Origin::Fractured => 3, _ => 4 });
             let mut origin = origins[0].clone();
             let known = KNOWN.iter().any(|k| clean.contains(k));
             // Only plain-copy lines get the known-word guess. A brace
@@ -555,7 +562,8 @@ pub fn parse_item(text: &str) -> Item {
             // pseudo/charm/cast/mana-regen matched 0 live;
             // without those two, 4 instant listings). They start
             // unchecked, user re-checks + Search.
-            let weak_off = clean.contains("during any Flask Effect")
+            let weak_off = clean.starts_with("Allocates ")
+                || clean.contains("during any Flask Effect")
                 || clean.contains("chance for Remnants")
                 || clean.contains("Withered Magnitude")
                 || clean.contains("Physical Thorns damage")
@@ -702,6 +710,13 @@ mod tests {
         assert!(it.modifiers[0].has_origin(&Origin::Forgemark));
         assert!(it.modifiers[1].has_origin(&Origin::Bloodmark));
         assert!(!it.modifiers[0].enabled && !it.modifiers[1].enabled);
+    }
+    #[test] fn forgemark_fractured_red_and_allocates_off() {
+        let t = "Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 80\n--------\n{ Forgemark Suffix Modifier (Tier: 4) }\nGain 38(29-40) Life per enemy killed (fractured)\n{ Enhancement }\nAllocates Conservative Casting";
+        let it = parse_item(t);
+        assert_eq!(it.modifiers[0].origin, Origin::Forgemark);
+        assert!(!it.modifiers[0].has_origin(&Origin::Fractured));
+        assert!(!it.modifiers[1].enabled);
     }
     #[test] fn unique_grants_skill() {
         let t = "Item Class: Amulets\nRarity: Unique\nAbsent Amulet\nAbsent Amulet\n--------\nItem Level: 82\n--------\nGrants Skill: Level 18 Cast on Critical\n--------\n+50 to Spirit\n--------\nCorrupted";
