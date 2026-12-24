@@ -572,6 +572,11 @@ mod compare_tests {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayPrice { pub amount: f64, pub currency: String }
 pub fn currency_name(id: &str) -> String {
+    if let Some(tier) = id.strip_prefix("waystone") {
+        if !tier.is_empty() && tier.chars().all(|c| c.is_ascii_digit()) {
+            return format!("Waystone Tier {tier}");
+        }
+    }
     match id {
         "divine" => "Divine Orb".into(), "exalted" => "Exalted Orb".into(),
         "chaos" => "Chaos Orb".into(), "mirror" => "Mirror of Kalandra".into(),

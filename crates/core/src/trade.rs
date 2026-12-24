@@ -472,8 +472,12 @@ pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 
 /// could not be mapped (New mods), so the UI reports them instead of
 /// silently dropping them.
 pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value, Vec<String>) {
+    // EE2 status securable = instant buyout. PoE2 "online" is the
+    // disjoint asking-price set and EXCLUDES instant listings:
+    // Ghoul Chant EE2 matched 19 instant Divine, our online query
+    // matched 0, then 1 listing at 99 Waystone1 (2026-12-24).
     let mut query = json!({
-        "status": { "option": "online" },
+        "status": { "option": "securable" },
         "stats": [{ "type": "and", "filters": [] }],
         "filters": { "misc_filters": { "filters": {} } }
     });
@@ -486,7 +490,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // proof: EE2 Category: Staff matched 19 instant, our exact
     // Voltaic Staff type matched 0 with the same filters).
     // Other rare/magic keep exact base type, never item name.
-    // Unique sends name + base type, status online (EE2 default sale status; securable hid the real asking market, Fate Nail proof 2026-12-24), sort price
+    // Unique sends name + base type, status securable instant buyout like EE2, sort price
     // asc, stat group type "and", min = 90% of roll, no max.
     // Exact resistances stay separate stat ids, never pseudo total
     // (Leonardo rule, EE2 pseudo total deliberately not used).
@@ -1092,6 +1096,37 @@ mod waystone_currency_tests {
         assert!(item.modifiers.iter().filter(|m| m.has_origin(&crate::parser::Origin::Essence)).all(|m| !m.enabled));
         assert!(item.modifiers.iter().filter(|m| m.has_origin(&crate::parser::Origin::Rune)).all(|m| !m.enabled));
         assert!(item.modifiers.iter().filter(|m| m.has_origin(&crate::parser::Origin::Fractured)).all(|m| !m.enabled));
+        assert_eq!(body["query"]["status"]["option"], "securable", "instant like EE2, online excludes instant: {body}");
+        // Exact EE2 query JSON with live stat ids.
+        let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_4226189338","text":"# to Level of all Chaos Spell Skills","type":"explicit"},
+                {"id":"explicit.stat_2886964002","text":"#% more Spell Damage","type":"explicit"},
+                {"id":"explicit.stat_3398787959","text":"Gain #% of Damage as Extra Chaos Damage","type":"explicit"},
+                {"id":"explicit.stat_1368271171","text":"Gain # Mana per enemy killed","type":"explicit"},
+                {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"}]},
+            {"id":"desecrated","entries":[
+                {"id":"desecrated.stat_3398787959","text":"Gain #% of Damage as Extra Chaos Damage","type":"desecrated"}]}]}));
+        let (body2, unmapped) = search_body_with_stats(&item, Some(&idx));
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let filters = body2["query"]["stats"][0]["filters"].as_array().unwrap();
+        let got: Vec<(&str, f64)> = filters.iter().map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap())).collect();
+        assert_eq!(got, vec![
+            ("explicit.stat_4226189338", 5.0),
+            ("explicit.stat_2886964002", 67.0),
+            ("explicit.stat_3398787959", 44.0),
+            ("explicit.stat_1368271171", 28.0),
+            ("explicit.stat_2891184298", 39.0)], "{body2}");
+        // Listing parse: Divine instant rows price, Waystone1 row
+        // is kept and named but never invalidates Divine pricing.
+        let v = json!({"result":[
+            {"id":"a","listing":{"price":{"amount":20,"currency":"divine"},"fee":1,"indexed":"2026-12-24T18:00:00Z","account":{"name":"s1"}},"item":{"name":"A","baseType":"Chiming Staff","ilvl":79}},
+            {"id":"b","listing":{"price":{"amount":99,"currency":"waystone1"},"indexed":"2026-12-24T18:00:00Z","account":{"name":"s2"}},"item":{"name":"Pain Bane","baseType":"Chiming Staff","ilvl":82}},
+            {"id":"c","listing":{"price":{"amount":27,"currency":"divine"},"fee":1,"indexed":"2026-12-24T18:00:00Z","account":{"name":"s3"}},"item":{"name":"C","baseType":"Voltaic Staff","ilvl":81}}]});
+        let (listings, _) = parse_fetch_listings(&v, 298.0, 23.5, 1766606400);
+        assert_eq!(listings.len(), 3);
+        assert_eq!(listings.iter().filter(|l| l.price_divine > 0.0).count(), 2);
+        assert_eq!(crate::pricing::currency_name("waystone1"), "Waystone Tier 1");
     }
     #[test] fn woe_beads_gold_amulet_exact_base() {
         let t="Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Fractured Desecrated Prefix Modifier \"Charged\" (Tier: 1) }\n+2 to Level of all Spell Skills\n+40% to Fire Resistance (suffix)";
@@ -1132,7 +1167,7 @@ mod fetch_fixture_tests {
         assert_eq!(body["query"]["name"], "The Sunken Vessel");
         assert_eq!(body["query"]["type"], "Knight Armour");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "unique");
-        assert_eq!(body["query"]["status"]["option"], "online");
+        assert_eq!(body["query"]["status"]["option"], "securable");
     }
     #[test] fn unidentified_unique_searches_type_not_name() {
         for (class, base) in [("Bows","Artillery Bow"),("Two Hand Maces","Forge Maul")] {
