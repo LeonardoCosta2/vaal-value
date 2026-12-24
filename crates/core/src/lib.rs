@@ -12,6 +12,7 @@ pub mod skills;
 pub mod stats;
 pub mod trade;
 pub mod update;
+pub mod waystones;
 pub use parser::{parse_item, Item, Modifier, Origin};
 pub use pricing::{estimate, Estimate, Listing};
 pub use settings::Settings;

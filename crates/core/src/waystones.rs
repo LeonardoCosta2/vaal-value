@@ -1,0 +1,31 @@
+//! Embedded official Waystone tier art, instant at parse.
+use crate::parser::Item;
+macro_rules! tier { ($n:literal) => { include_bytes!(concat!("../../../assets/waystone/tier", stringify!($n), ".webp")).as_slice() }; }
+pub fn waystone_icon(tier: u32) -> Option<&'static [u8]> {
+    Some(match tier {
+        1=>tier!(1),2=>tier!(2),3=>tier!(3),4=>tier!(4),5=>tier!(5),6=>tier!(6),
+        7=>tier!(7),8=>tier!(8),9=>tier!(9),10=>tier!(10),11=>tier!(11),12=>tier!(12),
+        13=>tier!(13),14=>tier!(14),15=>tier!(15),16=>tier!(16),_=>return None })
+}
+pub fn instant_item_icon(item: &Item) -> Option<&'static [u8]> {
+    item.waystone_tier.and_then(waystone_icon)
+}
+pub fn item_icon_key(item: &Item) -> String {
+    if let Some(t) = item.waystone_tier { format!("Waystone Tier {t}") }
+    else if item.rarity == "Unique" && !item.name.is_empty() { item.name.clone() }
+    else { item.base.clone() }
+}
+#[cfg(test)] mod tests {
+    use super::*; use crate::parse_item;
+    #[test] fn all_tiers_embedded_distinct() {
+        let mut s = std::collections::HashSet::new();
+        for t in 1..=16 { let i = waystone_icon(t).unwrap();
+            assert_eq!(&i[0..4], b"RIFF"); assert!(s.insert(i)); }
+        assert!(waystone_icon(17).is_none());
+    }
+    #[test] fn tier15_instant_before_search() {
+        let it = parse_item("Item Class: Waystones\nRarity: Rare\nX\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\n--------\nItem Level: 79");
+        assert!(instant_item_icon(&it).is_some());
+        assert_eq!(item_icon_key(&it), "Waystone Tier 15");
+    }
+}

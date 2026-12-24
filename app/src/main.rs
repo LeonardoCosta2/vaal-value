@@ -307,9 +307,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             // Keep the known correct art for this base/name while
             // searching and if the icon fallback later fails.
             // Zero results is a normal state, never an error box.
-            let icon_key = if item.rarity == "Unique" && !item.name.is_empty() {
-                item.name.clone() } else { item.base.clone() };
-            if let Some(bytes) = s.item_icon_cache.get(&icon_key) {
+            let icon_key = vaal_core::waystones::item_icon_key(&item);
+            if let Some(bytes) = vaal_core::waystones::instant_item_icon(&item) {
+                // Embedded Waystone tier art: instant, before search.
+                s.item_image = Some(bytes.to_vec());
+                s.item_icon_cache.insert(icon_key.clone(), bytes.to_vec());
+                log(&format!("item icon embedded instant key={icon_key} bytes={}", bytes.len()));
+            } else if let Some(bytes) = s.item_icon_cache.get(&icon_key) {
                 s.item_image = Some(bytes.clone());
             } else if s.item.as_ref().map(|i| i.base != item.base).unwrap_or(false) {
                 s.item_image = None;
@@ -325,6 +329,25 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             let item_icons = item.clone();
             std::thread::spawn(move || {
                 let t = std::time::Instant::now();
+                // Base art preloads in parallel with the search,
+                // never after price. Listing icons stay async after.
+                if vaal_core::waystones::instant_item_icon(&item_icons).is_none()
+                    && lock_state(&state_icons).item_image.is_none() {
+                    if let Some(bytes) = trade::fetch_item_icon_fallback(&item_icons) {
+                        let mut st = lock_state(&state_icons);
+                        if st.item.as_ref().map(|i| i.base == item_icons.base).unwrap_or(false) {
+                            st.item_icon_cache.insert(
+                                vaal_core::waystones::item_icon_key(&item_icons), bytes.clone());
+                            st.item_image = Some(bytes);
+                            log("item icon base preload ready parallel");
+                        }
+                    }
+                }
+                for m in &item_icons.modifiers {
+                    if m.has_origin(&Origin::Essence) {
+                        log(&format!("essence mod identity={:?} text={}", m.essence, m.name));
+                    }
+                }
                 if let Some(skill) = &item_icons.grants_skill {
                     if let Some(bytes) = skills::fetch_skill_icon(skill) {
                         let mut s = lock_state(&state_icons);
@@ -377,6 +400,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 let icon_url = result.listings.iter()
                     .find(|l| !l.icon.is_empty()
                         && (l.item.base == item.base
+                            || (item.waystone_tier.is_some() && l.item.base.contains("Waystone"))
                             || (item.rarity == "Unique" && l.item.name == item.name)))
                     .map(|l| l.icon.clone());
                 let currencies: Vec<String> = result.listings.iter().map(|l| l.currency.clone()).collect();
@@ -411,8 +435,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     if let Some(bytes) = trade::fetch_image_bytes(&url) {
                         if is_current(&state, generation) {
                             let mut st = lock_state(&state);
-                            let key = if item.rarity == "Unique" && !item.name.is_empty() {
-                                item.name.clone() } else { item.base.clone() };
+                            let key = vaal_core::waystones::item_icon_key(&item);
                             st.item_icon_cache.insert(key, bytes.clone());
                             st.item_image = Some(bytes); got_icon = true;
                         }
@@ -422,8 +445,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     if let Some(bytes) = trade::fetch_item_icon_fallback(&item) {
                         if is_current(&state, generation) {
                             let mut st = lock_state(&state);
-                            let key = if item.rarity == "Unique" && !item.name.is_empty() {
-                                item.name.clone() } else { item.base.clone() };
+                            let key = vaal_core::waystones::item_icon_key(&item);
                             st.item_icon_cache.insert(key, bytes.clone());
                             st.item_image = Some(bytes);
                         }
@@ -1309,6 +1331,8 @@ impl App {
         let listing_tex = self.listing_icons.get(&compare.listing.item.icon).cloned()
             .or_else(|| self.listing_icons.get(&compare.listing.icon).cloned());
         let currency_tex = self.currency_tex(&compare.listing.currency).cloned();
+        let essence_texes = self.essence_icons.clone();
+        let essence_generic = self.origin_icons.get("Essence").cloned();
         let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
         let hovered_inner = hovered.clone();
         let builder = egui::ViewportBuilder::default()
@@ -1339,7 +1363,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         compare_panel(ui, &compare, &rows_implicit, &rows_explicit,
-                                      &tiers, &your_tex, &listing_tex, &currency_tex);
+                                      &tiers, &your_tex, &listing_tex, &currency_tex, &essence_texes, &essence_generic);
                     });
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
             });
@@ -1931,7 +1955,9 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  _tiers: &[Option<u8>],
                  your_tex: &Option<egui::TextureHandle>,
                  listing_tex: &Option<egui::TextureHandle>,
-                 currency_tex: &Option<egui::TextureHandle>) {
+                 currency_tex: &Option<egui::TextureHandle>,
+                 essence_texes: &std::collections::HashMap<String, egui::TextureHandle>,
+                 essence_generic: &Option<egui::TextureHandle>) {
     use vaal_core::pricing::CompareVerdict;
     let total_w = ui.available_width();
     let col_w = ((total_w - d::COMPARE_CARD_GAP) / 2.0).max(120.0);
@@ -2006,6 +2032,14 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                     Some(t) => format!("{line}  T{t}"),
                                     None => line.clone(),
                                 };
+                                if let Some(m) = compare.item.modifiers.iter().find(|m| &m.name == line) {
+                                    if m.has_origin(&Origin::Essence) {
+                                        let tex = m.essence.as_ref().and_then(|e| essence_texes.get(e))
+                                            .or(essence_generic.as_ref());
+                                        if let Some(tex) = tex { image_fit(ui, 18.0, tex); }
+                                        log(&format!("essence compare icon identity={:?} loaded={}", m.essence, tex.is_some()));
+                                    }
+                                }
                                 ui.add(egui::Label::new(txt(&text,
                                     d::COMPARE_MOD_SIZE, col(d::MOD_LINE_COLOR)))
                                     .wrap_mode(egui::TextWrapMode::Wrap));

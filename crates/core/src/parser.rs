@@ -163,6 +163,10 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
         origins.push(Origin::Rune);
     }
     if origins.is_empty() {
+        // Breach ring mods arrive as { Breach Prefix Modifier } /
+        // { Breach Suffix Modifier } / { Breach Implicit Modifier }:
+        // they are ordinary searchable prefix/suffix/implicit rolls
+        // on the exact Mnemonic/Breach base, never Unknown/New.
         origins.push(if lower.contains("implicit") { Origin::Implicit }
             else if lower.contains("prefix") { Origin::Prefix }
             else if lower.contains("suffix") { Origin::Suffix }
@@ -398,7 +402,12 @@ pub fn parse_item(text: &str) -> Item {
             let tier = header.as_ref().and_then(|h| h.tier);
             let enabled = !clean.contains("Rarity of Items")
                 && !origins.iter().any(|o| matches!(o,
-                    Origin::Desecrated | Origin::Crafted | Origin::Essence))
+                    // Ghoul Chant zeroed with rune +1, fractured
+                    // gain-life and gain-mana all ANDed. EE2 first
+                    // search keys on strong explicit rolls; special
+                    // origins start off, user re-checks + Search.
+                    Origin::Desecrated | Origin::Crafted | Origin::Essence
+                    | Origin::Fractured | Origin::Rune))
                 && match origin {
                     Origin::Prefix | Origin::Suffix => tier.map(|t| t <= 2).unwrap_or(true),
                     _ => true,
@@ -672,6 +681,28 @@ mod fresh_validation_tests {
         assert_eq!(clipboard_verdict("SENTINEL", "681730"), ClipboardVerdict::Invalid);
         let it=parse_item(item);
         assert_eq!(it.name,"Marchioness"); assert_eq!(it.base,"Lunar Amulet");
+    }
+    #[test] fn mnemonic_breach_ring_mods_searchable() {
+        let t = "Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n{ Breach Implicit Modifier }\n6(4-6)% increased maximum Mana (implicit)\n--------\n{ Breach Prefix Modifier \"Passionate\" (Tier: 1) }\n36(33-40)% increased Chaos Damage\n{ Suffix Modifier \"of the Essence\" (Tier: 1) }\n20(17-20)% increased Cast Speed (essence)";
+        let it = parse_item(t);
+        assert_eq!(it.base, "Mnemonic Ring");
+        assert_eq!(it.modifiers[0].origin, Origin::Implicit);
+        assert_eq!(it.modifiers[1].origin, Origin::Prefix);
+        assert!(it.modifiers[1].enabled);
+        assert_eq!(it.modifiers[2].origin, Origin::Essence);
+        assert_eq!(it.modifiers[2].essence.as_deref(), Some("Essence of Alacrity"));
+    }
+    #[test] fn ghoul_chant_first_search_not_zeroed_by_special_origins() {
+        let t = "Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 82\n--------\n{ Rune Modifier }\n+1 to Level of all Spell Skills (rune)\n{ Prefix Modifier (Tier: 1) }\n+5 to Level of all Chaos Spell Skills\n{ Fractured Suffix Modifier (Tier: 1) }\nGain 30 Life per enemy killed (fractured)\n{ Suffix Modifier (Tier: 1) }\nGain 38 Mana per enemy killed\n{ Suffix Modifier (Tier: 1) }\n43% increased Cast Speed";
+        let it = parse_item(t);
+        let enabled: Vec<&str> = it.modifiers.iter().filter(|m| m.enabled)
+            .map(|m| m.name.as_str()).collect();
+        assert_eq!(enabled.len(), 3, "{enabled:?}");
+        assert!(enabled.iter().any(|n| n.contains("Chaos Spell")));
+        assert!(enabled.iter().any(|n| n.contains("Cast Speed")));
+        assert!(!enabled.iter().any(|n| n.contains("Life per")));
+        // Leonardo rule: runes optional, never on by default.
+        assert!(it.modifiers.iter().filter(|m| m.has_origin(&Origin::Rune)).all(|m| !m.enabled));
     }
     #[test] fn waystone_tier_16() {
         let t="Item Class: Waystones\nRarity: Rare\nChaos Waystone\nWaystone (Tier 16)\n--------\nWaystone Tier: 16\n--------\nItem Level: 82\n--------\n25% increased Monster Damage";
