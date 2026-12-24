@@ -1,3 +1,10 @@
+## 0.1.49
+- Settings layout fixed: sidebar is a fixed 200px vertical column and content takes the remaining width, both allocated with explicit top_down layouts. The sidebar Frame inherited the horizontal parent layout, so menu items flowed across the top and Welcome content was pushed off screen on first install.
+- Preview tier on both items, ours included: small tier label sits right after the end of the modifier text with a 6px gap, never before it and never in a far fixed column. Our tier lookup is markup-insensitive so it no longer disappears.
+
+## 0.1.48
+- Approved settings design: dark sidebar with Lucide icons, soft gold active item, custom dropdown with Lucide ChevronDown, Log in with no icon. First install lands on Welcome in settings. tao EventLoopBuilder fix for the Windows build.
+
 ## 0.1.47
 - Embedded login opens: login thread EventLoop now built with Windows any_thread (tao panicked outside main thread, window never opened). Already logged in session capture unchanged.
 - Preview tier smaller (9.5px), aligned right after mod text with 6px gap, and listing tier from trade extended.mods shown beside ours for direct comparison.

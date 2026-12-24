@@ -2050,13 +2050,26 @@ impl App {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
         let mut changed = false;
         let mut finish_welcome = false;
+        // Fixed two column layout. A Frame inherits the parent
+        // layout, so the sidebar inside horizontal_top flowed its
+        // items sideways across the top and pushed the content
+        // off screen (Leonardo screenshot 2026-12-24). Allocate
+        // each column explicitly with a top_down layout.
+        let total_w = ui.available_width();
+        let total_h = if ui.available_height().is_finite() {
+            ui.available_height().clamp(520.0, 900.0)
+        } else { 600.0 };
         ui.horizontal_top(|ui| {
-            // Sidebar
+            // Sidebar, fixed 200 wide, vertical.
+            ui.allocate_ui_with_layout(egui::vec2(200.0, total_h),
+                egui::Layout::top_down(egui::Align::LEFT), |ui| {
             egui::Frame::none().fill(SIDEBAR)
                 .inner_margin(egui::Margin::symmetric(14.0, 20.0))
                 .show(ui, |ui| {
                     ui.set_width(172.0);
-                    ui.set_min_height(500.0);
+                    ui.set_min_width(172.0);
+                    ui.set_max_width(172.0);
+                    ui.set_min_height(total_h - 40.0);
                     ui.label(xbold("Vaal Value", 18.0, TEXT));
                     ui.label(txt("Settings", 12.0, MUTED));
                     ui.add_space(18.0);
@@ -2086,9 +2099,12 @@ impl App {
                     ui.add_space(70.0);
                     ui.label(txt(&format!("Ready in tray · v{VERSION}"), 11.0, MUTED));
                 });
-            // Content
-            ui.vertical(|ui| {
-                ui.set_width((ui.available_width() - 8.0).max(320.0));
+            });
+            // Content, remaining width, vertical, always visible.
+            ui.allocate_ui_with_layout(
+                egui::vec2((total_w - 214.0).max(320.0), total_h),
+                egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                ui.set_min_width((total_w - 214.0).max(320.0));
                 let welcome = !self.settings.first_run_done && self.settings_tab == "General";
                 if welcome {
                     ui.label(xbold("Welcome", 22.0, TEXT));
@@ -2563,18 +2579,40 @@ fn tier_chip(ui: &mut egui::Ui, tier: u8) {
         ui.label(bold(&format!("T{tier}"), d::TIER_FONT_SIZE, col(text)));
     });
 }
-/// Preview tier: smaller than the overlay chip, sits right
-/// after the mod text with a gap (Leonardo v0.1.47).
-fn tier_chip_small(ui: &mut egui::Ui, tier: u8) {
-    let (fill, text, outline) = d::tier_style(tier);
-    let mut frame = egui::Frame::none().rounding(3.0)
-        .inner_margin(egui::Margin::symmetric(d::COMPARE_TIER_PADDING_X, 1.0));
-    if let Some(bg) = fill { frame = frame.fill(col(bg)); }
-    if let Some(line) = outline { frame = frame.stroke(egui::Stroke::new(1.0_f32, col(line))); }
-    frame.show(ui, |ui| {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        ui.label(bold(&format!("T{tier}"), d::COMPARE_TIER_FONT_SIZE, col(text)));
-    });
+/// Preview mod line with its tier label right AFTER the end of
+/// the text, 6px gap, never before it and never in a far fixed
+/// column (Leonardo 2026-12-24). Text wraps reserving chip room,
+/// so the chip always fits after the last line, both sides.
+fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
+                      color: egui::Color32, tier: Option<u8>) {
+    let reserve = if tier.is_some() { d::COMPARE_TIER_COL + d::COMPARE_TIER_GAP } else { 0.0 };
+    let wrap_w = (width - reserve).max(40.0);
+    let galley = ui.painter().layout(line.to_string(),
+        inter(d::COMPARE_MOD_SIZE), color, wrap_w);
+    let h = galley.size().y.max(18.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
+    ui.painter().galley(rect.min, galley.clone(), color);
+    if let Some(t) = tier {
+        let last = galley.rows.last();
+        let (end_x, row_y) = match last {
+            Some(r) => (rect.min.x + r.rect.max.x, rect.min.y + r.rect.min.y),
+            None => (rect.min.x, rect.min.y),
+        };
+        let (fill, text, outline) = d::tier_style(t);
+        let label = format!("T{t}");
+        let tw = ui.painter().layout(label.clone(),
+            inter_bold(d::COMPARE_TIER_FONT_SIZE), col(text), 100.0).size().x;
+        let chip = egui::Rect::from_min_size(
+            egui::pos2(end_x + d::COMPARE_TIER_GAP, row_y + 1.0),
+            egui::vec2(tw + d::COMPARE_TIER_PADDING_X * 2.0, 15.0));
+        if let Some(bg) = fill { ui.painter().rect_filled(chip, 3.0, col(bg)); }
+        if let Some(line_c) = outline {
+            ui.painter().rect_stroke(chip, 3.0,
+                egui::Stroke::new(1.0_f32, col(line_c)));
+        }
+        ui.painter().text(chip.center(), egui::Align2::CENTER_CENTER,
+            label, inter_bold(d::COMPARE_TIER_FONT_SIZE), col(text));
+    }
 }
 /// Split a modifier line around its first number, sign and percent
 /// included: "+50 to Spirit" -> ("", "+50", " to Spirit").
@@ -3053,15 +3091,14 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 ui.add_space(d::COMPARE_ROW_PADDING_Y);
                 match &ours {
                     Some(line) => {
-                        let m = item_mods.iter().find(|m| &m.name == line);
+                        // Our tier too, matched markup-insensitive:
+                        // rows carry stripped text, modifier names
+                        // may carry [..|..] markup.
+                        let m = item_mods.iter().find(|m|
+                            vaal_core::pricing::strip_mod_markup(&m.name) == *line);
                         let tier = m.and_then(|m| m.tier);
-                        // Icons, then text cell, then FIXED tier
-                        // cell: text wraps before the tier, chip
-                        // never breaks/clips at the card edge
-                        // (v0.1.46 screenshot T3 cut in half).
                         let inner = col_w - d::COMPARE_CARD_PADDING * 2.0;
                         let icon_w = m.map(|m| m.all_origins().len() as f32 * 22.0).unwrap_or(0.0);
-                        let tier_w = if tier.is_some() { d::COMPARE_TIER_COL } else { 0.0 };
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             let mut line_color = col(d::MOD_LINE_COLOR);
@@ -3081,19 +3118,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                     }
                                 }
                             }
-                            cell(ui, (inner - icon_w - tier_w - if tier.is_some() { d::COMPARE_TIER_GAP } else { 0.0 }).max(40.0), 18.0,
-                                egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.add(egui::Label::new(txt(line,
-                                    d::COMPARE_MOD_SIZE, line_color))
-                                    .wrap_mode(egui::TextWrapMode::Wrap));
-                            });
-                            if let Some(t) = tier {
-                                ui.add_space(d::COMPARE_TIER_GAP);
-                                cell(ui, tier_w, 18.0,
-                                    egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                                    tier_chip_small(ui, t);
-                                });
-                            }
+                            mod_line_with_tier(ui, (inner - icon_w).max(40.0),
+                                line, line_color, tier);
                         });
                     }
                     None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }
@@ -3129,7 +3155,6 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         let inner = col_w - d::COMPARE_CARD_PADDING * 2.0;
                         let icon_w = if origin.is_some() { 22.0 } else { 0.0 };
                         let tier = listing_item.tier_of(line);
-                        let tier_w = if tier.is_some() { d::COMPARE_TIER_COL } else { 0.0 };
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             if let Some(o) = origin {
@@ -3138,19 +3163,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                     ui.add_space(4.0);
                                 }
                             }
-                            cell(ui, (inner - icon_w - tier_w - if tier.is_some() { d::COMPARE_TIER_GAP } else { 0.0 }).max(40.0), 18.0,
-                                egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.add(egui::Label::new(txt(&format!("{line}{diff}"),
-                                    d::COMPARE_MOD_SIZE, color))
-                                    .wrap_mode(egui::TextWrapMode::Wrap));
-                            });
-                            if let Some(t) = tier {
-                                ui.add_space(d::COMPARE_TIER_GAP);
-                                cell(ui, tier_w, 18.0,
-                                    egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                                    tier_chip_small(ui, t);
-                                });
-                            }
+                            mod_line_with_tier(ui, (inner - icon_w).max(40.0),
+                                &format!("{line}{diff}"), color, tier);
                         });
                     }
                     None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }

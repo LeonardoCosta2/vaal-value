@@ -69,7 +69,9 @@ impl ListingItem {
         None
     }
     pub fn tier_of(&self, line: &str) -> Option<u8> {
-        self.mod_tiers.iter().find(|(l, _)| l == line).map(|(_, t)| *t)
+        let clean = strip_mod_markup(line);
+        self.mod_tiers.iter()
+            .find(|(l, _)| strip_mod_markup(l) == clean).map(|(_, t)| *t)
     }
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.base.is_empty()
