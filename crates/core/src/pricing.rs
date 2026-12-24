@@ -153,12 +153,15 @@ pub fn comparable_listings(item: &Item, listings: &[Listing]) -> Vec<Listing> {
     }).cloned().collect()
 }
 /// Estimate only from comparable listings, and never from a tiny
-/// inflated sample: fewer than 4 comparable instant listings is
-/// not a price (trade search widens to category similars first).
+/// inflated sample: fewer than 4 comparable listings is not a
+/// price (trade search widens to category similars first).
+/// Asking-price listings count: official trade proof 2026-12-24,
+/// Pearl cast/chaos cheapest 1-5 Exalted asking while securable
+/// instant-only showed 3 Breach rings at 65/100/111 Divine.
 pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate> {
     let comparable = comparable_listings(item, listings);
     let usable = comparable.iter()
-        .filter(|l| l.instant_buyout && l.price_divine > 0.0).count();
+        .filter(|l| l.price_divine > 0.0).count();
     if usable < 4 {
         crate::log::log(&format!(
             "estimate withheld: {usable} comparable listings of {} fetched, no price from tiny sample",
@@ -168,8 +171,9 @@ pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate
     estimate(&comparable)
 }
 
-/// Suggested price built to actually sell. Fresh instant buyout only for the
-/// main estimate, inflated/duplicate/stale removed, in demand and gone raise
+/// Suggested price built to actually sell. Asking and instant
+/// listings both count, instant weighted double in fair value,
+/// inflated/duplicate/stale removed, in demand and gone raise
 /// demand, suggested below fair, quick below suggested with a floor.
 /// Never a guaranteed sale: chance and expected time only.
 pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
@@ -178,7 +182,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let mut seen = std::collections::HashSet::new();
     let mut pool: Vec<&Listing> = Vec::new();
     for l in listings {
-        if !l.instant_buyout || l.price_divine <= 0.0 { ignored += 1; continue; }
+        if l.price_divine <= 0.0 { ignored += 1; continue; }
         if !seen.insert(format!("{}|{:.2}", l.seller, l.price_divine)) { ignored += 1; continue; }
         pool.push(l);
     }
@@ -194,7 +198,12 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     }
     if valid.is_empty() { return None; }
     let prices: Vec<f64> = valid.iter().map(|l| l.price_divine).collect();
-    let fair = median(prices.clone());
+    // Instant buyout is executable now, asking needs a whisper:
+    // instant counts double in fair, asking still anchors market.
+    let fair = median(valid.iter().flat_map(|l| {
+        if l.instant_buyout { vec![l.price_divine, l.price_divine] }
+        else { vec![l.price_divine] }
+    }).collect());
     let demand = valid.iter().filter(|l| l.in_demand || l.gone).count() as f64;
     let demand_boost = (demand / valid.len() as f64).min(0.5);
     // Cheapest valid FRESH listing anchors the sell prices. The old
@@ -334,12 +343,19 @@ mod tests {
         assert!(!e.note.is_empty(), "{e:?}");
         assert!(e.quick < 45.0, "anchored under next valid: {e:?}");
     }
-    #[test] fn stale_and_non_instant_ignored() {
+    #[test] fn stale_ignored_asking_included() {
         let mut v: Vec<Listing> = (0..5).map(|i| l(20.0 + i as f64, 30.0, &format!("s{i}"))).collect();
-        let mut old = l(5.0, 99999.0, "old"); v.push(old.clone());
-        old.instant_buyout = false; old.seller = "manual".into(); v.push(old);
+        v.push(l(5.0, 99999.0, "old"));
         let e = estimate(&v).unwrap();
-        assert!(e.fair >= 20.0);
+        assert!(e.fair >= 20.0, "stale cheap never anchors: {e:?}");
+        // Asking-price market proof: 1-5 Exalted Pearl rings.
+        let asking: Vec<Listing> = [1.0,2.0,3.0,4.0,5.0].iter().enumerate().map(|(i,ex)| {
+            let mut x=l(ex/292.0,30.0,&format!("a{i}")); x.amount=*ex;
+            x.currency="exalted".into(); x.instant_buyout=false; x }).collect();
+        let e = estimate(&asking).unwrap();
+        assert_eq!(e.currency,"exalted");
+        assert!(e.suggested_amount < 5.0 && e.suggested < 0.1,
+            "Fate Nail range Exalted, never Divine: {e:?}");
     }
     #[test] fn fate_nail_breach_quality_listings_never_price() {
         let item = crate::parser::parse_item("Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n10(7-10)% increased Cast Speed\n{ Prefix Modifier \"Vile\" (Tier: 1) }\n36(35-40)% increased Chaos Damage\n{ Suffix Modifier \"of Legerdemain\" (Tier: 1) }\n20(19-20)% increased Cast Speed\n{ Suffix Modifier \"of the Yeti\" (Tier: 5) }\n+24(21-25)% to Cold Resistance\n{ Crafted Suffix Modifier \"of the Maelstrom\" (Tier: 3) }\n+34(31-35)% to Lightning Resistance");

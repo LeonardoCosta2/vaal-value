@@ -1,3 +1,6 @@
+## 0.1.30
+- Market reality pricing: online sale status like EE2 default, asking-price listings included with instant weighted higher, stale and inflated guards kept. Fate Nail prices in Exalted/Chaos range, never 65 Divine from securable-only Breach rings.
+
 ## 0.1.29
 - Pricing comparability: listings with Maximum Quality essence or catalyst quality, and quality-boosted rolls beyond the natural range, are excluded when the checked item has no quality. Fate Nail no longer prices from 3 Breach caster rings at 65/100/111 Divine.
 - Resistances by exact type are in the default comparable set. Sparse comparable exact sample widens to category similars with the same checked attributes, labelled Similar items. No price from fewer than 4 comparable listings.

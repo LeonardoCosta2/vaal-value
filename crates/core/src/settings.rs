@@ -31,13 +31,13 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { settings_version: 2, language: "en".into(), league: "Conquerors of Wraeclast".into(),
+        Self { settings_version: 3, language: "en".into(), league: "Conquerors of Wraeclast".into(),
             font_size: 13.0, overlay_opacity: 0.97, close_on_game_focus: true,
             start_with_windows: false,
             hotkey_price_check: "Ctrl+D".into(), hotkey_pin: "Ctrl+Alt+D".into(),
             hotkey_wiki: "Alt+W".into(), hotkey_menu: "Shift+Space".into(),
             chat_commands: vec![], github_repo: String::new(),
-            check_updates_on_open: true, instant_buyout_only: true,
+            check_updates_on_open: true, instant_buyout_only: false,
             divine_rate_exalted: 0.0, divine_rate_updated_unix: 0, chaos_per_divine: 0.0,
             leagues_cache: vec![], leagues_updated_unix: 0, trade_cooldown_until_unix: 0 }
     }
@@ -51,9 +51,14 @@ impl Settings {
     pub fn load() -> Self {
         let mut s: Self = std::fs::read_to_string(Self::path()).ok()
             .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        if s.settings_version < 3 {
+            // v0.1.30: asking market is the real market, old
+            // instant-only default priced Fate Nail at 65 Divine.
+            s.instant_buyout_only = false;
+        }
         if s.settings_version < 2 {
             // Clear stale cache only, keep user prefs/hotkeys/league.
-            s.settings_version = 2;
+            s.settings_version = 3;
             s.trade_cooldown_until_unix = 0;
             s.leagues_cache.clear(); s.leagues_updated_unix = 0;
             s.divine_rate_exalted = 0.0; s.divine_rate_updated_unix = 0;

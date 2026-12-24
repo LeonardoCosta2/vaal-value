@@ -453,7 +453,7 @@ pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 
 /// silently dropping them.
 pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value, Vec<String>) {
     let mut query = json!({
-        "status": { "option": "securable" },
+        "status": { "option": "online" },
         "stats": [{ "type": "and", "filters": [] }],
         "filters": { "misc_filters": { "filters": {} } }
     });
@@ -466,7 +466,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // type (Voltaic Staff), never the item name and never the
     // relaxed category (weapon.staff returned other staff bases
     // for Ghoul Chant). Category only when base is unknown.
-    // Unique sends name + base type, status securable, sort price
+    // Unique sends name + base type, status online (EE2 default sale status; securable hid the real asking market, Fate Nail proof 2026-12-24), sort price
     // asc, stat group type "and", min = 90% of roll, no max.
     // Exact resistances stay separate stat ids, never pseudo total
     // (Leonardo rule, EE2 pseudo total deliberately not used).
@@ -635,7 +635,7 @@ fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
 }
 fn comparable_usable(item: &Item, listings: &[Listing]) -> usize {
     crate::pricing::comparable_listings(item, listings).iter()
-        .filter(|l| l.instant_buyout && l.price_divine > 0.0).count()
+        .filter(|l| l.price_divine > 0.0).count()
 }
 pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
     -> Result<SearchResult, TradeError> {
@@ -1164,7 +1164,7 @@ mod fetch_fixture_tests {
         assert_eq!(body["query"]["name"], "The Sunken Vessel");
         assert_eq!(body["query"]["type"], "Knight Armour");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "unique");
-        assert_eq!(body["query"]["status"]["option"], "securable");
+        assert_eq!(body["query"]["status"]["option"], "online");
     }
     #[test] fn unidentified_unique_searches_type_not_name() {
         for (class, base) in [("Bows","Artillery Bow"),("Two Hand Maces","Forge Maul")] {

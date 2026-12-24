@@ -490,7 +490,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 } else if result_generic {
                     "No similar listings with these modifiers. No suggested price from generic listings.".into()
                 } else if est.is_some() { "Live".into() }
-                    else { "No valid instant buyout listings. No price invented.".into() };
+                    else { "No valid listings. No price invented.".into() };
                 log(&format!("timing phase=price_ready ms={} total={result_total} sample_fetched={} suggested={:?} valid={} ignored={}",
                     t_search.elapsed().as_millis(), s.sample_fetched,
                     est.as_ref().map(|e| e.suggested), est.as_ref().map(|e| e.valid).unwrap_or(0),
@@ -1211,7 +1211,7 @@ impl App {
                         ui.add_space(4.0);
                     }
                 }
-                ui.label(txt("Fresh instant buyout listings weighted most. Inflated, duplicate and stale listings removed. Exact resistances by type. Chance and time are estimates, never a guarantee.",
+                ui.label(txt("Fresh listings, instant buyout weighted most, asking price included. Inflated, duplicate and stale listings removed. Exact resistances by type. Chance and time are estimates, never a guarantee.",
                     11.0, col(d::TOP_TEXT)));
             }
         });
