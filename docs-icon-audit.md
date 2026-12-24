@@ -1,0 +1,12 @@
+# Icon audit v0.1.6
+- Header orb: embedded assets/icon.png, Cultivation Orb cropped.
+- Item image: trade listing item.icon, loading spinner placeholder, texture decode logged.
+- Grants skill: by skill name, verified map + cache, Cast on Critical embedded fallback, text only if unmapped.
+- Currency: Divine/Exalted/Chaos/Mirror/Vaal embedded webp verified 200; other ids fetched by currency_icon_url, name text fallback, never wrong icon. Name shown for all except Divine.
+- Origin: Fractured/Essence/Rune/Corrupted(Vaal Orb) embedded webp verified 200; Desecrated colored label (bone art URL unverified, no wrong icon), Prefix/Suffix/Implicit muted text per approved design.
+- Eye/arrow: Lucide vector paths drawn in egui, no font glyph.
+- X: fixed 30px slot, white on dark red, drag excluded.
+- Pin/settings: footer text buttons, settings tabs text (no missing glyph dependence).
+- Tray: embedded icon.png cropped 64px on input thread.
+- Exe/installer/shortcuts: multi-size ICO 16-256, winresource embed, Inno SetupIconFile + UninstallDisplayIcon + shortcut IconFilename.
+- Failures: texture decode, currency fetch/unmapped, skill unmapped all logged with name/URL.

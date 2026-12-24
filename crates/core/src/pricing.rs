@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Listing {
     pub price_divine: f64,
+    /// Seller amount in seller currency, shown exactly as listed.
+    #[serde(default)] pub amount: f64,
     pub currency: String,
     pub age_minutes: f64,
     pub instant_buyout: bool,
@@ -80,7 +82,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
 mod tests {
     use super::*;
     fn l(price: f64, age: f64, seller: &str) -> Listing {
-        Listing { price_divine: price, currency: "divine".into(), age_minutes: age,
+        Listing { price_divine: price, amount: price, currency: "divine".into(), age_minutes: age,
             instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), id: seller.into(), icon: String::new() }
     }
     #[test] fn inflated_and_duplicates_removed() {
@@ -104,4 +106,64 @@ mod tests {
         assert!(e.fair >= 20.0);
     }
     #[test] fn empty_is_none_never_invented() { assert!(estimate(&[]).is_none()); }
+}
+
+/// Display currency chosen by magnitude, never force Divine on a
+/// cheap item. Thresholds: >= 2 Divine shows Divine; below that
+/// Exalted while it is at least 10 Exalted; tiny values Chaos when
+/// a chaos rate is known, else Exalted with decimals.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayPrice { pub amount: f64, pub currency: String }
+pub fn currency_name(id: &str) -> String {
+    match id {
+        "divine" => "Divine Orb".into(), "exalted" => "Exalted Orb".into(),
+        "chaos" => "Chaos Orb".into(), "mirror" => "Mirror of Kalandra".into(),
+        "annul" => "Orb of Annulment".into(), "regal" => "Regal Orb".into(),
+        "alch" => "Orb of Alchemy".into(), "vaal" => "Vaal Orb".into(),
+        "gcp" => "Gemcutter's Prism".into(), "jewellers" => "Jeweller's Orb".into(),
+        "fusing" => "Orb of Fusing".into(), "chance" => "Orb of Chance".into(),
+        "transmutation" => "Orb of Transmutation".into(),
+        "augmentation" => "Orb of Augmentation".into(),
+        "alteration" => "Orb of Alteration".into(),
+        other => other.split(['-','_']).map(|w| {
+            let mut c=w.chars(); match c.next(){Some(f)=>f.to_uppercase().collect::<String>()+c.as_str(),None=>String::new()}
+        }).collect::<Vec<_>>().join(" "),
+    }
+}
+/// Name is mandatory for every currency except Divine (Leonardo rule).
+pub fn currency_label(id: &str) -> Option<String> {
+    if id == "divine" { None } else { Some(currency_name(id)) }
+}
+pub fn display_price(divine_value: f64, exalted_per_divine: f64, chaos_per_divine: f64) -> DisplayPrice {
+    if divine_value >= 2.0 || exalted_per_divine <= 0.0 {
+        return DisplayPrice { amount: divine_value, currency: "divine".into() };
+    }
+    let exalted = divine_value * exalted_per_divine;
+    if exalted < 10.0 && chaos_per_divine > 0.0 {
+        return DisplayPrice { amount: divine_value * chaos_per_divine, currency: "chaos".into() };
+    }
+    DisplayPrice { amount: exalted, currency: "exalted".into() }
+}
+pub fn format_amount(amount: f64) -> String {
+    if amount >= 100.0 { format!("{amount:.0}") }
+    else if amount >= 10.0 { format!("{amount:.1}").trim_end_matches(".0").to_string() }
+    else { format!("{amount:.2}").trim_end_matches('0').trim_end_matches('.').to_string() }
+}
+#[cfg(test)]
+mod currency_tests {
+    use super::*;
+    #[test] fn magnitude_thresholds() {
+        assert_eq!(display_price(42.0,292.0,23.5).currency,"divine");
+        let cheap=display_price(0.5,292.0,23.5);
+        assert_eq!(cheap.currency,"exalted"); assert!((cheap.amount-146.0).abs()<0.1);
+        assert_eq!(display_price(0.02,292.0,23.5).currency,"chaos");
+        assert_eq!(display_price(1.5,292.0,23.5).currency,"exalted");
+    }
+    #[test] fn naming_rule() {
+        assert_eq!(currency_label("divine"),None);
+        assert_eq!(currency_label("chaos").as_deref(),Some("Chaos Orb"));
+        assert_eq!(currency_label("exalted").as_deref(),Some("Exalted Orb"));
+        assert_eq!(currency_label("mirror").as_deref(),Some("Mirror of Kalandra"));
+        assert_eq!(currency_name("perfect-jewellers-orb"),"Perfect Jewellers Orb");
+    }
 }

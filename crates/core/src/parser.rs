@@ -49,6 +49,7 @@ pub struct Item {
     pub twice_corrupted: bool,
     pub grants_skill: Option<String>,
     pub grants_skill_level: Option<u32>,
+    #[serde(default)] pub waystone_tier: Option<u32>,
     pub modifiers: Vec<Modifier>,
     #[serde(default)] pub properties: Vec<Property>,
     pub raw_text: String,
@@ -171,6 +172,10 @@ pub fn parse_item(text: &str) -> Item {
             }
             if let Some(v) = line.strip_prefix("Rarity:") { item.rarity = v.trim().into(); continue; }
             if let Some(v) = line.strip_prefix("Item Level:") { item.item_level = v.trim().parse().ok(); continue; }
+            if let Some(v) = line.strip_prefix("Waystone Tier:") { item.waystone_tier = v.trim().parse().ok(); continue; }
+            if line.starts_with("Tier:") && (item.base.contains("Waystone") || item.name.contains("Waystone")) {
+                item.waystone_tier = first_number(line).map(|n| n as u32); continue;
+            }
             if line.starts_with("Quality") {
                 item.quality = first_number(line).map(|n| n as u32);
                 if let Some(open) = line.find('(') {
@@ -241,7 +246,25 @@ pub fn parse_item(text: &str) -> Item {
         item.name = header_lines[0].into();
         if item.base.is_empty() { item.base = header_lines[0].into(); }
     }
+    if item.waystone_tier.is_none() {
+        for src in [&item.name, &item.base] {
+            if src.contains("Waystone") {
+                if let Some(t) = src.split("Tier").nth(1).and_then(first_number) {
+                    item.waystone_tier = Some(t as u32);
+                }
+            }
+        }
+    }
+    if item.base.contains("Waystone") { item.base = "Waystone".into(); }
     item
+}
+
+/// True only for real PoE item clipboard text. A stray number like
+/// 681730 (Leonardo log, mouse off item) must never parse as an item.
+pub fn is_poe_item_text(text: &str) -> bool {
+    let t = text.trim();
+    t.len() >= 30 && t.contains("Item Class:") && t.contains("Rarity:")
+        && t.lines().count() >= 4
 }
 
 #[cfg(test)]
@@ -316,5 +339,21 @@ mod tests {
         assert_eq!(fire.origin, Origin::Suffix); assert_eq!(fire.min, Some(36.0));
         assert_eq!(it.resistance("Fire"), 40.0);
         assert!(!it.modifiers.iter().any(|m| m.name.contains('{') || m.origin == Origin::Unknown));
+    }
+}
+
+#[cfg(test)]
+mod fresh_validation_tests {
+    use super::*;
+    #[test] fn rejects_stray_clipboard_number() {
+        assert!(!is_poe_item_text("681730"));
+        assert!(!is_poe_item_text(""));
+        assert!(is_poe_item_text("Item Class: Amulets\nRarity: Rare\nLoath Collar\nAmber Amulet\n--------\nItem Level: 80"));
+    }
+    #[test] fn waystone_tier_16() {
+        let t="Item Class: Waystones\nRarity: Rare\nChaos Waystone\nWaystone (Tier 16)\n--------\nWaystone Tier: 16\n--------\nItem Level: 82\n--------\n25% increased Monster Damage";
+        let it=parse_item(t);
+        assert_eq!(it.waystone_tier, Some(16));
+        assert_eq!(it.base, "Waystone");
     }
 }

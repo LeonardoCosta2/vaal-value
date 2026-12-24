@@ -77,6 +77,10 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     if item.corrupted {
         query["filters"]["misc_filters"]["filters"]["corrupted"] = json!({ "option": "true" });
     }
+    if let Some(tier) = item.waystone_tier {
+        query["filters"]["map_filters"] = json!({ "filters": {
+            "map_tier": { "min": tier, "max": tier } } });
+    }
     if item.twice_corrupted {
         query["filters"]["misc_filters"]["filters"]["twice_corrupted"] = json!({ "option": "true" });
     }
@@ -131,7 +135,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64) -> Result<Searc
             let indexed = l["indexed"].as_str().unwrap_or("");
             let age_minutes = parse_age_minutes(indexed, now);
             listings.push(Listing {
-                price_divine, currency, age_minutes,
+                price_divine, amount, currency, age_minutes,
                 instant_buyout: !l["fee"].is_null(),
                 in_demand: l["in_demand"].as_bool().unwrap_or(false),
                 gone: r["gone"].as_bool().unwrap_or(false),
@@ -252,4 +256,48 @@ pub fn fetch_divine_rate(league: &str) -> Option<f64> {
         urlencode(league));
     let v: Value = agent().get(&url).send().ok()?.json().ok()?;
     parse_divine_rate(&v)
+}
+
+pub fn parse_currency_rates(v: &Value) -> Option<(f64, f64)> {
+    let exalted = parse_divine_rate(v)?;
+    let chaos = v["core"]["rates"]["chaos"].as_f64().filter(|r| *r > 0.0)
+        .or_else(|| v["lines"].as_array()?.iter()
+            .find(|l| l["id"].as_str() == Some("chaos"))
+            .and_then(|l| l["primaryValue"].as_f64())
+            .filter(|r| *r > 0.0).map(|r| 1.0 / r))?;
+    Some((exalted, chaos))
+}
+pub fn fetch_currency_rates(league: &str) -> Option<(f64, f64)> {
+    let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency", urlencode(league));
+    let v: Value = agent().get(&url).send().ok()?.json().ok()?;
+    parse_currency_rates(&v)
+}
+/// Official currency art by trade currency id. Unknown id returns
+/// None so UI shows the name as text, never a wrong icon.
+pub fn currency_icon_url(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "divine" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencymodvalues.webp",
+        "exalted" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyaddmodtorare.webp",
+        "chaos" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyrerollrare.webp",
+        "mirror" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyduplicate.webp",
+        "vaal" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyvaal.webp",
+        _ => return None,
+    })
+}
+#[cfg(test)]
+mod waystone_currency_tests {
+    use super::*; use crate::parser::parse_item;
+    #[test] fn waystone_tier_filter_exact() {
+        let it=parse_item("Item Class: Waystones\nRarity: Rare\nX\nWaystone (Tier 16)\n--------\nWaystone Tier: 16\n--------\nItem Level: 82");
+        let body=search_body(&it);
+        assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["min"],16);
+        assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["max"],16);
+        assert_eq!(body["query"]["type"],"Waystone");
+    }
+    #[test] fn rates_and_icons() {
+        let v=json!({"core":{"rates":{"exalted":292.1,"chaos":23.57}}});
+        assert_eq!(parse_currency_rates(&v),Some((292.1,23.57)));
+        assert!(currency_icon_url("chaos").is_some());
+        assert!(currency_icon_url("unknown-thing").is_none());
+    }
 }

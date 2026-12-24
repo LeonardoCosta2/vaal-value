@@ -14,11 +14,11 @@ pub const FOCUS_GRACE_MS: u64 = 2_500;
 /// never push off screen: Leonardo reported no visible close button
 /// in v0.1.3, where a right aligned layout inside a vertically
 /// scrolling area could be clipped by wider content below.
-pub const OVERLAY_WIDTH: f32 = 440.0;
+pub const OVERLAY_WIDTH: f32 = 720.0;
 pub const HEADER_PADDING: f32 = 10.0;
 pub const HEADER_ICON: f32 = 30.0;
-pub const HEADER_LEAGUE_MAX: f32 = 150.0;
-pub const HEADER_RATE_MAX: f32 = 170.0;
+pub const HEADER_LEAGUE_MAX: f32 = 260.0;
+pub const HEADER_RATE_MAX: f32 = 300.0;
 pub const HEADER_CLOSE: f32 = 30.0;
 pub fn header_fits(width: f32) -> bool {
     HEADER_PADDING * 2.0 + HEADER_ICON + HEADER_LEAGUE_MAX
@@ -117,7 +117,7 @@ mod tests {
     #[test] fn header_close_button_always_fits() {
         assert!(header_fits(OVERLAY_WIDTH));
         // Close slot starts well inside the window, never clipped.
-        assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 380.0);
+        assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 660.0);
     }
     #[test] fn tray_reopen_after_hide() {
         let mut s = OverlayState::default();
@@ -138,10 +138,29 @@ mod tests {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectI { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
 
+pub const PANEL_FRACTION: f64 = 0.335;
+/// Position beside the in-game side panel, never top-left over the
+/// character. Inventory is the right panel: overlay sits immediately
+/// left of it. Cursor on the left panel (stash/vendor) mirrors the
+/// rule: overlay immediately right of that panel, so it never covers
+/// the hovered item. Cursor elsewhere defaults to beside inventory.
 pub fn overlay_position(anchor: Option<RectI>, work: RectI, width: i32, height: i32) -> (i32, i32) {
+    overlay_position_beside_panel(anchor, work, width, height, None)
+}
+pub fn overlay_position_beside_panel(anchor: Option<RectI>, work: RectI, width: i32, height: i32,
+                                     cursor: Option<(i32, i32)>) -> (i32, i32) {
     let (want_x, want_y) = match anchor {
-        Some(a) => (a.left + 12, a.top + 12),
-        None => (work.left + 12, work.top + 12),
+        Some(a) => {
+            let poe_w = (a.right - a.left).max(1);
+            let panel = (poe_w as f64 * PANEL_FRACTION).round() as i32;
+            let cursor_left_panel = cursor.map(|(cx, _)| cx < a.left + panel).unwrap_or(false);
+            if cursor_left_panel {
+                (a.left + panel + 12, a.top + 12)
+            } else {
+                (a.right - panel - width - 12, a.top + 12)
+            }
+        }
+        None => (work.right - width - 12, work.top + 12),
     };
     let max_x = (work.right - width).max(work.left);
     let max_y = (work.bottom - height).max(work.top);
@@ -156,16 +175,16 @@ mod position_tests {
         // tray rect x=-195 in Leonardo's v0.1.4 log.
         let work = RectI { left: -1920, top: 0, right: 0, bottom: 1040 };
         let poe = RectI { left: -1920, top: 0, right: 0, bottom: 1080 };
-        assert_eq!(overlay_position(Some(poe), work, 440, 660), (-1908, 12));
+        assert_eq!(overlay_position(Some(poe), work, 720, 760), (-720-643-12, 12));
     }
     #[test] fn clamped_inside_work_area() {
         let work = RectI { left: 0, top: 0, right: 1920, bottom: 1040 };
         let poe = RectI { left: 1800, top: 900, right: 1920, bottom: 1080 };
-        assert_eq!(overlay_position(Some(poe), work, 440, 660), (1480, 380));
+        assert_eq!(overlay_position(Some(poe), work, 720, 760), (1148, 280));
     }
     #[test] fn no_anchor_uses_work_origin_and_small_work() {
         let work = RectI { left: -1280, top: 0, right: -880, bottom: 600 };
-        assert_eq!(overlay_position(None, work, 440, 660), (-1280, 0));
+        assert_eq!(overlay_position(None, work, 720, 760), (-1280, 0));
     }
     #[test] fn reshow_after_win32_show_never_focus_hides_in_grace() {
         let mut s = OverlayState::default();
@@ -174,5 +193,64 @@ mod position_tests {
         assert!(!s.on_focus(false, 100_500));
         assert!(!s.on_focus(false, 999_999)); // never focused
         assert!(s.visible);
+    }
+}
+
+#[cfg(test)]
+mod beside_inventory_tests {
+    use super::*;
+    #[test] fn beside_inventory_2560() {
+        let work = RectI{left:0,top:0,right:2560,bottom:1390};
+        let poe = RectI{left:0,top:0,right:2560,bottom:1440};
+        // inventory starts 2560-round(2560*.335)=1702; 720 wide ends 1690
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((2200,500))),(970,12));
+        // stash cursor left panel mirrors to right of left panel
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((300,500))),(870,12));
+        // no cursor defaults beside inventory, never 12,12
+        assert_eq!(overlay_position(Some(poe),work,720,760),(970,12));
+    }
+}
+
+/// Responsive physical overlay size for any resolution/aspect/DPI.
+/// Width: desired logical width scaled by DPI, capped to space left
+/// of the inventory panel and to work area; floor 360 physical so
+/// Min/Max and X stay usable, UI zoom scales content to fit.
+/// Height capped to work area height minus margins.
+pub fn responsive_size(poe: Option<RectI>, work: RectI, logical: [f32;2], dpi_scale: f32) -> (i32,i32) {
+    let scale = dpi_scale.clamp(0.75, 2.5);
+    let mut w = (logical[0] * scale) as i32;
+    let mut h = (logical[1] * scale) as i32;
+    if let Some(a) = poe {
+        let poe_w = (a.right - a.left).max(1);
+        let panel = (poe_w as f64 * PANEL_FRACTION).round() as i32;
+        let beside = poe_w - panel - 24;
+        // On narrow windows allow covering part of centre, never inventory.
+        w = w.min(beside.max(360));
+        h = h.min((a.bottom - a.top - 24).max(360));
+    }
+    w = w.min((work.right - work.left - 12).max(320)).max(320);
+    h = h.min((work.bottom - work.top - 12).max(320)).max(320);
+    (w,h)
+}
+#[cfg(test)]
+mod responsive_tests {
+    use super::*;
+    fn check(poe_w:i32,poe_h:i32,dpi:f32,left:i32) {
+        let poe=RectI{left,top:0,right:left+poe_w,bottom:poe_h};
+        let work=RectI{left,top:0,right:left+poe_w,bottom:poe_h-50};
+        let (w,h)=responsive_size(Some(poe),work,[720.0,760.0],dpi);
+        let (x,y)=overlay_position_beside_panel(Some(poe),work,w,h,Some((left+poe_w-100,400)));
+        assert!(w>=320 && h>=320, "{poe_w}x{poe_h} dpi{dpi} -> {w}x{h}");
+        assert!(x>=work.left && x+w<=work.right, "offscreen x {x}+{w} work {work:?}");
+        assert!(y>=work.top && y+h<=work.bottom, "offscreen y {y}+{h}");
+        let inventory_x = poe.right - (poe_w as f64*PANEL_FRACTION).round() as i32;
+        assert!(x+w <= inventory_x, "covers inventory {x}+{w} > {inventory_x} at {poe_w}x{poe_h} dpi{dpi}");
+    }
+    #[test] fn all_resolutions_and_dpi() {
+        for (w,h) in [(1280,720),(1920,1080),(2560,1440),(3440,1440),(3840,2160)] {
+            for dpi in [1.0,1.25,1.5,2.0] { check(w,h,dpi,0); }
+        }
+        check(1920,1080,1.0,-1920); // second monitor negative
+        check(2560,1440,1.25,0);    // Leonardo main
     }
 }

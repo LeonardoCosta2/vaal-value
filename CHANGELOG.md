@@ -1,4 +1,13 @@
 # Changelog
+## 0.1.6
+- Overlay beside the inventory panel (immediately left of the right panel, mirrored right of stash/vendor panel when cursor is there), never top-left. Cursor, PoE rect and chosen rect logged.
+- Overlay rebuilt faithfully from the approved reference: header, item band, chips, price band with market range dots, Why this price switch, modifiers and listings two panels, footer. 720px wide, scroll only inside modifier/listing panels.
+- Fresh price every Ctrl+D: previous item/price cleared immediately to Checking, always a new live trade search, generation guard discards stale results, checked age shown. Last known only on trade failure, labeled with age. Invalid clipboard rejected as no item under cursor.
+- All currencies with official icon; name shown for every currency except Divine. Suggested/Quick/Fair/Patient currency by magnitude (Divine >= 2, else Exalted, tiny Chaos), listings in seller currency exactly. Embedded Divine/Exalted/Chaos/Mirror/Vaal and origin icons offline; other currency icons fetched by id with name fallback, failures logged.
+- Waystone Tier parsed and exact map_tier filter in trade search.
+- Tray Quit fast exit from input thread under 1 second, settings saved first, no waiting UI/network/search threads.
+- Responsive any resolution/aspect/DPI 100-200%, ultrawide, multi-monitor negative coords, windowed/fullscreen: size capped beside inventory and work area, UI zoom scales, scroll inside panels. Pure tests 1280x720 to 3840x2160.
+- Icon audit: header orb embedded, item image trade icon with loading placeholder, grants skill by name, currencies embedded/fetched, origin fractured/essence/rune/corrupted embedded, eye/arrow vector drawn, X fixed slot, tray/exe/installer multi-size ICO. Decode/fetch failures logged with name/URL.
 ## 0.1.5
 - Window show/hide at Win32 level. Leonardo's v0.1.4 log proved the keyboard hook, PoE2 foreground gate and tray all work (Ctrl+D allowed, swallowed, action sent; tray clicks open=true), but the hidden egui window never became visible from viewport commands plus request_repaint. The overlay HWND is now captured at startup and the input thread shows it directly with ShowWindow, SetWindowPos topmost and SetForegroundWindow, sets the shared Checking state first and starts the price check itself, without waiting for the hidden UI to wake. Hide uses SW_HIDE. egui viewport commands remain as secondary sync.
 - Overlay position anchors inside the PoE2 window rect (+12,+12) clamped to that monitor's work area, correct on multi-monitor setups with negative coordinates (tray rect x=-195 in the log). Absolute 12,12 anchoring is gone.

@@ -6,8 +6,8 @@
 
 use eframe::egui;
 use std::sync::{Arc, Mutex};
-use vaal_core::parser::{parse_item, Item};
-use vaal_core::pricing::{estimate, Estimate, Listing};
+use vaal_core::parser::{is_poe_item_text, parse_item, Item, Origin};
+use vaal_core::pricing::{currency_label, display_price, estimate, format_amount, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action, HotkeyStatus};
@@ -44,7 +44,7 @@ const BG: egui::Color32 = egui::Color32::from_rgb(43, 46, 54);      // #2b2e36 a
 const PANEL: egui::Color32 = egui::Color32::from_rgb(45, 47, 55);   // #2d2f37 approved
 const HEADER_BG: egui::Color32 = egui::Color32::from_rgb(51, 53, 62);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
-const OVERLAY_SIZE: [f32; 2] = [440.0, 660.0];
+const OVERLAY_SIZE: [f32; 2] = [720.0, 760.0];
 const SETTINGS_SIZE: [f32; 2] = [760.0, 560.0];
 const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 226, 214);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(179, 175, 163);
@@ -67,6 +67,11 @@ struct CheckState {
     divine_image: Option<Vec<u8>>,
     exalted_image: Option<Vec<u8>>,
     leagues: Vec<String>,
+    generation: u64,
+    checking: bool,
+    checked_at_unix: i64,
+    last_known: Option<(Estimate, String, i64)>,
+    currency_images: std::collections::HashMap<String, Vec<u8>>,
 }
 
 struct App {
@@ -80,6 +85,8 @@ struct App {
     skill_icon: Option<(String, egui::TextureHandle)>,
     divine_icon: Option<egui::TextureHandle>,
     exalted_icon: Option<egui::TextureHandle>,
+    currency_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    origin_icons: std::collections::HashMap<String, egui::TextureHandle>,
     item_tex: Option<(usize, egui::TextureHandle)>,
     events: Receiver<AppEvent>,
     overlay: OverlayState,
@@ -95,13 +102,18 @@ fn now_unix() -> i64 {
 }
 
 /// Simulate Ctrl+C so the game copies the hovered item, then read clipboard.
+fn clipboard_text() -> Option<String> {
+    arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok()
+}
+/// Copy hovered item and accept ONLY real PoE item text that changed
+/// (or identical valid text after retries, same item checked twice).
+/// Stray clipboard numbers are rejected, never parsed/searched.
 fn copy_hovered_item() -> Option<String> {
     log("clipboard copy attempt: simulating Ctrl+C on hovered item");
+    let before = clipboard_text().unwrap_or_default();
     #[cfg(windows)]
     {
         use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
-        // Let the user release Ctrl+D first, otherwise the simulated
-        // Ctrl+C races the still-held D key in the game.
         std::thread::sleep(std::time::Duration::from_millis(70));
         match Enigo::new(&EnigoSettings::default()) {
             Ok(mut enigo) => {
@@ -112,33 +124,60 @@ fn copy_hovered_item() -> Option<String> {
             Err(e) => log(&format!("enigo init failed: {e:?}")),
         }
     }
-    // Clipboard can lag the key simulation; retry briefly.
-    for attempt in 0..6 {
+    for attempt in 0..8 {
         std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 { 90 } else { 60 }));
-        match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-            Ok(text) if !text.trim().is_empty() => {
-                log(&format!("clipboard read ok, {} chars", text.len()));
+        if let Some(text) = clipboard_text() {
+            if is_poe_item_text(&text) && (text != before || attempt >= 4) {
+                log(&format!("clipboard read ok, {} chars, changed={}", text.len(), text != before));
                 return Some(text);
             }
-            Ok(_) => {}
-            Err(e) => log(&format!("clipboard read failed: {e}")),
+            if attempt == 7 {
+                log(&format!("clipboard rejected: {} chars, valid_item={} changed={}",
+                    text.len(), is_poe_item_text(&text), text != before));
+            }
         }
     }
-    log("clipboard copy result: empty after retries, no item text");
+    log("clipboard copy result: no valid item text, mouse likely off item");
     None
 }
 
+fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
+    let mut s = lock_state(state);
+    if let (Some(est), Some(item)) = (&s.estimate, &s.item) {
+        if s.checked_at_unix > 0 {
+            s.last_known = Some((est.clone(), item.name.clone(), s.checked_at_unix));
+        }
+    }
+    s.generation += 1;
+    s.checking = true;
+    s.checked_at_unix = 0;
+    s.item = None; s.estimate = None; s.listings.clear();
+    s.search_id.clear(); s.market = None; s.unmapped.clear();
+    s.item_image = None; s.skill_image = None; s.skill_image_for.clear();
+    s.status = "Checking...".into();
+    s.generation
+}
+fn is_current(state: &Arc<Mutex<CheckState>>, generation: u64) -> bool {
+    lock_state(state).generation == generation
+}
+
 fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
+    let generation = begin_fresh_check(&state);
     std::thread::spawn(move || {
         let state2 = state.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let Some(text) = copy_hovered_item() else {
-                lock_state(&state).status = "Clipboard empty. Hover an item and press Ctrl+D.".into();
+                if is_current(&state, generation) {
+                    let mut s = lock_state(&state);
+                    s.checking = false;
+                    s.status = "No item under cursor. Hover an item and press Ctrl+D.".into();
+                }
                 return;
             };
+            if !is_current(&state, generation) { log("stale check discarded after clipboard"); return; }
             let item = parse_item(&text);
             log(&format!("parsed item: {} ({})", item.name, item.base));
-            search_item(state, settings, item);
+            search_item(state, settings, item, generation);
         }));
         if result.is_err() {
             log("price check thread panicked, recovered");
@@ -150,10 +189,16 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
 /// Search with the current modifier enabled/Min/Max state. Used by Ctrl+D
 /// and by the re-search button after editing modifier filters.
 fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
+    let generation = {
+        let mut s = lock_state(&state);
+        s.generation += 1; s.checking = true; s.checked_at_unix = 0;
+        s.estimate = None; s.listings.clear(); s.search_id.clear();
+        s.status = "Checking live trade...".into(); s.generation
+    };
     std::thread::spawn(move || {
         let state2 = state.clone();
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            search_item(state, settings, item)
+            search_item(state, settings, item, generation)
         })).is_err() {
             log("re-search thread panicked, recovered");
             lock_state(&state2).status = "Search failed internally, see log.".into();
@@ -161,10 +206,10 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
     });
 }
 
-fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
+fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, generation: u64) {
         {
             let mut s = lock_state(&state);
-            s.status = format!("Checking {} in {}...", item.name, settings.league);
+            s.status = format!("Checking {} live in {}...", item.name, settings.league);
             s.item = Some(item.clone());
             // Never show the previous item's skill icon on this one.
             s.skill_image = None;
@@ -180,23 +225,27 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
         let mut settings = settings;
         let mut ninja_down = false;
         if settings.rate_stale(now_unix()) {
-            match trade::fetch_divine_rate(&settings.league) {
-                Some(rate) => {
+            match trade::fetch_currency_rates(&settings.league) {
+                Some((rate, chaos)) => {
                     settings.divine_rate_exalted = rate;
+                    settings.chaos_per_divine = chaos;
                     settings.divine_rate_updated_unix = now_unix();
                     let _ = settings.save();
                 }
                 None => ninja_down = true,
             }
         }
+        // Always a new live search. No listing/estimate cache exists.
+        log(&format!("live trade search start generation={generation} item={} league={}", item.name, settings.league));
         match trade::search(&settings.league, &item, settings.divine_rate_exalted) {
-            Ok(result) => {
+            Ok(result) if is_current(&state, generation) => {
                 let est = estimate(&result.listings);
                 let mut s = lock_state(&state);
                 s.search_id = result.id;
                 s.unmapped = result.unmapped;
                 let icon_url = result.listings.iter().map(|l| l.icon.clone())
                     .find(|u| !u.is_empty());
+                let currencies: Vec<String> = result.listings.iter().map(|l| l.currency.clone()).collect();
                 s.listings = result.listings;
                 drop(s);
                 if let Some(url) = icon_url {
@@ -204,16 +253,42 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
                         lock_state(&state).item_image = Some(bytes);
                     }
                 }
+                // Currency icons for every listing currency, cached in state.
+                for cur in currencies {
+                    if lock_state(&state).currency_images.contains_key(&cur) { continue; }
+                    if let Some(url) = trade::currency_icon_url(&cur) {
+                        match trade::fetch_image_bytes(url) {
+                            Some(bytes) => { lock_state(&state).currency_images.insert(cur, bytes); }
+                            None => log(&format!("currency icon fetch failed currency={cur} url={url}")),
+                        }
+                    } else {
+                        log(&format!("currency icon unmapped currency={cur}, showing name text"));
+                    }
+                }
                 let mut s = lock_state(&state);
+                if s.generation != generation { return; }
                 s.estimate = est;
+                s.checking = false;
+                s.checked_at_unix = now_unix();
+                s.last_known = None;
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
                 s.status = if s.estimate.is_some() { "Live".into() }
                     else { "No valid instant buyout listings. No price invented.".into() };
+                log(&format!("live trade search done generation={generation} listings={} checked_at={}", s.listings.len(), s.checked_at_unix));
             }
+            Ok(_) => { log(&format!("stale live search result discarded generation={generation}")); }
             Err(e) => {
+                if !is_current(&state, generation) { return; }
                 let mut s = lock_state(&state);
+                s.checking = false;
                 s.market = Some(if ninja_down { MarketState::BothDown } else { MarketState::TradeDown });
-                s.status = format!("Trade unavailable ({e}). Showing last known price if any.");
+                if let Some((est, name, at)) = s.last_known.clone() {
+                    let age_min = ((now_unix() - at) / 60).max(0);
+                    s.estimate = Some(est);
+                    s.status = format!("Trade unavailable ({e}). Last known price for {name}, checked {age_min}m ago. Not live.");
+                } else {
+                    s.status = format!("Trade unavailable ({e}). No live price, nothing invented.");
+                }
             }
         }
 }
@@ -246,7 +321,10 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 /// Orb header/tray art, the granted skill icon, currency icons and the
 /// official item image from the trade listing.
 fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let img = match image::load_from_memory(bytes) {
+        Ok(img) => img.to_rgba8(),
+        Err(e) => { log(&format!("texture decode FAILED name={name} bytes={} error={e}", bytes.len())); return None; }
+    };
     let size = [img.width() as usize, img.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
@@ -339,7 +417,7 @@ impl App {
         // did not make a hidden window appear on Leonardo's machine
         // (v0.1.4 log: action sent, nothing after). egui commands
         // below are secondary sync only.
-        #[cfg(windows)] win32_show("ui", size, reset_position);
+        #[cfg(windows)] win32_show("ui", size, true); let _ = reset_position;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
@@ -385,7 +463,7 @@ impl App {
                     }
                     if self.settings.divine_rate_exalted > 0.0 {
                         let age = ((now_unix() - self.settings.divine_rate_updated_unix) / 60).max(0);
-                        ui.label(egui::RichText::new(format!("{}m", age)).color(MUTED).size(10.0));
+                        ui.label(egui::RichText::new(format!("updated {}m ago", age)).color(MUTED).size(10.0));
                         if let Some(tex) = &self.exalted_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
                         ui.label(egui::RichText::new(format!("{:.0}", self.settings.divine_rate_exalted)).color(TEXT).strong().size(11.0));
                         ui.label(egui::RichText::new("=").color(MUTED).size(11.0));
@@ -405,6 +483,41 @@ impl App {
         }
     }
 
+
+    fn currency_tex(&self, id: &str) -> Option<&egui::TextureHandle> {
+        self.currency_icons.get(id)
+            .or(if id=="divine" { self.divine_icon.as_ref() } else if id=="exalted" { self.exalted_icon.as_ref() } else { None })
+    }
+    fn money(&self, ui: &mut egui::Ui, divine_value: f64, size: f32, color: egui::Color32) {
+        let d = display_price(divine_value, self.settings.divine_rate_exalted, self.settings.chaos_per_divine);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            if let Some(tex) = self.currency_tex(&d.currency) {
+                ui.image((tex.id(), egui::vec2(size, size)));
+            }
+            ui.label(egui::RichText::new(format_amount(d.amount)).color(color).size(size).strong());
+            if let Some(name) = currency_label(&d.currency) {
+                ui.label(egui::RichText::new(name).color(color).size(11.0).strong());
+            }
+        });
+    }
+    fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if let Some(tex) = self.currency_tex(&l.currency) {
+                ui.image((tex.id(), egui::vec2(22.0, 22.0)));
+            }
+            ui.label(egui::RichText::new(format_amount(l.amount))
+                .color(egui::Color32::WHITE).size(13.0).strong());
+            if let Some(name) = currency_label(&l.currency) {
+                ui.label(egui::RichText::new(name).color(TEXT).size(11.0).strong());
+            }
+        });
+    }
+
+    /// Faithful egui rebuild of workspace/vaal-value-overlay-original.html:
+    /// header, item band, chips, price band, Why switch, two panels
+    /// (modifiers 1.2fr, listings 0.8fr), footer. Same colors/spacing.
     fn overlay(&mut self, ui: &mut egui::Ui) {
         self.header(ui);
         if !self.hotkey_warning.is_empty() {
@@ -421,15 +534,6 @@ impl App {
                             ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(192, 80, 70));
                             ui.label(egui::RichText::new(banner)
                                 .color(egui::Color32::from_rgb(240, 190, 150)).size(11.0));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(egui::Button::new(
-                                    egui::RichText::new("\u{21bb}").color(MUTED).size(13.0))
-                                    .frame(false)).clicked() {
-                                    if let Some(it) = state.item.clone() {
-                                        run_research(self.state.clone(), self.settings.clone(), it);
-                                    }
-                                }
-                            });
                         });
                     });
             }
@@ -439,176 +543,302 @@ impl App {
                 ui.label(egui::RichText::new(format!("Update {} available", release.version)).color(GOLD));
                 if ui.button("See what changed").clicked() { open_url(&release.url); }
             });
-            if !release.changelog.is_empty() {
-                ui.label(egui::RichText::new(release.changelog.lines().take(4).collect::<Vec<_>>().join("\n")).color(MUTED).size(11.0));
-            }
-            ui.separator();
+        }
+        if state.checking && state.item.is_none() {
+            egui::Frame::none().fill(egui::Color32::from_rgb(48,50,58))
+                .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Checking live trade...").color(TEXT).size(14.0));
+                    });
+                    ui.label(egui::RichText::new("Previous price cleared. Every Ctrl+D searches live again.")
+                        .color(MUTED).size(11.0));
+                });
+            self.footer(ui);
+            return;
         }
         let Some(item) = &state.item else {
-            ui.label(egui::RichText::new("Hover an item in game and press Ctrl+D.").color(TEXT));
-            ui.label(egui::RichText::new("Shift+Space opens settings. The app lives in the tray.").color(MUTED).size(11.0));
+            egui::Frame::none().fill(egui::Color32::from_rgb(48,50,58))
+                .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+                    ui.label(egui::RichText::new(&state.status).color(TEXT).size(13.0));
+                    ui.label(egui::RichText::new("Hover an item in game and press Ctrl+D. Shift+Space opens settings.")
+                        .color(MUTED).size(11.0));
+                });
             self.footer(ui);
             return;
         };
-        ui.horizontal(|ui| {
-            egui::Frame::none().fill(egui::Color32::from_rgb(35, 36, 42))
-                .inner_margin(egui::Margin::same(4.0)).show(ui, |ui| {
-                    if let Some((_, tex)) = &self.item_tex {
-                        ui.image((tex.id(), egui::vec2(56.0, 56.0)));
-                    } else if let Some(tex) = &self.icon {
-                        ui.image((tex.id(), egui::vec2(56.0, 56.0)));
-                    }
-                });
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new(&item.name).color(egui::Color32::from_rgb(240, 212, 138)).size(17.0).strong());
-                if let Some(skill) = &item.grants_skill {
-                    ui.horizontal(|ui| {
-                        if let Some((for_skill, tex)) = &self.skill_icon { if for_skill == skill { ui.image((tex.id(), egui::vec2(22.0, 22.0))); } }
-                        ui.label(egui::RichText::new("Grants Skill:").color(MUTED).size(11.5));
-                        let label = match item.grants_skill_level {
-                            Some(l) => format!("Level {l} {skill}"), None => skill.clone(),
-                        };
-                        ui.label(egui::RichText::new(label).color(TEXT).size(11.5).strong());
-                    });
-                }
-                ui.label(egui::RichText::new(format!("{} {} · Item Level {}",
-                    item.rarity, item.base, item.item_level.map(|v| v.to_string()).unwrap_or_else(|| "?".into())))
-                    .color(MUTED).size(11.0));
-            });
-        });
-        // Property chips
-        ui.horizontal_wrapped(|ui| {
-            if let Some(il) = item.item_level { chip(ui, &format!("Item Level: {il}"), TEXT); }
-            if let Some(q) = item.quality { chip(ui, &format!("Quality: +{q}%"), GOLD); }
-            if item.sockets > 0 { chip(ui, &format!("Sockets: {}", item.sockets), TEXT); }
-            if item.twice_corrupted { chip(ui, "Twice Corrupted", egui::Color32::from_rgb(255, 154, 154)); }
-            else if item.corrupted { chip(ui, "Corrupted", egui::Color32::from_rgb(255, 154, 154)); }
-            for prop in &item.properties {
-                chip(ui, &format!("{}: {:.0} (Q20% {:.0})", prop.name, prop.value, prop.at_quality_20()), TEXT);
-            }
-            for (kind, value) in item.resistances() {
-                if value != 0.0 { chip(ui, &format!("{kind} Resistance: {value:.0}%"), TEXT); }
-            }
-        });
-        ui.separator();
-        if let Some(e) = &state.estimate {
-            egui::Grid::new("prices").num_columns(4).spacing([22.0, 2.0]).show(ui, |ui| {
-                ui.label(egui::RichText::new("SUGGESTED PRICE TO SELL").color(MUTED).size(9.5));
-                ui.label(egui::RichText::new("QUICK SALE").color(MUTED).size(9.5));
-                ui.label(egui::RichText::new("FAIR").color(MUTED).size(9.5));
-                ui.label(egui::RichText::new("PATIENT").color(MUTED).size(9.5));
-                ui.end_row();
-                price_value(ui, &self.divine_icon, e.suggested, 23.0, egui::Color32::WHITE);
-                price_value(ui, &self.divine_icon, e.quick, 17.0, GREEN);
-                price_value(ui, &self.divine_icon, e.fair, 17.0, egui::Color32::WHITE);
-                price_value(ui, &self.divine_icon, e.patient, 17.0, egui::Color32::WHITE);
-                ui.end_row();
-                ui.label(egui::RichText::new(format!("{}% sell chance · {}", e.sell_chance, e.expected)).color(MUTED).size(11.0));
-                ui.label(egui::RichText::new("below fair, with floor").color(MUTED).size(10.0));
-                ui.label(egui::RichText::new("market value").color(MUTED).size(10.0));
-                ui.label(egui::RichText::new("several days").color(MUTED).size(10.0));
-                ui.end_row();
-            });
-            ui.label(egui::RichText::new(format!("{} valid listings · {} ignored · confidence {}",
-                e.valid, e.ignored, e.confidence)).color(MUTED).size(10.5));
-        } else {
-            ui.label(egui::RichText::new(&state.status).color(MUTED));
-        }
-        if !state.unmapped.is_empty() {
-            ui.label(egui::RichText::new(format!("{} new modifier(s) not in search yet, marked New below.",
-                state.unmapped.len())).color(MUTED).size(10.5));
-        }
-        // Why this price sliding switch
-        let mut why = state.why_open;
-        ui.horizontal(|ui| {
-            if switch(ui, &mut why) { lock_state(&self.state).why_open = why; }
-            ui.label(egui::RichText::new("Why this price?").color(TEXT).size(12.0));
-            ui.label(egui::RichText::new("test price · attributes · market proof").color(MUTED).size(10.0));
-        });
-        if why {
-            ui.label(egui::RichText::new("Fresh instant buyout listings weighted most. Inflated, duplicate and stale listings removed. In demand and gone listings raise demand. Suggested sits below fair so it sells, quick sits below suggested with a floor. Chance and time are estimates, never a guarantee.").color(MUTED).size(11.0));
-        }
-        ui.separator();
-        let mut edited_item: Option<Item> = None;
-        {
-            ui.label(egui::RichText::new("ITEM MODIFIERS").color(MUTED).size(10.0).strong());
-            let mut item_edit = item.clone();
-            let mut dirty = false;
-            for m in item_edit.modifiers.iter_mut() {
-                ui.horizontal(|ui| {
-                    // Disabled means excluded from the search.
-                    if ui.checkbox(&mut m.enabled, "").changed() { dirty = true; }
-                    let color = if m.enabled { TEXT } else { MUTED };
-                    ui.label(egui::RichText::new(&m.name).color(color).size(11.0));
-                    if let Some(t) = m.tier {
-                        ui.label(egui::RichText::new(format!("T{t}")).color(egui::Color32::WHITE)
-                            .background_color(egui::Color32::from_rgb(201, 151, 28)).size(10.0).strong());
-                    }
-                    let origin_text = match &m.affix {
-                        Some(a) => format!("{} \u{b7} {}", m.origin.label(), a),
-                        None => m.origin.label().to_string(),
-                    };
-                    ui.label(egui::RichText::new(origin_text).color(MUTED).size(10.5));
-                    if let Some((lo, hi)) = m.range {
-                        ui.label(egui::RichText::new(format!("range {lo:.0} to {hi:.0}"))
-                            .color(MUTED).size(10.0));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    let mut min_s = m.min.map(|v| format!("{v:.0}")).unwrap_or_default();
-                    let mut max_s = m.max.map(|v| format!("{v:.0}")).unwrap_or_default();
-                    ui.label(egui::RichText::new("Min").color(MUTED).size(10.0));
-                    if ui.add(egui::TextEdit::singleline(&mut min_s).desired_width(44.0)).changed() {
-                        m.min = min_s.trim().parse().ok(); dirty = true;
-                    }
-                    ui.label(egui::RichText::new("Max").color(MUTED).size(10.0));
-                    if ui.add(egui::TextEdit::singleline(&mut max_s).desired_width(44.0)).changed() {
-                        m.max = max_s.trim().parse().ok(); dirty = true;
-                    }
-                });
-            }
-            if dirty { edited_item = Some(item_edit); }
-            ui.separator();
+        // Item band #30323a, 64px image box, meta right.
+        egui::Frame::none().fill(egui::Color32::from_rgb(48,50,58))
+            .inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("SIMILAR LISTINGS").color(MUTED).size(10.0).strong());
-                if ui.button("Open in Trade").clicked() && !state.search_id.is_empty() {
-                    open_url(&trade::open_in_trade_url(&self.settings.league, &state.search_id));
-                }
-            });
-            for l in state.listings.iter().take(10) {
-                ui.horizontal(|ui| {
-                    // Lucide eye left, currency image, price, age, status,
-                    // discreet Lucide arrow opening that listing.
-                    let eye = lucide_eye(ui, 16.0, MUTED);
-                    if eye.hovered() {
-                        egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(),
-                            egui::Id::new(format!("eye-{}", l.id)), |ui| {
-                            ui.label(egui::RichText::new(format!("{} · {}", item.name, item.base)).strong());
-                            for m in &item.modifiers {
-                                ui.label(egui::RichText::new(&m.name).size(11.0));
+                egui::Frame::none().fill(egui::Color32::from_rgb(35,36,42))
+                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(72,76,88)))
+                    .inner_margin(egui::Margin::same(2.0)).show(ui, |ui| {
+                        ui.set_min_size(egui::vec2(60.0, 60.0));
+                        if let Some((_, tex)) = &self.item_tex {
+                            ui.image((tex.id(), egui::vec2(60.0, 60.0)));
+                        } else {
+                            // Loading placeholder resolves when trade icon lands.
+                            ui.allocate_exact_size(egui::vec2(60.0,60.0), egui::Sense::hover());
+                            ui.spinner();
+                        }
+                    });
+                ui.vertical(|ui| {
+                    ui.set_min_width(380.0);
+                    ui.label(egui::RichText::new(&item.name)
+                        .color(egui::Color32::from_rgb(240,212,138)).size(16.0).strong());
+                    if let Some(skill) = &item.grants_skill {
+                        ui.horizontal(|ui| {
+                            if let Some((for_skill, tex)) = &self.skill_icon {
+                                if for_skill == skill { ui.image((tex.id(), egui::vec2(22.0,22.0))); }
                             }
-                            ui.label(egui::RichText::new(format!("Listing: Divine {:.0}", l.price_divine)).color(GREEN));
+                            ui.label(egui::RichText::new("Grants Skill:").color(MUTED).size(11.5));
+                            let label = match item.grants_skill_level {
+                                Some(l) => format!("Level {l} {skill}"), None => skill.clone() };
+                            ui.label(egui::RichText::new(label).color(TEXT).size(11.5).strong());
                         });
                     }
-                    if let Some(tex) = &self.divine_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
-                    ui.label(egui::RichText::new(format!("{:.0}", l.price_divine)).color(egui::Color32::WHITE).strong());
-                    let age = if l.age_minutes < 60.0 { format!("{:.0}m", l.age_minutes) }
-                        else if l.age_minutes < 1440.0 { format!("{:.0}h", l.age_minutes / 60.0) }
-                        else { format!("{:.0}d", l.age_minutes / 1440.0) };
-                    ui.label(egui::RichText::new(age).color(MUTED).size(11.0));
-                    if l.in_demand { ui.label(egui::RichText::new("in demand").color(GOLD).size(10.5)); }
-                    else if l.gone { ui.label(egui::RichText::new("gone").color(MUTED).size(10.5)); }
-                    let arrow = lucide_arrow(ui, 15.0, MUTED);
-                    if arrow.clicked() && !state.search_id.is_empty() {
-                        open_url(&trade::listing_url(&self.settings.league, &state.search_id));
+                    ui.label(egui::RichText::new(format!("{} {} · Item Level {}",
+                        item.rarity, item.base,
+                        item.item_level.map(|v| v.to_string()).unwrap_or_else(|| "?".into())))
+                        .color(MUTED).size(11.0));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Instant Buyout").color(TEXT).size(11.0).strong());
+                        if let Some(e) = &state.estimate {
+                            ui.label(egui::RichText::new(format!("{} valid listings · {} ignored", e.valid, e.ignored))
+                                .color(MUTED).size(11.0));
+                        }
+                        if state.checked_at_unix > 0 {
+                            let age = (now_unix() - state.checked_at_unix).max(0);
+                            ui.label(egui::RichText::new(format!("checked {}s ago · live", age))
+                                .color(GREEN).size(11.0));
+                        } else if state.checking {
+                            ui.label(egui::RichText::new("checking live...").color(GOLD).size(11.0));
+                        }
+                    });
+                });
+            });
+        });
+        // Chips #2d2f37
+        egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(12.0, 9.0)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(il) = item.item_level { chip(ui, &format!("Item Level: {il}"), TEXT); }
+                if let Some(t) = item.waystone_tier { chip(ui, &format!("Waystone Tier: {t}"), GOLD); }
+                if let Some(q) = item.quality { chip(ui, &format!("Quality: +{q}%"), GOLD); }
+                if item.sockets > 0 { chip(ui, &format!("Sockets: {}", item.sockets), TEXT); }
+                if item.twice_corrupted { chip(ui, "Twice Corrupted", egui::Color32::from_rgb(255,154,154)); }
+                else if item.corrupted { chip(ui, "Corrupted", egui::Color32::from_rgb(255,154,154)); }
+                if item.grants_skill.is_some() { chip(ui, "Same granted skill only", TEXT); }
+                for prop in &item.properties {
+                    chip(ui, &format!("{}: {:.0} (Q20% {:.0})", prop.name, prop.value, prop.at_quality_20()), TEXT);
+                }
+                for (kind, value) in item.resistances() {
+                    if value != 0.0 { chip(ui, &format!("{kind} Resistance: {value:.0}%"), TEXT); }
+                }
+            });
+        });
+        // Price band #32302c
+        egui::Frame::none().fill(egui::Color32::from_rgb(50,48,44))
+            .inner_margin(egui::Margin::symmetric(14.0, 12.0)).show(ui, |ui| {
+            if let Some(e) = &state.estimate {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_min_width(230.0);
+                        ui.label(egui::RichText::new("SUGGESTED PRICE TO SELL").color(MUTED).size(9.5));
+                        self.money(ui, e.suggested, 23.0, egui::Color32::WHITE);
+                        ui.label(egui::RichText::new(format!("{}% sell chance · {}", e.sell_chance, e.expected))
+                            .color(MUTED).size(11.0));
+                    });
+                    for (label, value, color, sub) in [
+                        ("QUICK SALE", e.quick, GREEN, "below fair, with floor"),
+                        ("FAIR", e.fair, egui::Color32::WHITE, "market value"),
+                        ("PATIENT", e.patient, egui::Color32::WHITE, "several days")] {
+                        ui.vertical(|ui| {
+                            ui.set_min_width(130.0);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                ui.label(egui::RichText::new(label).color(MUTED).size(9.5));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                self.money(ui, value, 17.0, color);
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                ui.label(egui::RichText::new(sub).color(MUTED).size(10.0));
+                            });
+                        });
                     }
                 });
+                // Market range dots from valid listings.
+                if !state.listings.is_empty() {
+                    let prices: Vec<f64> = state.listings.iter().map(|l| l.price_divine).collect();
+                    let lo = prices.iter().cloned().fold(f64::INFINITY, f64::min);
+                    let hi = prices.iter().cloned().fold(0.0, f64::max).max(lo + 0.01);
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    p.line_segment([egui::pos2(rect.left(), rect.center().y),
+                                    egui::pos2(rect.right(), rect.center().y)],
+                                   egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(80,76,64)));
+                    for price in &prices {
+                        let x = rect.left() + ((price - lo) / (hi - lo)) as f32 * rect.width();
+                        p.circle_filled(egui::pos2(x, rect.center().y), 3.0, GOLD);
+                    }
+                    for (value, color) in [(e.quick, GREEN), (e.suggested, egui::Color32::WHITE), (e.fair, GOLD)] {
+                        let x = rect.left() + (((value - lo) / (hi - lo)).clamp(0.0,1.0)) as f32 * rect.width();
+                        p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                                       egui::Stroke::new(2.0_f32, color));
+                    }
+                }
+            } else {
+                ui.label(egui::RichText::new(&state.status).color(MUTED).size(12.0));
             }
+        });
+        if !state.unmapped.is_empty() {
+            ui.label(egui::RichText::new(format!("{} new modifier(s) not in search yet, marked New below.", state.unmapped.len()))
+                .color(MUTED).size(10.5));
         }
+        // Why this price switch bar
+        let mut why = state.why_open;
+        egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if switch(ui, &mut why) { lock_state(&self.state).why_open = why; }
+                ui.label(egui::RichText::new("Why this price?").color(TEXT).size(12.0));
+                ui.label(egui::RichText::new("test price · attributes · market proof").color(MUTED).size(10.0));
+            });
+            if why {
+                if let Some(e) = &state.estimate {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Suggested:").color(MUTED).size(11.0));
+                        self.money(ui, e.suggested, 14.0, egui::Color32::WHITE);
+                        ui.label(egui::RichText::new(format!("{} valid · {} ignored · confidence {} · checked live, no cached listings",
+                            e.valid, e.ignored, e.confidence)).color(MUTED).size(11.0));
+                    });
+                }
+                ui.label(egui::RichText::new("Fresh instant buyout listings weighted most. Inflated, duplicate and stale listings removed. Exact resistances by type. Chance and time are estimates, never a guarantee.")
+                    .color(MUTED).size(11.0));
+            }
+        });
+        // Two panels: modifiers 1.2fr, listings 0.8fr, scroll inside each.
+        let mut edited_item: Option<Item> = None;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(414.0);
+                egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+                    ui.label(egui::RichText::new("ITEM MODIFIERS").color(MUTED).size(10.0).strong());
+                    egui::ScrollArea::vertical().id_salt("mods").max_height(300.0).show(ui, |ui| {
+                        let mut item_edit = item.clone();
+                        let mut dirty = false;
+                        for m in item_edit.modifiers.iter_mut() {
+                            ui.horizontal_top(|ui| {
+                                if ui.checkbox(&mut m.enabled, "").changed() { dirty = true; }
+                                ui.vertical(|ui| {
+                                    ui.set_width(230.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        let color = if m.enabled { TEXT } else { MUTED };
+                                        ui.label(egui::RichText::new(&m.name).color(color).size(11.0));
+                                        if let Some(t) = m.tier {
+                                            ui.label(egui::RichText::new(format!("T{t}"))
+                                                .color(egui::Color32::WHITE)
+                                                .background_color(egui::Color32::from_rgb(201,151,28))
+                                                .size(10.0).strong());
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if let Some(tex) = self.origin_icons.get(&format!("{:?}", m.origin)) {
+                                            ui.image((tex.id(), egui::vec2(16.0,16.0)));
+                                        }
+                                        let origin_text = match &m.affix {
+                                            Some(a) => format!("{} · {}", m.origin.label(), a),
+                                            None => m.origin.label().to_string() };
+                                        let ocolor = match m.origin {
+                                            Origin::Fractured => egui::Color32::from_rgb(190,160,255),
+                                            Origin::Desecrated => egui::Color32::from_rgb(140,220,160),
+                                            Origin::Corrupted => egui::Color32::from_rgb(255,154,154),
+                                            Origin::Unknown => GOLD,
+                                            _ => MUTED };
+                                        ui.label(egui::RichText::new(origin_text).color(ocolor).size(10.5));
+                                        if let Some((lo,hi)) = m.range {
+                                            ui.label(egui::RichText::new(format!("range {lo:.0} to {hi:.0}"))
+                                                .color(MUTED).size(10.0));
+                                        }
+                                    });
+                                });
+                                let mut min_s = m.min.map(|v| format!("{v:.0}")).unwrap_or_default();
+                                let mut max_s = m.max.map(|v| format!("{v:.0}")).unwrap_or_default();
+                                if ui.add(egui::TextEdit::singleline(&mut min_s).desired_width(44.0).hint_text("Min")).changed() {
+                                    m.min = min_s.trim().parse().ok(); dirty = true;
+                                }
+                                if ui.add(egui::TextEdit::singleline(&mut max_s).desired_width(44.0).hint_text("Max")).changed() {
+                                    m.max = max_s.trim().parse().ok(); dirty = true;
+                                }
+                            });
+                            ui.separator();
+                        }
+                        if dirty { edited_item = Some(item_edit); }
+                    });
+                });
+            });
+            ui.vertical(|ui| {
+                ui.set_width(282.0);
+                egui::Frame::none().fill(PANEL).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("SIMILAR LISTINGS").color(MUTED).size(10.0).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Open in Trade").clicked() && !state.search_id.is_empty() {
+                                open_url(&trade::open_in_trade_url(&self.settings.league, &state.search_id));
+                            }
+                        });
+                    });
+                    egui::ScrollArea::vertical().id_salt("listings").max_height(300.0).show(ui, |ui| {
+                        for l in state.listings.iter().take(20) {
+                            ui.horizontal(|ui| {
+                                let eye = lucide_eye(ui, 16.0, MUTED);
+                                if eye.hovered() {
+                                    egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(),
+                                        egui::Id::new(format!("eye-{}", l.id)), |ui| {
+                                        ui.label(egui::RichText::new(format!("{} · {}", item.name, item.base)).strong());
+                                        for m in &item.modifiers {
+                                            ui.label(egui::RichText::new(&m.name).size(11.0));
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.label("Listing:");
+                                            self.listing_money(ui, l);
+                                        });
+                                    });
+                                }
+                                self.listing_money(ui, l);
+                                let age = if l.age_minutes < 60.0 { format!("{:.0}m", l.age_minutes) }
+                                    else if l.age_minutes < 1440.0 { format!("{:.0}h", l.age_minutes/60.0) }
+                                    else { format!("{:.0}d", l.age_minutes/1440.0) };
+                                ui.label(egui::RichText::new(age).color(MUTED).size(11.0));
+                                if l.in_demand {
+                                    ui.label(egui::RichText::new("● in demand").color(GOLD).size(10.5));
+                                } else if l.gone {
+                                    ui.label(egui::RichText::new("● gone").color(MUTED).size(10.5));
+                                } else if l.instant_buyout {
+                                    let (rect,_) = ui.allocate_exact_size(egui::vec2(8.0,8.0), egui::Sense::hover());
+                                    ui.painter().circle_filled(rect.center(), 4.0,
+                                        egui::Color32::from_rgb(105,199,121));
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let arrow = lucide_arrow(ui, 15.0, MUTED);
+                                    if arrow.clicked() && !state.search_id.is_empty() {
+                                        open_url(&trade::listing_url(&self.settings.league, &state.search_id));
+                                    }
+                                });
+                            });
+                            ui.separator();
+                        }
+                        if state.listings.is_empty() && !state.checking {
+                            ui.label(egui::RichText::new("No live listings.").color(MUTED).size(11.0));
+                        }
+                    });
+                });
+            });
+        });
         if let Some(edited) = edited_item {
             lock_state(&self.state).item = Some(edited.clone());
-            if ui.button("Re-search with these filters").clicked() {
+            if ui.button("Re-search live with these filters").clicked() {
                 run_research(self.state.clone(), self.settings.clone(), edited);
             }
         }
@@ -616,7 +846,8 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
-        ui.separator();
+        egui::Frame::none().fill(egui::Color32::from_rgb(48,50,58))
+            .inner_margin(egui::Margin::symmetric(12.0, 9.0)).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             for (k, v) in [("Ctrl+D", "Price check"), ("Ctrl+Alt+D", "Pin window"),
                            ("Alt+W", "Wiki"), ("Shift+Space", "Menu")] {
@@ -628,6 +859,7 @@ impl App {
                 self.show_settings = true;
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(SETTINGS_SIZE.into()));
             }
+        });
         });
     }
 
@@ -878,8 +1110,50 @@ impl eframe::App for App {
                 self.exalted_icon = load_texture(ctx, "exalted-orb", bytes);
             }
         }
+        // Embedded critical icons offline, never wait on network:
+        // Divine, Exalted, Chaos, Mirror, Vaal + origin orbs.
+        if self.currency_icons.is_empty() {
+            for (id, bytes) in [
+                ("divine", include_bytes!("../../assets/currency/divine.webp").as_slice()),
+                ("exalted", include_bytes!("../../assets/currency/exalted.webp").as_slice()),
+                ("chaos", include_bytes!("../../assets/currency/chaos.webp").as_slice()),
+                ("mirror", include_bytes!("../../assets/currency/mirror.webp").as_slice()),
+                ("vaal", include_bytes!("../../assets/currency/vaal.webp").as_slice()),
+            ] {
+                match load_texture(ctx, &format!("currency-{id}"), bytes) {
+                    Some(tex) => { self.currency_icons.insert(id.into(), tex); }
+                    None => log(&format!("embedded currency icon decode FAILED id={id} bytes={}", bytes.len())),
+                }
+            }
+            for (id, bytes) in [
+                ("Fractured", include_bytes!("../../assets/origin/fractured.webp").as_slice()),
+                ("Essence", include_bytes!("../../assets/origin/essence.webp").as_slice()),
+                ("Rune", include_bytes!("../../assets/origin/rune.webp").as_slice()),
+                ("Corrupted", include_bytes!("../../assets/currency/vaal.webp").as_slice()),
+            ] {
+                match load_texture(ctx, &format!("origin-{id}"), bytes) {
+                    Some(tex) => { self.origin_icons.insert(id.into(), tex); }
+                    None => log(&format!("embedded origin icon decode FAILED id={id}")),
+                }
+            }
+            if self.divine_icon.is_none() { self.divine_icon = self.currency_icons.get("divine").cloned(); }
+            if self.exalted_icon.is_none() { self.exalted_icon = self.currency_icons.get("exalted").cloned(); }
+        }
+        // Downloaded currency icons (other currencies) decode on UI thread.
+        {
+            let downloaded = lock_state(&self.state).currency_images.clone();
+            for (id, bytes) in downloaded {
+                if !self.currency_icons.contains_key(&id) {
+                    match load_texture(ctx, &format!("currency-{id}"), &bytes) {
+                        Some(tex) => { self.currency_icons.insert(id, tex); }
+                        None => log(&format!("currency icon decode FAILED id={id} bytes={}", bytes.len())),
+                    }
+                }
+            }
+        }
         {
             let bytes = lock_state(&self.state).item_image.clone();
+            if bytes.is_none() { self.item_tex = None; }
             if let Some(bytes) = bytes {
                 let key = bytes.len();
                 if self.item_tex.as_ref().map(|(k, _)| *k) != Some(key) {
@@ -990,14 +1264,24 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }
         }
+        // Responsive: scale whole UI to actual window width so any
+        // resolution/DPI keeps X, Min/Max and buttons unclipped.
+        {
+            let avail = ctx.screen_rect().width();
+            let target = if self.show_settings { SETTINGS_SIZE[0] } else { OVERLAY_SIZE[0] };
+            let zoom = (avail / target).clamp(0.65, 1.20);
+            if (ctx.zoom_factor() - zoom).abs() > 0.01 { ctx.set_zoom_factor(zoom); }
+        }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)
             .stroke(egui::Stroke::new(1.0_f32, BORDER))
             .inner_margin(egui::Margin::same(0.0))).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
-                    if self.show_settings { self.settings_ui(ui); } else { self.overlay(ui); }
+            if self.show_settings {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                        self.settings_ui(ui);
+                    });
                 });
-            });
+            } else { self.overlay(ui); }
         });
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -1043,6 +1327,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         fn BringWindowToTop(hwnd: *mut c_void) -> i32;
         fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
         fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
+        fn GetCursorPos(pt: *mut [i32; 2]) -> i32;
     }
     #[link(name = "kernel32")]
     extern "system" { fn GetLastError() -> u32; }
@@ -1065,14 +1350,19 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
             else { WinRect { left: 0, top: 0, right: 1920, bottom: 1040 } };
         let dpi = { let d = GetDpiForWindow(hwnd); if d == 0 { 96 } else { d } };
         let scale = dpi as f32 / 96.0;
-        let (w, h) = ((logical_size[0] * scale) as i32, (logical_size[1] * scale) as i32);
+        let anchor_tmp = if have_fg { Some(vaal_core::overlay::RectI {
+            left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) } else { None };
+        let work_tmp = vaal_core::overlay::RectI { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
+        let (w, h) = vaal_core::overlay::responsive_size(anchor_tmp, work_tmp, logical_size, scale);
         let anchor = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) }
             else { None };
         let work_i = vaal_core::overlay::RectI {
             left: work.left, top: work.top, right: work.right, bottom: work.bottom };
-        let (x, y) = vaal_core::overlay::overlay_position(anchor, work_i, w, h);
-        log(&format!("win32 show ({reason}): poe_rect={} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{}",
+        let mut cursor = [0i32; 2];
+        let cursor = if GetCursorPos(&mut cursor) != 0 { Some((cursor[0], cursor[1])) } else { None };
+        let (x, y) = vaal_core::overlay::overlay_position_beside_panel(anchor, work_i, w, h, cursor);
+        log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} beside_panel=true",
             if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
             else { "none".into() },
             work.left, work.top, work.right, work.bottom, x + w, y + h));
@@ -1117,8 +1407,7 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
     let settings = settings_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match action {
         Action::PriceCheck => {
-            lock_state(state).status = "Checking...".into();
-            log("dispatch price check: shared state Checking, showing window, starting check thread");
+            log("dispatch price check: clearing previous price, showing window beside inventory, starting fresh live check");
             win32_show("ctrl+d", OVERLAY_SIZE, true);
             run_check(state.clone(), settings);
         }
@@ -1413,7 +1702,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     log(&format!("tray icon event {event:?} open={open}"));
                 }
                 if open {
-                    win32_show("tray click", OVERLAY_SIZE, false);
+                    win32_show("tray click", OVERLAY_SIZE, true);
                     let _ = tx.send(AppEvent::TrayOpen); sent = true;
                 }
             }
@@ -1427,8 +1716,25 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     _ => None,
                 };
                 match &msg {
-                    Some(AppEvent::TrayOpen) => win32_show("tray menu open", OVERLAY_SIZE, false),
-                    Some(AppEvent::TraySettings) => win32_show("tray menu settings", SETTINGS_SIZE, false),
+                    Some(AppEvent::TrayOpen) => win32_show("tray menu open", OVERLAY_SIZE, true),
+                    Some(AppEvent::TraySettings) => win32_show("tray menu settings", SETTINGS_SIZE, true),
+                    Some(AppEvent::TrayQuit) => {
+                        // Fast quit, under 1s: never wait UI/network/search
+                        // threads (v0.1.5 log: quit 14:15:07, exit 14:15:30).
+                        let t0 = std::time::Instant::now();
+                        log("quit requested from tray, fast exit path");
+                        if let Ok(st) = hook_state().lock() {
+                            if let Some(settings) = &st.settings_shared {
+                                let settings = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                let _ = settings.save();
+                            }
+                        }
+                        win32_hide("quit");
+                        log(&format!("quit exiting process now elapsed_ms={}", t0.elapsed().as_millis()));
+                        // Dropping tray/hook happens with process teardown;
+                        // exit directly so no thread can delay it.
+                        std::process::exit(0);
+                    }
                     _ => {}
                 }
                 if let Some(msg) = msg { let _ = tx.send(msg); sent = true; }
@@ -1539,7 +1845,7 @@ fn main() -> eframe::Result {
     let app = App { settings, state, show_settings: false, settings_tab: "General".into(),
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
-        divine_icon: None, exalted_icon: None, item_tex: None,
+        divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         #[cfg(windows)]
