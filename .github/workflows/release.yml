@@ -3,13 +3,15 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p vaal-core
+      - run: cargo test --workspace
       - run: cargo build --release -p vaal-value
       - name: Install Inno Setup
         run: choco install innosetup -y
@@ -19,3 +21,9 @@ jobs:
         with:
           name: VaalValue-Setup
           path: installer/Output/*.exe
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: installer/Output/*.exe
+          generate_release_notes: true
