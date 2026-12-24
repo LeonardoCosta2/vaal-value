@@ -73,6 +73,40 @@ pub fn action_for(settings: &Settings, pressed: &Binding) -> Option<Action> {
         .find(|(b, _)| b == pressed).map(|(_, a)| a)
 }
 
+/// Exact modifier match for a raw key press from the low level
+/// keyboard hook. Ctrl+D must not fire the Ctrl+Alt+D pin binding and
+/// vice versa, and an unmodified D (character movement in game) must
+/// never match anything.
+pub fn match_pressed(bindings: &[(Binding, Action)], ctrl: bool, alt: bool,
+                     shift: bool, key: &str) -> Option<Action> {
+    bindings.iter()
+        .find(|(b, _)| b.ctrl == ctrl && b.alt == alt && b.shift == shift
+            && b.key.eq_ignore_ascii_case(key))
+        .map(|(_, a)| a.clone())
+}
+
+/// Live hotkey diagnostics shown in Settings so a failure can be
+/// screenshotted instead of guessed: hook installed or not, last
+/// press seen, what the foreground gate decided.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HotkeyStatus {
+    pub hook_active: bool,
+    pub hook_error: String,
+    pub last_event_unix: i64,
+    pub last_action: String,
+    pub last_foreground: String,
+    pub last_decision: String,
+}
+impl HotkeyStatus {
+    pub fn record(&mut self, now_unix: i64, action: &str,
+                  foreground: &str, decision: &str) {
+        self.last_event_unix = now_unix;
+        self.last_action = action.into();
+        self.last_foreground = foreground.into();
+        self.last_decision = decision.into();
+    }
+}
+
 
 /// Which app owns the foreground window when a global hotkey fires.
 /// Leonardo rule 2026-12-24: hotkeys are only heard inside Path of
@@ -170,6 +204,26 @@ mod tests {
         // Persisted round trip keeps the command.
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.chat_commands.len(), 2);
+    }
+
+    #[test] fn exact_modifier_match_only() {
+        let s = Settings::default();
+        let b = all_bindings(&s);
+        assert_eq!(match_pressed(&b, true, false, false, "D"), Some(Action::PriceCheck));
+        assert_eq!(match_pressed(&b, true, true, false, "D"), Some(Action::PinToggle));
+        assert_eq!(match_pressed(&b, false, false, false, "D"), None); // movement key
+        assert_eq!(match_pressed(&b, false, true, false, "W"), Some(Action::Wiki));
+        assert_eq!(match_pressed(&b, false, false, true, "Space"), Some(Action::Menu));
+        assert_eq!(match_pressed(&b, true, false, true, "D"), None);
+    }
+
+    #[test] fn status_records_last_press() {
+        let mut st = HotkeyStatus::default();
+        assert!(!st.hook_active);
+        st.hook_active = true;
+        st.record(123, "PriceCheck", "PathOfExile_x64Steam.exe", "allowed, overlay shown");
+        assert_eq!(st.last_event_unix, 123);
+        assert_eq!(st.last_action, "PriceCheck");
     }
 
     #[test] fn parse_and_label() {

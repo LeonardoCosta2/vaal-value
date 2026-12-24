@@ -1,4 +1,10 @@
 # Changelog
+## 0.1.4
+- Hotkeys rebuilt: a dedicated Windows input thread owns a low level keyboard hook (WH_KEYBOARD_LL) and the tray icon, with its own Win32 message pump. RegisterHotKey on the eframe main thread (v0.1.1 to v0.1.3) depended on the winit loop dispatching WM_HOTKEY while the window was hidden and failed outright when another app owned Ctrl+D, so the character moved in game and no overlay opened. The hook sees Ctrl+D inside PoE2 and swallows it so the character does not move; outside PoE2 every press passes through untouched and is logged with the foreground process.
+- Tray left click, double click and menu Open/Settings force the window visible, unminimized, always on top and back at the on-screen anchor. Tray menu gains Open log folder.
+- Header close button is a fixed visible slot at the top right that league name and Divine rate cannot push off screen; drag never starts from the close button. Esc still hides.
+- Settings, Hotkeys gains a self test: hook active or failed, each binding ready or dead, foreground app detected live, last hotkey event with gate decision, log path and Open log folder button.
+- Every hotkey event, gate decision, tray event and show/hide is logged to %APPDATA%\VaalValue\logs\vaal-value.log.
 ## 0.1.3
 - Hotkeys are only heard inside Path of Exile 2. Foreground window process and title are checked at press time: Ctrl+D, Alt+W and chat commands act only in the PoE2 client (standalone and Steam executables, PoE1 title rejected), pin and Shift+Space settings also work while Vaal Value itself is foreground, and every press in any other app is ignored completely and logged with the foreground process name. No clipboard copy, no overlay, no chat command outside the game. Settings remain reachable from the tray.
 ## 0.1.2

@@ -9,6 +9,22 @@
 
 pub const FOCUS_GRACE_MS: u64 = 2_500;
 
+/// Header layout budget inside the 440px overlay. The close button is
+/// a fixed slot at the top right that league name and Divine rate can
+/// never push off screen: Leonardo reported no visible close button
+/// in v0.1.3, where a right aligned layout inside a vertically
+/// scrolling area could be clipped by wider content below.
+pub const OVERLAY_WIDTH: f32 = 440.0;
+pub const HEADER_PADDING: f32 = 10.0;
+pub const HEADER_ICON: f32 = 30.0;
+pub const HEADER_LEAGUE_MAX: f32 = 150.0;
+pub const HEADER_RATE_MAX: f32 = 170.0;
+pub const HEADER_CLOSE: f32 = 30.0;
+pub fn header_fits(width: f32) -> bool {
+    HEADER_PADDING * 2.0 + HEADER_ICON + HEADER_LEAGUE_MAX
+        + HEADER_RATE_MAX + HEADER_CLOSE <= width
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OverlayState {
     pub visible: bool,
@@ -97,6 +113,11 @@ mod tests {
         assert!(s.visible); assert!(!s.had_focus);
         s.toggle_pin(10_000);
         assert!(!s.on_escape()); assert!(s.visible);
+    }
+    #[test] fn header_close_button_always_fits() {
+        assert!(header_fits(OVERLAY_WIDTH));
+        // Close slot starts well inside the window, never clipped.
+        assert!(OVERLAY_WIDTH - HEADER_PADDING - HEADER_CLOSE > 380.0);
     }
     #[test] fn tray_reopen_after_hide() {
         let mut s = OverlayState::default();

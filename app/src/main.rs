@@ -1,6 +1,6 @@
 //! Vaal Value, Rust native price check overlay for Path of Exile 2.
 //! GUI: egui/eframe (native, no Electron, no web wrapper). Tray: tray-icon.
-//! Global hotkeys: global-hotkey. Clipboard: arboard. Ctrl+C simulation on
+//! Global hotkeys: WH_KEYBOARD_LL hook on a dedicated Win32 thread. Clipboard: arboard. Ctrl+C simulation on
 //! Windows: enigo. Autostart on Windows: HKCU Run key via winreg.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -10,7 +10,7 @@ use vaal_core::parser::{parse_item, Item};
 use vaal_core::pricing::{estimate, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
-use vaal_core::hotkeys::{self, Action};
+use vaal_core::hotkeys::{self, Action, HotkeyStatus};
 use vaal_core::skills;
 use vaal_core::update;
 use vaal_core::log::log;
@@ -34,6 +34,7 @@ enum AppEvent {
     Action(Action),
     TrayOpen,
     TraySettings,
+    TrayLogFolder,
     TrayQuit,
 }
 
@@ -84,10 +85,7 @@ struct App {
     overlay: OverlayState,
     quit: bool,
     hotkey_warning: String,
-    #[cfg(windows)] pending_hotkeys: Vec<(global_hotkey::hotkey::HotKey, Action, String)>,
-    #[cfg(windows)] last_hotkey_retry: std::time::Instant,
-    #[cfg(windows)] _tray: Option<tray_icon::TrayIcon>,
-    #[cfg(windows)] _hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
+    hotkey_status: Arc<Mutex<HotkeyStatus>>,
 }
 
 fn now_unix() -> i64 {
@@ -325,22 +323,20 @@ fn send_chat_command(text: &str) {
     }
 }
 
-/// id -> action, shared between registration (main + retry) and the
-/// background pump thread.
-static HOTKEY_ACTIONS: std::sync::OnceLock<
-    Mutex<std::collections::HashMap<u32, Action>>> = std::sync::OnceLock::new();
-fn hotkey_actions() -> &'static Mutex<std::collections::HashMap<u32, Action>> {
-    HOTKEY_ACTIONS.get_or_init(|| Mutex::new(Default::default()))
-}
-fn hotkey_warning_text(failed: &[String]) -> String {
-    format!("{} is taken by another app (Exiled Exchange open?). Close it and Vaal Value retries by itself.",
-        failed.join(", "))
+fn hotkey_warning_text(error: &str) -> String {
+    format!("Keyboard hook failed to install ({error}). Hotkeys will not work; open Settings, Hotkeys for the self test and send the log file.")
 }
 
 impl App {
-    fn show_overlay(&mut self, ctx: &egui::Context) {
+    fn show_overlay(&mut self, ctx: &egui::Context) { self.show_overlay_at(ctx, false); }
+    fn show_overlay_at(&mut self, ctx: &egui::Context, reset_position: bool) {
         self.overlay.show(now_ms());
-        log("show overlay");
+        log(&format!("show overlay (reset_position={reset_position})"));
+        if reset_position {
+            // Tray reopen always lands on screen at the known anchor,
+            // even if the window was dragged off screen or minimized.
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(12.0, 12.0)));
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
@@ -356,25 +352,36 @@ impl App {
 
     fn header(&mut self, ui: &mut egui::Ui) {
         // Frameless overlay: this bar is the title bar. Drag to move,
-        // own X hides to tray (never exits).
+        // own X hides to tray (never exits). Fixed layout budget from
+        // vaal_core::overlay: the close slot is reserved first class
+        // at the top right and league/rate can never push it off
+        // screen (v0.1.3 Leonardo saw no close button at all).
+        use vaal_core::overlay::{HEADER_CLOSE, HEADER_ICON, HEADER_LEAGUE_MAX};
+        let mut close_rect = egui::Rect::NOTHING;
         let bar = egui::Frame::none().fill(HEADER_BG)
             .inner_margin(egui::Margin::symmetric(10.0, 7.0)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 if let Some(tex) = &self.icon {
-                    ui.image((tex.id(), egui::vec2(30.0, 30.0)));
+                    ui.image((tex.id(), egui::vec2(HEADER_ICON, HEADER_ICON)));
                 }
-                ui.label(egui::RichText::new(&self.settings.league).color(GOLD).strong().size(13.0));
+                ui.add_sized([HEADER_LEAGUE_MAX, HEADER_ICON],
+                    egui::Label::new(egui::RichText::new(&self.settings.league)
+                        .color(GOLD).strong().size(13.0)).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close = ui.add(egui::Button::new(
-                        egui::RichText::new("\u{2715}").color(MUTED).size(13.0))
-                        .frame(false));
-                    if close.clicked() {
+                    let close = ui.add_sized([HEADER_CLOSE, HEADER_CLOSE],
+                        egui::Button::new(egui::RichText::new("\u{2715}")
+                            .color(egui::Color32::WHITE).size(15.0).strong())
+                            .fill(egui::Color32::from_rgb(90, 52, 52))
+                            .stroke(egui::Stroke::new(1.0_f32, BORDER)));
+                    close_rect = close.rect;
+                    if close.on_hover_text("Hide to tray (Esc)").clicked() {
                         let ctx = ui.ctx().clone();
                         self.hide_overlay(&ctx);
                     }
                     if self.settings.divine_rate_exalted > 0.0 {
                         let age = ((now_unix() - self.settings.divine_rate_updated_unix) / 60).max(0);
-                        ui.label(egui::RichText::new(format!("updated {}m ago", age)).color(MUTED).size(10.0));
+                        ui.label(egui::RichText::new(format!("{}m", age)).color(MUTED).size(10.0));
                         if let Some(tex) = &self.exalted_icon { ui.image((tex.id(), egui::vec2(20.0, 20.0))); }
                         ui.label(egui::RichText::new(format!("{:.0}", self.settings.divine_rate_exalted)).color(TEXT).strong().size(11.0));
                         ui.label(egui::RichText::new("=").color(MUTED).size(11.0));
@@ -385,7 +392,11 @@ impl App {
                 });
             });
         });
-        if bar.response.interact(egui::Sense::drag()).drag_started() {
+        // Drag by the bar, but never from the close button itself.
+        let drag = bar.response.interact(egui::Sense::drag());
+        let pointer_on_close = drag.interact_pointer_pos()
+            .map(|pos| close_rect.contains(pos)).unwrap_or(false);
+        if drag.drag_started() && !pointer_on_close {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
     }
@@ -665,7 +676,39 @@ impl App {
                                                ("Menu", &mut self.settings.hotkey_menu)] {
                             ui.horizontal(|ui| { ui.label(label); changed |= ui.text_edit_singleline(value).changed(); });
                         }
-                        ui.label(egui::RichText::new("Defaults match Exiled Exchange 2. Restart applies changed hotkeys.").color(MUTED).size(10.5));
+                        ui.label(egui::RichText::new("Defaults match Exiled Exchange 2. Restart applies changed hotkeys. Hotkeys only act inside Path of Exile 2.").color(MUTED).size(10.5));
+                        ui.separator();
+                        ui.label(egui::RichText::new("Hotkey self test").color(TEXT).strong());
+                        let status = self.hotkey_status.lock()
+                            .unwrap_or_else(|e| e.into_inner()).clone();
+                        if status.hook_active {
+                            ui.label(egui::RichText::new("Keyboard hook: active").color(GREEN));
+                        } else {
+                            ui.label(egui::RichText::new(format!("Keyboard hook: NOT active {}", status.hook_error))
+                                .color(egui::Color32::from_rgb(240, 120, 110)));
+                        }
+                        for (binding, action) in hotkeys::all_bindings(&self.settings) {
+                            let (mark, color) = if status.hook_active { ("ready", GREEN) }
+                                else { ("dead", egui::Color32::from_rgb(240, 120, 110)) };
+                            ui.label(egui::RichText::new(format!("{} {:?}: {}", binding.label(), action, mark)).color(color).size(11.0));
+                        }
+                        #[cfg(windows)]
+                        {
+                            let (process, title, _pid) = foreground_snapshot();
+                            ui.label(egui::RichText::new(format!("Foreground now: {} ({})",
+                                process.as_deref().unwrap_or("unknown"),
+                                title.as_deref().unwrap_or("no title"))).color(MUTED).size(11.0));
+                        }
+                        if status.last_event_unix > 0 {
+                            ui.label(egui::RichText::new(format!("Last hotkey: {} {}s ago, foreground {}, {}",
+                                status.last_action,
+                                (now_unix() - status.last_event_unix).max(0),
+                                status.last_foreground, status.last_decision)).color(MUTED).size(11.0));
+                        } else {
+                            ui.label(egui::RichText::new("Last hotkey: none seen yet. Press Ctrl+D in game, then check here.").color(MUTED).size(11.0));
+                        }
+                        ui.label(egui::RichText::new(format!("Log: {}", vaal_core::log::log_path().display())).color(MUTED).size(10.5));
+                        if ui.button("Open log folder").clicked() { open_log_folder(); }
                     }
                     "Market" => {
                         ui.label("League");
@@ -765,6 +808,13 @@ fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
     let cx = if *on { rect.right() - 11.5 } else { rect.left() + 11.5 };
     painter.circle_filled(egui::pos2(cx, rect.center().y), 8.5, egui::Color32::WHITE);
     resp.clicked()
+}
+
+fn open_log_folder() {
+    let dir = vaal_core::log::log_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(windows)] { let _ = std::process::Command::new("explorer").arg(&dir).spawn(); }
+    #[cfg(not(windows))] { let _ = std::process::Command::new("xdg-open").arg(&dir).spawn(); }
 }
 
 fn open_url(url: &str) {
@@ -872,19 +922,20 @@ impl eframe::App for App {
                     std::thread::spawn(move || send_chat_command(&text));
                 }
                 AppEvent::TrayOpen => {
-                    log("tray open");
+                    log("tray open received in UI, forcing visible");
                     self.show_settings = false;
                     self.overlay.settings_open = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(OVERLAY_SIZE.into()));
-                    self.show_overlay(ctx);
+                    self.show_overlay_at(ctx, true);
                 }
                 AppEvent::TraySettings => {
-                    log("tray settings");
+                    log("tray settings received in UI, forcing visible");
                     self.show_settings = true;
                     self.overlay.settings_open = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(SETTINGS_SIZE.into()));
-                    self.show_overlay(ctx);
+                    self.show_overlay_at(ctx, true);
                 }
+                AppEvent::TrayLogFolder => { log("tray open log folder"); open_log_folder(); }
                 AppEvent::TrayQuit => {
                     log("tray quit");
                     self.quit = true;
@@ -893,31 +944,13 @@ impl eframe::App for App {
             }
             ctx.request_repaint();
         }
-        // Retry hotkeys another app owned at startup (for example
-        // Exiled Exchange still open). Registration failure used to be
-        // silent, so Ctrl+D simply did nothing.
-        #[cfg(windows)]
-        if !self.pending_hotkeys.is_empty()
-            && self.last_hotkey_retry.elapsed() > std::time::Duration::from_secs(5) {
-            self.last_hotkey_retry = std::time::Instant::now();
-            if let Some(manager) = &self._hotkeys {
-                let mut still = Vec::new();
-                for (hotkey, action, label) in self.pending_hotkeys.drain(..) {
-                    match manager.register(hotkey) {
-                        Ok(()) => {
-                            log(&format!("hotkey {label} registered on retry"));
-                            if let Ok(mut map) = hotkey_actions().lock() {
-                                map.insert(hotkey.id(), action);
-                            }
-                        }
-                        Err(_) => still.push((hotkey, action, label)),
-                    }
-                }
-                self.pending_hotkeys = still;
-                self.hotkey_warning = if self.pending_hotkeys.is_empty() { String::new() }
-                    else { hotkey_warning_text(&self.pending_hotkeys.iter()
-                        .map(|(_, _, l)| l.clone()).collect::<Vec<_>>()) };
-            }
+        // Hook failure warning comes from live status, never silent.
+        {
+            let status = self.hotkey_status.lock()
+                .unwrap_or_else(|e| e.into_inner()).clone();
+            self.hotkey_warning = if status.hook_active || status.hook_error.is_empty() {
+                String::new()
+            } else { hotkey_warning_text(&status.hook_error) };
         }
         // Close button hides to tray, app and hotkeys stay alive.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit {
@@ -1001,78 +1034,238 @@ fn foreground_snapshot() -> (Option<String>, Option<String>, Option<u32>) {
     }
 }
 
-/// True when this hotkey action may run given the current foreground
-/// window. Ignored presses are logged with the foreground process and
-/// do nothing: no clipboard copy, no overlay, no chat command.
+
+/// Windows input thread: owns the low level keyboard hook AND the
+/// tray icon on one dedicated thread with its own Win32 message pump.
+///
+/// Why not RegisterHotKey (global-hotkey) on the main thread, as in
+/// v0.1.1 to v0.1.3: that crate creates a hidden window on the
+/// creating thread and WM_HOTKEY is only delivered when that thread
+/// pumps messages. Ours was the eframe/winit main thread, whose loop
+/// can sleep while the overlay is hidden, and if another app (Exiled
+/// Exchange) already registered Ctrl+D, registration failed and the
+/// combo never existed, so D moved the character in game. A
+/// WH_KEYBOARD_LL hook on its own pumping thread sees the press
+/// regardless of who registered what, and swallowing it inside PoE2
+/// stops the character moving. Outside PoE2 the press passes through
+/// untouched (Leonardo rule). Tray lives on the same pumping thread,
+/// per tray-icon docs, so tray clicks can never starve either.
 #[cfg(windows)]
-fn hotkey_allowed(action: &Action) -> bool {
+struct HookState {
+    bindings: Vec<(hotkeys::Binding, Action)>,
+    tx: Option<Sender<AppEvent>>,
+    ctx: Option<egui::Context>,
+    status: Option<Arc<Mutex<HotkeyStatus>>>,
+    down: std::collections::HashSet<u32>,
+}
+#[cfg(windows)]
+static HOOK_STATE: std::sync::OnceLock<Mutex<HookState>> = std::sync::OnceLock::new();
+#[cfg(windows)]
+fn hook_state() -> &'static Mutex<HookState> {
+    HOOK_STATE.get_or_init(|| Mutex::new(HookState {
+        bindings: Vec::new(), tx: None, ctx: None, status: None,
+        down: Default::default(),
+    }))
+}
+
+#[cfg(windows)]
+fn vk_key_name(vk: u32) -> Option<&'static str> {
+    Some(match vk {
+        0x41 => "A", 0x42 => "B", 0x43 => "C", 0x44 => "D", 0x45 => "E",
+        0x46 => "F", 0x47 => "G", 0x48 => "H", 0x49 => "I", 0x4A => "J",
+        0x4B => "K", 0x4C => "L", 0x4D => "M", 0x4E => "N", 0x4F => "O",
+        0x50 => "P", 0x51 => "Q", 0x52 => "R", 0x53 => "S", 0x54 => "T",
+        0x55 => "U", 0x56 => "V", 0x57 => "W", 0x58 => "X", 0x59 => "Y",
+        0x5A => "Z", 0x20 => "Space",
+        0x70 => "F1", 0x71 => "F2", 0x72 => "F3", 0x73 => "F4",
+        0x74 => "F5", 0x75 => "F6", 0x76 => "F7", 0x77 => "F8",
+        0x78 => "F9", 0x79 => "F10", 0x7A => "F11", 0x7B => "F12",
+        _ => return None,
+    })
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn keyboard_hook_proc(
+    code: i32, wparam: usize, lparam: isize,
+) -> isize {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn CallNextHookEx(hook: *mut c_void, code: i32, wparam: usize, lparam: isize) -> isize;
+        fn GetAsyncKeyState(vk: i32) -> i16;
+    }
+    const WM_KEYDOWN: usize = 0x0100;
+    const WM_KEYUP: usize = 0x0101;
+    const WM_SYSKEYDOWN: usize = 0x0104;
+    const WM_SYSKEYUP: usize = 0x0105;
+    if code < 0 || lparam == 0 {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    // KBDLLHOOKSTRUCT first field is vkCode.
+    let vk = *(lparam as *const u32);
+    if matches!(wparam, WM_KEYUP | WM_SYSKEYUP) {
+        if let Ok(mut st) = hook_state().lock() { st.down.remove(&vk); }
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    if !matches!(wparam, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    // Modifier keys themselves never trigger.
+    if matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5) {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    let Some(key) = vk_key_name(vk) else {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    };
+    let ctrl = GetAsyncKeyState(0x11) < 0;
+    let alt = GetAsyncKeyState(0x12) < 0;
+    let shift = GetAsyncKeyState(0x10) < 0;
+    let (action, tx, ctx, status, repeat) = {
+        let Ok(mut st) = hook_state().lock() else {
+            return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+        };
+        let action = hotkeys::match_pressed(&st.bindings, ctrl, alt, shift, key);
+        let repeat = !st.down.insert(vk);
+        (action, st.tx.clone(), st.ctx.clone(), st.status.clone(), repeat)
+    };
+    let Some(action) = action else {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    };
+    if repeat { return 1; } // held key: swallow repeats, fire once
     let (process, title, pid) = foreground_snapshot();
     let allowed = hotkeys::is_allowed_foreground(
-        action, process.as_deref(), title.as_deref(), pid, std::process::id());
-    if !allowed {
-        log(&format!("hotkey {action:?} ignored, foreground is {} ({})",
-            process.as_deref().unwrap_or("unknown"),
-            title.as_deref().unwrap_or("no title")));
-    }
-    allowed
-}
-#[cfg(not(windows))]
-#[allow(dead_code)] // pump only runs on Windows; kept for parity
-fn hotkey_allowed(_action: &Action) -> bool { true }
-
-/// Background pump: owns the OS hotkey/tray event receivers and wakes
-/// the UI on every event. In v0.1.1 these were polled inside update(),
-/// so a hidden window could starve them and the app looked dead.
-/// Also wakes the UI periodically so a hidden window never sleeps
-/// through an event, and so hotkey retry timers keep running.
-fn spawn_event_pump(ctx: egui::Context, tx: Sender<AppEvent>) {
-    std::thread::spawn(move || {
-        let mut last_wake = std::time::Instant::now();
-        loop {
-            let mut sent = false;
-            #[cfg(windows)]
-            {
-                while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
-                    if event.state == global_hotkey::HotKeyState::Pressed {
-                        let action = hotkey_actions().lock().ok()
-                            .and_then(|map| map.get(&event.id).cloned());
-                        match action {
-                            // Gate at press time, before anything is
-                            // queued: outside PoE2 the press is
-                            // ignored completely.
-                            Some(a) if hotkey_allowed(&a) => {
-                                let _ = tx.send(AppEvent::Action(a)); sent = true;
-                            }
-                            Some(_) => {}
-
-                            None => log(&format!("hotkey id {} pressed, no action mapped", event.id)),
-                        }
-                    }
-                }
-                while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
-                    use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-                    let open = matches!(event,
-                        TrayIconEvent::Click { button: MouseButton::Left,
-                            button_state: MouseButtonState::Up, .. }
-                        | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. });
-                    if open { let _ = tx.send(AppEvent::TrayOpen); sent = true; }
-                }
-                while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-                    let msg = match event.id.as_ref() {
-                        "open" => Some(AppEvent::TrayOpen),
-                        "settings" => Some(AppEvent::TraySettings),
-                        "quit" => Some(AppEvent::TrayQuit),
-                        _ => None,
-                    };
-                    if let Some(msg) = msg { let _ = tx.send(msg); sent = true; }
-                }
-            }
-            if sent || last_wake.elapsed() > std::time::Duration::from_millis(400) {
-                ctx.request_repaint();
-                last_wake = std::time::Instant::now();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+        &action, process.as_deref(), title.as_deref(), pid, std::process::id());
+    let foreground = format!("{} ({})",
+        process.as_deref().unwrap_or("unknown"),
+        title.as_deref().unwrap_or("no title"));
+    let decision = if allowed { "allowed, swallowed, overlay action sent" }
+        else { "ignored outside PoE2, passed through" };
+    log(&format!("hotkey event {action:?} ctrl={ctrl} alt={alt} shift={shift} key={key} foreground={foreground} decision={decision}"));
+    if let Some(status) = &status {
+        if let Ok(mut st) = status.lock() {
+            st.record(now_unix(), &format!("{action:?}"), &foreground, decision);
         }
+    }
+    if !allowed {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    if let Some(tx) = tx { let _ = tx.send(AppEvent::Action(action)); }
+    if let Some(ctx) = ctx { ctx.request_repaint(); }
+    1 // swallow: D must not move the character
+}
+
+#[cfg(windows)]
+fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
+                       tx: Sender<AppEvent>) {
+    {
+        let mut st = hook_state().lock().unwrap_or_else(|e| e.into_inner());
+        st.bindings = hotkeys::all_bindings(&settings);
+        st.tx = Some(tx.clone());
+        st.status = Some(status.clone());
+        log(&format!("hotkey bindings: {}",
+            st.bindings.iter().map(|(b, a)| format!("{}={a:?}", b.label()))
+                .collect::<Vec<_>>().join(", ")));
+    }
+    std::thread::spawn(move || {
+        use std::ffi::c_void;
+        #[repr(C)]
+        struct Msg { hwnd: *mut c_void, message: u32, wparam: usize,
+                     lparam: isize, time: u32, pt: [i32; 2], private: u32 }
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetWindowsHookExW(id: i32, proc: unsafe extern "system" fn(i32, usize, isize) -> isize,
+                                 module: *mut c_void, thread_id: u32) -> *mut c_void;
+            fn PeekMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32, remove: u32) -> i32;
+            fn TranslateMessage(msg: *const Msg) -> i32;
+            fn DispatchMessageW(msg: *const Msg) -> isize;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+            fn GetLastError() -> u32;
+        }
+        // Tray on this pumping thread, per tray-icon docs.
+        let tray = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
+            .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok())
+            .and_then(|icon| {
+                use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
+                let menu = Menu::new();
+                let _ = menu.append_items(&[
+                    &MenuItem::with_id("open", "Open Vaal Value", true, None),
+                    &MenuItem::with_id("settings", "Settings", true, None),
+                    &MenuItem::with_id("logfolder", "Open log folder", true, None),
+                    &PredefinedMenuItem::separator(),
+                    &MenuItem::with_id("quit", "Quit", true, None),
+                ]);
+                tray_icon::TrayIconBuilder::new().with_icon(icon)
+                    .with_tooltip("Vaal Value")
+                    .with_menu(Box::new(menu))
+                    .with_menu_on_left_click(false)
+                    .build().map_err(|e| log(&format!("tray build failed: {e}"))).ok()
+            });
+        log(if tray.is_some() { "tray icon created on input thread" }
+            else { "tray icon FAILED to create" });
+        let hook = unsafe {
+            SetWindowsHookExW(13, keyboard_hook_proc, GetModuleHandleW(std::ptr::null()), 0)
+        };
+        if hook.is_null() {
+            let err = unsafe { GetLastError() };
+            log(&format!("keyboard hook FAILED to install, GetLastError={err}"));
+            if let Ok(mut st) = status.lock() {
+                st.hook_active = false;
+                st.hook_error = format!("GetLastError {err}");
+            }
+        } else {
+            log("keyboard hook installed (WH_KEYBOARD_LL)");
+            if let Ok(mut st) = status.lock() { st.hook_active = true; }
+        }
+        let _tray_alive = tray; // lives for the whole pump loop
+        loop {
+            unsafe {
+                let mut msg = Msg { hwnd: std::ptr::null_mut(), message: 0,
+                    wparam: 0, lparam: 0, time: 0, pt: [0, 0], private: 0 };
+                while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let mut sent = false;
+            while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
+                use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+                let open = matches!(event,
+                    TrayIconEvent::Click { button: MouseButton::Left,
+                        button_state: MouseButtonState::Up, .. }
+                    | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. });
+                log(&format!("tray icon event {event:?} open={open}"));
+                if open { let _ = tx.send(AppEvent::TrayOpen); sent = true; }
+            }
+            while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+                log(&format!("tray menu event {}", event.id.as_ref()));
+                let msg = match event.id.as_ref() {
+                    "open" => Some(AppEvent::TrayOpen),
+                    "settings" => Some(AppEvent::TraySettings),
+                    "logfolder" => Some(AppEvent::TrayLogFolder),
+                    "quit" => Some(AppEvent::TrayQuit),
+                    _ => None,
+                };
+                if let Some(msg) = msg { let _ = tx.send(msg); sent = true; }
+            }
+            if sent {
+                if let Ok(st) = hook_state().lock() {
+                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+}
+
+/// Non-Windows dev build: no hook/tray, just keep the UI waking.
+#[cfg(not(windows))]
+fn spawn_event_pump(ctx: egui::Context, _tx: Sender<AppEvent>) {
+    std::thread::spawn(move || loop {
+        ctx.request_repaint();
+        std::thread::sleep(std::time::Duration::from_millis(400));
     });
 }
 
@@ -1109,89 +1302,16 @@ fn main() -> eframe::Result {
             }
         });
     }
-    // Global hotkeys from settings, defaults matching Exiled Exchange 2,
-    // plus persisted chat command keys. Registration failure is logged
-    // and retried, never silent: another app (Exiled Exchange) owning
-    // Ctrl+D was a prime suspect for "Ctrl+D does nothing".
+    // Hotkeys + tray on a dedicated Windows input thread with its
+    // own message pump and a low level keyboard hook. RegisterHotKey
+    // on the eframe main thread (v0.1.1-v0.1.3) depended on the
+    // winit loop dispatching WM_HOTKEY while hidden and failed
+    // outright when another app owned Ctrl+D: the character moved
+    // in game and nothing opened. See spawn_windows_input.
+    let hotkey_status: Arc<Mutex<HotkeyStatus>> = Arc::new(Mutex::new(HotkeyStatus::default()));
     #[cfg(windows)]
-    let mut pending_hotkeys: Vec<(global_hotkey::hotkey::HotKey, Action, String)> = Vec::new();
-    #[cfg(windows)]
-    let hotkeys_manager = match global_hotkey::GlobalHotKeyManager::new() {
-        Ok(m) => Some(m),
-        Err(e) => { log(&format!("hotkey manager failed: {e}")); None }
-    };
-    #[cfg(windows)]
-    if let Some(manager) = &hotkeys_manager {
-        use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-        for (binding, action) in hotkeys::all_bindings(&settings) {
-            let mut mods = Modifiers::empty();
-            if binding.ctrl { mods |= Modifiers::CONTROL; }
-            if binding.alt { mods |= Modifiers::ALT; }
-            if binding.shift { mods |= Modifiers::SHIFT; }
-            let code = match binding.key.as_str() {
-                "D" => Some(Code::KeyD), "W" => Some(Code::KeyW),
-                "Space" => Some(Code::Space),
-                "F5" => Some(Code::F5), "F6" => Some(Code::F6),
-                "F7" => Some(Code::F7), "F8" => Some(Code::F8),
-                "F9" => Some(Code::F9), "F10" => Some(Code::F10),
-                other if other.len() == 1 => match other.chars().next().unwrap() {
-                    'A' => Some(Code::KeyA), 'B' => Some(Code::KeyB),
-                    'C' => Some(Code::KeyC), 'E' => Some(Code::KeyE),
-                    'F' => Some(Code::KeyF), 'G' => Some(Code::KeyG),
-                    'H' => Some(Code::KeyH), 'Q' => Some(Code::KeyQ),
-                    'R' => Some(Code::KeyR), 'T' => Some(Code::KeyT),
-                    'X' => Some(Code::KeyX), 'Z' => Some(Code::KeyZ),
-                    _ => None,
-                },
-                _ => None,
-            };
-            match code {
-                Some(code) => {
-                    let hotkey = HotKey::new(if mods.is_empty() { None } else { Some(mods) }, code);
-                    match manager.register(hotkey) {
-                        Ok(()) => {
-                            log(&format!("hotkey {} registered", binding.label()));
-                            if let Ok(mut map) = hotkey_actions().lock() {
-                                map.insert(hotkey.id(), action);
-                            }
-                        }
-                        Err(e) => {
-                            log(&format!("hotkey {} FAILED to register: {e}", binding.label()));
-                            pending_hotkeys.push((hotkey, action, binding.label()));
-                        }
-                    }
-                }
-                None => log(&format!("hotkey {} has no key code mapping", binding.label())),
-            }
-        }
-    }
-    #[cfg(windows)]
-    let hotkey_warning = if pending_hotkeys.is_empty() { String::new() }
-        else { hotkey_warning_text(&pending_hotkeys.iter()
-            .map(|(_, _, l)| l.clone()).collect::<Vec<_>>()) };
-    #[cfg(not(windows))]
+    spawn_windows_input(settings.clone(), hotkey_status.clone(), event_tx.clone());
     let hotkey_warning = String::new();
-    // Tray icon: the decoded Vaal Cultivation Orb art, cropped large.
-    #[cfg(windows)]
-    let tray = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
-        .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok())
-        .and_then(|icon| {
-            use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
-            let menu = Menu::new();
-            let _ = menu.append_items(&[
-                &MenuItem::with_id("open", "Open Vaal Value", true, None),
-                &MenuItem::with_id("settings", "Settings", true, None),
-                &PredefinedMenuItem::separator(),
-                &MenuItem::with_id("quit", "Quit", true, None),
-            ]);
-            tray_icon::TrayIconBuilder::new().with_icon(icon)
-                .with_tooltip("Vaal Value")
-                .with_menu(Box::new(menu))
-                .with_menu_on_left_click(false)
-                .build().map_err(|e| log(&format!("tray build failed: {e}"))).ok()
-        });
-    #[cfg(windows)]
-    if tray.is_none() { log("tray icon missing, app reachable by hotkey only"); }
     // Update check in the background with a timeout; it used to block
     // startup on the UI thread before the window existed.
     let update_slot: Arc<Mutex<Option<update::Release>>> = Arc::new(Mutex::new(None));
@@ -1235,12 +1355,27 @@ fn main() -> eframe::Result {
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, item_tex: None,
-        #[cfg(windows)] pending_hotkeys,
-        #[cfg(windows)] last_hotkey_retry: std::time::Instant::now(),
-        #[cfg(windows)] _tray: tray,
-        #[cfg(windows)] _hotkeys: hotkeys_manager };
+        hotkey_status };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
+        #[cfg(windows)]
+        {
+            // Give the input thread the egui context so a hotkey or
+            // tray click can wake a hidden window immediately, and
+            // keep waking periodically so queued events are drained
+            // even if a repaint request is coalesced while hidden.
+            if let Ok(mut st) = hook_state().lock() {
+                st.ctx = Some(cc.egui_ctx.clone());
+            }
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || loop {
+                ctx.request_repaint();
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            });
+        }
+        #[cfg(not(windows))]
         spawn_event_pump(cc.egui_ctx.clone(), event_tx);
+        #[cfg(windows)]
+        let _ = &event_tx;
         Ok(Box::new(app))
     }));
     log("event loop exited");

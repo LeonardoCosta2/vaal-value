@@ -1155,22 +1155,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "global-hotkey"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41fbb3a4e56c901ee66c190fdb3fa08344e6d09593cc6c61f8eb9add7144b271"
-dependencies = [
- "crossbeam-channel",
- "keyboard-types",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "once_cell",
- "thiserror 2.0.24",
- "windows-sys 0.59.0",
- "x11-dl",
-]
-
-[[package]]
 name = "glow"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3724,7 +3708,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "vaal-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "reqwest",
  "serde",
@@ -3733,13 +3717,12 @@ dependencies = [
 
 [[package]]
 name = "vaal-value"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "arboard",
  "eframe",
  "egui",
  "enigo",
- "global-hotkey",
  "image",
  "serde_json",
  "tray-icon",
