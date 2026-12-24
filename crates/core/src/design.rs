@@ -249,7 +249,7 @@ pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
 pub const LISTING_FONT_SIZE: f32 = 11.5;
 pub const LISTING_PRICE_COLOR: Rgb = (0xff, 0xff, 0xff); // weight 900
 pub const LISTING_PRICE_GAP: f32 = 7.0;
-pub const LISTING_ICON_SIZE: f32 = 22.0;
+pub const LISTING_ICON_SIZE: f32 = 18.0;
 pub const EYE_SIZE: f32 = 13.0;
 /// Padding around the quick-view eye so it never sits glued to the
 /// price or the panel edge (Leonardo v0.1.40). Hit area is

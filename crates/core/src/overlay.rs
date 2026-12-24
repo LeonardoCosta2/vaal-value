@@ -30,6 +30,7 @@ pub struct OverlayState {
     pub visible: bool,
     pub pinned: bool,
     pub settings_open: bool,
+    pub ctrl_held: bool,
     pub shown_at_ms: u64,
     pub had_focus: bool,
 }
@@ -37,7 +38,7 @@ pub struct OverlayState {
 impl Default for OverlayState {
     fn default() -> Self {
         Self { visible: true, pinned: false, settings_open: false,
-               shown_at_ms: 0, had_focus: false }
+               ctrl_held: false, shown_at_ms: 0, had_focus: false }
     }
 }
 
@@ -57,7 +58,9 @@ impl OverlayState {
             if self.visible { self.had_focus = true; }
             return false;
         }
-        if !self.visible || self.pinned || self.settings_open { return false; }
+        // Ctrl held (Leonardo): never close on focus loss;
+        // only after release does the normal rule apply again.
+        if !self.visible || self.pinned || self.settings_open || self.ctrl_held { return false; }
         if !self.had_focus { return false; } // never got focus: stay up
         if now_ms.saturating_sub(self.shown_at_ms) <= FOCUS_GRACE_MS { return false; }
         self.hide();
@@ -163,6 +166,15 @@ mod tests {
         s.show(0); s.settings_open = true;
         s.on_focus(true, 100);
         assert!(!s.on_focus(false, 999_999));
+    }
+    #[test] fn ctrl_held_never_focus_hides_until_release() {
+        let mut s = OverlayState::default();
+        s.show(0); s.on_focus(true, 100); s.ctrl_held = true;
+        assert!(!s.on_focus(false, 999_999));
+        assert!(s.visible);
+        s.ctrl_held = false;
+        assert!(s.on_focus(false, 999_999));
+        assert!(!s.visible);
     }
     #[test] fn escape_hides_unless_pinned_and_reshow_resets() {
         let mut s = OverlayState::default();

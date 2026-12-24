@@ -54,7 +54,7 @@ const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
 const OVERLAY_SIZE: [f32; 2] = [520.0, 1100.0]; // narrower overlay (Leonardo v0.1.54)
 const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
-const TRAY_MENU_SIZE: [f32; 2] = [248.0, 232.0];
+const TRAY_MENU_SIZE: [f32; 2] = [248.0, 150.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
 /// when opening. Blindly win32_show(SETTINGS) on every Menu press
@@ -155,7 +155,6 @@ struct App {
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     filters_dirty: bool,
-    filter_changes: Vec<String>,
     mouse_leave: MouseLeaveTracker,
     dragging_header: bool,
     editing_filter: bool,
@@ -1481,7 +1480,7 @@ impl App {
             });
         }
         if state.checking && state.item.is_none() {
-            self.filters_dirty = false; self.filter_changes.clear();
+            self.filters_dirty = false;
             band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
                 ui.set_width(total - d::ITEM_PADDING * 2.0);
                 ui.horizontal(|ui| {
@@ -1568,12 +1567,13 @@ impl App {
                                     ui.add_space(d::GRANTS_GAP);
                                 }
                             }
-                            ui.label(txt("Grants Skill: ", d::GRANTS_FONT_SIZE, col(d::GRANTS_COLOR)));
                             let label = match item.grants_skill_level {
-                                Some(l) => format!("Level {l} {skill}"),
-                                None => skill.clone() };
+                                Some(l) => format!("Grants Skill: Level {l} {skill}"),
+                                None => format!("Grants Skill: {skill}") };
+                            // One line always (Leonardo): never
+                            // wrap "of Ice" under the name.
                             ui.add(egui::Label::new(bold(&label,
-                                d::GRANTS_FONT_SIZE, col(d::APP_TEXT))).wrap());
+                                d::GRANTS_FONT_SIZE, col(d::APP_TEXT))).truncate());
                         });
                     }
                     ui.add_space(d::ITEM_SUB_MARGIN_TOP);
@@ -1598,7 +1598,7 @@ impl App {
                     if let Some(e) = &state.estimate {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            self.money(ui, e.suggested_amount, &e.currency, 30.0, 30.0, col(d::PRICE_MAIN_COLOR), 6.0);
+                            self.money(ui, e.suggested_amount, &e.currency, 24.0, 30.0, col(d::PRICE_MAIN_COLOR), 6.0);
                         });
                         ui.add_space(4.0);
                         ui.label(txt(&format!("Quick {:.0} · Fair {:.0}", e.quick_amount, e.fair_amount), 12.0, col(d::TOP_TEXT)));
@@ -1671,7 +1671,7 @@ impl App {
                 // Clean currency (Leonardo): price, stack, offers.
                 // No explanatory prose under it.
                 if let Some((amount, cur)) = &state.currency_price {
-                    self.money(ui, *amount, cur, 28.0, 24.0,
+                    self.money(ui, *amount, cur, 22.0, 24.0,
                         col(d::PRICE_MAIN_COLOR), 8.0);
 
                     // Stack Size: have/full, e.g. 1/20 Auric Gold.
@@ -1697,7 +1697,7 @@ impl App {
                         for l in state.listings.iter().take(5) {
                             ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 cell(ui, cols[0], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    self.money(ui, l.amount, &l.currency, 16.0, 12.0, col(d::APP_TEXT), 4.0); });
+                                    self.money(ui, l.amount, &l.currency, 14.0, 12.0, col(d::APP_TEXT), 4.0); });
                                 cell(ui, cols[1], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     // Exact listed ratio pay/get,
                                     // never amount/1 (Omen 1/4).
@@ -1832,10 +1832,6 @@ impl App {
         });
         self.editing_filter = editing_filter;
         if let Some(edited) = edited_item {
-            let changes = filter_changes(item, &edited);
-            for c in changes {
-                if !self.filter_changes.contains(&c) { self.filter_changes.push(c); }
-            }
             self.filters_dirty = true;
             lock_state(&self.state).item = Some(edited);
         }
@@ -1848,13 +1844,9 @@ impl App {
                     if trade_link_enabled(ui, "Search", true).clicked() {
                         if let Some(it) = current.clone() {
                             self.filters_dirty = false;
-                            self.filter_changes.clear();
                             run_research(self.state.clone(), self.settings.clone(), it);
                         }
                     }
-                    ui.add_space(9.0);
-                    ui.label(txt(&self.filter_changes.join(" · "),
-                        11.0, col(d::TOP_TEXT)));
                 });
             });
         }
@@ -2156,33 +2148,20 @@ impl App {
     /// right click went straight to settings and Quit vanished.
     /// This egui popup always delivers: Open, Settings, log, Quit.
     fn tray_menu_ui(&mut self, ui: &mut egui::Ui) {
+        // Quick options only (Leonardo): Settings and Quit.
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         egui::Frame::none().fill(SIDEBAR)
             .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(xbold("Vaal Value", 16.0, TEXT));
-            ui.label(txt(&format!("Ready in tray · v{VERSION}"), 11.0, MUTED));
             ui.add_space(12.0);
             let ctx = ui.ctx().clone();
-            if secondary_button(ui, "Open price check").clicked() {
-                self.show_tray_menu = false;
-                self.show_settings = false;
-                SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-                #[cfg(windows)] win32_show("tray menu open", OVERLAY_SIZE, true);
-                #[cfg(not(windows))] ctx.send_viewport_cmd(
-                    egui::ViewportCommand::InnerSize(egui::vec2(OVERLAY_SIZE[0], OVERLAY_SIZE[1])));
-            }
-            ui.add_space(6.0);
             if secondary_button(ui, "Settings").clicked() {
                 self.show_tray_menu = false;
                 self.open_settings(&ctx, "tray menu settings");
             }
             ui.add_space(6.0);
-            if secondary_button(ui, "Open log folder").clicked() {
-                open_log_folder();
-            }
-            ui.add_space(6.0);
-            if secondary_button(ui, "Quit Vaal Value").clicked() {
+            if secondary_button(ui, "Quit").clicked() {
                 log("quit requested from tray menu");
                 let _ = self.settings.save();
                 std::process::exit(0);
@@ -2206,6 +2185,14 @@ impl App {
         let total_h = if ui.available_height().is_finite() {
             ui.available_height().clamp(520.0, 900.0)
         } else { 600.0 };
+        // Drag settings by header/sidebar/any empty area
+        // (Leonardo): full-rect drag layer FIRST, so buttons,
+        // tabs and dropdowns drawn after stay clickable on top.
+        let settings_drag = ui.interact(ui.max_rect(),
+            egui::Id::new("settings-drag-anywhere"), egui::Sense::click_and_drag());
+        if settings_drag.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         ui.horizontal_top(|ui| {
             // Sidebar, fixed 200 wide, vertical.
             ui.allocate_ui_with_layout(egui::vec2(200.0, total_h),
@@ -2217,8 +2204,6 @@ impl App {
                     ui.set_min_width(172.0);
                     ui.set_max_width(172.0);
                     ui.set_min_height(total_h - 40.0);
-                    // Draggable frameless settings: title/logo area drags window.
-                    let drag_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(172.0, 52.0));
                     ui.horizontal(|ui| {
                         if let Some(tex) = &self.icon { image_fit(ui, 34.0, tex); }
                         ui.vertical(|ui| {
@@ -2226,8 +2211,6 @@ impl App {
                             ui.label(txt("Settings", 12.0, MUTED));
                         });
                     });
-                    let drag = ui.interact(drag_rect, egui::Id::new("settings-drag"), egui::Sense::click_and_drag());
-                    if drag.drag_started() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag); }
                     ui.add_space(18.0);
                     for (tab, icon) in [("General", "settings"), ("Price check", "gem"),
                                         ("Hotkeys", "keyboard"), ("Market", "store"),
@@ -2983,34 +2966,6 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         row_top - d::MOD_PADDING_Y + 0.5,
         egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
 }
-/// Human summary of filter edits for the Search button.
-fn filter_changes(old: &Item, new: &Item) -> Vec<String> {
-    let mut out = Vec::new();
-    if old.pseudo_resistance_enabled != new.pseudo_resistance_enabled {
-        out.push(format!("{} total Elemental Resistance",
-            if new.pseudo_resistance_enabled { "on" } else { "off" }));
-    }
-    if old.pseudo_resistance_min != new.pseudo_resistance_min {
-        out.push(format!("Min {}: total Elemental Resistance",
-            new.pseudo_resistance_min.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into())));
-    }
-    if old.socket_filter_min != new.socket_filter_min {
-        out.push(format!("Sockets min {}",
-            new.socket_filter_min.map(|v| v.to_string()).unwrap_or_else(|| "Any".into())));
-    }
-    for (a, b) in old.modifiers.iter().zip(new.modifiers.iter()) {
-        if a.enabled != b.enabled {
-            out.push(format!("{} {}", if b.enabled { "on" } else { "off" }, b.name));
-        }
-        if a.min != b.min {
-            out.push(format!("Min {}: {}", b.min.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into()), b.name));
-        }
-        if a.max != b.max {
-            out.push(format!("Max {}: {}", b.max.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into()), b.name));
-        }
-    }
-    out
-}
 fn age_text(age_minutes: f64) -> String {
     if age_minutes < 60.0 { format!("{age_minutes:.0}m") }
     else if age_minutes < 1440.0 { format!("{:.0}h", age_minutes / 60.0) }
@@ -3231,7 +3186,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         money_row(ui, ctex.as_ref(), *amount, currency,
-                            16.0, 11.5, col(d::TOP_TEXT), 4.0);
+                            14.0, 11.5, col(d::TOP_TEXT), 4.0);
                         ui.add_space(8.0);
                         ui.label(txt(meta, 11.0, col(d::TOP_TEXT)));
                     });
@@ -3755,6 +3710,12 @@ impl eframe::App for App {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
+        // Ctrl held holds overlay open through focus loss and
+        // mouse leave; closing resumes only after release.
+        self.overlay.ctrl_held = ctrl_held(ctx);
+        if self.overlay.ctrl_held && self.overlay.visible {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
         if let Some(focused) = ctx.input(|i| i.viewport().focused) {
             let in_win32_grace = {
                 #[cfg(windows)] { now_ms().saturating_sub(LAST_WIN32_SHOW_MS.load(std::sync::atomic::Ordering::SeqCst)) <= vaal_core::overlay::FOCUS_GRACE_MS }
@@ -3812,7 +3773,8 @@ impl eframe::App for App {
                 && !ctx.input(|i| i.pointer.primary_down()) {
                 self.dragging_header = false;
             }
-            let exempt = self.trade_hold.suppresses_hide()
+            let exempt = self.overlay.ctrl_held
+                || self.trade_hold.suppresses_hide()
                 || self.overlay.pinned
                 || self.show_tray_menu
                 || self.show_settings
@@ -4010,6 +3972,17 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         log(&format!("win32 show ({reason}) result: SetWindowPos={pos_ok} err={pos_err} ShowWindow was_visible={was_visible} BringToTop={top_ok} SetForeground={fg_ok} IsWindowVisible={} rect_after={},{},{},{}",
             IsWindowVisible(hwnd), after.left, after.top, after.right, after.bottom));
     }
+}
+
+#[cfg(windows)]
+fn ctrl_held(_ctx: &egui::Context) -> bool {
+    #[link(name = "user32")]
+    extern "system" { fn GetAsyncKeyState(vk: i32) -> i16; }
+    unsafe { GetAsyncKeyState(0x11) < 0 }
+}
+#[cfg(not(windows))]
+fn ctrl_held(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.modifiers.ctrl)
 }
 
 /// Is the cursor inside the overlay window rect right now?
@@ -4329,11 +4302,10 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             .and_then(|icon| {
                 // No native muda menu: on Leonardo's Windows the
                 // menu opened but its items never delivered clicks
-                // (v0.1.52). Right click opens OUR egui tray menu
-                // popup (Open, Settings, log folder, Quit), left
-                // click opens the overlay.
+                // (v0.1.52). Right click opens OUR egui quick menu
+                // (Settings, Quit only), left click opens overlay.
                 tray_icon::TrayIconBuilder::new().with_icon(icon)
-                    .with_tooltip("Vaal Value - left click: price check, right click: Settings")
+                    .with_tooltip("Vaal Value - left click: price check, right click: menu")
                     .build().map_err(|e| log(&format!("tray build failed: {e}"))).ok()
             });
         log(if tray.is_some() { "tray icon created on input thread" }
@@ -4369,10 +4341,10 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                 if matches!(event, TrayIconEvent::Click { button: MouseButton::Right,
                         button_state: MouseButtonState::Up, .. }) {
                     last_tray_menu_ms = now_ms();
-                    log("tray right click: opening Settings (previous behavior)");
+                    log("tray right click: opening quick menu Settings/Quit");
                     SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                    win32_show("tray menu settings", SETTINGS_SIZE, true);
-                    let _ = tx.send(AppEvent::TraySettings); sent = true;
+                    win32_show("tray menu popup", TRAY_MENU_SIZE, true);
+                    let _ = tx.send(AppEvent::TrayMenu); sent = true;
                 }
                 let open = matches!(event,
                     TrayIconEvent::Click { button: MouseButton::Left,
@@ -4591,7 +4563,7 @@ fn main() -> eframe::Result {
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
-        texture_failures: Default::default(), filters_dirty: false, filter_changes: Vec::new(), frame_count: 0, frame_window_start_ms: now_ms(),
+        texture_failures: Default::default(), filters_dirty: false, frame_count: 0, frame_window_start_ms: now_ms(),
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, trade_hold: Default::default(),
