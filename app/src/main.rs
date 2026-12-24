@@ -90,6 +90,12 @@ struct CheckState {
     item_image: Option<Vec<u8>>,
     skill_image: Option<Vec<u8>>,
     skill_image_for: String,
+    /// True while the granted-skill icon fetch is in flight, so
+    /// the UI keeps repainting until the texture can be created.
+    /// Without this the icon arrived after the search finished,
+    /// the overlay went idle at 0fps, and Grants Skill showed
+    /// text only (Purity of Ice screenshot).
+    skill_image_pending: bool,
     divine_image: Option<Vec<u8>>,
     exalted_image: Option<Vec<u8>>,
     leagues: Vec<String>,
@@ -391,8 +397,30 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             // Never show the previous item's skill icon on this one.
             s.skill_image = None;
             s.skill_image_for = item.grants_skill.clone().unwrap_or_default();
+            s.skill_image_pending = item.grants_skill.is_some();
         }
-        // Skill/socketable icons load in parallel, never blocking
+        // Granted skill icon FIRST on its own thread: it used to
+        // queue behind the base-art preload in the shared icon
+        // thread, so a slow base fetch delayed/missed the icon.
+        if let Some(skill) = item.grants_skill.clone() {
+            let state_skill = state.clone();
+            std::thread::spawn(move || {
+                let fetched = skills::fetch_skill_icon(&skill);
+                let mut s = lock_state(&state_skill);
+                if s.skill_image_for == skill {
+                    s.skill_image_pending = false;
+                    match fetched {
+                        Some(bytes) => {
+                            log(&format!("grants skill icon ready skill={skill} bytes={}", bytes.len()));
+                            s.socketable_images.insert(skill.clone(), bytes.clone());
+                            s.skill_image = Some(bytes);
+                        }
+                        None => log(&format!("grants skill icon unresolved skill={skill}, text only")),
+                    }
+                }
+            });
+        }
+        // Socketable icons load in parallel, never blocking
         // the trade search (embedded Aldur art is instant anyway).
         {
             let state_icons = state.clone();
@@ -426,15 +454,6 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 for m in &item_icons.modifiers {
                     if m.has_origin(&Origin::Essence) {
                         log(&format!("essence mod identity={:?} text={}", m.essence, m.name));
-                    }
-                }
-                if let Some(skill) = &item_icons.grants_skill {
-                    if let Some(bytes) = skills::fetch_skill_icon(skill) {
-                        let mut s = lock_state(&state_icons);
-                        if s.skill_image_for == *skill {
-                            s.socketable_images.insert(skill.clone(), bytes.clone());
-                            s.skill_image = Some(bytes);
-                        }
                     }
                 }
                 let mut names: Vec<String> = Vec::new();
@@ -3457,6 +3476,8 @@ impl eframe::App for App {
                     });
                 // Decode failure must not retry (and log) every frame.
                 if self.skill_icon.is_none() && skill_bytes.is_some() {
+                    log(&format!("grants skill icon decode FAILED skill={skill_name}, cache invalidated"));
+                    skills::invalidate_skill_icon_cache(&skill_name);
                     self.texture_failures.insert(skill_key);
                 }
             }
@@ -3765,6 +3786,11 @@ impl eframe::App for App {
                 && !self.show_settings {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
+        }
+        if !self.show_settings && lock_state(&self.state).skill_image_pending {
+            // Wake until the async Grants Skill icon lands and
+            // its texture is created in the frame above.
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         if !self.show_settings && lock_state(&self.state).checking {
             // 4fps while checking or counting down the rate limit,

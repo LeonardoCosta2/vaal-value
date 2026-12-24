@@ -1,3 +1,6 @@
+## 0.1.56
+- Grants Skill icon actually shows in the overlay (Purity of Ice was text only): the skill fetch ran behind the base-art preload in the shared icon thread and, when it landed after the search finished, the idle overlay never repainted to create the texture. Now it fetches first on its own thread, the UI repaints while it is pending, and corrupt/HTML cache entries are validated by image magic, dropped and refetched instead of poisoning the icon forever.
+
 ## 0.1.55
 - Belt defaults: fractured armour/thorns and flask situational mods start unchecked. Grants Skill wraps full, footer fits 520 without overlap, check glyph smaller inside box, Min/Max narrower. Tray left opens full overlay, right opens full Settings; taskbar foreground never anchors/shrinks window and Settings is not capped to overlay width.
 

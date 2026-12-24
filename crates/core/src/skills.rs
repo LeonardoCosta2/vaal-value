@@ -387,16 +387,29 @@ fn prune_cache() {
     }
 }
 
+/// Real image bytes only (WebP/PNG/JPEG magic). A corrupt or HTML
+/// cache entry must never poison the Grants Skill icon forever:
+/// texture decode would fail once and the icon stayed missing.
+pub fn is_image_bytes(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || (bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+}
+
 fn download_image(url: &str) -> Option<Vec<u8>> {
     let resp = crate::trade::http_client().get(url).send().ok()?;
     if !resp.status().is_success() { return None; }
-    let is_image = resp.headers().get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.starts_with("image/")).unwrap_or(false);
-    if !is_image { return None; }
     let bytes = resp.bytes().ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES { return None; }
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES || !is_image_bytes(&bytes) {
+        return None;
+    }
     Some(bytes.to_vec())
+}
+
+/// Drop a cached icon that failed texture decode so the next
+/// check refetches it instead of staying text only.
+pub fn invalidate_skill_icon_cache(name: &str) {
+    let _ = std::fs::remove_file(cache_file(name));
 }
 
 /// Official icon bytes for any granted skill, by name. Cache first,
@@ -406,7 +419,12 @@ pub fn fetch_skill_icon(name: &str) -> Option<Vec<u8>> {
     if normalize_skill_name(name).is_empty() { return None; }
     let file = cache_file(name);
     if let Ok(bytes) = std::fs::read(&file) {
-        if !bytes.is_empty() && bytes.len() <= MAX_ICON_BYTES { return Some(bytes); }
+        if !bytes.is_empty() && bytes.len() <= MAX_ICON_BYTES && is_image_bytes(&bytes) {
+            return Some(bytes);
+        }
+        // Corrupt cache: drop it and refetch instead of showing
+        // text only forever (Purity of Ice missing icon).
+        let _ = std::fs::remove_file(&file);
     }
     let mut found = None;
     for url in candidate_icon_urls(name) {
@@ -493,6 +511,15 @@ mod tests {
             .ends_with("skillicons/quantumfluxskill.webp"));
         assert_eq!(skill_page_url("Warmth"),
             "https://metabot.gg/en/path-of-exile-2/skill-gems/warmth");
+    }
+
+    #[test] fn purity_of_ice_maps_and_image_magic_validates() {
+        assert_eq!(known_icon_url("Purity of Ice").as_deref(),
+            Some("https://metabot.gg/web/path-of-exile-2/2dart/skillicons/purityofcoldweaponskill.webp"));
+        assert!(is_image_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 "));
+        assert!(is_image_bytes(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A]));
+        assert!(!is_image_bytes(b"<html>not an image</html>"));
+        assert!(!is_image_bytes(b""));
     }
 
     #[test] fn og_image_accepts_skill_icon_rejects_gem() {
