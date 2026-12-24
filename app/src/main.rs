@@ -758,123 +758,56 @@ fn send_chat_command(text: &str) {
 
 
 /// In-app PoE login window (official login page, Steam button
-/// included). Polls the webview cookies, verifies the session is
-/// a real logged-in account via /api/profile, then hands the
-/// POESESSID to the caller for DPAPI storage. Cookie never logged.
+/// included). Runs in a SEPARATE PROCESS (same exe,
+/// --poe-login-window): tao/wry window creation on a side thread
+/// of the eframe process dies with os error 0 on Leonardo's
+/// Windows (v0.1.50 screenshot), any_thread or not, because the
+/// main thread already owns a winit loop. In the child the login
+/// window owns the main thread, the only setup tao guarantees.
+/// The child verifies the session, stores it DPAPI itself and
+/// prints only "OK\t<account>" on stdout: the cookie value never
+/// crosses processes, never logs. Raw errors go to the log only,
+/// the UI gets one clean sentence.
+const LOGIN_CHILD_ARG: &str = "--poe-login-window";
+const LOGIN_FAIL_UI: &str = "Login window could not open. Use Open login in browser below, then paste the POESESSID session.";
+
 #[cfg(windows)]
 fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
     let (tx, rx) = channel();
-    log("poe login button clicked, spawning login window");
+    log("poe login button clicked, spawning login child process");
     std::thread::spawn(move || {
-        // v0.1.41: a panic in this thread (tao/wry on some Windows
-        // setups) used to kill it silently: rx disconnected, UI
-        // cleared login_rx with no status, click looked dead.
-        // Catch it, log it, surface it, fallback stays available.
-        let tx2 = tx.clone();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        use tao::{event::{Event, WindowEvent},
-                  event_loop::{ControlFlow, EventLoopBuilder},
-                  platform::windows::EventLoopBuilderExtWindows,
-                  window::WindowBuilder};
-        // Login runs on its own thread (eframe owns the main
-        // thread): without any_thread tao panics on Windows
-        // before the window ever opens (Leonardo v0.1.46).
-        let mut builder = EventLoopBuilder::new();
-        builder.with_any_thread(true);
-        let event_loop = builder.build();
-        let window = match WindowBuilder::new()
-            .with_title("Log in to Path of Exile")
-            .with_inner_size(tao::dpi::LogicalSize::new(900.0, 700.0))
-            .with_visible(true)
-            .with_focused(true)
-            .with_always_on_top(true)
-            .build(&event_loop) {
-            Ok(w) => w,
-            Err(e) => { log(&format!("poe login window failed: {e}"));
-                let _ = tx.send(Err(format!("Login window failed ({e}). Use Open login in browser below, then paste the POESESSID session."))); return; }
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(e) => { log(&format!("poe login current_exe failed: {e}"));
+                let _ = tx.send(Err(LOGIN_FAIL_UI.into())); return; }
         };
-        let webview = match wry::WebViewBuilder::new()
-            .with_url("https://www.pathofexile.com/login")
-            .build(&window) {
-            Ok(v) => v,
-            Err(e) => { log(&format!("poe login webview failed: {e}"));
-                let _ = tx.send(Err(format!("Login webview failed ({e}). Use Open login in browser below, then paste the POESESSID session."))); return; }
+        let out = std::process::Command::new(exe)
+            .arg(LOGIN_CHILD_ARG)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let out = match out {
+            Ok(o) => o,
+            Err(e) => { log(&format!("poe login child spawn failed: {e}"));
+                let _ = tx.send(Err(LOGIN_FAIL_UI.into())); return; }
         };
-        window.set_visible(true);
-        window.set_focus();
-        log("poe login window open, loading official login page");
-        let mut tx = Some(tx);
-        // v0.1.44: the window can open already logged in (persistent
-        // webview profile) with the page still on /login. The old
-        // poll skipped every /login URL, so an existing session was
-        // never captured and it waited for a relogin that never came.
-        // Poll the cookies from the first tick, whatever the URL:
-        // verify_session (/api/profile) is what proves the cookie is
-        // a logged-in account, not the page path.
-        let started = std::time::Instant::now();
-        let mut last_check: Option<std::time::Instant> = None;
-        let mut poll = vaal_core::auth::SessionCapturePoll::default();
-        let mut last_meta: Vec<String> = Vec::new();
-        event_loop.run(move |event, _, control_flow| {
-            *control_flow = ControlFlow::Poll;
-            if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
-                if let Some(tx) = tx.take() {
-                    let _ = tx.send(Err("Login cancelled.".into()));
-                }
-                *control_flow = ControlFlow::Exit;
-                return;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().next().unwrap_or("").trim().to_string();
+        log(&format!("poe login child exited status={} result={}",
+            out.status, if line.starts_with("OK\t") { "ok" } else { "not-ok" }));
+        if let Some(account) = line.strip_prefix("OK\t").filter(|a| !a.is_empty()) {
+            // Child already stored the session DPAPI; load it here
+            // so trade requests pick up the account bucket now.
+            if vaal_core::auth::load_session() {
+                let _ = tx.send(Ok((String::new(), account.to_string())));
+            } else {
+                log("poe login child stored session but parent load failed");
+                let _ = tx.send(Err(LOGIN_FAIL_UI.into()));
             }
-            if tx.is_none() { return; }
-            if let Some(t) = last_check {
-                if t.elapsed() < std::time::Duration::from_millis(500) { return; }
-            }
-            last_check = Some(std::time::Instant::now());
-            // All cookies plus the my-account URL jar: POESESSID is
-            // httpOnly on .pathofexile.com and WebView2 may list a
-            // stale anonymous host cookie first. Try every
-            // candidate, domain cookie first. Metadata logged,
-            // values never.
-            let mut jar = webview.cookies().unwrap_or_default();
-            if let Ok(mut more) = webview.cookies_for_url("https://www.pathofexile.com/my-account") {
-                jar.append(&mut more);
-            }
-            let meta: Vec<String> = jar.iter()
-                .filter(|c| c.name() == "POESESSID")
-                .map(|c| format!("domain={:?} path={:?} http_only={:?} secure={:?} value_len={}",
-                    c.domain(), c.path(), c.http_only(), c.secure(), c.value().len()))
-                .collect();
-            if meta != last_meta {
-                log(&format!("poe login cookie jar total={} poesessid={} [{}]",
-                    jar.len(), meta.len(), meta.join("; ")));
-                last_meta = meta;
-            }
-            let cands = vaal_core::auth::order_session_candidates(jar.iter()
-                .filter(|c| c.name() == "POESESSID")
-                .map(|c| (c.value().to_string(),
-                          c.domain().map(String::from),
-                          c.path().map(String::from),
-                          c.http_only()))
-                .collect());
-            for sess in cands {
-                if !poll.should_verify(&sess, started.elapsed().as_millis() as u64) { continue; }
-                log("poe login verifying a POESESSID candidate against /api/profile");
-                if let Some(account) = vaal_core::auth::verify_session(&sess) {
-                    log(&format!("poe login verified account={account}, sending to settings"));
-                    if let Some(tx) = tx.take() { let _ = tx.send(Ok((sess, account))); }
-                    *control_flow = ControlFlow::Exit;
-                    return;
-                }
-                log("poe login candidate not a logged-in account, trying next / still waiting");
-            }
-        });
-        }));
-        if let Err(e) = result {
-            let msg = e.downcast_ref::<&str>().map(|v| v.to_string())
-                .or_else(|| e.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".into());
-            log(&format!("poe login window panicked: {msg}"));
-            let _ = tx2.send(Err(format!(
-                "Login window failed to open ({msg}). Use Open login in browser below, then paste the POESESSID session.")));
+        } else if line == "ERR\tcancelled" {
+            let _ = tx.send(Err("Login cancelled.".into()));
+        } else {
+            let _ = tx.send(Err(LOGIN_FAIL_UI.into()));
         }
     });
     rx
@@ -884,6 +817,145 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
     let (tx, rx) = channel();
     let _ = tx.send(Err("Login window is Windows only in this build.".into()));
     rx
+}
+
+/// Child-process entry: main thread, tao loop, cookie poll,
+/// verify, DPAPI store, one stdout line out. Exit code mirrors it.
+#[cfg(windows)]
+fn run_login_child() -> i32 {
+    use std::io::Write;
+    let result = std::panic::catch_unwind(login_window_blocking);
+    let (line, code) = match result {
+        Ok(Ok((sess, account))) => match vaal_core::auth::save_session(&sess) {
+            Ok(()) => { log(&format!("poe login child stored session account={account}"));
+                (format!("OK\t{account}"), 0) }
+            Err(e) => { log(&format!("poe login child store failed: {e}"));
+                ("ERR\tfailed".to_string(), 1) }
+        },
+        Ok(Err(kind)) => (format!("ERR\t{kind}"), 1),
+        Err(e) => {
+            let msg = e.downcast_ref::<&str>().map(|v| v.to_string())
+                .or_else(|| e.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".into());
+            log(&format!("poe login child panicked: {msg}"));
+            ("ERR\tfailed".to_string(), 1)
+        }
+    };
+    println!("{line}");
+    let _ = std::io::stdout().flush();
+    code
+}
+#[cfg(not(windows))]
+fn run_login_child() -> i32 { println!("ERR\tfailed"); 1 }
+
+/// The login window itself, blocking, on the calling (main)
+/// thread. Err is a short kind only: cancelled or failed. Raw
+/// tao/wry errors are logged here, never returned to any UI.
+#[cfg(windows)]
+fn login_window_blocking() -> Result<(String, String), &'static str> {
+    use tao::{event::{Event, WindowEvent},
+              event_loop::{ControlFlow, EventLoopBuilder},
+              window::WindowBuilder};
+    // No with_any_thread: this IS the main thread of the child.
+    let event_loop = EventLoopBuilder::new().build();
+    let window = WindowBuilder::new()
+        .with_title("Log in to Path of Exile")
+        .with_inner_size(tao::dpi::LogicalSize::new(900.0, 700.0))
+        .with_visible(true)
+        .with_focused(true)
+        .with_always_on_top(true)
+        .build(&event_loop)
+        .map_err(|e| { log(&format!("poe login window failed: {e}")); "failed" })?;
+    let webview = wry::WebViewBuilder::new()
+        .with_url("https://www.pathofexile.com/login")
+        .build(&window)
+        .map_err(|e| { log(&format!("poe login webview failed: {e}")); "failed" })?;
+    window.set_visible(true);
+    window.set_focus();
+    log("poe login window open in child process, loading official login page");
+    // Poll cookies from the first tick, whatever the URL: an
+    // already logged-in profile opens on /login showing the
+    // account, capture must not wait for a relogin. Every
+    // POESESSID candidate is tried, domain cookie first,
+    // /api/profile proves it. Metadata logged, values never.
+    let started = std::time::Instant::now();
+    let mut last_check: Option<std::time::Instant> = None;
+    let mut poll = vaal_core::auth::SessionCapturePoll::default();
+    let mut last_meta: Vec<String> = Vec::new();
+    let mut outcome: Option<Result<(String, String), &'static str>> = None;
+    event_loop.run(move |event, _, control_flow| {
+        // Wait with a timeout, not Poll: Poll spins a core at
+        // 100% for the whole login, which reads as app lag.
+        *control_flow = ControlFlow::WaitUntil(
+            std::time::Instant::now() + std::time::Duration::from_millis(250));
+        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+            if outcome.is_none() { outcome = Some(Err("cancelled")); }
+            finish_login_child(&outcome);
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        if outcome.is_some() { *control_flow = ControlFlow::Exit; return; }
+        if let Some(t) = last_check {
+            if t.elapsed() < std::time::Duration::from_millis(500) { return; }
+        }
+        last_check = Some(std::time::Instant::now());
+        let mut jar = webview.cookies().unwrap_or_default();
+        if let Ok(mut more) = webview.cookies_for_url("https://www.pathofexile.com/my-account") {
+            jar.append(&mut more);
+        }
+        let meta: Vec<String> = jar.iter()
+            .filter(|c| c.name() == "POESESSID")
+            .map(|c| format!("domain={:?} path={:?} http_only={:?} secure={:?} value_len={}",
+                c.domain(), c.path(), c.http_only(), c.secure(), c.value().len()))
+            .collect();
+        if meta != last_meta {
+            log(&format!("poe login cookie jar total={} poesessid={} [{}]",
+                jar.len(), meta.len(), meta.join("; ")));
+            last_meta = meta;
+        }
+        let cands = vaal_core::auth::order_session_candidates(jar.iter()
+            .filter(|c| c.name() == "POESESSID")
+            .map(|c| (c.value().to_string(),
+                      c.domain().map(String::from),
+                      c.path().map(String::from),
+                      c.http_only()))
+            .collect());
+        for sess in cands {
+            if !poll.should_verify(&sess, started.elapsed().as_millis() as u64) { continue; }
+            log("poe login verifying a POESESSID candidate against /api/profile");
+            if let Some(account) = vaal_core::auth::verify_session(&sess) {
+                log(&format!("poe login verified account={account}"));
+                outcome = Some(Ok((sess, account)));
+                finish_login_child(&outcome);
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
+            log("poe login candidate not a logged-in account, trying next / still waiting");
+        }
+    });
+    // tao run() diverges on Windows (process exits inside), so
+    // reaching here means the loop returned: report what we have.
+    outcome.unwrap_or(Err("cancelled"))
+}
+
+/// tao EventLoop::run never returns on Windows, so the child
+/// stores, prints its one line and exits from inside the loop.
+#[cfg(windows)]
+fn finish_login_child(outcome: &Option<Result<(String, String), &'static str>>) {
+    use std::io::Write;
+    let (line, code) = match outcome {
+        Some(Ok((sess, account))) => match vaal_core::auth::save_session(sess) {
+            Ok(()) => { log(&format!("poe login child stored session account={account}"));
+                (format!("OK\t{account}"), 0) }
+            Err(e) => { log(&format!("poe login child store failed: {e}"));
+                ("ERR\tfailed".to_string(), 1) }
+        },
+        Some(Err(kind)) => (format!("ERR\t{kind}"), 1),
+        None => ("ERR\tfailed".to_string(), 1),
+    };
+    println!("{line}");
+    let _ = std::io::stdout().flush();
+    std::process::exit(code);
 }
 
 /// Lucide icon drawn as clean stroke paths (24x24 grid), no box
@@ -979,9 +1051,17 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
                    options: &[String]) -> Option<String> {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click());
-    let open_id = egui::Id::new(id).with("open");
-    let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-    if resp.clicked() { open = !open; }
+    // egui popup_below_widget only renders while the popup id is
+    // open in egui memory (Memory::toggle_popup). The old code
+    // flipped its own bool and never opened the popup, so clicks
+    // did nothing at all (Leonardo v0.1.50). Drive the real popup
+    // state, repaint at once so it feels instant, not lagged.
+    let popup_id = egui::Id::new(id).with("popup");
+    if resp.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(popup_id));
+        ui.ctx().request_repaint();
+    }
+    let open = ui.memory(|mem| mem.is_popup_open(popup_id));
     ui.painter().rect_filled(rect, 0.0, INPUT_BG);
     ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32,
         if open { SOFT_GOLD } else { SETTINGS_BORDER }));
@@ -991,9 +1071,8 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
         egui::pos2(rect.max.x - 20.0, rect.center().y), 18.0, SOFT_GOLD);
     let mut picked = None;
     if open {
-        let popup_id = egui::Id::new(id).with("popup");
         egui::popup::popup_below_widget(ui, popup_id, &resp,
-            egui::popup::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            egui::popup::PopupCloseBehavior::CloseOnClick, |ui| {
                 ui.set_width(width - 16.0);
                 egui::Frame::none().fill(CARD).show(ui, |ui| {
                     for opt in options {
@@ -1011,9 +1090,8 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
                     }
                 });
             });
-        if picked.is_some() || resp.clicked_elsewhere() { open = false; }
+        if picked.is_some() { ui.ctx().request_repaint(); }
     }
-    ui.data_mut(|d| d.insert_temp(open_id, open));
     picked
 }
 
@@ -2017,14 +2095,20 @@ impl App {
         if let Some(rx) = &self.login_rx {
             match rx.try_recv() {
                 Ok(Ok((sess, account))) => {
-                    match vaal_core::auth::save_session(&sess) {
+                    // Empty sess: login child already stored it
+                    // DPAPI and parent loaded it. Pasted session
+                    // arrives with a value and stores here.
+                    let stored = if sess.is_empty() { Ok(()) }
+                        else { vaal_core::auth::save_session(&sess) };
+                    match stored {
                         Ok(()) => {
                             self.settings.poe_account = account.clone();
                             let _ = self.settings.save();
                             self.login_status = format!("Logged in as {account}. Searches use your account rate limit.");
                             log(&format!("poe login status updated live account={account}"));
                         }
-                        Err(e) => self.login_status = format!("Could not store session securely: {e}"),
+                        Err(e) => { log(&format!("poe login store failed: {e}"));
+                            self.login_status = "Could not store the session securely. Try again.".into(); }
                     }
                     self.login_rx = None;
                 }
@@ -2034,7 +2118,7 @@ impl App {
                     self.login_status = "Login window closed without a result. Try again, or use Open login in browser and paste the POESESSID session.".into();
                     self.login_rx = None;
                 }
-                Err(_) => { ctx.request_repaint_after(std::time::Duration::from_millis(500)); }
+                Err(_) => {} // repaint scheduled below, once
             }
         }
         if self.login_rx.is_some() {
@@ -2188,7 +2272,7 @@ impl App {
                             if ui.checkbox(&mut start, "Start with Windows").changed() {
                                 match set_autostart(start) {
                                     Ok(()) => { self.settings.start_with_windows = start; changed = true; }
-                                    Err(e) => { lock_state(&self.state).status = format!("Autostart failed: {e}"); }
+                                    Err(e) => { log(&format!("autostart failed: {e}")); lock_state(&self.state).status = "Start with Windows could not be changed.".into(); }
                                 }
                             }
                             ui.label(txt("Off by default. When on, Vaal Value starts in the tray at Windows login.", 10.5, MUTED));
@@ -3375,6 +3459,10 @@ impl eframe::App for App {
             if self.divine_icon.is_none() { self.divine_icon = self.currency_icons.get("divine").cloned(); }
             if self.exalted_icon.is_none() { self.exalted_icon = self.currency_icons.get("exalted").cloned(); }
         }
+        // Overlay-only texture work is skipped in settings: the
+        // item/listing byte clones below ran every settings frame
+        // for a panel that is not even on screen (lag feel).
+        if !self.show_settings {
         // Specific socketable icons decode on UI thread, by name.
         {
             let downloaded: Vec<(String, Vec<u8>)> = {
@@ -3451,6 +3539,7 @@ impl eframe::App for App {
                 }
             }
         }
+        } // end overlay-only texture work
         // Hotkey and tray events arrive from the background pump
         // thread, which wakes us with request_repaint even while the
         // window is hidden in the tray.
@@ -3638,7 +3727,7 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
         }
-        if lock_state(&self.state).checking {
+        if !self.show_settings && lock_state(&self.state).checking {
             // 4fps while checking or counting down the rate limit,
             // so the timer visibly ticks without a repaint loop.
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -4245,6 +4334,12 @@ fn spawn_event_pump(_ctx: egui::Context, _tx: Sender<AppEvent>) {
 
 fn main() -> eframe::Result {
     vaal_core::log::install_panic_hook();
+    // Login child process: own main thread for tao/wry, bypasses
+    // the single-instance lock, exits from inside its loop.
+    if std::env::args().any(|a| a == LOGIN_CHILD_ARG) {
+        log("poe login child process starting");
+        std::process::exit(run_login_child());
+    }
     log(&format!("startup Vaal Value {VERSION}"));
     // Single instance: a second copy would fight the first for the
     // same global hotkeys and tray. Localhost UDP bind as the lock.

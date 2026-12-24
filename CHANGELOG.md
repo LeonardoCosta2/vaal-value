@@ -1,3 +1,8 @@
+## 0.1.51
+- Login window runs in a separate child process (same exe, --poe-login-window) so tao/wry owns a real main thread: side-thread window creation died with os error 0 next to the eframe loop. Child verifies and DPAPI-stores the session itself, prints only the account name back; cookie never crosses processes. Raw tao/wry errors go to the log only, UI shows one clean sentence. Login loop waits instead of Poll-spinning a core.
+- Settings dropdowns actually open: egui popup_below_widget only renders while the popup is open in egui memory, and the custom dropdown never toggled it. Click toggles the real popup and repaints at once.
+- Settings lag: overlay-only item/listing/socketable texture clones and the checking repaint are skipped while settings is open; duplicate login repaint removed.
+
 ## 0.1.50
 - Victory Tether belt fixed: rare-base flavour sentence ("It is our hands that join.") never becomes a New modifier, pseudo row shows only Pseudo (never New), situational spell-damage-during-flask and remnants-chance suffixes start unchecked (live audit: full set matched 0, without those two 4 instant listings; pseudo, charm-slot implicit, cast implicit and mana regeneration stay checked).
 - Tier label immediately after the end of the modifier text in the overlay too, painted after the last wrapped row like the preview; row height is the real text height, so a wrapped second line never overlaps the origin line below.
