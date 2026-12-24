@@ -290,7 +290,7 @@ pub const COMPARE_FOOTER_H: f32 = 32.0;
 /// (scrollbar included). Old code solved from COMPARE_WIDTH and
 /// then added card padding inside the row columns, overflowing
 /// every row by the padding: the broken design Leonardo saw.
-/// Invariant: padding + value + name + tier == card_w exactly,
+/// Invariant: padding*2 + value + name + tier == card_w exactly,
 /// and card_w*2 + gap == available exactly.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompareLayout { pub card_w: f32, pub inner_w: f32,
@@ -298,7 +298,9 @@ pub struct CompareLayout { pub card_w: f32, pub inner_w: f32,
 pub fn compare_layout(available: f32) -> CompareLayout {
     let card_w = ((available - COMPARE_CARD_GAP) / 2.0).max(120.0);
     let inner_w = card_w - COMPARE_CARD_PADDING * 2.0;
-    let name_w = (card_w - COMPARE_CARD_PADDING
+    // Both paddings reserved: old math left the tier column
+    // flush against the card edge with no right padding.
+    let name_w = (card_w - COMPARE_CARD_PADDING * 2.0
         - COMPARE_VALUE_COL - COMPARE_TIER_COL).max(40.0);
     let header_text_w = (inner_w - ITEM_IMG_BOX - ITEM_GRID_GAP).max(40.0);
     CompareLayout { card_w, inner_w, name_w, header_text_w }
@@ -308,10 +310,27 @@ pub fn compare_layout(available: f32) -> CompareLayout {
 /// can never disagree (old code used two different formulas).
 pub fn compare_row_height(ours: Option<&str>, theirs: Option<&str>,
                           name_w: f32) -> f32 {
-    let chars = ours.map(|t| t.chars().count()).unwrap_or(0)
-        .max(theirs.map(|t| t.chars().count()).unwrap_or(0)) as f32;
-    let chars_per_line = (name_w / 5.6).max(8.0);
-    let lines = (chars / chars_per_line).ceil().clamp(1.0, 3.0);
+    // Name column shows the line without its number, wrapped by
+    // words. Estimate with real word wrap at a conservative
+    // 5.9px/char (Inter 11px) so long mods never clip or overlap
+    // the next row; both sides share the taller height.
+    fn wrapped_lines(text: &str, name_w: f32) -> f32 {
+        let chars_per_line = (name_w / 5.9).max(8.0);
+        let mut lines = 1.0f32; let mut used = 0.0f32;
+        for word in text.split_whitespace() {
+            let w = word.chars().count() as f32;
+            if used > 0.0 && used + 1.0 + w > chars_per_line {
+                lines += 1.0; used = w;
+            } else {
+                used += if used > 0.0 { 1.0 + w } else { w };
+            }
+            while used > chars_per_line { lines += 1.0; used -= chars_per_line; }
+        }
+        lines
+    }
+    let lines = ours.map(|t| wrapped_lines(t, name_w)).unwrap_or(1.0)
+        .max(theirs.map(|t| wrapped_lines(t, name_w)).unwrap_or(1.0))
+        .clamp(1.0, 4.0);
     lines * 15.0 + COMPARE_ROW_PADDING_Y * 2.0
 }
 
@@ -368,7 +387,7 @@ mod tests {
         for available in [536.0, 524.0, 488.0] {
             let l = compare_layout(available);
             assert_eq!(l.card_w * 2.0 + COMPARE_CARD_GAP, available);
-            assert_eq!(COMPARE_CARD_PADDING + COMPARE_VALUE_COL
+            assert_eq!(COMPARE_CARD_PADDING * 2.0 + COMPARE_VALUE_COL
                 + l.name_w + COMPARE_TIER_COL, l.card_w);
             assert_eq!(l.inner_w + COMPARE_CARD_PADDING * 2.0, l.card_w);
             assert!(l.header_text_w > 40.0);
@@ -379,6 +398,22 @@ mod tests {
                                           Some("+38% to Lightning Resistance"), l.name_w));
             assert!(compare_row_height(None, None, l.name_w) >= 25.0);
         }
+    }
+    #[test] fn compare_long_mods_get_taller_rows() {
+        // Realistic long mods from Leonardo items: height grows
+        // with wrapped lines, identical whichever side is longer,
+        // header columns fit inside the card.
+        let l = compare_layout(524.0);
+        let long = "Gain 49% of Damage as Extra Chaos Damage";
+        let longer = "+2 to Level of all Spell Skills and 38% increased Cast Speed with Minions";
+        let h_long = compare_row_height(Some(long), Some("+38% to Cold Resistance"), l.name_w);
+        let h_longer = compare_row_height(Some(longer), Some(long), l.name_w);
+        assert!(h_long >= 40.0, "long mod row {h_long}");
+        assert!(h_longer > h_long, "{h_longer} vs {h_long}");
+        assert_eq!(h_longer, compare_row_height(Some(long), Some(longer), l.name_w));
+        assert!(COMPARE_CARD_PADDING + ITEM_IMG_BOX + ITEM_GRID_GAP
+            + l.header_text_w + COMPARE_CARD_PADDING <= l.card_w + 0.01);
+        assert!(l.name_w >= 120.0, "name column usable: {}", l.name_w);
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (43, 46, 54));

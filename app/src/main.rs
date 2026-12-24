@@ -345,7 +345,6 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         log(&format!("live trade search start generation={generation} item={} league={}", item.name, settings.league));
         match trade::search(&settings.league, &item, settings.divine_rate_exalted, settings.chaos_per_divine) {
             Ok(result) if is_current(&state, generation) => {
-                let result_relaxed = result.relaxed;
                 // Generic no-stat listings never price the item.
                 let est = if result.generic { None } else { estimate(&result.listings) };
                 let mut s = lock_state(&state);
@@ -371,10 +370,12 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.checked_at_unix = now_unix();
                 s.last_known = None;
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
-                s.status = if result_generic {
+                s.status = if result_total == 0 {
+                    // EE2 exactly: zero is zero, no auto-relax and
+                    // no price. User unchecks a modifier, Search.
+                    "No listings with these filters. Uncheck a modifier and press Search.".into()
+                } else if result_generic {
                     "No similar listings with these modifiers. No suggested price from generic listings.".into()
-                } else if est.is_some() && result_relaxed > 0 {
-                    format!("Live, broader search (level {result_relaxed}): exact filters had no listings.")
                 } else if est.is_some() { "Live".into() }
                     else { "No valid instant buyout listings. No price invented.".into() };
                 log(&format!("timing phase=price_ready ms={} total={result_total} listings={}",
@@ -2008,16 +2009,24 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                 Some(line) => {
                                     let (prefix, value, suffix) = split_mod_value(line);
                                     // Value column fixed, right aligned.
+                                    // Value column holds ONLY the
+                                    // number. Old code put prefix+value
+                                    // ("Gain 49%") in 52px and truncated
+                                    // long mods: the broken compare.
                                     cell(ui, d::COMPARE_VALUE_COL, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {
                                         ui.add_space(4.0);
                                         ui.add(egui::Label::new(xbold(
-                                            &format!("{prefix}{value}"),
+                                            &value,
                                             d::COMPARE_MOD_SIZE + 1.0, value_color)).truncate());
                                     });
                                     cell(ui, layout.name_w, row_h, egui::Layout::top_down(egui::Align::Min), |ui| {
                                         ui.add_space(4.0);
-                                        ui.label(txt(suffix.trim_start(),
-                                            d::COMPARE_MOD_SIZE, col(d::MOD_LINE_COLOR)));
+                                        let name_text = format!("{}{}", prefix.trim(),
+                                            if prefix.trim().is_empty() { suffix.trim_start().to_string() }
+                                            else { format!(" {}", suffix.trim()) });
+                                        ui.add(egui::Label::new(txt(&name_text,
+                                            d::COMPARE_MOD_SIZE, col(d::MOD_LINE_COLOR)))
+                                            .wrap_mode(egui::TextWrapMode::Wrap));
                                     });
                                     // Tier / diff column fixed, right aligned.
                                     cell(ui, d::COMPARE_TIER_COL, row_h, egui::Layout::right_to_left(egui::Align::Min), |ui| {

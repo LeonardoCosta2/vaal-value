@@ -510,11 +510,10 @@ pub fn open_in_trade_url(league: &str, search_id: &str) -> String {
 
 fn urlencode(s: &str) -> String { s.replace(' ', "%20") }
 
-/// "10000+ listings" info line, EE2 style: total is capped by
-/// GGG at 10000, we fetch only the cheapest 10.
-pub fn total_label(total: u64, shown: usize) -> String {
-    if total >= 10_000 { format!("10000+ listings · showing cheapest {shown}") }
-    else if total > shown as u64 { format!("{total} listings · showing cheapest {shown}") }
+/// Plain total info, Leonardo v0.1.22: never "showing cheapest",
+/// that framing hid that a broadened pool was pricing the item.
+pub fn total_label(total: u64, _shown: usize) -> String {
+    if total >= 10_000 { "10000+ listings".into() }
     else { format!("{total} listings") }
 }
 pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8,
@@ -524,59 +523,6 @@ pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total:
     /// Rings. UI shows no similar listings instead.
     pub generic: bool }
 
-/// One search attempt body at a relaxation level. Level 0 is the
-/// EE2-like default (selected mods, 90 percent mins, rarity and
-/// ilvl off). Zero listings relax progressively instead of showing
-/// nothing: 1 lowers mins, 2 keeps the 4 strongest mods, 3 drops
-/// stat filters and corrupted, keeping base/name only.
-pub fn relaxed_body(item: &Item, stats: Option<&StatIndex>, level: u8) -> (Value, Vec<String>) {
-    // Search principle (Leonardo): never exact name for rare/magic,
-    // search by what the item contains: base + mods/rolls. Unique
-    // name only identifies the unique, price by its rolls. Currency
-    // by currency id (exchange path, never here).
-    let mut it = item.clone();
-    // Weakest first: dead/utility mods, then high tier number, then
-    // small rolls. Dropping one by one beats jumping to generic.
-    fn weakness(m: &crate::parser::Modifier) -> (u8, u8, i64) {
-        let n = m.name.to_lowercase();
-        let dead = if n.contains("accuracy") || n.contains("evasion")
-            || n.contains("rarity of items") || n.contains("light radius") { 0 } else { 1 };
-        (dead, m.tier.unwrap_or(3), -(m.value.unwrap_or(0.0).abs() as i64))
-    }
-    let mut enabled: Vec<usize> = it.modifiers.iter().enumerate()
-        .filter(|(_, m)| m.enabled).map(|(i, _)| i).collect();
-    // Implicit base mods are identity, drop them last.
-    enabled.sort_by_key(|&i| {
-        let m = &it.modifiers[i];
-        (m.origin == crate::parser::Origin::Implicit, weakness(m))
-    });
-    // Smarter first try (Leonardo: weak-attribute items zeroed,
-    // then a slow relax chain). Level 0 already drops dead mods
-    // and tier 4+ noise and caps at the 5 strongest, mins at 90%
-    // of the EE2 min. At most 2 relax steps after that: level 1
-    // keeps 3 strongest at 80%, level 2 keeps 2 at 70%.
-    let keep = match level { 0 => 5, 1 => 3, _ => 2 };
-    let scale = match level { 0 => 0.9, 1 => 0.8, _ => 0.7 };
-    let total_enabled = enabled.len();
-    for (rank, i) in enabled.into_iter().enumerate() {
-        let m = &it.modifiers[i];
-        let dead = weakness(m).0 == 0;
-        let weak_tier = m.tier.map(|t| t >= 4).unwrap_or(false)
-            && m.origin != crate::parser::Origin::Implicit;
-        // Rank is weakest-first, so the tail is the strongest.
-        let beyond_keep = total_enabled.saturating_sub(rank) > keep;
-        if beyond_keep || (level == 0 && (dead || weak_tier)
-            && total_enabled > 2) {
-            it.modifiers[i].enabled = false;
-        } else if let Some(min) = it.modifiers[i].min {
-            it.modifiers[i].min = Some((min * scale).floor());
-        }
-    }
-    // Never relax to a no-stat generic search for an item with mods:
-    // keep at least the strongest mod at every level.
-    search_body_with_stats(&it, stats)
-}
-pub const RELAX_LEVELS: u8 = 3; // first try + at most 2 relax steps
 /// Generic = no stat filters while the item has enabled mods.
 pub fn is_generic_body(item: &Item, body: &Value) -> bool {
     item.modifiers.iter().any(|m| m.enabled)
@@ -620,62 +566,47 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         item.name, item.base, item.rarity, item.corrupted,
         item.modifiers.iter().filter(|m| m.enabled).count(),
         stats.as_ref().map(|s| s.len()).unwrap_or(0)));
-    let mut last: Option<SearchResult> = None;
-    for level in 0..RELAX_LEVELS {
-        // One search attempt first. Relaxing spends another search
-        // and only happens on a genuine zero while the header
-        // budget allows it; tight budget returns the zero result
-        // instead of burning the last hits into a 429.
-        if level > 0 && !crate::ratelimit::relax_allowed() {
-            crate::log::log(&format!(
-                "trade relax stopped at level={level}, rate budget tight or cooling down {}s",
-                rate_limit_remaining_secs()));
-            break;
-        }
-        let (body, unmapped) = relaxed_body(item, stats.as_ref(), level);
-        crate::log::log(&format!("trade search attempt level={level} path=/api/trade2/search/poe2/{} {} query_json={}",
-            urlencode(league), body_summary(&body), body["query"].to_string()));
-        let t_attempt = std::time::Instant::now();
-        let (status, v) = trade_post_json(&search_url(league), &body)?;
-        crate::log::log(&format!("trade timing phase=search level={level} ms={}",
-            t_attempt.elapsed().as_millis()));
-        if !(200..300).contains(&status) {
-            // 429 or any HTTP error: stop. Relaxing after an error
-            // only burns the rate limit (v0.1.7: 400s then 429 60s).
-            return Err(http_error_status(status, &v, "search"));
-        }
-        let id = v["id"].as_str().unwrap_or_default().to_string();
-        let total = v["total"].as_u64().unwrap_or(0);
-        // Fetch only the first 10 ids initially: one fetch call
-        // per search, half the requests of the old 20-id chunks.
-        let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(FETCH_MAX_IDS)
-            .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-        crate::log::log(&format!("trade search attempt level={level} http={status} total={total} result_ids={} unmapped={}",
-            ids.len(), unmapped.len()));
-        if total == 0 || ids.is_empty() {
-            // Only a genuine zero-result search relaxes.
-            last = Some(SearchResult { id, listings: vec![], total, unmapped, relaxed: level, generic: is_generic_body(item, &body) });
-            continue;
-        }
-        // Fetch in chunks of at most 10 ids with realm=poe2.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64).unwrap_or(0);
-        crate::log::log(&format!(
-            "trade fetch path=/api/trade2/fetch/<{} ids>?query={}&realm=poe2", ids.len(), id));
-        let t_fetch = std::time::Instant::now();
-        let (fstatus, fv) = trade_get_json(&fetch_url(&ids, &id))?;
-        crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={}",
-            t_fetch.elapsed().as_millis(), t0.elapsed().as_millis()));
-        if !(200..300).contains(&fstatus) {
-            return Err(http_error_status(fstatus, &fv, "fetch"));
-        }
-        let (listings, skipped) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
-        crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
-        crate::log::log(&format!("trade search done level={level} listings={} skipped_currency={skipped}", listings.len()));
-        return Ok(SearchResult { id, listings, total, unmapped, relaxed: level, generic: is_generic_body(item, &body) });
+    // EE2 exactly (Leonardo v0.1.22): ONE query with the default
+    // enabled filters and mins as shown in the checkboxes. No
+    // auto-relax, no silently dropping key mods, no broad pool.
+    // Zero means zero and no price; the user unchecks a modifier
+    // and presses Search, like Exiled Exchange.
+    let (body, unmapped) = search_body_with_stats(item, stats.as_ref());
+    crate::log::log(&format!("trade search single query path=/api/trade2/search/poe2/{} {} query_json={}",
+        urlencode(league), body_summary(&body), body["query"].to_string()));
+    let t_attempt = std::time::Instant::now();
+    let (status, v) = trade_post_json(&search_url(league), &body)?;
+    crate::log::log(&format!("trade timing phase=search ms={}", t_attempt.elapsed().as_millis()));
+    if !(200..300).contains(&status) {
+        return Err(http_error_status(status, &v, "search"));
     }
-    crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
-    Ok(last.unwrap_or(SearchResult { id: String::new(), listings: vec![], total: 0, unmapped: vec![], relaxed: RELAX_LEVELS - 1, generic: false }))
+    let id = v["id"].as_str().unwrap_or_default().to_string();
+    let total = v["total"].as_u64().unwrap_or(0);
+    let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(FETCH_MAX_IDS)
+        .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    crate::log::log(&format!("trade search http={status} total={total} result_ids={} unmapped={}",
+        ids.len(), unmapped.len()));
+    if total == 0 || ids.is_empty() {
+        crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
+        return Ok(SearchResult { id, listings: vec![], total, unmapped,
+            relaxed: 0, generic: is_generic_body(item, &body) });
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64).unwrap_or(0);
+    crate::log::log(&format!(
+        "trade fetch path=/api/trade2/fetch/<{} ids>?query={}&realm=poe2", ids.len(), id));
+    let t_fetch = std::time::Instant::now();
+    let (fstatus, fv) = trade_get_json(&fetch_url(&ids, &id))?;
+    crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={}",
+        t_fetch.elapsed().as_millis(), t0.elapsed().as_millis()));
+    if !(200..300).contains(&fstatus) {
+        return Err(http_error_status(fstatus, &fv, "fetch"));
+    }
+    let (listings, skipped) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
+    crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
+    crate::log::log(&format!("trade search done listings={} skipped_currency={skipped}", listings.len()));
+    Ok(SearchResult { id, listings, total, unmapped, relaxed: 0,
+        generic: is_generic_body(item, &body) })
 }
 
 fn http_error_status(status: u16, v: &Value, what: &str) -> TradeError {
@@ -934,13 +865,13 @@ mod waystone_currency_tests {
             assert_eq!(body["query"]["filters"]["map_filters"]["filters"]["map_tier"]["max"],tier);
             assert!(body["query"].get("type").is_none(), "waystone must not send type: {body}");
             assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"map.waystone");
-            let (b3,_)=relaxed_body(&it,None,2);
+            let (b3,_)=search_body_with_stats(&it,None);
             assert!(b3["query"].get("type").is_none());
             assert_eq!(b3["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"map.waystone");
             assert_eq!(b3["query"]["filters"]["map_filters"]["filters"]["map_tier"]["min"],tier);
         }
     }
-    #[test] fn marchioness_lunar_amulet_body_and_relaxation() {
+    #[test] fn marchioness_lunar_amulet_body_exact_base() {
         let t="Item Class: Amulets\nRarity: Rare\nMarchioness\nLunar Amulet\n--------\nItem Level: 82\n--------\n+38 to Spirit (implicit)\n+44 to Intelligence (suffix)\n+31% to Lightning Resistance (suffix)\n27% increased Cast Speed (suffix)\n+96 to maximum Life (prefix)\n+58 to maximum Mana (prefix)\n35% increased Spell Damage (prefix)";
         let it=parse_item(t);
         assert_eq!(it.base,"Lunar Amulet");
@@ -952,7 +883,7 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"nonunique");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["mirrored"]["option"],"false");
         assert!(body["query"].get("name").is_none(), "rare: no name filter");
-        let (b3,_)=relaxed_body(&it,None,2);
+        let (b3,_)=search_body_with_stats(&it,None);
         assert_eq!(b3["query"]["type"],"Lunar Amulet");
         // class-only base never searches plural type
         let mut class_only=it.clone(); class_only.base="Amulets".into();
@@ -961,13 +892,10 @@ mod waystone_currency_tests {
     #[test] fn fate_nail_search_by_contents_never_name_never_generic() {
         let t="Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 82\n--------\n10% increased Cast Speed (implicit)\n36% increased Chaos Damage (desecrated)\n20% increased Cast Speed (suffix)\n+24% to Cold Resistance (suffix)\n+34% to Lightning Resistance (suffix)\n+300 to Accuracy Rating (suffix)";
         let it=parse_item(t);
-        for level in 0..RELAX_LEVELS {
-            let (body,_)=relaxed_body(&it,None,level);
-            assert!(body["query"].get("name").is_none(), "rare never name level {level}: {body}");
-            assert_eq!(body["query"]["type"],"Pearl Ring");
-        assert!(body["query"].get("name").is_none(), "rare never by name");
-        }
-        // With a stat index, every level keeps at least one stat filter.
+        let (body,_)=search_body_with_stats(&it,None);
+        assert!(body["query"].get("name").is_none(), "rare never name: {body}");
+        assert_eq!(body["query"]["type"],"Pearl Ring");
+        // With a stat index, the single EE2 query keeps stat filters.
         let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
             {"id":"explicit","label":"Explicit","entries":[
                 {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"},
@@ -975,17 +903,18 @@ mod waystone_currency_tests {
                 {"id":"explicit.stat_4220027924","text":"#% to Cold Resistance","type":"explicit"},
                 {"id":"explicit.stat_1671376347","text":"#% to Lightning Resistance","type":"explicit"},
                 {"id":"explicit.stat_803737631","text":"+# to Accuracy Rating","type":"explicit"}]}]}));
-        for level in 0..RELAX_LEVELS {
-            let (body,_)=relaxed_body(&it,Some(&idx),level);
-            assert!(!is_generic_body(&it,&body), "level {level} generic: {body}");
-            let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
-            assert!(!filters.is_empty());
-            assert_eq!(filters.iter().filter(|f| f["id"].as_str().unwrap_or("").contains("2891184298")).count(),1);
-        }
-        // Accuracy (dead mod) drops already on the first try.
-        let (b2,_)=relaxed_body(&it,Some(&idx),0);
-        assert!(!b2["query"]["stats"][0]["filters"].as_array().unwrap().iter()
-            .any(|f| f["id"]=="explicit.stat_803737631"), "{b2}");
+        let (body,_)=search_body_with_stats(&it,Some(&idx));
+        assert!(!is_generic_body(&it,&body), "generic: {body}");
+        let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
+        assert!(!filters.is_empty());
+        assert_eq!(filters.iter().filter(|f| f["id"].as_str().unwrap_or("").contains("2891184298")).count(),1);
+        // No silent dropping: every EE2-default enabled mod that maps
+        // is in the one query at its shown min. Accuracy here is a
+        // plain-copy suffix with unknown tier, so EE2 default keeps
+        // it; only the user unchecking removes it.
+        let mins: Vec<f64> = filters.iter()
+            .filter_map(|f| f["value"]["min"].as_f64()).collect();
+        assert!(mins.contains(&27.0), "cast speed min 90% of 30: {body}");
     }
     #[test] fn ghoul_chant_exact_base_never_category_or_name() {
         let t="Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 82\n--------\n38% increased Cast Speed";
@@ -994,22 +923,19 @@ mod waystone_currency_tests {
         assert!(body["query"].get("name").is_none());
         assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none(), "{body}");
     }
-    #[test] fn woe_beads_gold_amulet_exact_base_all_levels() {
+    #[test] fn woe_beads_gold_amulet_exact_base() {
         let t="Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Fractured Desecrated Prefix Modifier \"Charged\" (Tier: 1) }\n+2 to Level of all Spell Skills\n+40% to Fire Resistance (suffix)";
         let it=parse_item(t);
-        for level in 0..RELAX_LEVELS {
-            let (body,_)=relaxed_body(&it,None,level);
-            assert_eq!(body["query"]["type"],"Gold Amulet","level {level}");
-            assert!(body["query"].get("name").is_none());
-            assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none(),"{body}");
-        }
+        let (body,_)=search_body_with_stats(&it,None);
+        assert_eq!(body["query"]["type"],"Gold Amulet");
+        assert!(body["query"].get("name").is_none());
+        assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none(),"{body}");
     }
     #[test] fn total_label_10000_plus() {
-        assert_eq!(total_label(10_000, 10), "10000+ listings · showing cheapest 10");
-        assert_eq!(total_label(25_000, 10), "10000+ listings · showing cheapest 10");
-        assert_eq!(total_label(42, 10), "42 listings · showing cheapest 10");
+        assert_eq!(total_label(10_000, 10), "10000+ listings");
+        assert_eq!(total_label(25_000, 10), "10000+ listings");
+        assert_eq!(total_label(75, 10), "75 listings");
         assert_eq!(total_label(6, 6), "6 listings");
-        assert_eq!(RELAX_LEVELS, 3);
     }
     #[test] fn rates_and_icons() {
         let v=json!({"core":{"rates":{"exalted":292.1,"chaos":23.57}}});
@@ -1045,7 +971,7 @@ mod fetch_fixture_tests {
             assert!(body["query"].get("name").is_none(), "unidentified must not send name: {body}");
             assert_eq!(body["query"]["type"], base);
             assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "unique");
-            let (b3,_) = relaxed_body(&it, None, 3);
+            let (b3,_) = search_body_with_stats(&it, None);
             assert_eq!(b3["query"]["type"], base);
             assert!(b3["query"].get("name").is_none());
         }
