@@ -27,6 +27,9 @@ pub struct Settings {
     #[serde(default)] pub leagues_updated_unix: i64,
     /// Logged-in PoE account name only (never the cookie itself).
     #[serde(default)] pub poe_account: String,
+    /// False until Welcome/settings finished once: a fresh install
+    /// lands on settings, never on an empty overlay.
+    #[serde(default)] pub first_run_done: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -38,7 +41,7 @@ impl Default for Settings {
             chat_commands: vec![], github_repo: String::new(),
             check_updates_on_open: true, instant_buyout_only: false,
             divine_rate_exalted: 0.0, divine_rate_updated_unix: 0, chaos_per_divine: 0.0,
-            leagues_cache: vec![], leagues_updated_unix: 0, poe_account: String::new() }
+            leagues_cache: vec![], leagues_updated_unix: 0, poe_account: String::new(), first_run_done: false }
     }
 }
 impl Settings {
@@ -80,6 +83,12 @@ impl Settings {
 mod tests {
     use super::*;
     #[test] fn start_with_windows_off_by_default() { assert!(!Settings::default().start_with_windows); }
+    #[test] fn first_run_lands_on_welcome_settings() {
+        assert!(!Settings::default().first_run_done);
+        let mut s = Settings::default(); s.first_run_done = true;
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(back.first_run_done);
+    }
     #[test] fn persistence_round_trip() {
         let mut s = Settings::default(); s.league = "Standard".into(); s.start_with_windows = true;
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();

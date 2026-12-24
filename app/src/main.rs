@@ -43,7 +43,12 @@ enum AppEvent {
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 // Colors come from vaal_core::design, extracted from the approved
 // reference HTML. These aliases are only for settings and chrome.
-const BG: egui::Color32 = egui::Color32::from_rgb(0x23, 0x2b, 0x3a);
+const BG: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x27, 0x36);
+const SIDEBAR: egui::Color32 = egui::Color32::from_rgb(0x18, 0x20, 0x2f);
+const CARD: egui::Color32 = egui::Color32::from_rgb(0x26, 0x33, 0x4a);
+const INPUT_BG: egui::Color32 = egui::Color32::from_rgb(0x14, 0x1c, 0x29);
+const SOFT_GOLD: egui::Color32 = egui::Color32::from_rgb(0xd8, 0xb4, 0x5a);
+const SETTINGS_BORDER: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x4a, 0x66);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
 const OVERLAY_SIZE: [f32; 2] = [620.0, 1100.0]; // slightly narrower (Leonardo v0.1.46)
@@ -768,13 +773,13 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
         let tx2 = tx.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         use tao::{event::{Event, WindowEvent},
-                  event_loop::{ControlFlow, EventLoop},
+                  event_loop::{ControlFlow, EventLoopBuilder},
                   platform::windows::EventLoopBuilderExtWindows,
                   window::WindowBuilder};
         // Login runs on its own thread (eframe owns the main
         // thread): without any_thread tao panics on Windows
         // before the window ever opens (Leonardo v0.1.46).
-        let mut builder = EventLoop::builder();
+        let mut builder = EventLoopBuilder::new();
         builder.with_any_thread(true);
         let event_loop = builder.build();
         let window = match WindowBuilder::new()
@@ -879,6 +884,137 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
     let (tx, rx) = channel();
     let _ = tx.send(Err("Login window is Windows only in this build.".into()));
     rx
+}
+
+/// Lucide icon drawn as clean stroke paths (24x24 grid), no box
+/// behind it. Kinds: settings, gem, keyboard, store, message,
+/// refresh, info, chevron-down, check.
+fn lucide_icon_at(ui: &egui::Ui, kind: &str, center: egui::Pos2, size: f32, color: egui::Color32) {
+    let p = ui.painter();
+    let k = size / 24.0;
+    let pt = |x: f32, y: f32| egui::pos2(center.x + (x - 12.0) * k, center.y + (y - 12.0) * k);
+    let stroke = egui::Stroke::new(2.0 * k, color);
+    let line = |pts: &[(f32, f32)]| {
+        p.add(egui::Shape::line(pts.iter().map(|&(x, y)| pt(x, y)).collect(), stroke));
+    };
+    match kind {
+        "chevron-down" => line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
+        "check" => line(&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]),
+        "info" => {
+            p.circle_stroke(center, 10.0 * k, stroke);
+            line(&[(12.0, 16.0), (12.0, 12.0)]);
+            p.circle_filled(pt(12.0, 8.0), 1.2 * k, color);
+        }
+        "gem" => {
+            line(&[(6.0, 3.0), (18.0, 3.0), (22.0, 9.0), (12.0, 22.0), (2.0, 9.0), (6.0, 3.0)]);
+            line(&[(2.0, 9.0), (22.0, 9.0)]);
+            line(&[(12.0, 22.0), (8.0, 9.0), (12.0, 3.0), (16.0, 9.0), (12.0, 22.0)]);
+        }
+        "keyboard" => {
+            p.rect_stroke(egui::Rect::from_min_max(pt(2.0, 6.0), pt(22.0, 18.0)), 2.0 * k, stroke);
+            for (x, y) in [(6.0,10.0),(10.0,10.0),(14.0,10.0),(18.0,10.0),
+                           (6.0,14.0),(18.0,14.0)] {
+                p.circle_filled(pt(x, y), 1.1 * k, color);
+            }
+            line(&[(9.0, 14.0), (15.0, 14.0)]);
+        }
+        "store" => {
+            line(&[(4.0, 7.0), (5.0, 3.0), (19.0, 3.0), (20.0, 7.0)]);
+            line(&[(4.0, 7.0), (4.0, 21.0), (20.0, 21.0), (20.0, 7.0)]);
+            line(&[(4.0, 7.0), (20.0, 7.0)]);
+            line(&[(9.0, 21.0), (9.0, 13.0), (15.0, 13.0), (15.0, 21.0)]);
+        }
+        "message" => {
+            line(&[(21.0, 15.0), (21.0, 5.0), (3.0, 5.0), (3.0, 15.0), (8.0, 15.0), (8.0, 20.0), (13.0, 15.0), (21.0, 15.0)]);
+        }
+        "refresh" => {
+            // Lucide refresh-cw: two arcs with arrow heads.
+            let arc = |a0: f32, a1: f32| {
+                let pts: Vec<egui::Pos2> = (0..=20).map(|i| {
+                    let a = a0 + (a1 - a0) * i as f32 / 20.0;
+                    pt(12.0 + 8.0 * a.cos(), 12.0 + 8.0 * a.sin())
+                }).collect();
+                p.add(egui::Shape::line(pts, stroke));
+            };
+            arc(-1.2, 2.2);
+            arc(1.95, 5.35);
+            line(&[(21.0, 3.0), (21.0, 8.0), (16.0, 8.0)]);
+            line(&[(3.0, 21.0), (3.0, 16.0), (8.0, 16.0)]);
+        }
+        _ => {
+            // Lucide settings gear: 8 teeth + center circle.
+            let mut pts: Vec<egui::Pos2> = Vec::new();
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                for (da, r) in [(-0.30f32, 6.4f32), (-0.16, 9.2), (0.16, 9.2), (0.30, 6.4)] {
+                    let (sin, cos) = (a + da).sin_cos();
+                    pts.push(egui::pos2(center.x + cos * r * size / 20.0,
+                                        center.y + sin * r * size / 20.0));
+                }
+            }
+            pts.push(pts[0]);
+            p.add(egui::Shape::line(pts, stroke));
+            p.circle_stroke(center, 3.0 * size / 20.0, stroke);
+        }
+    }
+}
+
+/// Soft gold primary button, dark text, no icon unless asked.
+fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add_sized([ui.available_width(), 44.0],
+        egui::Button::new(bold(label, 14.0, INPUT_BG))
+            .fill(SOFT_GOLD).stroke(egui::Stroke::NONE).rounding(0.0))
+}
+/// Dark secondary button, settings border, white text, no icon.
+fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add(egui::Button::new(bold(label, 13.0, TEXT))
+        .fill(INPUT_BG).stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
+        .rounding(0.0).min_size(egui::vec2(0.0, 36.0)))
+}
+
+/// Custom dropdown in our style, never the OS default and never
+/// egui ComboBox triangle: dark input box, Lucide ChevronDown in
+/// soft gold, popup card with soft gold check on the chosen row.
+fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
+                   options: &[String]) -> Option<String> {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click());
+    let open_id = egui::Id::new(id).with("open");
+    let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    if resp.clicked() { open = !open; }
+    ui.painter().rect_filled(rect, 0.0, INPUT_BG);
+    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32,
+        if open { SOFT_GOLD } else { SETTINGS_BORDER }));
+    ui.painter().text(egui::pos2(rect.min.x + 14.0, rect.center().y),
+        egui::Align2::LEFT_CENTER, selected, inter(14.0), TEXT);
+    lucide_icon_at(ui, "chevron-down",
+        egui::pos2(rect.max.x - 20.0, rect.center().y), 18.0, SOFT_GOLD);
+    let mut picked = None;
+    if open {
+        let popup_id = egui::Id::new(id).with("popup");
+        egui::popup::popup_below_widget(ui, popup_id, &resp,
+            egui::popup::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                ui.set_width(width - 16.0);
+                egui::Frame::none().fill(CARD).show(ui, |ui| {
+                    for opt in options {
+                        let (r, row) = ui.allocate_exact_size(
+                            egui::vec2(width - 16.0, 36.0), egui::Sense::click());
+                        if row.hovered() { ui.painter().rect_filled(r, 0.0, INPUT_BG); }
+                        if opt == selected {
+                            lucide_icon_at(ui, "check",
+                                egui::pos2(r.min.x + 16.0, r.center().y), 15.0, SOFT_GOLD);
+                        }
+                        ui.painter().text(egui::pos2(r.min.x + 34.0, r.center().y),
+                            egui::Align2::LEFT_CENTER, opt, inter(13.5),
+                            if opt == selected { TEXT } else { MUTED });
+                        if row.clicked() { picked = Some(opt.clone()); }
+                    }
+                });
+            });
+        if picked.is_some() || resp.clicked_elsewhere() { open = false; }
+    }
+    ui.data_mut(|d| d.insert_temp(open_id, open));
+    picked
 }
 
 fn hotkey_warning_text(error: &str) -> String {
@@ -1907,53 +2043,144 @@ impl App {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Settings").color(TEXT).size(16.0).strong());
-            ui.label(egui::RichText::new("Saved automatically").color(MUTED).size(11.0));
-            if ui.button("Back to price check").clicked() {
-                let ctx = ui.ctx().clone();
-                self.close_settings(&ctx, "settings back");
-            }
-        });
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                for tab in ["General", "Price check", "Hotkeys", "Market",
-                            "Chat commands", "Updates", "About"] {
-                    let selected = self.settings_tab == tab;
-                    if ui.selectable_label(selected, tab).clicked() {
-                        self.settings_tab = tab.into();
+        // Approved design (Leonardo 2026-12-24, widget-dbe59b45):
+        // sidebar #18202f, content #1e2736, cards #26334a, inputs
+        // #141c29, border #3a4a66, soft gold #d8b45a. Lucide icons,
+        // custom dropdown with Lucide ChevronDown, Log in no icon.
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+        let mut changed = false;
+        let mut finish_welcome = false;
+        ui.horizontal_top(|ui| {
+            // Sidebar
+            egui::Frame::none().fill(SIDEBAR)
+                .inner_margin(egui::Margin::symmetric(14.0, 20.0))
+                .show(ui, |ui| {
+                    ui.set_width(172.0);
+                    ui.set_min_height(500.0);
+                    ui.label(xbold("Vaal Value", 18.0, TEXT));
+                    ui.label(txt("Settings", 12.0, MUTED));
+                    ui.add_space(18.0);
+                    for (tab, icon) in [("General", "settings"), ("Price check", "gem"),
+                                        ("Hotkeys", "keyboard"), ("Market", "store"),
+                                        ("Chat commands", "message"), ("Updates", "refresh"),
+                                        ("About", "info")] {
+                        let selected = self.settings_tab == tab;
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(172.0, 38.0), egui::Sense::click());
+                        if selected {
+                            ui.painter().rect_filled(rect, 0.0, CARD);
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
+                                0.0, SOFT_GOLD);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, 0.0, CARD);
+                        }
+                        let color = if selected { TEXT } else { MUTED };
+                        lucide_icon_at(ui, icon, egui::pos2(rect.min.x + 18.0, rect.center().y),
+                                       17.0, if selected { SOFT_GOLD } else { MUTED });
+                        ui.painter().text(egui::pos2(rect.min.x + 36.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER, tab, inter(14.0), color);
+                        if resp.clicked() { self.settings_tab = tab.into(); }
+                        ui.add_space(4.0);
                     }
-                    ui.add_space(6.0);
-                }
-            });
-            ui.separator();
+                    ui.add_space(70.0);
+                    ui.label(txt(&format!("Ready in tray · v{VERSION}"), 11.0, MUTED));
+                });
+            // Content
             ui.vertical(|ui| {
-                let mut changed = false;
+                ui.set_width((ui.available_width() - 8.0).max(320.0));
+                let welcome = !self.settings.first_run_done && self.settings_tab == "General";
+                if welcome {
+                    ui.label(xbold("Welcome", 22.0, TEXT));
+                    ui.label(txt("Set league and account once. Then hover an item in game and press Ctrl+D.", 13.0, MUTED));
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(xbold(&self.settings_tab.clone(), 22.0, TEXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if secondary_button(ui, "Back to price check").clicked() {
+                                finish_welcome = true;
+                            }
+                        });
+                    });
+                    ui.label(txt("Changes save by themselves.", 12.0, MUTED));
+                }
+                ui.add_space(10.0);
                 match self.settings_tab.as_str() {
                     "General" => {
-                        ui.label("Language");
-                        // Custom dropdown, never the OS default. Only English
-                        // ships until parser samples pass in another language.
-                        egui::ComboBox::from_id_salt("language").selected_text("English")
-                            .show_ui(ui, |ui| { ui.selectable_label(true, "English"); });
-                        ui.label(egui::RichText::new("More languages appear only when UI and item parser both pass tests in that language.").color(MUTED).size(10.5));
-                        changed |= ui.add(egui::Slider::new(&mut self.settings.font_size, 11.0..=18.0).text("Font size")).changed();
-                        changed |= ui.add(egui::Slider::new(&mut self.settings.overlay_opacity, 0.6..=1.0).text("Overlay opacity")).changed();
-                        changed |= ui.checkbox(&mut self.settings.close_on_game_focus, "Close overlay when game gains focus").changed();
-                        let mut start = self.settings.start_with_windows;
-                        if ui.checkbox(&mut start, "Start with Windows").changed() {
-                            match set_autostart(start) {
-                                Ok(()) => { self.settings.start_with_windows = start; changed = true; }
-                                Err(e) => { lock_state(&self.state).status = format!("Autostart failed: {e}"); }
-                            }
+                        // League dropdown, custom, Lucide ChevronDown.
+                        ui.label(txt("League", 12.0, MUTED));
+                        let mut leagues = lock_state(&self.state).leagues.clone();
+                        if leagues.is_empty() { leagues = self.settings.leagues_cache.clone(); }
+                        if leagues.is_empty() {
+                            leagues = trade::FALLBACK_LEAGUES.iter().map(|l| l.to_string()).collect();
                         }
-                        ui.label(egui::RichText::new("Off by default. When on, Vaal Value starts in the tray at Windows login.").color(MUTED).size(10.5));
+                        if !leagues.contains(&self.settings.league) {
+                            leagues.insert(0, self.settings.league.clone());
+                        }
+                        if let Some(picked) = custom_dropdown(ui, "general-league",
+                                &self.settings.league.clone(), &leagues) {
+                            self.settings.league = picked; changed = true;
+                        }
+                        ui.label(txt("Language", 12.0, MUTED));
+                        let _ = custom_dropdown(ui, "general-language", "English",
+                            &["English".to_string()]);
+                        ui.label(txt("More languages appear only when UI and item parser both pass tests in that language.", 10.5, MUTED));
+                        // Account card, Log in with no icon (Leonardo).
+                        egui::Frame::none().fill(CARD)
+                            .inner_margin(egui::Margin::same(16.0)).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(bold("Path of Exile account", 14.0, TEXT));
+                                    if vaal_core::auth::has_session() {
+                                        let who = if self.settings.poe_account.is_empty() {
+                                            "Logged in".to_string()
+                                        } else { format!("Logged in as {}", self.settings.poe_account) };
+                                        ui.label(txt(&who, 12.0, GREEN));
+                                    } else {
+                                        ui.label(txt("Faster searches, account rate limit", 12.0, MUTED));
+                                    }
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if vaal_core::auth::has_session() {
+                                        if secondary_button(ui, "Log out").clicked() {
+                                            vaal_core::auth::clear_session();
+                                            self.settings.poe_account.clear();
+                                            changed = true;
+                                            self.login_status = "Logged out. Searches are anonymous again.".into();
+                                        }
+                                    } else if self.login_rx.is_some() {
+                                        ui.label(txt("Login window open...", 12.0, MUTED));
+                                    } else if secondary_button(ui, "Log in").clicked() {
+                                        self.login_rx = Some(spawn_login_window());
+                                        self.login_status = "Opening login window...".into();
+                                    }
+                                });
+                            });
+                        });
+                        if !self.login_status.is_empty() {
+                            ui.label(txt(&self.login_status.clone(), 11.0, MUTED));
+                        }
+                        if welcome {
+                            if primary_button(ui, "Start using Vaal Value").clicked() {
+                                finish_welcome = true;
+                            }
+                        } else {
+                            changed |= ui.add(egui::Slider::new(&mut self.settings.font_size, 11.0..=18.0).text("Font size")).changed();
+                            changed |= ui.add(egui::Slider::new(&mut self.settings.overlay_opacity, 0.6..=1.0).text("Overlay opacity")).changed();
+                            changed |= ui.checkbox(&mut self.settings.close_on_game_focus, "Close overlay when game gains focus").changed();
+                            let mut start = self.settings.start_with_windows;
+                            if ui.checkbox(&mut start, "Start with Windows").changed() {
+                                match set_autostart(start) {
+                                    Ok(()) => { self.settings.start_with_windows = start; changed = true; }
+                                    Err(e) => { lock_state(&self.state).status = format!("Autostart failed: {e}"); }
+                                }
+                            }
+                            ui.label(txt("Off by default. When on, Vaal Value starts in the tray at Windows login.", 10.5, MUTED));
+                        }
                     }
                     "Price check" => {
                         changed |= ui.checkbox(&mut self.settings.instant_buyout_only, "Instant buyout listings only for the estimate").changed();
-                        ui.label(egui::RichText::new("Exact resistances by type, never only the total. Unknown modifiers stay visible as New.").color(MUTED).size(11.0));
+                        ui.label(txt("Exact resistances by type, never only the total. Unknown modifiers stay visible as New.", 11.0, MUTED));
                     }
                     "Hotkeys" => {
                         for (label, value) in [("Price check", &mut self.settings.hotkey_price_check),
@@ -1962,65 +2189,65 @@ impl App {
                                                ("Menu", &mut self.settings.hotkey_menu)] {
                             ui.horizontal(|ui| { ui.label(label); changed |= ui.text_edit_singleline(value).changed(); });
                         }
-                        ui.label(egui::RichText::new("Defaults match Exiled Exchange 2. Restart applies changed hotkeys. Hotkeys only act inside Path of Exile 2.").color(MUTED).size(10.5));
+                        ui.label(txt("Defaults match Exiled Exchange 2. Restart applies changed hotkeys. Hotkeys only act inside Path of Exile 2.", 10.5, MUTED));
                         ui.separator();
-                        ui.label(egui::RichText::new("Hotkey self test").color(TEXT).strong());
+                        ui.label(bold("Hotkey self test", 13.0, TEXT));
                         let status = self.hotkey_status.lock()
                             .unwrap_or_else(|e| e.into_inner()).clone();
                         if status.hook_active {
-                            ui.label(egui::RichText::new("Keyboard hook: active").color(GREEN));
+                            ui.label(txt("Keyboard hook: active", 12.0, GREEN));
                         } else {
-                            ui.label(egui::RichText::new(format!("Keyboard hook: NOT active {}", status.hook_error))
-                                .color(egui::Color32::from_rgb(240, 120, 110)));
+                            ui.label(txt(&format!("Keyboard hook: NOT active {}", status.hook_error),
+                                12.0, egui::Color32::from_rgb(240, 120, 110)));
                         }
                         for (binding, action) in hotkeys::all_bindings(&self.settings) {
                             let (mark, color) = if status.hook_active { ("ready", GREEN) }
                                 else { ("dead", egui::Color32::from_rgb(240, 120, 110)) };
-                            ui.label(egui::RichText::new(format!("{} {:?}: {}", binding.label(), action, mark)).color(color).size(11.0));
+                            ui.label(txt(&format!("{} {:?}: {}", binding.label(), action, mark), 11.0, color));
                         }
                         #[cfg(windows)]
                         {
                             let (process, title, _pid) = foreground_snapshot();
-                            ui.label(egui::RichText::new(format!("Foreground now: {} ({})",
+                            ui.label(txt(&format!("Foreground now: {} ({})",
                                 process.as_deref().unwrap_or("unknown"),
-                                title.as_deref().unwrap_or("no title"))).color(MUTED).size(11.0));
+                                title.as_deref().unwrap_or("no title")), 11.0, MUTED));
                         }
                         if status.last_event_unix > 0 {
-                            ui.label(egui::RichText::new(format!("Last hotkey: {} {}s ago, foreground {}, {}",
+                            ui.label(txt(&format!("Last hotkey: {} {}s ago, foreground {}, {}",
                                 status.last_action,
                                 (now_unix() - status.last_event_unix).max(0),
-                                status.last_foreground, status.last_decision)).color(MUTED).size(11.0));
+                                status.last_foreground, status.last_decision), 11.0, MUTED));
                         } else {
-                            ui.label(egui::RichText::new("Last hotkey: none seen yet. Press Ctrl+D in game, then check here.").color(MUTED).size(11.0));
+                            ui.label(txt("Last hotkey: none seen yet. Press Ctrl+D in game, then check here.", 11.0, MUTED));
                         }
-                        ui.label(egui::RichText::new(format!("Log: {}", vaal_core::log::log_path().display())).color(MUTED).size(10.5));
-                        if ui.button("Open log folder").clicked() { open_log_folder(); }
+                        ui.label(txt(&format!("Log: {}", vaal_core::log::log_path().display()), 10.5, MUTED));
+                        if secondary_button(ui, "Open log folder").clicked() { open_log_folder(); }
                     }
                     "Market" => {
-                        ui.label(egui::RichText::new("Path of Exile account").color(TEXT).strong());
+                        ui.label(bold("Path of Exile account", 14.0, TEXT));
                         if vaal_core::auth::has_session() {
                             let who = if self.settings.poe_account.is_empty() {
                                 "Logged in".to_string()
                             } else { format!("Logged in as {}", self.settings.poe_account) };
-                            ui.label(egui::RichText::new(who).color(GREEN).size(11.5));
-                            ui.label(egui::RichText::new("Searches use your account rate limit, not the anonymous IP limit. Session stays on this PC, encrypted.").color(MUTED).size(10.5));
-                            if ui.button("Log out").clicked() {
+                            ui.label(txt(&who, 11.5, GREEN));
+                            ui.label(txt("Searches use your account rate limit, not the anonymous IP limit. Session stays on this PC, encrypted.", 10.5, MUTED));
+                            if secondary_button(ui, "Log out").clicked() {
                                 vaal_core::auth::clear_session();
                                 self.settings.poe_account.clear();
                                 changed = true;
                                 self.login_status = "Logged out. Searches are anonymous again.".into();
                             }
                         } else {
-                            ui.label(egui::RichText::new("Not logged in. Anonymous searches hit the stricter IP rate limit.").color(MUTED).size(11.0));
+                            ui.label(txt("Not logged in. Anonymous searches hit the stricter IP rate limit.", 11.0, MUTED));
                             if self.login_rx.is_some() {
-                                ui.label(egui::RichText::new("Login window open. If you are already logged in there it captures by itself, no relogin needed. Steam button works too.").color(MUTED).size(11.0));
-                            } else if ui.button("Log in to Path of Exile").clicked() {
+                                ui.label(txt("Login window open. If you are already logged in there it captures by itself, no relogin needed. Steam button works too.", 11.0, MUTED));
+                            } else if secondary_button(ui, "Log in").clicked() {
                                 self.login_rx = Some(spawn_login_window());
                                 self.login_status = "Opening login window...".into();
                             }
                             ui.add_space(4.0);
-                            ui.label(egui::RichText::new("Window did not open? Log in in your browser, then paste the POESESSID cookie value from pathofexile.com here. It stays on this PC, encrypted, never logged.").color(MUTED).size(10.5));
-                            if ui.button("Open login in browser").clicked() {
+                            ui.label(txt("Window did not open? Log in in your browser, then paste the POESESSID cookie value from pathofexile.com here. It stays on this PC, encrypted, never logged.", 10.5, MUTED));
+                            if secondary_button(ui, "Open login in browser").clicked() {
                                 log("poe login fallback: opening official login in default browser");
                                 open_url("https://www.pathofexile.com/login");
                                 self.login_status = "Browser login opened. After logging in, paste POESESSID below.".into();
@@ -2028,7 +2255,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.login_paste)
                                     .password(true).hint_text("POESESSID").desired_width(220.0));
-                                if ui.button("Use pasted session").clicked() && self.login_rx.is_none() {
+                                if secondary_button(ui, "Use pasted session").clicked() && self.login_rx.is_none() {
                                     let sess = self.login_paste.trim()
                                         .trim_start_matches("POESESSID=").trim().to_string();
                                     self.login_paste.clear();
@@ -2045,12 +2272,10 @@ impl App {
                             });
                         }
                         if !self.login_status.is_empty() {
-                            ui.label(egui::RichText::new(&self.login_status).color(MUTED).size(11.0));
+                            ui.label(txt(&self.login_status.clone(), 11.0, MUTED));
                         }
                         ui.separator();
-                        ui.label("League");
-                        // Live league list from the official trade data,
-                        // cached in settings, built-in fallback offline.
+                        ui.label(txt("League", 12.0, MUTED));
                         let mut leagues = lock_state(&self.state).leagues.clone();
                         if leagues.is_empty() { leagues = self.settings.leagues_cache.clone(); }
                         if leagues.is_empty() {
@@ -2059,15 +2284,11 @@ impl App {
                         if !leagues.contains(&self.settings.league) {
                             leagues.insert(0, self.settings.league.clone());
                         }
-                        egui::ComboBox::from_id_salt("league").selected_text(self.settings.league.clone())
-                            .show_ui(ui, |ui| {
-                                for l in &leagues {
-                                    if ui.selectable_label(&self.settings.league == l, l).clicked() {
-                                        self.settings.league = l.clone(); changed = true;
-                                    }
-                                }
-                            });
-                        if ui.button("Refresh league list").clicked() {
+                        if let Some(picked) = custom_dropdown(ui, "market-league",
+                                &self.settings.league.clone(), &leagues) {
+                            self.settings.league = picked; changed = true;
+                        }
+                        if secondary_button(ui, "Refresh league list").clicked() {
                             let state = self.state.clone();
                             let cached = self.settings.leagues_cache.clone();
                             std::thread::spawn(move || {
@@ -2075,10 +2296,10 @@ impl App {
                                 lock_state(&state).leagues = leagues;
                             });
                         }
-                        ui.label(egui::RichText::new("New leagues appear here by themselves from the official trade data. Divine rate caches about 31 minutes.").color(MUTED).size(10.5));
+                        ui.label(txt("New leagues appear here by themselves from the official trade data. Divine rate caches about 31 minutes.", 10.5, MUTED));
                     }
                     "Chat commands" => {
-                        ui.label(egui::RichText::new("Key sends the chat text in game. Nothing sends without your key press. Restart applies new keys.").color(MUTED).size(11.0));
+                        ui.label(txt("Key sends the chat text in game. Nothing sends without your key press. Restart applies new keys.", 11.0, MUTED));
                         let mut remove: Option<usize> = None;
                         for (i, (key, text)) in self.settings.chat_commands.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
@@ -2088,7 +2309,7 @@ impl App {
                             });
                         }
                         if let Some(i) = remove { self.settings.chat_commands.remove(i); changed = true; }
-                        if ui.button("Add chat command").clicked() {
+                        if secondary_button(ui, "Add chat command").clicked() {
                             self.settings.chat_commands.push((String::new(), String::new()));
                             changed = true;
                         }
@@ -2096,34 +2317,40 @@ impl App {
                     "Updates" => {
                         ui.horizontal(|ui| { ui.label("GitHub repo"); changed |= ui.text_edit_singleline(&mut self.settings.github_repo).changed(); });
                         changed |= ui.checkbox(&mut self.settings.check_updates_on_open, "Check for updates on open").changed();
-                        ui.label(egui::RichText::new("On open the app checks GitHub and asks before updating, showing what changed. No server to maintain.").color(MUTED).size(10.5));
-                        if ui.button("Check now").clicked() {
+                        ui.label(txt("On open the app checks GitHub and asks before updating, showing what changed. No server to maintain.", 10.5, MUTED));
+                        if secondary_button(ui, "Check now").clicked() {
                             self.update_release = update::check_github(&self.settings.github_repo, VERSION);
                         }
                     }
                     _ => {
-                        ui.label(egui::RichText::new(format!("Vaal Value {VERSION}")).color(TEXT).strong());
-                        ui.label(egui::RichText::new("Rust native price check for Path of Exile 2. Icon: Vaal Cultivation Orb.").color(MUTED).size(11.0));
-                        if ui.button("Report a bug").clicked() {
+                        ui.label(bold(&format!("Vaal Value {VERSION}"), 14.0, TEXT));
+                        ui.label(txt("Rust native price check for Path of Exile 2. Icon: Vaal Cultivation Orb.", 11.0, MUTED));
+                        if secondary_button(ui, "Report a bug").clicked() {
                             let url = update::report_bug_url(&self.settings.github_repo);
                             if !url.is_empty() { open_url(&url); }
                         }
                     }
                 }
-                if changed {
-                    let _ = self.settings.save();
-                    *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
-                        = self.settings.clone();
-                }
             });
         });
-        if ui.button("Back to price check").clicked() {
+        if changed {
+            let _ = self.settings.save();
+            *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
+                = self.settings.clone();
+        }
+        if finish_welcome {
+            if !self.settings.first_run_done {
+                self.settings.first_run_done = true;
+                let _ = self.settings.save();
+                *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
+                    = self.settings.clone();
+                log("welcome finished, first run done");
+            }
             let ctx = ui.ctx().clone();
             self.close_settings(&ctx, "settings back");
         }
     }
 }
-
 /// Design color from vaal_core::design constants.
 fn col(rgb: d::Rgb) -> egui::Color32 { egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2) }
 fn inter(size: f32) -> egui::FontId {
@@ -4041,9 +4268,15 @@ fn main() -> eframe::Result {
     let window_icon = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
         .map(|(rgba, w, h)| egui::IconData { rgba, width: w, height: h });
     let start_in_tray = std::env::args().any(|a| a == "--tray");
+    // Fresh install lands on Welcome/settings, never empty overlay
+    // (Leonardo 2026-12-24). Tray autostart stays hidden, settings
+    // is what opens first from tray/Shift+Space then.
+    let first_run = !settings.first_run_done;
+    if first_run { log("first run: opening Welcome settings"); }
+    SETTINGS_OPEN.store(first_run, std::sync::atomic::Ordering::SeqCst);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size(OVERLAY_SIZE)
-        .with_position([12.0, 12.0])
+        .with_inner_size(if first_run { SETTINGS_SIZE } else { OVERLAY_SIZE })
+        .with_position(if first_run { [280.0, 140.0] } else { [12.0, 12.0] })
         .with_decorations(false)
         .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
         .with_transparent(false)
@@ -4065,8 +4298,9 @@ fn main() -> eframe::Result {
     });
     let mut overlay = OverlayState::default();
     overlay.visible = !start_in_tray;
+    overlay.settings_open = first_run;
     overlay.shown_at_ms = now_ms();
-    let app = App { settings, state, show_settings: false, settings_tab: "General".into(),
+    let app = App { settings, state, show_settings: first_run, settings_tab: "General".into(),
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
