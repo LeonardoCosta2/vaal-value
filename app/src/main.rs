@@ -1496,7 +1496,7 @@ impl App {
                                 Some(l) => format!("Level {l} {skill}"),
                                 None => skill.clone() };
                             ui.add(egui::Label::new(bold(&label,
-                                d::GRANTS_FONT_SIZE, col(d::APP_TEXT))).truncate());
+                                d::GRANTS_FONT_SIZE, col(d::APP_TEXT))).wrap());
                         });
                     }
                     ui.add_space(d::ITEM_SUB_MARGIN_TOP);
@@ -2651,8 +2651,8 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
         if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) } else { egui::Color32::from_rgb(0x6f,0x81,0x99) }));
     if *enabled {
         // Lucide check path M20 6 9 17l-5-5 scaled into 21px box.
-        let stroke = egui::Stroke::new(2.6_f32, egui::Color32::from_rgb(0xe8,0xc1,0x5a));
-        let p = |x: f32, y: f32| egui::pos2(rect.left() + x / 24.0 * d::CHECK_SIZE, rect.top() + y / 24.0 * d::CHECK_SIZE);
+        let stroke = egui::Stroke::new(1.9_f32, egui::Color32::from_rgb(0xe8,0xc1,0x5a));
+        let p = |x: f32, y: f32| egui::pos2(rect.center().x + (x - 12.0) / 24.0 * d::CHECK_SIZE * 0.62, rect.center().y + (y - 12.0) / 24.0 * d::CHECK_SIZE * 0.62);
         ui.painter().line_segment([p(20.0,6.0), p(9.0,17.0)], stroke);
         ui.painter().line_segment([p(9.0,17.0), p(4.0,12.0)], stroke);
     }
@@ -3838,6 +3838,11 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let mut fg_rect = WinRect::default();
         let mut have_fg = anchor_to_foreground && !fg.is_null() && fg != hwnd
             && GetWindowRect(fg, &mut fg_rect) != 0;
+        if have_fg && (fg_rect.right - fg_rect.left < 1000 || fg_rect.bottom - fg_rect.top < 600) {
+            // Tray click foreground is taskbar/tray popup, never an
+            // anchor: it shrank the window to a tiny popup (v0.1.54).
+            have_fg = false;
+        }
         if have_fg && fg_rect.right - fg_rect.left >= 1000 && fg_rect.bottom - fg_rect.top >= 600 {
             if let Ok(mut c) = LAST_POE_RECT.lock() {
                 *c = Some((fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom));

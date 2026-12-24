@@ -334,7 +334,7 @@ pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dp
     // at most 560 logical points. Overlay height: full PoE height
     // minus 24 (12 top + 12 bottom), capped to the work area.
     let scale = dpi_scale.clamp(0.75, 2.5);
-    let mut w = (logical[0].min(OVERLAY_WIDTH) * scale) as i32;
+    let mut w = ((if full_height { logical[0].min(OVERLAY_WIDTH) } else { logical[0] }) * scale) as i32;
     let mut h = (logical[1] * scale) as i32;
     if let Some(a) = poe {
         let poe_w = (a.right - a.left).max(1);
@@ -342,7 +342,7 @@ pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dp
         let panel = (poe_w as f64 * PANEL_FRACTION).round() as i32;
         let beside = poe_w - panel - 24;
         let quarter = (poe_w as f64 * 0.29).round() as i32;
-        w = w.min(beside.max(320)).min(quarter.max(320));
+        if full_height { w = w.min(beside.max(320)).min(quarter.max(320)); }
         h = if full_height { (poe_h - 24).max(320) }
             else { h.min(((poe_h as f64 * 0.70).round() as i32).max(320)) };
     }
@@ -404,5 +404,16 @@ mod activation_tests {
         // Overlay shown no-activate, PoE keeps focus: stays visible.
         let mut s = OverlayState::default(); s.show(0);
         assert!(!s.on_focus(false, 999_999)); assert!(s.visible);
+    }
+}
+
+#[cfg(test)]
+mod tray_size_tests {
+    use super::*;
+    #[test] fn settings_full_size_not_overlay_cap() {
+        let work=RectI{left:0,top:0,right:2560,bottom:1390};
+        let poe=RectI{left:0,top:0,right:2560,bottom:1440};
+        assert_eq!(responsive_size_for(Some(poe),work,[760.0,560.0],1.25,false),(950,700));
+        assert_eq!(responsive_size_for(None,work,[520.0,1100.0],1.25,true).0,650);
     }
 }

@@ -1,3 +1,6 @@
+## 0.1.55
+- Belt defaults: fractured armour/thorns and flask situational mods start unchecked. Grants Skill wraps full, footer fits 520 without overlap, check glyph smaller inside box, Min/Max narrower. Tray left opens full overlay, right opens full Settings; taskbar foreground never anchors/shrinks window and Settings is not capped to overlay width.
+
 ## 0.1.51
 - Login window runs in a separate child process (same exe, --poe-login-window) so tao/wry owns a real main thread: side-thread window creation died with os error 0 next to the eframe loop. Child verifies and DPAPI-stores the session itself, prints only the account name back; cookie never crosses processes. Raw tao/wry errors go to the log only, UI shows one clean sentence. Login loop waits instead of Poll-spinning a core.
 - Settings dropdowns actually open: egui popup_below_widget only renders while the popup is open in egui memory, and the custom dropdown never toggled it. Click toggles the real popup and repaints at once.

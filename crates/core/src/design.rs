@@ -172,7 +172,7 @@ pub const TRADE_LINK_FONT_SIZE: f32 = 11.0; // weight 700
 
 // .mod
 pub const MOD_GRID_CHECK_COL: f32 = 24.0;
-pub const MOD_GRID_INPUT_COL: f32 = 38.0;
+pub const MOD_GRID_INPUT_COL: f32 = 32.0;
 pub const MOD_GRID_GAP: f32 = 8.0;
 /// Fixed roomy tier column, long mod names never squeeze T1.
 pub const MOD_TIER_COL: f32 = 0.0;
@@ -229,7 +229,7 @@ pub fn origin_color(origin: &str) -> Rgb {
         _ => ORIGIN_COLOR,
     }
 }
-pub const MOD_INPUT_WIDTH: f32 = 38.0;
+pub const MOD_INPUT_WIDTH: f32 = 32.0;
 pub const MOD_INPUT_HEIGHT: f32 = 28.0;
 pub const MOD_INPUT_BG: Rgb = (0x15, 0x1d, 0x2b);
 pub const MOD_INPUT_BORDER: Rgb = (0x50, 0x52, 0x5e);
@@ -261,7 +261,7 @@ pub const STATUS_LABEL_SIZE: f32 = 10.5; // weight 600, Bold cut
 pub const STATUS_LABEL_COLOR: Rgb = (0xd9, 0xb4, 0x5f);
 
 // .foot
-pub const FOOT_GAP: f32 = 14.0;
+pub const FOOT_GAP: f32 = 10.0;
 pub const FOOT_PADDING_Y: f32 = 9.0;
 pub const FOOT_PADDING_X: f32 = 12.0;
 pub const FOOT_BG: Rgb = (0x23, 0x2b, 0x3a);
@@ -272,7 +272,7 @@ pub const FOOT_KEY_COLOR: Rgb = (0xe6, 0xe2, 0xd6); // .foot b
 pub const FOOT_READY_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 /// Fixed footer group budgets at 512 so Ready stays right on one
 /// line (key bold + space + label at 11px), gaps FOOT_GAP.
-pub const FOOT_GROUP_WIDTHS: [f32; 4] = [96.0, 114.0, 60.0, 92.0];
+pub const FOOT_GROUP_WIDTHS: [f32; 4] = [88.0, 104.0, 54.0, 84.0];
 
 // Eye hover compare panel (new surface, same design language)
 pub const COMPARE_WIDTH: f32 = 604.0;
@@ -412,7 +412,7 @@ mod tests {
             + LISTING_GRID_GAP * 2.0, w);
         // Footer groups + gaps + Ready budget fit the padded width.
         let groups: f32 = FOOT_GROUP_WIDTHS.iter().sum();
-        assert!(groups + FOOT_GAP * 4.0 + 72.0 <= w - FOOT_PADDING_X * 2.0 + 8.0,
+        assert!(groups + FOOT_GAP * 4.0 + 110.0 <= w - FOOT_PADDING_X * 2.0,
             "footer {groups}");
     }
     #[test] fn range_color_is_whiteish_not_yellow() {

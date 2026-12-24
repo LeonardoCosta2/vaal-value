@@ -548,6 +548,7 @@ pub fn parse_item(text: &str) -> Item {
             let weak_off = clean.contains("during any Flask Effect")
                 || clean.contains("chance for Remnants")
                 || clean.contains("Withered Magnitude")
+                || clean.contains("Physical Thorns damage")
                 || clean.to_lowercase().contains("leech")
                 || (armour_class && (clean.contains("per Enemy Killed")
                     || clean.contains("per enemy killed")

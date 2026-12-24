@@ -1557,6 +1557,11 @@ mod waystone_currency_tests {
         assert!(enabled.iter().any(|n| n.contains("Cast Speed")), "{enabled:?}");
         assert!(enabled.iter().any(|n| n.contains("Mana Regeneration")), "{enabled:?}");
         assert!(!enabled.iter().any(|n| n.contains("Flask Effect") || n.contains("Remnants")), "{enabled:?}");
+        // v0.1.54 belt: fractured armour/thorns + flask situational off.
+        let t2="Item Class: Belts\nRarity: Rare\nVictory Tether\nInvoking Belt\n--------\nGrants Skill: Level 12 Purity of Ice\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\nHas 1 Charm Slot\n{ Fractured Prefix Modifier \"Abating\" (Tier: 2) }\n+272(268-311) to Armour\n{ Fractured Prefix Modifier \"Edged\" (Tier: 2) }\n68(58-124) to 124(98-145) Physical Thorns damage\n{ Prefix Modifier \"Energising\" (Tier: 1) }\n44(44-49)% increased Spell Damage during any Flask Effect\n{ Suffix Modifier \"of Bliss\" (Tier: 1) }\n43(40-49)% increased Mana Regeneration Rate";
+        let it2=parse_item(t2);
+        assert_eq!(it2.grants_skill.as_deref(),Some("Purity of Ice"));
+        assert!(it2.modifiers.iter().filter(|m|m.name.contains("Armour")||m.name.contains("Thorns")||m.name.contains("Flask")).all(|m|!m.enabled),"{:?}",it2.modifiers.iter().map(|m|(&m.name,m.enabled)).collect::<Vec<_>>());
         assert_eq!(poe2db_slug(&it.base), "Invoking_Belt");
         let v=json!({"result":[
             {"id":"pseudo","entries":[{"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"}]},
