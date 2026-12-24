@@ -1,3 +1,10 @@
+## 0.1.61
+- Settings drag: content stays visible while dragging (the v0.1.60 render skip that blanked the window is removed) and native sidebar/header drag stays, no full-rect interact.
+- Tray quick menu height is exactly Settings + Quit: 1 border + 8 margin + 34 + 6 gap + 34 + 8 margin + 1 border = 92, trailing space removed, no slack.
+- Ctrl held really holds the overlay on mouse leave: fresh GetAsyncKeyState re-checked inside the hide path itself (not only the frame-start snapshot), Ctrl keydown wakes the UI, and mouse-leave polling samples every 60ms while entered. Release resumes normal closing.
+- Quick view modifier rows breathe a little more: row padding 10 to 12, shared height formula updated with it.
+- Overlay itself has no scrollbar: header, item, modifiers and bottom bar fixed; only the price list scrolls, taking the height left in the body (Why band reserved when open), all fetched listings reachable.
+
 ## 0.1.60
 - Settings drag without lag: native OS drag from sidebar/header only (no full-rect interact competing with every widget), heavy settings render skipped while the OS moves the window, no repaint storm per moved event.
 - Left Ctrl held keeps the overlay open when the mouse leaves it: the keyboard hook tracks Ctrl keydown/keyup state (plus left/right/generic async state), mouse-leave and focus-loss stay exempt until release, release wakes the UI and normal closing resumes.

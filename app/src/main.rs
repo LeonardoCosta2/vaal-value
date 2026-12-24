@@ -54,6 +54,8 @@ const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
 const OVERLAY_SIZE: [f32; 2] = [520.0, 1100.0]; // narrower overlay (Leonardo v0.1.54)
 const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
+// Height is exactly the two buttons: 1 border + 8 margin + 34
+// Settings + 6 gap + 34 Quit + 8 margin + 1 border = 92, no slack.
 const TRAY_MENU_SIZE: [f32; 2] = [168.0, 92.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
@@ -127,9 +129,6 @@ struct App {
     state: Arc<Mutex<CheckState>>,
     show_settings: bool,
     show_tray_menu: bool,
-    settings_dragging: bool,
-    settings_drag_rect: Option<egui::Rect>,
-    settings_drag_move_ms: u64,
     settings_tab: String,
     update_release: Option<update::Release>,
     update_slot: Arc<Mutex<Option<update::Release>>>,
@@ -1403,16 +1402,14 @@ impl App {
         // hotkey footer text under them is gone (Leonardo).
         let bottom_h = 58.0;
         let body_h = (ui.available_height() - bottom_h).max(120.0);
+        // No scrollbar on the overlay itself (Leonardo): header,
+        // item, mods and bottom bar stay fixed; only the price
+        // list inside overlay_body scrolls.
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), body_h),
             egui::Layout::top_down(egui::Align::Min), |ui| {
-            egui::ScrollArea::vertical().id_salt("overlay-body")
-                .auto_shrink([false, false])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    self.overlay_body(ui);
-                });
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            self.overlay_body(ui);
         });
         self.bottom_bar(ui);
     }
@@ -1902,15 +1899,25 @@ impl App {
                 });
             });
             ui.add_space(4.0);
-            for (idx, l) in state.listings.iter().take(8).enumerate() {
-                let _ = idx;
-                if let Some((rect, clicked)) = self.listing_row(ui, total, l, idx) {
-                    hovered_eye = Some((l.clone(), rect, clicked));
-                }
-            }
-            if state.listings.is_empty() && !state.checking {
-                ui.label(txt("No live listings.", 11.0, col(d::TOP_TEXT)));
-            }
+            // Only the price list scrolls (Leonardo): it takes the
+            // height left in the body, minus the Why band reserve.
+            let rows_h = (ui.available_height()
+                - if state.why_open { 96.0 } else { 0.0 }).clamp(60.0, 420.0);
+            egui::ScrollArea::vertical().id_salt("price-list")
+                .auto_shrink([false, false])
+                .max_height(rows_h)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for (idx, l) in state.listings.iter().enumerate() {
+                        if let Some((rect, clicked)) = self.listing_row(ui, total, l, idx) {
+                            hovered_eye = Some((l.clone(), rect, clicked));
+                        }
+                    }
+                    if state.listings.is_empty() && !state.checking {
+                        ui.label(txt("No live listings.", 11.0, col(d::TOP_TEXT)));
+                    }
+                });
         });
         if state.why_open {
             band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 10.0, None, |ui| {
@@ -2159,7 +2166,8 @@ impl App {
             .inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let ctx = ui.ctx().clone();
-            for label in ["Settings", "Quit"] {
+            for (i, label) in ["Settings", "Quit"].iter().enumerate() {
+                let label = *label;
                 let resp = pointer(ui.add_sized([ui.available_width(), 34.0],
                     egui::Button::new(bold(label, 13.0, TEXT))
                         .fill(INPUT_BG)
@@ -2175,7 +2183,7 @@ impl App {
                         std::process::exit(0);
                     }
                 }
-                ui.add_space(6.0);
+                if i == 0 { ui.add_space(6.0); }
             }
         });
     }
@@ -2200,9 +2208,9 @@ impl App {
         // (Leonardo): full-rect drag layer FIRST, so buttons,
         // tabs and dropdowns drawn after stay clickable on top.
         // Native drag only from sidebar/header, never a full-rect
-        // interact competing with every widget (drag lag). The OS
-        // moves the window; we skip the heavy settings render
-        // while it does (see CentralPanel branch).
+        // interact competing with every widget (drag lag). Content
+        // keeps rendering while dragging: skipping it blanked the
+        // window mid-drag (Leonardo v0.1.60).
         let full = ui.max_rect();
         for (id, rect) in [
             ("settings-drag-sidebar", egui::Rect::from_min_size(full.min, egui::vec2(200.0, full.height()))),
@@ -2212,14 +2220,9 @@ impl App {
         ] {
             let drag = ui.interact(rect, egui::Id::new(id), egui::Sense::click_and_drag());
             if drag.drag_started() {
-                self.settings_dragging = true;
-                self.settings_drag_rect = None;
-                self.settings_drag_move_ms = now_ms();
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
         }
-        // Cleared in the CentralPanel branch once the native
-        // move settles; primary_down is unreliable mid OS drag.
         ui.horizontal_top(|ui| {
             // Sidebar, fixed 200 wide, vertical.
             ui.allocate_ui_with_layout(egui::vec2(200.0, total_h),
@@ -3738,7 +3741,7 @@ impl eframe::App for App {
         }
         // Ctrl held holds overlay open through focus loss and
         // mouse leave; closing resumes only after release.
-        self.overlay.ctrl_held = ctrl_held(ctx);
+        self.overlay.ctrl_held = ctrl_held(ctx); // fresh GetAsyncKeyState
         if self.overlay.ctrl_held && self.overlay.visible && !self.show_settings && !self.show_tray_menu {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
@@ -3771,30 +3774,12 @@ impl eframe::App for App {
             if self.show_tray_menu {
                 self.tray_menu_ui(ui);
             } else if self.show_settings {
-                let drag_rect = ctx.input(|i| i.viewport().outer_rect);
-                if self.settings_dragging && drag_rect != self.settings_drag_rect {
-                    self.settings_drag_rect = drag_rect;
-                    self.settings_drag_move_ms = now_ms();
-                }
-                let drag_active = self.settings_dragging
-                    && (ctx.input(|i| i.pointer.primary_down())
-                        || now_ms().saturating_sub(self.settings_drag_move_ms) < 150);
-                if drag_active {
-                    // Native OS drag in progress: paint background
-                    // only, no settings layout/texture work per
-                    // moved event (repaint storm = drag lag).
-                    ui.painter().rect_filled(ui.max_rect(), 0.0, BG);
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                } else {
-                    self.settings_dragging = false;
-                    egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
-                        self.settings_ui(ui);
-                    });
-                }
+                // Always render, drag included: the v0.1.60 render
+                // skip blanked the content while dragging.
+                egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                    self.settings_ui(ui);
+                });
             } else {
-                // Header stays fixed (X always visible); body scrolls
-                // single column below it. Header is drawn by overlay()
-                // first, so scroll only via overlay_scroll flag below.
                 self.overlay(ui);
             }
         });
@@ -3816,6 +3801,10 @@ impl eframe::App for App {
                 && !ctx.input(|i| i.pointer.primary_down()) {
                 self.dragging_header = false;
             }
+            // Fresh GetAsyncKeyState in the hide path itself, not
+            // the frame-start snapshot: Ctrl pressed after the
+            // frame began still holds the overlay (Leonardo).
+            self.overlay.ctrl_held = ctrl_held(ctx);
             let exempt = self.overlay.ctrl_held
                 || self.trade_hold.suppresses_hide()
                 || self.overlay.pinned
@@ -3835,7 +3824,7 @@ impl eframe::App for App {
             // over the game produce no egui events here.
             if self.mouse_leave.entered && !self.overlay.pinned
                 && !self.show_settings {
-                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                ctx.request_repaint_after(std::time::Duration::from_millis(60));
             }
         }
         if !self.show_settings && lock_state(&self.state).skill_image_pending {
@@ -4264,6 +4253,9 @@ unsafe extern "system" fn keyboard_hook_proc(
     }
     if matches!(vk, 0x11 | 0xA2 | 0xA3) {
         CTRL_HELD_HOOK.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(st) = hook_state().lock() {
+            if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+        }
     }
     // Modifier keys themselves never trigger.
     if matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5) {
@@ -4632,7 +4624,7 @@ fn main() -> eframe::Result {
     overlay.visible = !start_in_tray;
     overlay.settings_open = open_settings_first;
     overlay.shown_at_ms = now_ms();
-    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false, settings_dragging: false, settings_drag_rect: None, settings_drag_move_ms: 0, settings_tab: "General".into(),
+    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false, settings_tab: "General".into(),
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
