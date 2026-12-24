@@ -39,21 +39,61 @@ pub fn set_session(value: Option<String>) {
 /// does not hammer /api/profile while the user is still logging in.
 #[derive(Default)]
 pub struct SessionCapturePoll {
-    last_value: Option<String>,
-    last_attempt_ms: u64,
+    // WebView2 can return several POESESSID cookies at once (host
+    // www.pathofexile.com vs domain .pathofexile.com, different
+    // paths): a stale anonymous one first in the list used to win
+    // the old .find() and the logged-in one was never tried, which
+    // is exactly "my-account shows my account, app never changes".
+    // Track attempts per candidate value, verify every candidate.
+    attempts: Vec<(String, u64)>,
 }
 
 impl SessionCapturePoll {
     pub fn should_verify(&mut self, value: &str, now_ms: u64) -> bool {
         if !valid_session(value) { return false; }
-        let changed = self.last_value.as_deref() != Some(value);
-        if !changed && now_ms.saturating_sub(self.last_attempt_ms) < 5_000 {
-            return false;
+        if let Some((_, last)) = self.attempts.iter_mut().find(|(v, _)| v == value) {
+            if now_ms.saturating_sub(*last) < 5_000 { return false; }
+            *last = now_ms;
+            return true;
         }
-        self.last_value = Some(value.to_string());
-        self.last_attempt_ms = now_ms;
+        self.attempts.push((value.to_string(), now_ms));
         true
     }
+}
+
+/// Order POESESSID candidates from the webview cookie jar: domain
+/// cookie (.pathofexile.com, the one GGG sets at login) first, then
+/// root path, then httpOnly. Dedupes identical values. Metadata
+/// only in, values out, nothing logged here.
+pub fn order_session_candidates(
+    mut cands: Vec<(String, Option<String>, Option<String>, Option<bool>)>,
+) -> Vec<String> {
+    cands.sort_by_key(|(_, domain, path, http_only)| {
+        let domain_rank = match domain.as_deref() {
+            Some(".pathofexile.com") => 0,
+            Some("pathofexile.com") => 1,
+            Some("www.pathofexile.com") => 2,
+            _ => 3,
+        };
+        let path_rank = if path.as_deref() == Some("/") { 0 } else { 1 };
+        let http_rank = if *http_only == Some(true) { 0 } else { 1 };
+        (domain_rank, path_rank, http_rank)
+    });
+    let mut out: Vec<String> = Vec::new();
+    for (value, ..) in cands {
+        if valid_session(&value) && !out.contains(&value) { out.push(value); }
+    }
+    out
+}
+
+/// Account name out of a /api/profile body, tolerating the shapes
+/// GGG has used (top-level name, nested account.name).
+pub fn profile_account_name(v: &serde_json::Value) -> Option<String> {
+    v["name"].as_str()
+        .or_else(|| v["account"]["name"].as_str())
+        .or_else(|| v["profile"]["name"].as_str())
+        .filter(|n| !n.is_empty())
+        .map(String::from)
 }
 
 pub fn has_session() -> bool {
@@ -94,15 +134,33 @@ pub fn clear_session() {
 /// anonymous POESESSID exists before login too). Returns the
 /// account name. Cookie value is never logged.
 pub fn verify_session(value: &str) -> Option<String> {
-    if !valid_session(value) { return None; }
-    let resp = crate::trade::http_client()
+    if !valid_session(value) {
+        crate::log::log("poe profile verify skipped: candidate value invalid shape");
+        return None;
+    }
+    let resp = match crate::trade::http_client()
         .get("https://www.pathofexile.com/api/profile")
         .header("Accept", "application/json")
+        .header("Referer", "https://www.pathofexile.com/my-account")
         .header("Cookie", format!("POESESSID={value}"))
-        .send().ok()?;
-    if !resp.status().is_success() { return None; }
-    let v: serde_json::Value = resp.json().ok()?;
-    v["name"].as_str().filter(|n| !n.is_empty()).map(String::from)
+        .send() {
+        Ok(r) => r,
+        Err(e) => {
+            crate::log::log(&format!("poe profile verify network error: {e}"));
+            return None;
+        }
+    };
+    let status = resp.status().as_u16();
+    let text = resp.text().unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let keys: Vec<&str> = v.as_object()
+        .map(|o| o.keys().map(|k| k.as_str()).collect())
+        .unwrap_or_default();
+    // Status and JSON keys only, never the cookie value.
+    crate::log::log(&format!(
+        "poe profile verify http={status} keys={keys:?} body_len={}", text.len()));
+    if status != 200 { return None; }
+    profile_account_name(&v)
 }
 
 #[cfg(not(windows))]
@@ -182,6 +240,27 @@ mod tests {
         assert!(poll.should_verify("fedcba9876543210fedcba9876543210", 5_100));
         // Invalid values never verify.
         assert!(!poll.should_verify("short", 9_999));
+    }
+    #[test] fn candidates_domain_cookie_first_all_tried() {
+        let anon = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let logged = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        let out = order_session_candidates(vec![
+            (anon.clone(), Some("www.pathofexile.com".into()), Some("/".into()), Some(true)),
+            (logged.clone(), Some(".pathofexile.com".into()), Some("/".into()), Some(true)),
+            (logged.clone(), Some(".pathofexile.com".into()), Some("/".into()), Some(true)),
+            ("short".into(), Some(".pathofexile.com".into()), Some("/".into()), Some(true)),
+        ]);
+        assert_eq!(out, vec![logged, anon]);
+        // Both candidates verify on first sight, independently.
+        let mut poll = SessionCapturePoll::default();
+        assert!(poll.should_verify(&out[0], 0));
+        assert!(poll.should_verify(&out[1], 0));
+        assert!(!poll.should_verify(&out[0], 500));
+    }
+    #[test] fn profile_name_shapes() {
+        assert_eq!(profile_account_name(&serde_json::json!({"name":"iSelecT#0972"})).as_deref(), Some("iSelecT#0972"));
+        assert_eq!(profile_account_name(&serde_json::json!({"account":{"name":"X#1"}})).as_deref(), Some("X#1"));
+        assert_eq!(profile_account_name(&serde_json::json!({"error":{"code":8}})), None);
     }
     #[test] fn cookie_header_only_when_set() {
         set_session(None);

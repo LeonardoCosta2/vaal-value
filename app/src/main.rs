@@ -803,6 +803,7 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
         let started = std::time::Instant::now();
         let mut last_check: Option<std::time::Instant> = None;
         let mut poll = vaal_core::auth::SessionCapturePoll::default();
+        let mut last_meta: Vec<String> = Vec::new();
         event_loop.run(move |event, _, control_flow| {
             *control_flow = ControlFlow::Poll;
             if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
@@ -817,17 +818,42 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
                 if t.elapsed() < std::time::Duration::from_millis(500) { return; }
             }
             last_check = Some(std::time::Instant::now());
-            let Ok(cookies) = webview.cookies_for_url("https://www.pathofexile.com") else { return };
-            let Some(sess) = cookies.iter()
-                .find(|c| c.name() == "POESESSID")
-                .map(|c| c.value().to_string()) else { return };
-            if !poll.should_verify(&sess, started.elapsed().as_millis() as u64) { return; }
-            if let Some(account) = vaal_core::auth::verify_session(&sess) {
-                log(&format!("poe login verified account={account}"));
-                if let Some(tx) = tx.take() { let _ = tx.send(Ok((sess, account))); }
-                *control_flow = ControlFlow::Exit;
-            } else {
-                log("poe login cookie present but not a logged-in account yet, still waiting");
+            // All cookies plus the my-account URL jar: POESESSID is
+            // httpOnly on .pathofexile.com and WebView2 may list a
+            // stale anonymous host cookie first. Try every
+            // candidate, domain cookie first. Metadata logged,
+            // values never.
+            let mut jar = webview.cookies().unwrap_or_default();
+            if let Ok(mut more) = webview.cookies_for_url("https://www.pathofexile.com/my-account") {
+                jar.append(&mut more);
+            }
+            let meta: Vec<String> = jar.iter()
+                .filter(|c| c.name() == "POESESSID")
+                .map(|c| format!("domain={:?} path={:?} http_only={:?} secure={:?} value_len={}",
+                    c.domain(), c.path(), c.http_only(), c.secure(), c.value().len()))
+                .collect();
+            if meta != last_meta {
+                log(&format!("poe login cookie jar total={} poesessid={} [{}]",
+                    jar.len(), meta.len(), meta.join("; ")));
+                last_meta = meta;
+            }
+            let cands = vaal_core::auth::order_session_candidates(jar.iter()
+                .filter(|c| c.name() == "POESESSID")
+                .map(|c| (c.value().to_string(),
+                          c.domain().map(String::from),
+                          c.path().map(String::from),
+                          c.http_only()))
+                .collect());
+            for sess in cands {
+                if !poll.should_verify(&sess, started.elapsed().as_millis() as u64) { continue; }
+                log("poe login verifying a POESESSID candidate against /api/profile");
+                if let Some(account) = vaal_core::auth::verify_session(&sess) {
+                    log(&format!("poe login verified account={account}, sending to settings"));
+                    if let Some(tx) = tx.take() { let _ = tx.send(Ok((sess, account))); }
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+                log("poe login candidate not a logged-in account, trying next / still waiting");
             }
         });
         }));
@@ -1806,7 +1832,11 @@ impl App {
         });
     }
 
-    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+    /// Drain the login channel every frame, not only while the
+    /// settings tab renders: capture finishing while settings is
+    /// hidden used to sit in the channel and the status never
+    /// changed on screen.
+    fn poll_login(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.login_rx {
             match rx.try_recv() {
                 Ok(Ok((sess, account))) => {
@@ -1815,6 +1845,7 @@ impl App {
                             self.settings.poe_account = account.clone();
                             let _ = self.settings.save();
                             self.login_status = format!("Logged in as {account}. Searches use your account rate limit.");
+                            log(&format!("poe login status updated live account={account}"));
                         }
                         Err(e) => self.login_status = format!("Could not store session securely: {e}"),
                     }
@@ -1826,9 +1857,15 @@ impl App {
                     self.login_status = "Login window closed without a result. Try again, or use Open login in browser and paste the POESESSID session.".into();
                     self.login_rx = None;
                 }
-                Err(_) => { ui.ctx().request_repaint_after(std::time::Duration::from_millis(500)); }
+                Err(_) => { ctx.request_repaint_after(std::time::Duration::from_millis(500)); }
             }
         }
+        if self.login_rx.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Settings").color(TEXT).size(16.0).strong());
@@ -2838,6 +2875,7 @@ fn open_url(url: &str) { open_path(url); }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_login(ctx);
         if self.update_release.is_none() {
             if let Ok(mut slot) = self.update_slot.lock() {
                 self.update_release = slot.take();
