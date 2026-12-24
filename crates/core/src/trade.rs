@@ -22,7 +22,7 @@ impl MarketState {
 pub fn http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("VaalValue/0.1.7 (price check overlay)");
+        .user_agent("VaalValue/0.1.8 (price check overlay)");
     // Honour the system proxy when present (corporate networks, tests).
     if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
         if let Ok(p) = reqwest::Proxy::all(&proxy) { builder = builder.proxy(p); }
@@ -56,6 +56,148 @@ pub fn leagues_with_fallback(cached: &[String]) -> (Vec<String>, bool) {
     }
 }
 
+
+/// Trade error kinds the UI must distinguish: a 429 stops everything
+/// (no relax, no retry) and shows the wait; other HTTP errors show
+/// trade unavailable. Never silently relax on a failed fetch.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TradeError {
+    RateLimited { retry_after_secs: u64 },
+    Http { status: u16, detail: String },
+    Network(String),
+}
+impl std::fmt::Display for TradeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TradeError::RateLimited { retry_after_secs } =>
+                write!(f, "rate limited, retry in {retry_after_secs}s"),
+            TradeError::Http { status, detail } => write!(f, "trade http {status}: {detail}"),
+            TradeError::Network(e) => write!(f, "{e}"),
+        }
+    }
+}
+impl TradeError {
+    pub fn is_rate_limited(&self) -> bool { matches!(self, TradeError::RateLimited { .. }) }
+    pub fn retry_after_secs(&self) -> u64 {
+        match self { TradeError::RateLimited { retry_after_secs } => *retry_after_secs, _ => 0 }
+    }
+}
+
+/// Official PoE2 endpoints, as EE2 uses them. The realm segment is
+/// mandatory: POST /api/trade2/search/poe2/{league} (without /poe2/
+/// the league is misread and results are generic, total in the
+/// thousands) and GET /api/trade2/fetch/{ids}?query={id}&realm=poe2
+/// with at most 10 ids per call (20 ids or missing realm = HTTP 400,
+/// exactly Leonardo's v0.1.7 log).
+pub fn search_url(league: &str) -> String {
+    format!("{TRADE_BASE}/api/trade2/search/poe2/{}", urlencode(league))
+}
+pub fn exchange_url(league: &str) -> String {
+    format!("{TRADE_BASE}/api/trade2/exchange/poe2/{}", urlencode(league))
+}
+pub const FETCH_MAX_IDS: usize = 10;
+pub fn fetch_url(ids: &[String], query_id: &str) -> String {
+    let ids = &ids[..ids.len().min(FETCH_MAX_IDS)];
+    format!("{TRADE_BASE}/api/trade2/fetch/{}?query={}&realm=poe2", ids.join(","), query_id)
+}
+
+/// Currency/stackable items price through the bulk exchange by
+/// currency id, never as search type "Stackable Currency".
+pub fn currency_id_for_name(name: &str) -> Option<String> {
+    let slug = name.trim().to_lowercase().replace(char::from(39), "")
+        .split_whitespace().collect::<Vec<_>>().join("-");
+    // Trade currency ids are the slug for orbs/essences/runes etc.
+    // (greater-regal-orb, divine-orb is "divine" though).
+    Some(match slug.as_str() {
+        "divine-orb" => "divine".into(),
+        "exalted-orb" => "exalted".into(),
+        "chaos-orb" => "chaos".into(),
+        "mirror-of-kalandra" => "mirror".into(),
+        "vaal-orb" => "vaal".into(),
+        "" => return None,
+        _ => slug,
+    })
+}
+pub fn is_currency_item(item: &Item) -> bool {
+    item.base == "Stackable Currency"
+        || item.rarity.eq_ignore_ascii_case("Currency")
+        || item.raw_text.contains("Item Class: Stackable Currency")
+}
+pub fn exchange_body(currency_id: &str) -> Value {
+    json!({ "query": { "status": { "option": "online" },
+            "have": ["exalted", "divine", "chaos"], "want": [currency_id] },
+        "sort": { "have": "asc" }, "engine": "new" })
+}
+
+fn snippet(v: &Value) -> String {
+    let t = v.to_string();
+    t.chars().take(300).collect()
+}
+
+/// Parse a recorded/live fetch response into listings. Pure, fixture
+/// tested. Unknown currencies are skipped and counted, never priced
+/// with a guessed conversion.
+pub fn parse_fetch_listings(v: &Value, divine_in_exalted: f64, chaos_per_divine: f64,
+                            now_unix: i64) -> (Vec<Listing>, usize) {
+    let rows = v["result"].as_array().cloned().unwrap_or_default();
+    let mut listings = Vec::new(); let mut skipped = 0usize;
+    for r in &rows {
+        if r.is_null() { continue; }
+        let l = &r["listing"];
+        let amount = l["price"]["amount"].as_f64().unwrap_or(0.0);
+        let currency = l["price"]["currency"].as_str().unwrap_or("").to_string();
+        let price_divine = match currency.as_str() {
+            "divine" => amount,
+            "exalted" if divine_in_exalted > 0.0 => amount / divine_in_exalted,
+            "chaos" if chaos_per_divine > 0.0 => amount / chaos_per_divine,
+            _ => { skipped += 1; continue; }
+        };
+        if amount <= 0.0 { skipped += 1; continue; }
+        listings.push(Listing {
+            price_divine, amount, currency,
+            age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
+            instant_buyout: !l["fee"].is_null(),
+            in_demand: l["in_demand"].as_bool().unwrap_or(false),
+            gone: r["gone"].as_bool().unwrap_or(false),
+            seller: l["account"]["name"].as_str().unwrap_or("").into(),
+            id: r["id"].as_str().unwrap_or("").into(),
+            icon: r["item"]["icon"].as_str().unwrap_or("").into(),
+        });
+    }
+    (listings, skipped)
+}
+
+/// Parse bulk exchange offers: price per unit in the offer currency.
+pub fn parse_exchange_listings(v: &Value, divine_in_exalted: f64, chaos_per_divine: f64,
+                               now_unix: i64) -> Vec<Listing> {
+    let mut out = Vec::new();
+    for r in v["result"].as_array().cloned().unwrap_or_default() {
+        let l = &r["listing"];
+        for offer in l["offers"].as_array().cloned().unwrap_or_default() {
+            let ex_amt = offer["exchange"]["amount"].as_f64().unwrap_or(0.0);
+            let ex_cur = offer["exchange"]["currency"].as_str().unwrap_or("").to_string();
+            let item_amt = offer["item"]["amount"].as_f64().unwrap_or(1.0).max(1.0);
+            let amount = ex_amt / item_amt;
+            let price_divine = match ex_cur.as_str() {
+                "divine" => amount,
+                "exalted" if divine_in_exalted > 0.0 => amount / divine_in_exalted,
+                "chaos" if chaos_per_divine > 0.0 => amount / chaos_per_divine,
+                _ => continue,
+            };
+            if amount <= 0.0 { continue; }
+            out.push(Listing { price_divine, amount, currency: ex_cur,
+                age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
+                instant_buyout: true, in_demand: false, gone: false,
+                seller: l["account"]["name"].as_str().unwrap_or("").into(),
+                id: r["id"].as_str().unwrap_or("").into(), icon: String::new() });
+        }
+    }
+    out.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine)
+        .unwrap_or(std::cmp::Ordering::Equal));
+    out.truncate(20);
+    out
+}
+
 /// Build the official trade search body. Exact resistances by type are sent
 /// as separate stat filters when the caller supplies stat ids; the name/base
 /// search always works, and unknown mods are never silently dropped from the
@@ -72,7 +214,13 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         "stats": [{ "type": "and", "filters": [] }],
         "filters": { "misc_filters": { "filters": {} } }
     });
-    if item.rarity == "Unique" { query["name"] = json!(item.name); }
+    if item.rarity == "Unique" {
+        // Unique: name + rarity discriminates. Sending base type too
+        // can mismatch variant bases and, with the wrong search path,
+        // returned total=5401 generic results on Leonardo's PC.
+        query["name"] = json!(item.name);
+        query["filters"]["misc_filters"]["filters"]["rarity"] = json!({ "option": "unique" });
+    }
     // Base must be a singular base type (Lunar Amulet), never the
     // plural item class (Amulets) the clipboard header carries; a
     // class name as type returns zero listings. When only the class
@@ -81,7 +229,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         "Gloves","Boots","Shields","Quivers","Flasks","Charms","Jewels","Waystones",
         "Tablets","Relics","Talismans","Wands","Staves","Sceptres","Bows","Crossbows",
         "Spears","Flails","Daggers","Claws","Foci","Bucklers","Targes"];
-    if !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
+    if item.rarity != "Unique" && !is_currency_item(item)
+        && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str())
+        && item.base != "Stackable Currency" {
         query["type"] = json!(item.base);
     }
     if item.corrupted {
@@ -151,7 +301,11 @@ fn body_summary(body: &Value) -> String {
         q["filters"].to_string())
 }
 
-pub fn search(league: &str, item: &Item, divine_in_exalted: f64) -> Result<SearchResult, String> {
+pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
+    -> Result<SearchResult, TradeError> {
+    if is_currency_item(item) {
+        return exchange_search(league, item, divine_in_exalted, chaos_per_divine);
+    }
     let stats = load_stat_index();
     crate::log::log(&format!("trade search item={} base={} rarity={} corrupted={} mods_enabled={} stats_index={}",
         item.name, item.base, item.rarity, item.corrupted,
@@ -160,14 +314,17 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64) -> Result<Searc
     let mut last: Option<SearchResult> = None;
     for level in 0..=3u8 {
         let (body, unmapped) = relaxed_body(item, stats.as_ref(), level);
-        crate::log::log(&format!("trade search attempt level={level} {}", body_summary(&body)));
-        let resp = agent().post(&format!("{TRADE_BASE}/api/trade2/search/{}", urlencode(league)))
-            .json(&body).send().map_err(|e| e.to_string())?;
+        crate::log::log(&format!("trade search attempt level={level} path=/api/trade2/search/poe2/{} {}",
+            urlencode(league), body_summary(&body)));
+        let resp = agent().post(search_url(league))
+            .header("Accept", "application/json").json(&body).send()
+            .map_err(|e| TradeError::Network(e.to_string()))?;
         let status = resp.status();
-        let v: Value = resp.json().map_err(|e| e.to_string())?;
+        let v: Value = resp.json().map_err(|e| TradeError::Network(e.to_string()))?;
         if !status.is_success() {
-            crate::log::log(&format!("trade search attempt level={level} http={status} error={}", v["error"].to_string()));
-            return Err(format!("trade http {status}"));
+            // 429 or any HTTP error: stop. Relaxing after an error
+            // only burns the rate limit (v0.1.7: 400s then 429 60s).
+            return Err(http_error_status(status.as_u16(), &v, "search"));
         }
         let id = v["id"].as_str().unwrap_or_default().to_string();
         let total = v["total"].as_u64().unwrap_or(0);
@@ -175,49 +332,74 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64) -> Result<Searc
             .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         crate::log::log(&format!("trade search attempt level={level} http={status} total={total} result_ids={} unmapped={}",
             ids.len(), unmapped.len()));
-        if ids.is_empty() {
+        if total == 0 || ids.is_empty() {
+            // Only a genuine zero-result search relaxes.
             last = Some(SearchResult { id, listings: vec![], total, unmapped, relaxed: level });
             continue;
         }
-        let fetch_url = format!("{TRADE_BASE}/api/trade2/fetch/{}?query={}", ids.join(","), id);
-        let fresp = agent().get(&fetch_url).send().map_err(|e| e.to_string())?;
-        let fstatus = fresp.status();
-        let fv: Value = fresp.json().map_err(|e| e.to_string())?;
-        let rows = fv["result"].as_array().cloned().unwrap_or_default();
-        crate::log::log(&format!("trade fetch level={level} http={fstatus} rows={}", rows.len()));
+        // Fetch in chunks of at most 10 ids with realm=poe2.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64).unwrap_or(0);
-        let mut listings = Vec::new();
-        let mut skipped_currency = 0usize;
-        for r in &rows {
-            let l = &r["listing"];
-            let amount = l["price"]["amount"].as_f64().unwrap_or(0.0);
-            let currency = l["price"]["currency"].as_str().unwrap_or("").to_string();
-            let price_divine = match currency.as_str() {
-                "divine" => amount,
-                "exalted" if divine_in_exalted > 0.0 => amount / divine_in_exalted,
-                "chaos" if divine_in_exalted > 0.0 => amount / (divine_in_exalted * 8.0),
-                _ => { skipped_currency += 1; continue; }
-            };
-            listings.push(Listing {
-                price_divine, amount, currency,
-                age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now),
-                instant_buyout: !l["fee"].is_null(),
-                in_demand: l["in_demand"].as_bool().unwrap_or(false),
-                gone: r["gone"].as_bool().unwrap_or(false),
-                seller: l["account"]["name"].as_str().unwrap_or("").into(),
-                id: r["id"].as_str().unwrap_or("").into(),
-                icon: r["item"]["icon"].as_str().unwrap_or("").into(),
-            });
+        let mut listings = Vec::new(); let mut skipped = 0usize;
+        for chunk in ids.chunks(FETCH_MAX_IDS) {
+            crate::log::log(&format!(
+                "trade fetch path=/api/trade2/fetch/<{} ids>?query={}&realm=poe2", chunk.len(), id));
+            let fresp = agent().get(fetch_url(chunk, &id))
+                .header("Accept", "application/json").send()
+                .map_err(|e| TradeError::Network(e.to_string()))?;
+            let fstatus = fresp.status();
+            let fv: Value = fresp.json().map_err(|e| TradeError::Network(e.to_string()))?;
+            if !fstatus.is_success() {
+                if listings.is_empty() {
+                    return Err(http_error_status(fstatus.as_u16(), &fv, "fetch"));
+                }
+                crate::log::log(&format!("trade fetch chunk http={fstatus} body={} keeping {} listings already fetched, stopping",
+                    snippet(&fv), listings.len()));
+                break;
+            }
+            let (mut rows, sk) = parse_fetch_listings(&fv, divine_in_exalted, chaos_per_divine, now);
+            crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={sk}", rows.len()));
+            listings.append(&mut rows); skipped += sk;
         }
-        crate::log::log(&format!("trade search done level={level} listings={} skipped_currency={skipped_currency}", listings.len()));
-        if listings.is_empty() && level < 3 {
-            last = Some(SearchResult { id, listings, total, unmapped, relaxed: level });
-            continue;
-        }
+        crate::log::log(&format!("trade search done level={level} listings={} skipped_currency={skipped}", listings.len()));
         return Ok(SearchResult { id, listings, total, unmapped, relaxed: level });
     }
     Ok(last.unwrap_or(SearchResult { id: String::new(), listings: vec![], total: 0, unmapped: vec![], relaxed: 3 }))
+}
+
+fn http_error_status(status: u16, v: &Value, what: &str) -> TradeError {
+    if status == 429 {
+        let msg = v["error"]["message"].as_str().unwrap_or("");
+        let wait = msg.split_whitespace().filter_map(|w| w.parse::<u64>().ok())
+            .next().unwrap_or(60).max(1);
+        crate::log::log(&format!("trade {what} http=429 rate limited retry_after={wait}s body={}", snippet(v)));
+        TradeError::RateLimited { retry_after_secs: wait }
+    } else {
+        crate::log::log(&format!("trade {what} http={status} body={}", snippet(v)));
+        TradeError::Http { status, detail: snippet(v) }
+    }
+}
+
+/// Bulk exchange path for currency/stackables, by currency id.
+fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
+    -> Result<SearchResult, TradeError> {
+    let id = currency_id_for_name(&item.name)
+        .ok_or_else(|| TradeError::Network(format!("unknown currency {}", item.name)))?;
+    crate::log::log(&format!("trade exchange currency={} id={id} path=/api/trade2/exchange/poe2/{}",
+        item.name, urlencode(league)));
+    let resp = agent().post(exchange_url(league))
+        .header("Accept", "application/json").json(&exchange_body(&id)).send()
+        .map_err(|e| TradeError::Network(e.to_string()))?;
+    let status = resp.status();
+    let v: Value = resp.json().map_err(|e| TradeError::Network(e.to_string()))?;
+    if !status.is_success() { return Err(http_error_status(status.as_u16(), &v, "exchange")); }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64).unwrap_or(0);
+    let listings = parse_exchange_listings(&v, divine_in_exalted, chaos_per_divine, now);
+    let total = v["total"].as_u64().unwrap_or(listings.len() as u64);
+    crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
+    Ok(SearchResult { id: v["id"].as_str().unwrap_or_default().into(),
+        listings, total, unmapped: vec![], relaxed: 0 })
 }
 
 /// Days since unix epoch for a civil date (Howard Hinnant algorithm).
@@ -385,5 +567,75 @@ mod waystone_currency_tests {
         assert_eq!(parse_currency_rates(&v),Some((292.1,23.57)));
         assert!(currency_icon_url("chaos").is_some());
         assert!(currency_icon_url("unknown-thing").is_none());
+    }
+}
+#[cfg(test)]
+mod fetch_fixture_tests {
+    use super::*; use crate::parser::parse_item;
+    #[test] fn endpoints_realm_and_max_ids() {
+        assert_eq!(search_url("Conquerors of Wraeclast"),
+            "https://www.pathofexile.com/api/trade2/search/poe2/Conquerors%20of%20Wraeclast");
+        let ids: Vec<String> = (0..20).map(|i| format!("id{i}")).collect();
+        let u = fetch_url(&ids, "q123");
+        assert!(u.ends_with("?query=q123&realm=poe2"), "{u}");
+        assert_eq!(u.matches("id").count(), 10, "max 10 ids: {u}");
+        assert!(!u.contains("id10"), "{u}");
+    }
+    #[test] fn unique_name_rarity_no_type() {
+        let it = parse_item("Item Class: Body Armours\nRarity: Unique\nThe Sunken Vessel\nKnight Armour\n--------\nItem Level: 82");
+        let body = search_body(&it);
+        assert_eq!(body["query"]["name"], "The Sunken Vessel");
+        assert!(body["query"].get("type").is_none(), "unique must not send type: {body}");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["rarity"]["option"], "unique");
+        assert_eq!(body["query"]["status"]["option"], "securable");
+    }
+    #[test] fn currency_exchange_path_never_stackable_type() {
+        let it = parse_item("Item Class: Stackable Currency\nRarity: Currency\nGreater Regal Orb\n--------\nStack Size: 3/20");
+        assert!(is_currency_item(&it));
+        assert_eq!(currency_id_for_name("Greater Regal Orb").as_deref(), Some("greater-regal-orb"));
+        assert_eq!(currency_id_for_name("Divine Orb").as_deref(), Some("divine"));
+        let body = search_body(&it);
+        assert_ne!(body["query"]["type"], "Stackable Currency");
+        let ex = exchange_body("greater-regal-orb");
+        assert_eq!(ex["query"]["want"][0], "greater-regal-orb");
+        assert_eq!(ex["query"]["have"][0], "exalted");
+    }
+    #[test] fn fetch_fixture_parses_listings() {
+        // Recorded shape of GET /api/trade2/fetch/...&realm=poe2
+        let v = json!({"result":[
+            {"id":"a1","listing":{"indexed":"2026-12-24T14:50:00Z","fee":1,"in_demand":true,
+                "price":{"amount":2,"currency":"divine"},"account":{"name":"seller1"}},
+             "item":{"icon":"https://example.invalid/i.png","name":"The Sunken Vessel"}},
+            {"id":"a2","listing":{"indexed":"2026-12-24T14:00:00Z","fee":null,
+                "price":{"amount":300,"currency":"exalted"},"account":{"name":"seller2"}},
+             "item":{"icon":""}},
+            {"id":"a3","listing":{"indexed":"2026-12-24T14:55:00Z","fee":1,
+                "price":{"amount":5,"currency":"mirror"},"account":{"name":"seller3"}},
+             "item":{"icon":""}},
+            null]});
+        let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
+        let (listings, skipped) = parse_fetch_listings(&v, 300.0, 24.0, now);
+        assert_eq!(listings.len(), 2); assert_eq!(skipped, 1);
+        assert_eq!(listings[0].price_divine, 2.0);
+        assert!(listings[0].instant_buyout && listings[0].in_demand);
+        assert_eq!(listings[0].age_minutes, 10.0);
+        assert_eq!(listings[1].price_divine, 1.0);
+        assert!(!listings[1].instant_buyout);
+    }
+    #[test] fn exchange_fixture_per_unit() {
+        let v = json!({"result":[{"id":"e1","listing":{"indexed":"2026-12-24T14:50:00Z",
+            "account":{"name":"bulk"},
+            "offers":[{"exchange":{"currency":"exalted","amount":30},
+                        "item":{"currency":"greater-regal-orb","amount":3,"stock":9}}]}}]});
+        let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
+        let l = parse_exchange_listings(&v, 300.0, 24.0, now);
+        assert_eq!(l.len(), 1); assert_eq!(l[0].amount, 10.0);
+        assert_eq!(l[0].currency, "exalted");
+    }
+    #[test] fn rate_limit_error_parse() {
+        let v = json!({"error":{"code":3,"message":"Rate limit exceeded, wait 60 seconds"}});
+        let e = http_error_status(429, &v, "fetch");
+        assert!(e.is_rate_limited()); assert_eq!(e.retry_after_secs(), 60);
+        assert!(!http_error_status(400, &json!({"error":{"message":"bad"}}), "fetch").is_rate_limited());
     }
 }

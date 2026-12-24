@@ -7,7 +7,7 @@
 //! app had crashed. Rule now: focus loss only hides the overlay if it
 //! actually had focus at least once since it was shown.
 
-pub const FOCUS_GRACE_MS: u64 = 2_500;
+pub const FOCUS_GRACE_MS: u64 = 4_000;
 
 /// Header layout budget inside the 440px overlay. The close button is
 /// a fixed slot at the top right that league name and Divine rate can

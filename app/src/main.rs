@@ -269,7 +269,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         }
         // Always a new live search. No listing/estimate cache exists.
         log(&format!("live trade search start generation={generation} item={} league={}", item.name, settings.league));
-        match trade::search(&settings.league, &item, settings.divine_rate_exalted) {
+        match trade::search(&settings.league, &item, settings.divine_rate_exalted, settings.chaos_per_divine) {
             Ok(result) if is_current(&state, generation) => {
                 let result_relaxed = result.relaxed;
                 let est = estimate(&result.listings);
@@ -316,13 +316,22 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 if !is_current(&state, generation) { return; }
                 let mut s = lock_state(&state);
                 s.checking = false;
-                s.market = Some(if ninja_down { MarketState::BothDown } else { MarketState::TradeDown });
+                s.market = Some(if e.is_rate_limited() { MarketState::RateLimited }
+                    else if ninja_down { MarketState::BothDown } else { MarketState::TradeDown });
                 if let Some((est, name, at)) = s.last_known.clone() {
                     let age_min = ((now_unix() - at) / 60).max(0);
                     s.estimate = Some(est);
-                    s.status = format!("Trade unavailable ({e}). Last known price for {name}, checked {age_min}m ago. Not live.");
+                    s.status = if e.is_rate_limited() {
+                        format!("Trade rate limit. Wait {}s, then Ctrl+D again. Last known price for {name}, checked {age_min}m ago. Not live.", e.retry_after_secs())
+                    } else {
+                        format!("Trade unavailable ({e}). Last known price for {name}, checked {age_min}m ago. Not live.")
+                    };
                 } else {
-                    s.status = format!("Trade unavailable ({e}). No live price, nothing invented.");
+                    s.status = if e.is_rate_limited() {
+                        format!("Trade rate limit. Wait {}s, then Ctrl+D again. No price invented.", e.retry_after_secs())
+                    } else {
+                        format!("Trade unavailable ({e}). No live price, nothing invented.")
+                    };
                 }
             }
         }
@@ -446,17 +455,19 @@ impl App {
     fn show_overlay(&mut self, ctx: &egui::Context) { self.show_overlay_at(ctx, false); }
     fn show_overlay_at(&mut self, ctx: &egui::Context, reset_position: bool) {
         self.overlay.show(now_ms());
-        let size = if self.show_settings { SETTINGS_SIZE } else { OVERLAY_SIZE };
-        log(&format!("ui show overlay (reset_position={reset_position})"));
-        // Win32 first: egui viewport commands plus request_repaint
-        // did not make a hidden window appear on Leonardo's machine
-        // (v0.1.4 log: action sent, nothing after). egui commands
-        // below are secondary sync only.
-        #[cfg(windows)] win32_show("ui", size, true); let _ = reset_position;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        let _ = reset_position;
+        // Single show authority (v0.1.8 flicker fix): only the input
+        // thread / check thread / tray handler shows and positions
+        // the window, once, with the final rect. The UI syncing state
+        // must never re-show, reposition or resize: v0.1.7 log showed
+        // tray show rect 976,172,1576,1047 then UI show same second
+        // rect 1798,12,2548,887, a visible jump/flicker.
+        log("ui show overlay sync only, no reposition");
+        #[cfg(not(windows))]
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         ctx.request_repaint();
     }
     fn hide_overlay(&mut self, ctx: &egui::Context) {
@@ -1036,7 +1047,6 @@ impl App {
         });
         if ui.button("Back to price check").clicked() {
             self.show_settings = false;
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(OVERLAY_SIZE.into()));
         }
     }
 }
@@ -1222,8 +1232,6 @@ impl eframe::App for App {
                     log("hotkey menu");
                     self.show_settings = !self.show_settings;
                     self.overlay.settings_open = self.show_settings;
-                    let size = if self.show_settings { SETTINGS_SIZE } else { OVERLAY_SIZE };
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size.into()));
                     self.show_overlay(ctx);
                 }
                 AppEvent::Action(Action::ChatCommand(text)) => {
@@ -1233,14 +1241,12 @@ impl eframe::App for App {
                     log("tray open received in UI, forcing visible");
                     self.show_settings = false;
                     self.overlay.settings_open = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(OVERLAY_SIZE.into()));
                     self.show_overlay_at(ctx, true);
                 }
                 AppEvent::TraySettings => {
                     log("tray settings received in UI, forcing visible");
                     self.show_settings = true;
                     self.overlay.settings_open = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(SETTINGS_SIZE.into()));
                     self.show_overlay_at(ctx, true);
                 }
                 AppEvent::TrayLogFolder => { log("tray open log folder"); open_log_folder(); }
@@ -1304,7 +1310,9 @@ impl eframe::App for App {
                 });
             } else { self.overlay(ui); }
         });
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        if lock_state(&self.state).checking {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
 }
 
@@ -1321,6 +1329,13 @@ impl eframe::App for App {
 static OVERLAY_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 #[cfg(windows)]
 static LAST_WIN32_SHOW_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(windows)]
+static SHOW_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Last PoE-sized foreground rect, so tray open (foreground is the
+/// taskbar/menu, not PoE) still anchors beside the inventory with
+/// the same width cap instead of an uncapped work-area rect.
+#[cfg(windows)]
+static LAST_POE_RECT: std::sync::Mutex<Option<(i32,i32,i32,i32)>> = std::sync::Mutex::new(None);
 
 #[cfg(windows)]
 #[repr(C)]
@@ -1360,8 +1375,21 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
     unsafe {
         let fg = GetForegroundWindow();
         let mut fg_rect = WinRect::default();
-        let have_fg = anchor_to_foreground && !fg.is_null() && fg != hwnd
+        let mut have_fg = anchor_to_foreground && !fg.is_null() && fg != hwnd
             && GetWindowRect(fg, &mut fg_rect) != 0;
+        if have_fg && fg_rect.right - fg_rect.left >= 1000 && fg_rect.bottom - fg_rect.top >= 600 {
+            if let Ok(mut c) = LAST_POE_RECT.lock() {
+                *c = Some((fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom));
+            }
+        }
+        if !have_fg && anchor_to_foreground {
+            if let Ok(c) = LAST_POE_RECT.lock() {
+                if let Some((l, t, r, b)) = *c {
+                    fg_rect = WinRect { left: l, top: t, right: r, bottom: b };
+                    have_fg = true;
+                }
+            }
+        }
         let monitor_src = if have_fg { fg } else { hwnd };
         let monitor = MonitorFromWindow(monitor_src, 2); // NEAREST
         let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32,
@@ -1387,14 +1415,34 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
             if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
             else { "none".into() },
             work.left, work.top, work.right, work.bottom, x + w, y + h));
-        // SWP_SHOWWINDOW = 0x0040, HWND_TOPMOST = -1
-        let pos_ok = SetWindowPos(hwnd, -1isize as *mut c_void, x, y, w, h, 0x0040);
+        // Dedupe: already visible at exactly this rect = no-op.
+        // Repeated SetWindowPos/BringToTop/SetForeground is flicker.
+        let mut cur = WinRect::default();
+        GetWindowRect(hwnd, &mut cur);
+        let already = IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
+            && cur.left == x && cur.top == y
+            && cur.right - cur.left == w && cur.bottom - cur.top == h;
+        let count = SHOW_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+        if already {
+            log(&format!("win32 show ({reason}) deduped count={count} rect={x},{y},{},{} already visible unchanged", x + w, y + h));
+            return;
+        }
+        let was_visible_now = IsWindowVisible(hwnd) != 0;
+        // Pre-size/position once before showing: SWP_SHOWWINDOW |
+        // SWP_NOSENDCHANGING, plus NOACTIVATE when already visible
+        // (move only, no focus steal, no redraw flash).
+        let flags = if was_visible_now { 0x0040 | 0x0400 | 0x0010 } else { 0x0040 | 0x0400 };
+        let pos_ok = SetWindowPos(hwnd, -1isize as *mut c_void, x, y, w, h, flags);
         let pos_err = GetLastError();
-        let cmd = if IsIconic(hwnd) != 0 { 9 } else { 5 }; // RESTORE / SHOW
-        let was_visible = ShowWindow(hwnd, cmd);
-        let top_ok = BringWindowToTop(hwnd);
-        let fg_ok = SetForegroundWindow(hwnd);
+        let (was_visible, top_ok, fg_ok) = if was_visible_now {
+            (1, 1, 1) // already up: no Show/Bring/Foreground repeat
+        } else {
+            let cmd = if IsIconic(hwnd) != 0 { 9 } else { 5 };
+            let wv = ShowWindow(hwnd, cmd);
+            (wv, BringWindowToTop(hwnd), SetForegroundWindow(hwnd))
+        };
         LAST_WIN32_SHOW_MS.store(now_ms(), Ordering::SeqCst);
+        log(&format!("win32 show ({reason}) count={count}"));
         let mut after = WinRect::default();
         GetWindowRect(hwnd, &mut after);
         log(&format!("win32 show ({reason}) result: SetWindowPos={pos_ok} err={pos_err} ShowWindow was_visible={was_visible} BringToTop={top_ok} SetForeground={fg_ok} IsWindowVisible={} rect_after={},{},{},{}",
@@ -1700,6 +1748,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             if let Ok(mut st) = status.lock() { st.hook_active = true; }
         }
         let _tray_alive = tray; // lives for the whole pump loop
+        let mut last_tray_menu_ms: u64 = 0;
         loop {
             unsafe {
                 let mut msg = Msg { hwnd: std::ptr::null_mut(), message: 0,
@@ -1712,10 +1761,19 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             let mut sent = false;
             while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
                 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-                let open = matches!(event,
+                if matches!(event, TrayIconEvent::Click { button: MouseButton::Right, .. }) {
+                    last_tray_menu_ms = now_ms();
+                }
+                let mut open = matches!(event,
                     TrayIconEvent::Click { button: MouseButton::Left,
                         button_state: MouseButtonState::Up, .. }
                     | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. });
+                if open && now_ms().saturating_sub(last_tray_menu_ms) < 1200 {
+                    // Left release right after the tray menu (e.g.
+                    // choosing Quit) must not reopen the overlay.
+                    log("tray left click suppressed: menu was just open");
+                    open = false;
+                }
                 // No Move/Enter/Leave spam (v0.1.4 log was mostly that).
                 if matches!(event, TrayIconEvent::Click { .. }
                     | TrayIconEvent::DoubleClick { .. }) {
@@ -1727,6 +1785,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                 }
             }
             while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+                last_tray_menu_ms = now_ms();
                 log(&format!("tray menu event {}", event.id.as_ref()));
                 let msg = match event.id.as_ref() {
                     "open" => Some(AppEvent::TrayOpen),
@@ -1847,7 +1906,7 @@ fn main() -> eframe::Result {
         .with_visible(!start_in_tray)
         .with_title("Vaal Value");
     if let Some(icon) = window_icon { viewport = viewport.with_icon(icon); }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let options = eframe::NativeOptions { viewport, vsync: true, ..Default::default() };
     // Currency icons download once; textures are created in update().
     let currency_state = state.clone();
     std::thread::spawn(move || {
