@@ -1,3 +1,6 @@
+## 0.1.32
+- Ghoul Chant staff aligns with EE2: rare weapons search by category (weapon.staff, EE2 matched 19 instant) instead of exact Voltaic Staff type (matched 0), granted skill is display only with no default filter or chip, essence/crafted/fractured/rune start unchecked, desecrated and weapon explicit rolls start checked, EE2 min rounding (5/67/44/28/39). Tier labels and rune image+name kept.
+
 ## 0.1.31
 - No Vaal Value rate limit: no spacing, cooldown, banner or persisted unlock. One search, fetch 10, real GGG 429 gets one brief 5s retry. Fetched listings always show, comparability filters price only.
 

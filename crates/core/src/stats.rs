@@ -312,7 +312,7 @@ mod tests {
         assert!(ids.contains(&"explicit.stat_3372524247"), "fire {ids:?}");
         assert_eq!(ids.iter().filter(|i| **i == "explicit.stat_3321629045").count(), 1);
         let hybrid = filters.iter().find(|f| f["id"] == "explicit.stat_3321629045").unwrap();
-        assert_eq!(hybrid["value"]["min"], 101.0, "29 + 72 summed mins");
+        assert_eq!(hybrid["value"]["min"], 102.0, "30 + 72 summed mins, EE2 rounding");
         let life = filters.iter().find(|f| f["id"] == "explicit.stat_3299347043").unwrap();
         assert_eq!(life["value"]["min"], 35.0);
     }

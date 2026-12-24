@@ -205,10 +205,24 @@ fn clean_mod_line(line: &str) -> (String, Option<(f64, f64)>) {
     (joined, range)
 }
 
-/// Default search minimum: 90% of the roll, like Exiled Exchange 2
-/// (40 Fire Resistance searches from 36, +39 Life from 35).
-fn default_min(value: Option<f64>) -> Option<f64> {
-    value.map(|v| if v > 0.0 { (v * 0.9).floor() } else { v })
+/// Default search minimum, EE2 rounding (Ghoul Chant proof
+/// 2026-12-24): 90% of the roll rounded to nearest, never below
+/// the tier range low, never above the roll itself.
+/// +5 chaos levels -> 5, 74 spell -> 67, 49 gain -> 44,
+/// 30 mana (range 28-35) -> 28, 11 cold (11-16) -> 11,
+/// 43 cast (39-47) -> 39.
+fn default_min(value: Option<f64>, range: Option<(f64, f64)>, gain_mod: bool) -> Option<f64> {
+    value.map(|v| {
+        if v <= 0.0 { return v; }
+        let mut m = (v * 0.9).round();
+        // Gain mods keep their tier floor in EE2 (30 mana -> 28,
+        // 11 cold -> 11); ordinary rolls use rounded 90% only
+        // (Dire Crown hybrids 33+80 search from 29+72).
+        if gain_mod {
+            if let Some((lo, _)) = range { m = m.max(lo); }
+        }
+        m.min(v)
+    })
 }
 
 
@@ -434,21 +448,32 @@ pub fn parse_item(text: &str) -> Item {
             // Fate Nail from Breach quality rings. A resistance
             // roll defines the ring, whatever its tier/origin
             // (crafted lightning included), runes stay optional.
-            let is_resistance = clean.contains("Resistance")
-                && !origins.contains(&Origin::Rune);
-            let enabled = is_resistance
+            // EE2 defaults (Ghoul Chant screenshot 2026-12-24):
+            // strong explicit + desecrated T1/T2 on, augment/rune,
+            // fractured and essence/crafted off. Essence cold
+            // checked zeroed our staff while EE2 matched 19.
+            // Resistance exception only for plain explicit rolls,
+            // never essence/crafted (Fate Nail crafted lightning
+            // starts off, user re-checks + Search).
+            let special_off = origins.iter().any(|o| matches!(o,
+                Origin::Crafted | Origin::Essence
+                | Origin::Fractured | Origin::Rune));
+            let is_resistance = clean.contains("Resistance") && !special_off;
+            let enabled = !special_off && (is_resistance
                 || (!clean.contains("Rarity of Items")
-                && !origins.iter().any(|o| matches!(o,
-                    // Ghoul Chant zeroed with rune +1, fractured
-                    // gain-life and gain-mana all ANDed. EE2 first
-                    // search keys on strong explicit rolls; special
-                    // origins start off, user re-checks + Search.
-                    Origin::Desecrated | Origin::Crafted | Origin::Essence
-                    | Origin::Fractured | Origin::Rune))
                 && match origin {
-                    Origin::Prefix | Origin::Suffix => tier.map(|t| t <= 2).unwrap_or(true),
+                    // EE2 staff checks 74% spell damage T3 too:
+                    // rare weapons key on every strong explicit.
+                    Origin::Prefix | Origin::Suffix | Origin::Desecrated =>
+                        tier.map(|t| t <= 2 || matches!(item.item_class.as_str(),
+                            "Staves" | "Warstaves" | "Wands" | "Sceptres" | "Bows"
+                            | "Crossbows" | "Spears" | "Flails" | "Daggers"
+                            | "Rune Daggers" | "Claws" | "Talismans"
+                            | "One Hand Axes" | "One Hand Maces" | "One Hand Swords"
+                            | "Two Hand Axes" | "Two Hand Maces" | "Two Hand Swords"))
+                            .unwrap_or(true),
                     _ => true,
-                });
+                }));
             let clean = match (first_number(&clean), value) {
                 (Some(old), Some(new)) if old != new =>
                     clean.replacen(&format!("{old:.0}"), &format!("{new:.0}"), 1),
@@ -461,7 +486,7 @@ pub fn parse_item(text: &str) -> Item {
                 raw: line.to_string(), value, name: clean.clone(),
                 origin, origins,
                 tier,
-                enabled, min: default_min(value), max: None,
+                enabled, min: default_min(value, range, clean.starts_with("Gain ")), max: None,
                 affix: header.and_then(|h| h.affix), range,
                 socketable: None,
                 essence,
@@ -640,7 +665,7 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains('{') || n.contains("Fractured Item")), "{names:?}");
         assert_eq!(it.modifiers[0].origin, Origin::Implicit);
         assert_eq!(it.modifiers[1].origin, Origin::Desecrated);
-        assert!(!it.modifiers[1].enabled, "desecrated off by default");
+        assert!(it.modifiers[1].enabled, "desecrated T1 on by default, EE2");
         assert_eq!(it.modifiers[2].origin, Origin::Fractured);
         assert_eq!(it.modifiers[3].origin, Origin::Rune);
         let forged = it.modifiers.iter().find(|m| m.socketable.is_some()).unwrap();
@@ -710,7 +735,7 @@ mod tests {
             let m = it.modifiers.iter().find(|m| m.name.contains("Spell Skills")).unwrap();
             assert_eq!(m.all_origins(), vec![Origin::Desecrated, Origin::Fractured], "{header}");
             assert!(m.has_origin(&Origin::Desecrated) && m.has_origin(&Origin::Fractured));
-            assert!(!m.enabled, "desecrated default off even when fractured");
+            assert!(!m.enabled, "fractured default off even when desecrated");
         }
     }
 

@@ -1034,9 +1034,9 @@ impl App {
                 } else if item.corrupted {
                     chip(ui, None, "Corrupted", col(d::CHIP_CORRUPT_COLOR));
                 }
-                if item.grants_skill.is_some() {
-                    chip(ui, None, "Same granted skill only", col(d::CHIP_COLOR));
-                }
+                // Granted skill shows image+name under the item
+                // name only; it is not a default search filter
+                // (EE2 Ghoul Chant matched 19 without it).
                 for prop in &item.properties {
                     chip(ui, Some(&format!("{}: ", prop.name)),
                          &format!("{:.0} (Q20% {:.0})", prop.value, prop.at_quality_20()),

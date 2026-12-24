@@ -467,11 +467,11 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         "Gloves","Boots","Shields","Quivers","Flasks","Charms","Jewels","Waystones",
         "Tablets","Relics","Talismans","Wands","Staves","Sceptres","Bows","Crossbows",
         "Spears","Flails","Daggers","Claws","Foci","Bucklers","Targes"];
-    // EE2 createTradeRequest + createFilters, audited 2026-12-24,
-    // with Leonardo correction: rare/magic search the EXACT base
-    // type (Voltaic Staff), never the item name and never the
-    // relaxed category (weapon.staff returned other staff bases
-    // for Ghoul Chant). Category only when base is unknown.
+    // EE2 createTradeRequest + createFilters, audited 2026-12-24.
+    // Rare/magic WEAPONS search the EE2 category (Ghoul Chant
+    // proof: EE2 Category: Staff matched 19 instant, our exact
+    // Voltaic Staff type matched 0 with the same filters).
+    // Other rare/magic keep exact base type, never item name.
     // Unique sends name + base type, status online (EE2 default sale status; securable hid the real asking market, Fate Nail proof 2026-12-24), sort price
     // asc, stat group type "and", min = 90% of roll, no max.
     // Exact resistances stay separate stat ids, never pseudo total
@@ -497,7 +497,11 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     } else if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": "nonunique" } } });
-        if !is_currency_item(item) && !item.base.is_empty()
+        let weapon_category = category.filter(|c| c.starts_with("weapon."));
+        if let Some(cat) = weapon_category {
+            query["filters"]["type_filters"]["filters"]["category"] =
+                json!({ "option": cat });
+        } else if !is_currency_item(item) && !item.base.is_empty()
             && !CLASSES.contains(&item.base.as_str())
             && item.base != "Stackable Currency" {
             query["type"] = json!(item.base);
@@ -1057,12 +1061,23 @@ mod waystone_currency_tests {
             .filter_map(|f| f["value"]["min"].as_f64()).collect();
         assert!(mins.contains(&27.0), "cast speed min 90% of 30: {body}");
     }
-    #[test] fn ghoul_chant_exact_base_never_category_or_name() {
-        let t="Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 82\n--------\n38% increased Cast Speed";
+    #[test] fn ghoul_chant_rare_weapon_category_like_ee2() {
+        // EE2 screenshot 2026-12-24: Category: Staff, matched 19.
+        // Exact Voltaic Staff type matched 0 in Vaal Value.
+        let t="Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 80\n--------\nGrants Skill: Level 18 Lightning Bolt\n--------\n{ Rune Modifier }\n+1 to Level of all Spell Skills (rune)\n{ Prefix Modifier (Tier: 1) }\n+5 to Level of all Chaos Spell Skills\n{ Prefix Modifier (Tier: 3) }\n74(67-76)% more Spell Damage\n{ Desecrated Prefix Modifier (Tier: 1) }\nGain 49(40-50)% of Damage as Extra Chaos Damage\n{ Fractured Suffix Modifier (Tier: 4) }\nGain 38(29-40) Life per enemy killed (fractured)\n{ Suffix Modifier (Tier: 2) }\nGain 30(28-35) Mana per enemy killed\n{ Essence Suffix Modifier (Tier: 1) }\nGain 11(11-16)% of Elemental Damage as Extra Cold Damage (essence)\n{ Suffix Modifier (Tier: 1) }\n43(39-47)% increased Cast Speed";
         let item=parse_item(t); let body=search_body(&item);
-        assert_eq!(body["query"]["type"],"Voltaic Staff");
+        assert!(body["query"].get("type").is_none(), "{body}");
         assert!(body["query"].get("name").is_none());
-        assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none(), "{body}");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"weapon.staff");
+        // Granted skill is display only, never a search filter.
+        assert!(!body.to_string().contains("Lightning Bolt"), "{body}");
+        let enabled: Vec<(&str, Option<f64>)> = item.modifiers.iter()
+            .filter(|m| m.enabled).map(|m| (m.name.as_str(), m.min)).collect();
+        let mins: Vec<f64> = enabled.iter().filter_map(|(_, m)| *m).collect();
+        assert_eq!(mins, vec![5.0, 67.0, 44.0, 28.0, 39.0], "{enabled:?}");
+        assert!(item.modifiers.iter().filter(|m| m.has_origin(&crate::parser::Origin::Essence)).all(|m| !m.enabled));
+        assert!(item.modifiers.iter().filter(|m| m.has_origin(&crate::parser::Origin::Rune)).all(|m| !m.enabled));
+        assert!(item.modifiers.iter().filter(|m| m.has_origin(&crate::parser::Origin::Fractured)).all(|m| !m.enabled));
     }
     #[test] fn woe_beads_gold_amulet_exact_base() {
         let t="Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Fractured Desecrated Prefix Modifier \"Charged\" (Tier: 1) }\n+2 to Level of all Spell Skills\n+40% to Fire Resistance (suffix)";
@@ -1139,14 +1154,14 @@ mod fetch_fixture_tests {
     }
 
     #[test] fn stage2_similar_same_checked_stats_category() {
-        let it=parse_item("Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 82");
+        let it=parse_item("Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 81");
         let mut body=search_body(&it);
         body["query"]["stats"][0]["filters"]=json!([
             {"id":"explicit.stat_4226189338","value":{"min":4},"disabled":false},
             {"id":"explicit.stat_2891184298","value":{"min":38},"disabled":false}]);
         let b2=similar_body(&it,&body).expect("similar body");
         assert!(b2["query"].get("type").is_none());
-        assert_eq!(b2["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"weapon.staff");
+        assert_eq!(b2["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
         assert_eq!(b2["query"]["stats"],body["query"]["stats"],"same checked attrs");
         // No stats = no widening.
         assert!(similar_body(&it,&search_body(&it)).is_none());
