@@ -2747,7 +2747,13 @@ impl App {
                             .max_rect(trend_rect)
                             .layout(egui::Layout::left_to_right(egui::Align::Center)));
                         row.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        row.add_space((d::META_WIDTH + 40.0 - 112.0).max(0.0));
+                        // Currency volume line (approved
+                        // 2026-12-25) is wider than the graph
+                        // row: chevron, percent, a little space,
+                        // then Volume X / hour, all one color.
+                        let row_w = if trend.volume_per_hour.is_some() {
+                            d::META_WIDTH + 40.0 } else { 112.0 };
+                        row.add_space((d::META_WIDTH + 40.0 - row_w).max(0.0));
                         let (rect, _) = row.allocate_exact_size(
                             egui::vec2(15.0, 15.0), egui::Sense::hover());
                         lucide_icon_at(&mut row,
@@ -2756,6 +2762,14 @@ impl App {
                         row.add_space(1.0);
                         row.label(bold(&format!("{:.0} %", trend.total_change.abs()),
                             12.0, color));
+                        if let Some(volume) = trend.volume_per_hour {
+                            // Approved spacing: a little space
+                            // between the percent and Volume.
+                            row.add_space(8.0);
+                            row.label(bold(&format!("Volume {} / hour",
+                                uniques::format_volume_per_hour(volume)),
+                                12.0, color));
+                        } else {
                         row.add_space(8.0);
                         let (srect, _) = row.allocate_exact_size(
                             egui::vec2(52.0, 18.0), egui::Sense::hover());
@@ -2773,6 +2787,7 @@ impl App {
                         // no filled area, baseline or dot.
                         row.painter().add(egui::Shape::line(pts,
                             egui::Stroke::new(1.8_f32, color)));
+                        }
                         ui.add_space(4.0);
                         ui.label(txt("Last 7 days", 11.0, col(d::TOP_TEXT)));
                         ui.add_space(4.0);
@@ -7315,6 +7330,10 @@ mod embedded_icon_tests {
         assert!(src.contains("egui::vec2(d::META_WIDTH + 40.0, 18.0)"));
         assert!(!src.contains(concat!("convex_", "polygon")));
         assert!(src.contains("110.0_f32.max(text_h).max(meta_h)"));
+        // Currency volume (approved 2026-12-25): chevron,
+        // percent, space, Volume X / hour in trend color.
+        assert!(src.contains("Volume {} / hour"));
+        assert!(src.contains("format_volume_per_hour(volume)"));
     }
 
     #[test] fn origin_icons_decode() {

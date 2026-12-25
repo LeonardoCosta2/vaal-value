@@ -24,6 +24,12 @@ pub struct UniqueTrend {
     pub total_change: f64,
     /// Daily percent samples for the sparkline, oldest first.
     pub data: Vec<f64>,
+    /// Currency/stackables only: items traded per hour, from
+    /// poe.ninja volumePrimaryValue / primaryValue (traded
+    /// volume in the primary currency over its hourly window,
+    /// divided by the unit price). None for uniques, and
+    /// never invented when the line carries no volume.
+    pub volume_per_hour: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,7 +107,33 @@ pub fn parse_trend(line: &Value) -> Option<UniqueTrend> {
     let data: Vec<f64> = spark["data"].as_array()?
         .iter().filter_map(|n| n.as_f64()).collect();
     if data.len() < 2 { return None; }
-    Some(UniqueTrend { total_change: total, data })
+    Some(UniqueTrend { total_change: total, data, volume_per_hour: None })
+}
+
+/// Exchange-overview line: trend plus traded volume per hour.
+/// volumePrimaryValue is volume in the primary currency, so
+/// items/hour = volumePrimaryValue / primaryValue.
+pub fn parse_exchange_trend(line: &Value) -> Option<UniqueTrend> {
+    let mut trend = parse_trend(line)?;
+    let primary = line["primaryValue"].as_f64().filter(|v| *v > 0.0);
+    let volume = line["volumePrimaryValue"].as_f64().filter(|v| *v > 0.0);
+    if let (Some(primary), Some(volume)) = (primary, volume) {
+        trend.volume_per_hour = Some(volume / primary);
+    }
+    Some(trend)
+}
+
+/// "1,240" / "320" / "4.2": volume reads at a glance.
+pub fn format_volume_per_hour(v: f64) -> String {
+    if v < 10.0 { return format!("{v:.1}"); }
+    let n = v.round() as i64;
+    let digits = n.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(','); }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
 }
 
 /// Attach official art + 7-day trend from poe.ninja lines,
@@ -329,6 +361,30 @@ mod tests {
     }
 
     #[test]
+    fn exchange_volume_per_hour_from_primary_values() {
+        // Leonardo 2026-12-25: currency shows Volume X / hour.
+        let line = json!({"id":"divine","primaryValue":1.0,
+            "volumePrimaryValue":1240.0,
+            "sparkline":{"totalChange":4.0,"data":[0,4.0]}});
+        let t = parse_exchange_trend(&line).unwrap();
+        assert_eq!(t.volume_per_hour, Some(1240.0));
+        assert_eq!(format_volume_per_hour(1240.0), "1,240");
+        // Cheap currency: volume in primary / tiny unit price.
+        let cheap = json!({"id":"exalted","primaryValue":0.003,
+            "volumePrimaryValue":96.0,
+            "sparkline":{"totalChange":-6.0,"data":[0,-6.0]}});
+        let t = parse_exchange_trend(&cheap).unwrap();
+        assert!((t.volume_per_hour.unwrap() - 32000.0).abs() < 1.0);
+        assert_eq!(format_volume_per_hour(32000.0), "32,000");
+        assert_eq!(format_volume_per_hour(4.24), "4.2");
+        // No volume on the line: trend only, nothing invented.
+        let bare = json!({"sparkline":{"totalChange":1.0,"data":[0,1.0]}});
+        assert_eq!(parse_exchange_trend(&bare).unwrap().volume_per_hour, None);
+        // Unique trend never carries volume.
+        assert_eq!(parse_trend(&line).unwrap().volume_per_hour, None);
+    }
+
+    #[test]
     fn needs_choice_only_unidentified_unknown_unique() {
         let un = crate::parse_item(
             "Item Class: Rings\nRarity: Unique\nTopaz Ring\n--------\nItem Level: 70\n--------\nUnidentified");
@@ -381,7 +437,7 @@ pub fn fetch_item_trend(league: &str, item: &Item) -> Option<UniqueTrend> {
     for overview in exchange_overviews(league) {
         for line in overview["lines"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             if line["id"].as_str() == Some(id.as_str()) {
-                if let Some(trend) = parse_trend(line) { return Some(trend); }
+                if let Some(trend) = parse_exchange_trend(line) { return Some(trend); }
             }
         }
     }

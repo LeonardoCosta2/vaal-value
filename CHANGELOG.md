@@ -1,3 +1,7 @@
+## 0.4.0
+
+- Currency volume per hour (Leonardo approved design): currency and stackables show Lucide chevrons-up green when rising or chevrons-down red when falling, the 7-day percent, a little space, then Volume X / hour in the same color, replacing the sparkline on that line. Volume is items traded per hour from the poe.ninja exchange overview (volumePrimaryValue divided by primaryValue), cached with the trend and never invented when the line has no volume. Uniques keep chevron, percent and the simple graph.
+
 ## 0.3.5
 
 - Segmented Pseudo/Base item tabs (Leonardo chose segmented over folder and underline): one dark track with equal Pseudo and Base item segments, selected segment soft gold with dark text, hover and pointer cursor on the unselected segment. Search behavior unchanged from 0.3.4.
