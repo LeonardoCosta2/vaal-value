@@ -128,6 +128,11 @@ pub struct Item {
     /// ours checked the desecrated roll and matched 0).
     #[serde(default = "default_true")] pub pseudo_es_enabled: bool,
     #[serde(default)] pub pseudo_es_min: Option<f64>,
+    /// EE2 pseudo total maximum Life row (Maelstrom Knot:
+    /// +95 prefix checked as pseudo 95 min 85, matched 2;
+    /// explicit flat Life alone matched 1).
+    #[serde(default = "default_true")] pub pseudo_life_enabled: bool,
+    #[serde(default)] pub pseudo_life_min: Option<f64>,
     /// User-chosen minimum rune sockets (Any=None, else 0..=3),
     /// EE2 equipment_filters.total_augment_sockets. Any item that can
     /// carry sockets exposes the selector (Leonardo v0.1.38).
@@ -171,7 +176,8 @@ impl Default for Item {
         mirrored: false, sanctified: false, desecrated_item: false, veiled_count: 0,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None,
         pseudo_mana_enabled: true, pseudo_mana_min: None,
-        pseudo_es_enabled: true, pseudo_es_min: None, socket_filter_min: None,
+        pseudo_es_enabled: true, pseudo_es_min: None,
+        pseudo_life_enabled: true, pseudo_life_min: None, socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_origin: None, grants_skill_enabled: false,
         base_item_enabled: false, base_empty_side: None, waystone_tier: None, waystone_stats: Vec::new(),
         modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
@@ -1178,6 +1184,7 @@ pub fn uncheck_all_filters(item: &mut Item) {
     item.pseudo_resistance_enabled = false;
     item.pseudo_mana_enabled = false;
     item.pseudo_es_enabled = false;
+    item.pseudo_life_enabled = false;
     item.grants_skill_enabled = false;
 }
 
@@ -1611,6 +1618,7 @@ mod fresh_validation_tests {
         assert!(!it.pseudo_resistance_enabled);
         assert!(!it.pseudo_mana_enabled);
         assert!(!it.pseudo_es_enabled);
+        assert!(!it.pseudo_life_enabled);
         assert!(!it.grants_skill_enabled);
         assert!(it.waystone_stats.iter().all(|w| !w.enabled));
         let bare = Item::default();

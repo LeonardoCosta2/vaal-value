@@ -102,6 +102,25 @@ pub fn is_flat_mana(m: &Modifier) -> bool {
     m.name.contains("to maximum Mana")
         && !m.all_origins().contains(&Origin::Rune)
 }
+/// EE2 pseudo total maximum Life row (Maelstrom Knot Mnemonic
+/// Ring: prefix +95 tier 3 checked as pseudo 95 min 85, matched
+/// 2; ours searched explicit flat Life min 85 and matched 1,
+/// missing listings whose Life total comes from implicit plus
+/// explicit parts).
+pub fn is_flat_life(m: &Modifier) -> bool {
+    m.name.contains("to maximum Life")
+        && !m.all_origins().contains(&Origin::Rune)
+}
+pub fn pseudo_life(mods: &[Modifier]) -> Option<(f64, f64)> {
+    let flat: Vec<&Modifier> = mods.iter()
+        .filter(|m| is_flat_life(m)).collect();
+    if flat.is_empty() { return None; }
+    let total: f64 = flat.iter().filter_map(|m| m.value).sum();
+    if total <= 0.0 { return None; }
+    let tier_floor: f64 = flat.iter()
+        .filter_map(|m| m.range.map(|(lo, _)| lo)).sum();
+    Some((total, (total * 0.9).floor().max(tier_floor).min(total)))
+}
 /// EE2 pseudo total increased maximum Energy Shield row (Woe
 /// Beads Gold Amulet: prefix 29% tier 4, range 27-32, checked
 /// as pseudo min 27 while the desecrated 46% increased Energy
@@ -283,13 +302,15 @@ impl StatIndex {
     }
     pub fn stat_filters_pseudo(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>) -> (Vec<Value>, Vec<String>) {
-        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, true, None, true, None, "")
+        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, true, None, true, None, true, None, "")
     }
     pub fn stat_filters_pseudo_for(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>, pseudo_mana_enabled: bool,
                                pseudo_mana_min: Option<f64>,
                                pseudo_es_enabled: bool,
                                pseudo_es_min: Option<f64>,
+                               pseudo_life_enabled: bool,
+                               pseudo_life_min: Option<f64>,
                                item_class: &str) -> (Vec<Value>, Vec<String>) {
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
         // Evasion rolls are one total stat on trade). Two filters with
@@ -320,6 +341,14 @@ impl StatIndex {
                 .unwrap_or_else(|| "pseudo.pseudo_total_mana".into());
             merged.push((id, Some(pseudo_mana_min.unwrap_or(default_min)), None));
         }
+        let life_pseudo = if pseudo_life_enabled { pseudo_life(mods) } else { None };
+        if let Some((_, default_min)) = life_pseudo {
+            let id = self.by_template.values().flatten()
+                .find(|c| c.kind=="pseudo" && c.id=="pseudo.pseudo_total_life")
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| "pseudo.pseudo_total_life".into());
+            merged.push((id, Some(pseudo_life_min.unwrap_or(default_min)), None));
+        }
         let es_pseudo = if pseudo_es_enabled { pseudo_es(mods) } else { None };
         if let Some((_, default_min)) = es_pseudo {
             let id = self.by_template.values().flatten()
@@ -332,6 +361,7 @@ impl StatIndex {
             if use_pseudo && is_elemental_resistance(m) { continue; }
             if mana_pseudo.is_some() && is_flat_mana(m) { continue; }
             if es_pseudo.is_some() && is_increased_max_es(m) { continue; }
+            if life_pseudo.is_some() && is_flat_life(m) { continue; }
             match self.map_modifier_for(m, item_class) {
                 Some(id) => {
                     // Merge only the SAME full stat id (hybrid
@@ -565,12 +595,12 @@ mod tests {
         assert!(unmapped.is_empty(), "{unmapped:?}");
         assert_eq!(filters.len(), 3, "hybrid duplicate stat ids merged");
         let ids: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
-        assert!(ids.contains(&"explicit.stat_3299347043"), "life {ids:?}");
+        assert!(ids.contains(&"pseudo.pseudo_total_life"), "life pseudo {ids:?}");
         assert!(ids.contains(&"pseudo.pseudo_total_elemental_resistance"), "single fire resistance searches pseudo total {ids:?}");
         assert_eq!(ids.iter().filter(|i| **i == "explicit.stat_3321629045").count(), 1);
         let hybrid = filters.iter().find(|f| f["id"] == "explicit.stat_3321629045").unwrap();
         assert_eq!(hybrid["value"]["min"], 113.0, "tier floors 33 + 80 summed");
-        let life = filters.iter().find(|f| f["id"] == "explicit.stat_3299347043").unwrap();
+        let life = filters.iter().find(|f| f["id"] == "pseudo.pseudo_total_life").unwrap();
         assert_eq!(life["value"]["min"], 35.0);
     }
     #[test] fn bramble_claw_gloves_local_es_pseudo_weak_off() {
@@ -609,7 +639,7 @@ mod tests {
         assert!(off.iter().any(|n| n.contains("Withered")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("Leech")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("per Enemy Killed")), "{off:?}");
-        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, true, None, &item.item_class);
+        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, &item.item_class);
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let ids: Vec<(&str, f64)> = filters.iter().map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 36.0)), "{ids:?}");
@@ -719,7 +749,7 @@ mod tests {
         let item = parse_item(t);
         assert_eq!(pseudo_mana(&item.modifiers), Some((255.0, 249.0)));
         let (filters, unmapped) = idx.stat_filters_pseudo_for(
-            &item.modifiers, true, None, true, None, true, None, &item.item_class);
+            &item.modifiers, true, None, true, None, true, None, true, None, &item.item_class);
         assert!(unmapped.is_empty(), "reduced requirements mapped: {unmapped:?}");
         let get = |id: &str| filters.iter()
             .find(|f| f["id"] == id).unwrap_or_else(|| panic!("{id} in {filters:?}"));
@@ -773,5 +803,31 @@ mod tests {
         assert!(ids.contains(&("explicit.stat_124131830", 4.0)), "{ids:?}");
         assert!(!ids.iter().any(|(i, _)| *i == "explicit.stat_1195319608"
             || *i == "explicit.stat_2482852589"), "no desecrated/split ES AND: {ids:?}");
+    }
+    #[test] fn maelstrom_knot_pseudo_life_ee2() {
+        // Leonardo 2026-12-25: EE2 matched 2 checking pseudo
+        // total maximum Life 95 min 85, implicit mana, lightning
+        // damage and cast speed. Ours searched explicit flat
+        // Life min 85 and matched 1.
+        let v = json!({"result":[
+            {"id":"pseudo","entries":[
+                {"id":"pseudo.pseudo_total_life","text":"+# total maximum Life","type":"pseudo"}]},
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_mana","text":"#% increased maximum Mana","type":"implicit"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_life","text":"# to maximum Life","type":"explicit"},
+                {"id":"explicit.stat_lightning","text":"#% increased Lightning Damage","type":"explicit"},
+                {"id":"explicit.stat_cast","text":"#% increased Cast Speed","type":"explicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Rings\nRarity: Rare\nMaelstrom Knot\nMnemonic Ring\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\n6(4-6)% increased maximum Mana\n{ Prefix Modifier \"Robust\" (Tier: 3) }\n+95(80-99) to maximum Life\n{ Prefix Modifier \"Smiting\" (Tier: 1) }\n38(35-40)% increased Lightning Damage\n{ Suffix Modifier \"of Legerdemain\" (Tier: 1) }\n20(19-20)% increased Cast Speed";
+        let item = parse_item(t);
+        assert_eq!(pseudo_life(&item.modifiers), Some((95.0, 85.0)));
+        let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let ids: Vec<(&str, f64)> = filters.iter().map(|f| (
+            f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
+        assert_eq!(ids.len(), 4, "EE2 4 of 7 stats: {ids:?}");
+        assert!(ids.contains(&("pseudo.pseudo_total_life", 85.0)), "{ids:?}");
+        assert!(!ids.iter().any(|(i, _)| *i == "explicit.stat_life"), "no explicit life AND: {ids:?}");
     }
 }
