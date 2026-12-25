@@ -7453,13 +7453,29 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let work_i = vaal_core::overlay::RectI {
             left: work.left, top: work.top, right: work.right, bottom: work.bottom };
         let cursor = if have_cursor { Some((cursor_pt[0], cursor_pt[1])) } else { None };
-        let pos_cursor = if reason.starts_with("tray") { None } else { cursor };
-        let (x, y) = if logical_size == TOAST_SIZE {
+        // Cursor side positions the overlay (merchant/stash left
+        // panel vs inventory right panel, like EE2). Settings
+        // keeps its fixed spot wherever the cursor is.
+        let pos_cursor = if reason.starts_with("tray")
+            || logical_size == SETTINGS_SIZE { None } else { cursor };
+        let (mut x, mut y) = if logical_size == TOAST_SIZE {
             // Bottom center of the work area (Leonardo).
             vaal_core::overlay::toast_position(work_i, w, h)
         } else {
             vaal_core::overlay::overlay_position_beside_panel(anchor, work_i, w, h, pos_cursor)
         };
+        if reason == "pin" {
+            // Pinning an already open overlay must never move it:
+            // the cursor is inside the overlay (middle zone), so
+            // cursor-side positioning would jump a merchant-side
+            // overlay back beside the inventory.
+            let mut cur = WinRect::default();
+            GetWindowRect(hwnd, &mut cur);
+            if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
+                && cur.right - cur.left == w && cur.bottom - cur.top == h {
+                x = cur.left; y = cur.top;
+            }
+        }
         log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} beside_panel=true",
             if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
             else { "none".into() },

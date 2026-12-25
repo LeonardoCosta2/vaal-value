@@ -756,11 +756,19 @@ pub fn overlay_position_beside_panel(anchor: Option<RectI>, work: RectI, width: 
         Some(a) => {
             let poe_w = (a.right - a.left).max(1);
             let panel = (poe_w as f64 * PANEL_FRACTION).round() as i32;
-            // Fixed beside the character inventory (right panel),
-            // always. Leonardo v0.1.10: cursor on stash/vendor must
-            // not move it; overlay position is fixed.
-            let _ = cursor;
-            (a.right - panel - width - 28, a.top + 4)
+            // Cursor side decides, like EE2 (Leonardo screenshots
+            // 2026-12-25, reversing the v0.1.10 fixed rule): item
+            // hovered in the left panel (merchant/stash) puts the
+            // overlay immediately right of that panel, item in the
+            // inventory (right panel) puts it immediately left of
+            // the inventory, so it never covers the hovered panel.
+            // Cursor in the middle (ground item, pillar) or absent
+            // defaults to beside the inventory.
+            match cursor {
+                Some((cx, _)) if cx >= a.left && cx < a.left + panel =>
+                    (a.left + panel + 28, a.top + 4),
+                _ => (a.right - panel - width - 28, a.top + 4),
+            }
         }
         None => (work.right - width - 28, work.top + 4),
     };
@@ -778,6 +786,10 @@ mod position_tests {
         let work = RectI { left: -1920, top: 0, right: 0, bottom: 1040 };
         let poe = RectI { left: -1920, top: 0, right: 0, bottom: 1080 };
         assert_eq!(overlay_position(Some(poe), work, 720, 760), (-720-643-28, 4));
+        // merchant cursor on that monitor: right of the left
+        // panel (-1920 + 643 + 28), still on the same monitor
+        assert_eq!(overlay_position_beside_panel(Some(poe), work, 720, 760,
+            Some((-1700, 500))), (-1249, 4));
     }
     #[test] fn clamped_inside_work_area() {
         let work = RectI { left: 0, top: 0, right: 1920, bottom: 1040 };
@@ -807,8 +819,13 @@ mod beside_inventory_tests {
         // inventory starts 2560-round(2560*.335)=1702; 720 wide
         // ends 1674, a little further left (28 gap, v0.1.91)
         assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((2200,500))),(954,4));
-        // stash cursor left panel: still fixed beside inventory
-        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((300,500))),(954,4));
+        // merchant/stash cursor left panel (ends 858): overlay
+        // immediately right of that panel, like EE2, never over it
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((300,500))),(886,4));
+        // cursor in the middle defaults beside inventory
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((1280,500))),(954,4));
+        // cursor outside the PoE window defaults beside inventory
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((-400,500))),(954,4));
         // no cursor defaults beside inventory, never 12,12
         assert_eq!(overlay_position(Some(poe),work,720,760),(954,4));
     }
