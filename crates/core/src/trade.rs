@@ -1638,9 +1638,13 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // ilvl83/82. The pre-desecrated 5-listing pool was
     // 4 Chaos ilvl80, 5 Chaos ilvl80, 1 Divine ilvl80,
     // 1 Divine ilvl83, 8 Divine ilvl82, so EE2's enabled
-    // Item Level: 81 and Sockets: 2 chips select exactly
-    // its 2 listings. Veiled chip is information, the
-    // ilvl and sockets chips are the filters.
+    // Item Level: 81 chip selects exactly its 2 listings.
+    // Live 2026-12-25 v0.4.41: adding Sockets: 2 as a
+    // socket filter matched 0 (rune_sockets and
+    // total_augment_sockets both 0), while misc ilvl>=81
+    // alone matched exactly EE2's 2. Veiled and Sockets
+    // chips are information here, ilvl is the filter.
+    // Explicit user socket edit still filters below.
     if item.veiled_count > 0 && !is_waystone && !is_wombgift {
         if let Some(il) = item.item_level {
             misc["ilvl"] = json!({ "min": il });
@@ -1681,18 +1685,22 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     let socket_min = match item.socket_filter_min {
         Some(v) => v,
         // EE2 Sockets chip is an enabled filter on
-        // unidentified and veiled items (Ghoul Cry
-        // Sockets: 2). Explicit Any from deleting the
-        // number is Some(None) above and stays Any.
-        None if (item.unidentified || item.veiled_count > 0)
-            && item.sockets > 0 => Some(item.sockets),
+        // unidentified items only. On veiled Ghoul Cry it
+        // is information: socket filter matched 0 live,
+        // ilvl alone matched EE2's 2. Explicit Any from
+        // deleting the number is Some(None) and stays Any.
+        None if item.unidentified && item.sockets > 0 => Some(item.sockets),
         None => None,
     };
     if let Some(min) = socket_min {
         // Normal base target is base name + item level only.
         if base_target != Some("normal")
             && crate::parser::supports_sockets(&item.item_class) {
-            equipment["rune_sockets"] = json!({ "min": min });
+            // Sockets count is total sockets on the item,
+            // filled or empty: rune_sockets counts only
+            // augmentable (empty) sockets, so a listing
+            // with runes inserted would vanish.
+            equipment["total_augment_sockets"] = json!({ "min": min });
         }
     }
     if !base_mode
@@ -2941,15 +2949,15 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["type"],"Feathered Sandals");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["twice_corrupted"]["option"],"false");
         assert!(!body.to_string().contains("mocking"));
-        // Socket selector 0/1/2/3 -> equipment rune_sockets min.
+        // Socket selector 0/1/2/3 -> total augment sockets min.
         for min in [0,1,2,3] {
             let mut it2=it.clone(); it2.socket_filter_min=Some(Some(min));
             let b=search_body(&it2);
-            assert_eq!(b["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],min,"{b}");
+            assert_eq!(b["query"]["filters"]["equipment_filters"]["filters"]["total_augment_sockets"]["min"],min,"{b}");
         }
         // Deleted socket number = explicit Any, no filter.
         let mut any=it.clone(); any.socket_filter_min=Some(None);
-        assert!(!search_body(&any).to_string().contains("rune_sockets"));
+        assert!(!search_body(&any).to_string().contains("augment_sockets"));
         let hands="Item Class: Gloves\nRarity: Unique\nHands of Wisdom and Action\nSinister Gloves\n--------\nSockets: S S\n--------\nItem Level: 82\n--------\n{ Unique Modifier }\nAdds 1(1-10) to 10(10-20) Lightning Damage to Attacks per 10 Intelligence\n{ Unique Modifier }\n+25(20-30) to Intelligence\n{ Unique Modifier }\n+30(25-35)% to Lightning Resistance\n--------\nCorrupted\n--------\nWisdom is the mother of action,\nand action is the proof of wisdom.";
         let it=parse_item(hands);
         assert_eq!(category_trade_id(&it.item_class),Some("armour.gloves"));
@@ -3071,7 +3079,7 @@ mod waystone_currency_tests {
         assert_eq!(misc["unidentified_tier"]["min"],5);
         assert_eq!(misc["unidentified_tier"]["max"],5);
         assert_eq!(misc["ilvl"]["min"],80);
-        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],1);
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["total_augment_sockets"]["min"],1);
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         assert_eq!(filters.len(),1,"implicit only {body}");
         assert_eq!(filters[0]["id"],"implicit.stat_ambush");
@@ -3112,13 +3120,14 @@ mod waystone_currency_tests {
         let (body,unmapped)=search_body_with_stats(&it,None);
         assert!(unmapped.is_empty(),"{unmapped:?}");
         let misc=&body["query"]["filters"]["misc_filters"]["filters"];
-        // PC log 2026-12-25: desecrated=true matched 4/5
-        // Chaos ilvl80, EE2 matched 1/8 Divine ilvl83/82.
-        // EE2 filters are its Item Level and Sockets chips.
+        // Live 2026-12-25: desecrated=true matched 4/5
+        // Chaos ilvl80, socket filter matched 0, misc
+        // ilvl>=81 alone matched EE2's 1/8 Divine.
         assert!(misc.get("desecrated").is_none(),"{body}");
         assert!(misc.get("veiled").is_none(),"{body}");
         assert_eq!(misc["ilvl"]["min"],81,"{body}");
-        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],2,"{body}");
+        assert!(!body.to_string().contains("augment_sockets"),
+            "veiled sockets chip is not a filter: {body}");
         // Suffix and multiple placeholders count too.
         let it2=parse_item("Item Class: Rings\nRarity: Rare\nX\nGold Ring\n--------\nItem Level: 80\n--------\n{ Suffix Modifier \"Veiled\" }\nDesecrated Suffix\n{ Prefix Modifier \"Veiled\" }\nDesecrated Prefix");
         assert_eq!(it2.veiled_count,2);

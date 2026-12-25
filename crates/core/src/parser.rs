@@ -123,7 +123,7 @@ pub struct Item {
     #[serde(default = "default_true")] pub pseudo_mana_enabled: bool,
     #[serde(default)] pub pseudo_mana_min: Option<f64>,
     /// User-chosen minimum rune sockets (Any=None, else 0..=3),
-    /// EE2 equipment_filters.rune_sockets. Any item that can
+    /// EE2 equipment_filters.total_augment_sockets. Any item that can
     /// carry sockets exposes the selector (Leonardo v0.1.38).
     #[serde(default)] pub socket_filter_min: Option<Option<u32>>,
     pub grants_skill: Option<String>,

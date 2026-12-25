@@ -2202,13 +2202,14 @@ impl App {
         self.clear_last_search();
         self.settings_show_pending = 1;
         #[cfg(windows)]
-        { win32_hide("settings open clear stale frame");
+        { win32_offscreen_for_settings("settings open clear stale frame");
           OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst); }
         // Viewport must be visible to eframe or the pending
         // reveal frame never runs (v0.4.20 tray Settings dead:
         // Visible(false) on hide stopped update() entirely).
-        // HWND stays Win32-hidden above until reveal, and this
-        // same update renders Settings, so no stale item frame.
+        // HWND stays OS-visible off-screen above until reveal,
+        // and this same update renders Settings, so no stale
+        // item frame flashes and frames keep running.
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         self.show_settings = true;
         self.show_ready_toast = false;
@@ -7076,6 +7077,44 @@ fn win32_wake_for_settings(reason: &str) {
     }
     sync_viewport_visible(true);
 }
+/// Keep the shared HWND OS-visible but off every monitor
+/// while the first Settings frame renders. SW_HIDE here
+/// (v0.4.22 to v0.4.42) made winit mark the window
+/// invisible, so the pending=2 reveal frame never ran and
+/// Settings only opened on the second tray click, which
+/// woke the HWND again (Leonardo 2026-12-25). Off-screen
+/// visible keeps update() running, stale frame unseen,
+/// and the next frame reveals at the real rect.
+#[cfg(windows)]
+fn win32_offscreen_for_settings(reason: &str) {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32,
+                        cx: i32, cy: i32, flags: u32) -> i32;
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+    }
+    sync_viewport_visible(true);
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() {
+        log(&format!("win32 offscreen for settings ({reason}): no HWND"));
+        return;
+    }
+    apply_background_window_style(hwnd as isize);
+    unsafe {
+        // SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW, topmost.
+        let pos_ok = SetWindowPos(hwnd, -1isize as *mut c_void,
+            -10000, 0, 0, 0, 0x0001 | 0x0010 | 0x0040);
+        ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
+        log(&format!("win32 offscreen for settings ({reason}): SetWindowPos={pos_ok} visible={}",
+            IsWindowVisible(hwnd)));
+    }
+}
+#[cfg(not(windows))]
+#[allow(dead_code)]
+fn win32_offscreen_for_settings(_reason: &str) {}
 #[cfg(windows)]
 fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) {
     sync_viewport_visible(true);
@@ -8530,6 +8569,10 @@ mod embedded_icon_tests {
         assert!(src.contains("-10000, 0, 0, 0, 0x0001 | 0x0010 | 0x0040"));
         assert!(src.contains("stale settings event dropped, fresh check in same wake"));
         assert!(src.contains("batch_has_check"));
+        // Second-click bug: SW_HIDE during the clear frame
+        // stopped the reveal frame; off-screen visible only.
+        assert!(src.contains("win32_offscreen_for_settings(\"settings open clear stale frame\")"));
+        assert!(!src.contains(concat!("win32_hide(\"settings open", " clear stale frame\")")));
     }
 
     #[test] fn scroll_snapshot_is_pointer_clone_and_list_virtualized() {
