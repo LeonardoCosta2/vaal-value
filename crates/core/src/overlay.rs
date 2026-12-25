@@ -135,6 +135,26 @@ impl MouseLeaveTracker {
     }
 }
 
+/// Hover-to-activate edge detector for the Search button
+/// (Leonardo: entering Search with the mouse searches, no click
+/// needed). Fires once on the entering edge only: staying
+/// hovered never repeats, and a button that appears already
+/// under a stationary cursor does not fire until the cursor
+/// leaves and enters again. Click stays available regardless.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HoverTrigger { prev: Option<bool> }
+
+impl HoverTrigger {
+    pub fn reset(&mut self) { self.prev = None; }
+    /// Feed the button hover state every frame it is visible.
+    /// Returns true only on the frame the cursor enters.
+    pub fn on_hover(&mut self, hovered: bool) -> bool {
+        let entered = self.prev == Some(false) && hovered;
+        self.prev = Some(hovered);
+        entered
+    }
+}
+
 /// Pack chip widths into rows that fit `total`: the last chip
 /// that would overflow wraps whole to the next row, never clips
 /// at the edge (Evasion Rating chip cut off, Leonardo).
@@ -159,6 +179,25 @@ pub fn pack_chip_rows(widths: &[f32], total: f32, gap: f32) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn hover_search_fires_once_on_entering_only() {
+        let mut h = HoverTrigger::default();
+        // Button appears away from the cursor, cursor enters: fire.
+        assert!(!h.on_hover(false));
+        assert!(h.on_hover(true));
+        // Staying hovered never repeats.
+        assert!(!h.on_hover(true));
+        assert!(!h.on_hover(true));
+        // Leave and enter again: fires again.
+        assert!(!h.on_hover(false));
+        assert!(h.on_hover(true));
+        // Button spawning under a stationary cursor: no fire
+        // until leave + re-enter (click still works in the UI).
+        h.reset();
+        assert!(!h.on_hover(true));
+        assert!(!h.on_hover(true));
+        assert!(!h.on_hover(false));
+        assert!(h.on_hover(true));
+    }
     #[test] fn chip_last_wraps_whole_never_clips() {
         // Item Level, Quality, Sockets, Corrupted fit; the long
         // Evasion Rating chip wraps to row two whole.

@@ -1,3 +1,6 @@
+## 0.1.66
+- Search on hover: entering the Search button with the mouse searches at once, no click needed. Fires once on the entering edge, never repeats while hovering, and click still works.
+
 ## 0.1.65
 - Tray quick menu closes on click outside: focus loss after real focus hides it, and mouse leave is no longer exempt, so Settings/Quit never stays up.
 - Pain Lash belt suggested price: catalyst quality alone no longer excludes comparable belt listings (5 matched, all quality, estimate withheld). Maximum quality essence and beyond-range rolls still exclude. Stats cache is v2 and refreshes after 24h, so new league mods like Explicit Resistance Modifier magnitudes map instead of staying New.

@@ -15,7 +15,7 @@ use vaal_core::skills;
 use vaal_core::socketables;
 use vaal_core::update;
 use vaal_core::log::log;
-use vaal_core::overlay::{MouseLeaveTracker, OverlayState};
+use vaal_core::overlay::{HoverTrigger, MouseLeaveTracker, OverlayState};
 use vaal_core::design as d;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -159,6 +159,9 @@ struct App {
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     filters_dirty: bool,
+    /// Search button hover edge: entering it searches once,
+    /// no click needed, never repeats while hovering.
+    search_hover: HoverTrigger,
     mouse_leave: MouseLeaveTracker,
     dragging_header: bool,
     editing_filter: bool,
@@ -1841,18 +1844,30 @@ impl App {
         }
         if self.filters_dirty {
             let current = lock_state(&self.state).item.clone();
+            // Entering Search with the mouse searches at once, no
+            // click needed (Leonardo). Edge only: hovering still
+            // never repeats, click still works.
+            let mut search_trigger: Option<&str> = None;
             band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
                 ui.set_width(total - d::PANEL_PADDING_X * 2.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    if trade_link_enabled(ui, "Search", true).clicked() {
-                        if let Some(it) = current.clone() {
-                            self.filters_dirty = false;
-                            run_research(self.state.clone(), self.settings.clone(), it);
-                        }
-                    }
+                    let resp = trade_link_enabled(ui, "Search", true);
+                    let entered = self.search_hover.on_hover(resp.hovered());
+                    if resp.clicked() { search_trigger = Some("click"); }
+                    else if entered { search_trigger = Some("hover"); }
                 });
             });
+            if let Some(how) = search_trigger {
+                if let Some(it) = current {
+                    log(&format!("search triggered by {how}"));
+                    self.filters_dirty = false;
+                    self.search_hover.reset();
+                    run_research(self.state.clone(), self.settings.clone(), it);
+                }
+            }
+        } else {
+            self.search_hover.reset();
         }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
         let mut hovered_eye: Option<(Listing, egui::Rect, bool)> = None;
@@ -4729,7 +4744,7 @@ fn main() -> eframe::Result {
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
-        texture_failures: Default::default(), filters_dirty: false, frame_count: 0, frame_window_start_ms: now_ms(),
+        texture_failures: Default::default(), filters_dirty: false, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(),
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, trade_hold: Default::default(),
