@@ -1,3 +1,9 @@
+## 0.3.1
+
+- Obsidian Dagger image (Leonardo still blank): embedded official base art is now final and never overwritten by a listing icon or fallback fetch, and instant_item_icon itself resolves the embedded base art with a regression test.
+- Unique chooser hover (Leonardo): candidate names are painted directly instead of a child Label that stole hover, so the card hover border and pointer cursor stay over the whole button including the name.
+- Trend graph (Leonardo): order is chevron, number %, then graph, explicit left-to-right instead of the right-aligned cell reversing it. Graph is now a filled area with baseline and endpoint dot. Trend shows for every item with a real market series, uniques and currency/stackables; rare/magic gear has no series and none is invented.
+
 ## 0.2.7
 
 - Task Manager shows only Vaal Value (Leonardo): the exe is now Vaal Value.exe and its FileDescription, ProductName, InternalName and OriginalFilename are exactly Vaal Value, instead of vaal-value with a long description. Installer shortcuts, launch and the update helper use the new name and the old vaal-value.exe is deleted on upgrade.

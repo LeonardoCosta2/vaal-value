@@ -1316,8 +1316,11 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     est.as_ref().map(|e| e.suggested), est.as_ref().map(|e| e.valid).unwrap_or(0),
                     est.as_ref().map(|e| e.ignored).unwrap_or(0)));
                 drop(s);
-                let mut got_icon = false;
-                if let Some(url) = icon_url {
+                // Embedded instant art is final: a listing icon
+                // overwriting it left Obsidian Dagger blank.
+                let mut got_icon = vaal_core::waystones::instant_item_icon(&item).is_some()
+                    || embedded_base_art(&item.base).is_some();
+                if !got_icon { if let Some(url) = icon_url {
                     log(&format!("item icon from fetch listing url={url}"));
                     if let Some(bytes) = trade::fetch_image_bytes(&url) {
                         if is_current(&state, generation) {
@@ -1328,7 +1331,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                             st.item_image = Some(bytes); got_icon = true;
                         }
                     }
-                }
+                } }
                 if !got_icon {
                     if let Some(bytes) = trade::fetch_item_icon_fallback(&item) {
                         if is_current(&state, generation) {
@@ -2572,10 +2575,17 @@ impl App {
                             let name_rect = egui::Rect::from_min_max(
                                 egui::pos2(rect.min.x + 72.0, rect.min.y + 8.0),
                                 egui::pos2(rect.max.x - 10.0, rect.max.y - 8.0));
-                            let mut name_ui = ui.child_ui(name_rect,
-                                egui::Layout::left_to_right(egui::Align::Center), None);
-                            name_ui.add(egui::Label::new(
-                                bold(&candidate.name, 15.0, egui::Color32::WHITE)).wrap());
+                            // Paint the name directly: a child
+                            // Label stole hover from the card,
+                            // killing hover + pointer over the
+                            // name (Leonardo).
+                            let galley = ui.painter().layout(
+                                candidate.name.clone(), inter(15.0),
+                                egui::Color32::WHITE, name_rect.width());
+                            ui.painter().galley(
+                                egui::pos2(name_rect.min.x,
+                                    rect.center().y - galley.size().y / 2.0),
+                                galley, egui::Color32::WHITE);
                             if resp.clicked() { picked = Some(candidate.clone()); }
                         }
                     });
@@ -2719,7 +2729,11 @@ impl App {
                         let rising = trend.total_change >= 0.0;
                         let color = if rising { GREEN }
                             else { egui::Color32::from_rgb(240, 120, 110) };
-                        ui.horizontal(|ui| {
+                        // Explicit left-to-right: the right-
+                        // aligned cell reversed the row, putting
+                        // graph first (Leonardo screenshot).
+                        // Order is chevron, number %, graph.
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             let (rect, _) = ui.allocate_exact_size(
                                 egui::vec2(15.0, 15.0), egui::Sense::hover());
@@ -2743,8 +2757,24 @@ impl App {
                                     srect.max.y - 2.0 - ((v - min) / span) as f32
                                         * (srect.height() - 4.0)))
                                 .collect();
-                            ui.painter().add(egui::Shape::line(pts,
-                                egui::Stroke::new(1.6_f32, color)));
+                            // Filled area + endpoint dot reads
+                            // as a market graph, not a scratch.
+                            let mut area = pts.clone();
+                            area.push(egui::pos2(srect.max.x, srect.max.y));
+                            area.push(egui::pos2(srect.min.x, srect.max.y));
+                            ui.painter().add(egui::Shape::convex_polygon(
+                                area, color.gamma_multiply(0.18),
+                                egui::Stroke::NONE));
+                            ui.painter().line_segment(
+                                [egui::pos2(srect.min.x, srect.max.y),
+                                 egui::pos2(srect.max.x, srect.max.y)],
+                                egui::Stroke::new(1.0_f32,
+                                    egui::Color32::from_rgba_unmultiplied(255,255,255,36)));
+                            ui.painter().add(egui::Shape::line(pts.clone(),
+                                egui::Stroke::new(1.8_f32, color)));
+                            if let Some(last) = pts.last() {
+                                ui.painter().circle_filled(*last, 2.2, color);
+                            }
                         });
                         ui.add_space(4.0);
                         ui.label(txt("Last 7 days", 11.0, col(d::TOP_TEXT)));

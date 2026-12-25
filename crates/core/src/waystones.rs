@@ -8,7 +8,17 @@ pub fn waystone_icon(tier: u32) -> Option<&'static [u8]> {
         13=>tier!(13),14=>tier!(14),15=>tier!(15),16=>tier!(16),_=>return None })
 }
 pub fn instant_item_icon(item: &Item) -> Option<&'static [u8]> {
-    item.waystone_tier.and_then(waystone_icon)
+    if let Some(icon) = item.waystone_tier.and_then(waystone_icon) { return Some(icon); }
+    // Embedded official base art must actually be used. The
+    // Obsidian Dagger asset existed but was never wired here,
+    // so Leonardo kept seeing a blank box (2026-12-25).
+    Some(match item.base.as_str() {
+        "Obsidian Dagger" => include_bytes!("../../../assets/base/obsidian-dagger.webp").as_slice(),
+        "Gold Amulet" => include_bytes!("../../../assets/base/gold-amulet.webp").as_slice(),
+        "Pearl Ring" => include_bytes!("../../../assets/base/pearl-ring.webp").as_slice(),
+        "Voltaic Staff" => include_bytes!("../../../assets/base/voltaic-staff.webp").as_slice(),
+        _ => return None,
+    })
 }
 pub fn item_icon_key(item: &Item) -> String {
     if let Some(t) = item.waystone_tier { format!("Waystone Tier {t}") }
@@ -22,6 +32,11 @@ pub fn item_icon_key(item: &Item) -> String {
         for t in 1..=16 { let i = waystone_icon(t).unwrap();
             assert_eq!(&i[0..4], b"RIFF"); assert!(s.insert(i)); }
         assert!(waystone_icon(17).is_none());
+    }
+    #[test] fn obsidian_dagger_embedded_art_is_used() {
+        let it = parse_item("Item Class: Daggers\nRarity: Magic\nObsidian Dagger\n--------\nItem Level: 80\n--------\nUnidentified (Tier 5)");
+        let icon = instant_item_icon(&it).expect("embedded Obsidian Dagger art");
+        assert_eq!(&icon[0..4], b"RIFF");
     }
     #[test] fn tier15_instant_before_search() {
         let it = parse_item("Item Class: Waystones\nRarity: Rare\nX\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\n--------\nItem Level: 79");
