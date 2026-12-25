@@ -6709,6 +6709,58 @@ fn sync_viewport_visible(visible: bool) {
         }
     }
 }
+/// Wake the UI for a Settings open from the input thread.
+/// Leonardo log 2026-12-25 17:31:46Z: tray Settings chosen,
+/// then nothing for 31s until he clicked again and quit.
+/// v0.4.21 only queued ViewportCommand::Visible(true) through
+/// the egui Context from this thread, but eframe applies
+/// viewport commands inside a frame, and an invisible
+/// viewport never runs a frame, so the command and the
+/// TraySettings event sat queued forever. Ctrl+D works
+/// because the check thread ShowWindows the HWND directly.
+/// Same wake here, but off-screen: SetWindowPos with
+/// SWP_SHOWWINDOW at x=-10000 makes the HWND OS-visible so
+/// winit/eframe frames run again, without flashing the
+/// stale last-search framebuffer on any monitor. The UI
+/// then clears, renders Settings hidden (open_settings
+/// win32_hide) and reveals at the real rect, which also
+/// clears the off-screen position. No-op when already
+/// visible (overlay or Settings already up).
+#[cfg(windows)]
+fn win32_wake_for_settings(reason: &str) {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32,
+                        cx: i32, cy: i32, flags: u32) -> i32;
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+    }
+    sync_viewport_visible(true);
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() {
+        log(&format!("win32 wake for settings ({reason}) FAILED: HWND not captured yet"));
+        return;
+    }
+    unsafe {
+        if IsWindowVisible(hwnd) != 0 {
+            log(&format!("win32 wake for settings ({reason}): already visible, UI event only"));
+            return;
+        }
+        apply_background_window_style(hwnd as isize);
+        OVERLAY_FORCE_HIDE.store(false, Ordering::SeqCst);
+        // SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW, topmost,
+        // far left of every monitor (his second monitor is
+        // negative-x but only -1920 wide).
+        let pos_ok = SetWindowPos(hwnd, -1isize as *mut c_void,
+            -10000, 0, 0, 0, 0x0001 | 0x0010 | 0x0040);
+        let was_visible = ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
+        log(&format!("win32 wake for settings ({reason}): offscreen show SetWindowPos={pos_ok} ShowWindow was_visible={was_visible} IsWindowVisible={}",
+            IsWindowVisible(hwnd)));
+    }
+    sync_viewport_visible(true);
+}
 #[cfg(windows)]
 fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) {
     sync_viewport_visible(true);
@@ -7071,7 +7123,7 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
             // it, renders Settings hidden, then reveals.
             let open = SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst);
             log(&format!("dispatch menu: settings_open={open}, UI reveals after clear"));
-            sync_viewport_visible(true);
+            win32_wake_for_settings("menu");
         }
         Action::Wiki => {
             let name = lock_state(state).item.as_ref()
@@ -7638,11 +7690,14 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                 }
             }
             if sent {
-                // Invisible viewport never runs update(), so
-                // request_repaint alone left TraySettings queued
-                // forever. Wake eframe visibility first; UI
-                // clears and renders Settings before reveal.
-                sync_viewport_visible(true);
+                // Invisible viewport never runs update(), and a
+                // queued Visible(true) command is only applied
+                // inside a frame, so TraySettings sat queued
+                // forever (log 17:31:46Z, nothing for 31s).
+                // Wake the HWND off-screen like Ctrl+D wakes
+                // it on-screen; UI clears, renders Settings
+                // hidden, then reveals at the real rect.
+                win32_wake_for_settings("tray menu settings");
             }
         }
     });
@@ -8148,8 +8203,16 @@ mod embedded_icon_tests {
     }
 
     #[test] fn tray_settings_wakes_invisible_viewport_and_stale_event_dropped() {
+        // Leonardo log 2026-12-25 17:31:46Z: Settings chosen
+        // in the tray, nothing for 31s. A queued
+        // Visible(true) viewport command never applies
+        // because an invisible viewport runs no frame; the
+        // input thread must ShowWindow the HWND itself,
+        // off-screen so the stale frame never flashes.
         let src = include_str!("main.rs");
-        assert!(src.contains("sync_viewport_visible(true);\n            }"));
+        assert!(src.contains("win32_wake_for_settings(\"tray menu settings\")"));
+        assert!(src.contains("win32_wake_for_settings(\"menu\")"));
+        assert!(src.contains("-10000, 0, 0, 0, 0x0001 | 0x0010 | 0x0040"));
         assert!(src.contains("stale settings event dropped, fresh check in same wake"));
         assert!(src.contains("batch_has_check"));
     }
