@@ -1377,8 +1377,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         }
         if !auto_search {
             // Item + mods + art show, nothing searched yet:
-            // every checkbox is unchecked and Search is always
-            // visible for the hover (Leonardo 2026-12-25).
+            // every checkbox is unchecked and Search shows
+            // for the hover until a search runs (Leonardo 2026-12-25).
             let mut s = lock_state(&state);
             if s.generation == generation {
                 s.checking = false;
@@ -3868,10 +3868,14 @@ impl App {
         // own band above). Entering Search with the mouse
         // searches at once, edge only, click still works.
         let mut search_trigger: Option<&str> = None;
-        // Search is always there (Leonardo 2026-12-25): overlay
-        // opens unchecked, user marks, hover Search searches.
-        // Never reset hover while visible, or a parked cursor
-        // would re-enter and search in a loop.
+        // Search shows before the first search (overlay opens
+        // unchecked, user marks, hover Search searches), hides
+        // once a search runs, and returns on any filter edit
+        // (Leonardo 2026-12-25). A failed search leaves
+        // checked_at at 0, so Search returns for a retry.
+        let search_visible = self.filters_dirty
+            || (!state.checking && state.checked_at_unix == 0);
+        if !search_visible { self.search_hover.reset(); }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
         let mut hovered_eye: Option<(Listing, egui::Rect, bool)> = None;
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y,
@@ -3880,7 +3884,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let buttons_w = trade_link_width("Trade")
-                    + 8.0 + trade_link_width("Search");
+                    + if search_visible {
+                        8.0 + trade_link_width("Search")
+                    } else { 0.0 };
                 cell(ui, total - d::PANEL_PADDING_X * 2.0 - buttons_w,
                     d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -3896,11 +3902,13 @@ impl App {
                         log("open in trade: overlay held until PoE foreground");
                         open_url(&trade::open_in_trade_url(&self.settings.league, &state.search_id));
                     }
-                    ui.add_space(8.0);
-                    let resp = trade_link_enabled(ui, "Search", true);
-                    let entered = self.search_hover.on_hover(resp.hovered());
-                    if resp.clicked() { search_trigger = Some("click"); }
-                    else if entered { search_trigger = Some("hover"); }
+                    if search_visible {
+                        ui.add_space(8.0);
+                        let resp = trade_link_enabled(ui, "Search", true);
+                        let entered = self.search_hover.on_hover(resp.hovered());
+                        if resp.clicked() { search_trigger = Some("click"); }
+                        else if entered { search_trigger = Some("hover"); }
+                    }
                 });
             });
             ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
@@ -3965,9 +3973,9 @@ impl App {
             if let Some(it) = item {
                 log(&format!("search triggered by {how}"));
                 self.filters_dirty = false;
-                // No hover reset: Search stays visible and the
-                // cursor is still on it, resetting would fire
-                // a fresh entry next frame and loop searches.
+                // Search hides now; hover resets while hidden so
+                // it returning under a parked cursor on the next
+                // edit never fires a search by itself.
                 run_research(self.state.clone(), self.settings.clone(), (*it).clone());
             }
         }
@@ -8892,11 +8900,14 @@ mod embedded_icon_tests {
         assert_eq!(super::age_text(400.0), "6h  ago");
         assert_eq!(super::age_text(59.9), "59m  ago");
         assert_eq!(super::age_text(47.0 * 60.0), "1d  ago");
-        // Search always visible, unchecked entry.
+        // Search shows unchecked, hides after searching,
+        // returns on any filter edit (Leonardo 2026-12-25).
         let src = include_str!("main.rs");
         assert!(src.contains("uncheck_all_filters(&mut item)"));
         assert!(src.contains("Check what you want, then hover Search."));
-        assert!(!src.contains(concat!("if self.filters_dirty {\n                        ui.add_space(8.0);")));
+        assert!(src.contains("let search_visible = self.filters_dirty"));
+        assert!(src.contains("if search_visible {"));
+        assert!(src.contains("if !search_visible { self.search_hover.reset(); }"));
     }
 
 }
