@@ -109,6 +109,11 @@ pub struct Item {
     #[serde(default)] pub mirrored: bool,
     #[serde(default)] pub sanctified: bool,
     #[serde(default)] pub desecrated_item: bool,
+    /// Unrevealed (veiled) desecrated prefix/suffix count.
+    /// EE2 shows one "Veiled: 1" chip and searches misc
+    /// veiled=true; the placeholder is never a modifier row
+    /// or a New unmapped stat (Ghoul Cry screenshot).
+    #[serde(default)] pub veiled_count: u32,
     /// EE2 pseudo total elemental resistance search row (Fate Nail:
     /// 58 total, min 52 replaces separate cold/lightning AND).
     #[serde(default = "default_true")] pub pseudo_resistance_enabled: bool,
@@ -157,7 +162,7 @@ impl Default for Item {
         item_class: String::new(), unidentified: false, unidentified_tier: None, rarity: String::new(),
         item_level: None, quality: None, quality_kind: None, sockets: 0,
         corrupted: false, twice_corrupted: false, fractured_item: false,
-        mirrored: false, sanctified: false, desecrated_item: false,
+        mirrored: false, sanctified: false, desecrated_item: false, veiled_count: 0,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None,
         pseudo_mana_enabled: true, pseudo_mana_min: None, socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_origin: None, grants_skill_enabled: false,
@@ -348,7 +353,7 @@ const PROPERTIES: &[&str] = &["Armour", "Evasion Rating", "Energy Shield", "Ward
     "Physical Damage", "Elemental Damage", "Chaos Damage", "Fire Damage", "Cold Damage",
     "Lightning Damage", "Critical Hit Chance", "Attacks per Second", "Spirit"];
 
-struct BraceHeader { origins: Vec<Origin>, affix: Option<String>, tier: Option<u8> }
+struct BraceHeader { origins: Vec<Origin>, affix: Option<String>, tier: Option<u8>, veiled: bool }
 
 /// Advanced description header line, e.g.
 /// { Prefix Modifier "Aggressor's" (Tier: 2) — Life, Armour, Evasion }
@@ -400,7 +405,8 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
     let affix = inner.split('"').nth(1).map(|s| s.to_string());
     let tier = inner.split("Tier:").nth(1)
         .and_then(|rest| first_number(rest)).map(|n| n as u8);
-    Some(BraceHeader { origins, affix, tier })
+    let veiled = lower.contains("veiled") || affix.as_deref() == Some("Veiled");
+    Some(BraceHeader { origins, affix, tier, veiled })
 }
 
 /// Strip roll ranges and origin tags from a mod line:
@@ -705,6 +711,25 @@ pub fn parse_item(text: &str) -> Item {
                     && !matches!(o, Origin::Prefix | Origin::Suffix | Origin::Implicit) {
                     origins.push(o);
                 }
+            }
+            // Unrevealed desecrated placeholder (Ghoul Cry:
+            // "{ Prefix Modifier \"Veiled\" }" + "Desecrated
+            // Prefix"): EE2 counts it as Veiled: 1 chip and
+            // searches misc veiled=true, 5 of 6 stats, matched
+            // 2. Ours made it a checked New modifier row with
+            // a banner and matched 5 revealed items too.
+            let veiled_placeholder = header.as_ref().map(|h| h.veiled).unwrap_or(false)
+                || matches!(clean.to_lowercase().as_str(),
+                    "desecrated prefix" | "desecrated suffix"
+                    | "veiled prefix" | "veiled suffix"
+                    | "unrevealed prefix" | "unrevealed suffix");
+            if veiled_placeholder {
+                item.veiled_count += 1;
+                if clean.to_lowercase().contains("desecrated")
+                    || origins.contains(&Origin::Desecrated) {
+                    item.desecrated_item = true;
+                }
+                continue;
             }
             // +20 Maximum Quality is Essence of the Breach mod,
             // often Fractured+Crafted in header. Essence wins

@@ -1,3 +1,6 @@
+## 0.4.38
+- Unrevealed desecrated modifier like EE2 (Leonardo Ghoul Cry screenshots: he desecrated the staff and did not reveal it; EE2 showed a Veiled: 1 chip, 5 of 6 stats, matched 2, ours showed a checked Desecrated Prefix row with a 1 new modifier banner and matched 5). The veiled placeholder is no longer a modifier row or unmapped stat: it counts into a green Veiled N header label (prefix, suffix and multiple placeholders) and the search sends the official misc veiled=true filter (data/filters Unrevealed), so only unrevealed listings match.
+
 ## 0.4.37
 - Ghoul Cry search matches EE2 (Leonardo screenshots: EE2 matched 5, ours 61). Reduced Attribute Requirements was unmapped and excluded from the search because the official trade stat is increased Attribute Requirements with a negative roll; it now aliases and searches max -30 at the exact EE2 min 30. Flat maximum Mana always reads as the EE2 pseudo total row, even a single source (255 total, min 249 tier floor; Pain Hold 172 min 154 unchanged). Gain mods floor their 90% min (Gain 42 Mana per enemy killed min 37, not rounded 38).
 

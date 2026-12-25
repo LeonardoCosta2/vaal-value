@@ -3271,6 +3271,12 @@ impl App {
                 header_labels.push(HeaderLabel::Chip(
                     "Not Corrupted".into(), col(d::CHIP_COLOR)));
             }
+            if item.veiled_count > 0 {
+                // EE2 Veiled: 1 chip, green like desecrated.
+                header_labels.push(HeaderLabel::Chip(
+                    format!("Veiled {}", item.veiled_count),
+                    egui::Color32::from_rgb(0x7e, 0xe2, 0xa0)));
+            }
             if supports_sockets {
                 header_labels.push(HeaderLabel::Sockets);
                 // Rune circles only, no names, right beside

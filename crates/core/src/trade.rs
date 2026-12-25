@@ -1596,10 +1596,16 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         misc["mirrored"] = json!({ "option": if item.mirrored { "true" } else { "false" } });
         misc["sanctified"] = json!({ "option": if item.sanctified { "true" } else { "false" } });
     }
-    // Fractured/desecrated are chips only: trade misc_filters has
-    // no such keys, sending fractured=true returned HTTP 400
+    // Fractured is chip only: trade misc_filters has no
+    // fractured key, sending fractured=true returned HTTP 400
     // "Invalid filter: fractured" on Ghoul Chant (v0.1.36).
-    // EE2 searches those mods by their stat, which we already do.
+    // Revealed desecrated searches by its stat. Unrevealed
+    // desecrated placeholder is EE2 "Veiled: 1" chip =
+    // official misc veiled=true (data/filters "Unrevealed"),
+    // Ghoul Cry matched 2 in EE2 against our 5 without it.
+    if item.veiled_count > 0 {
+        misc["veiled"] = json!({ "option": "true" });
+    }
     if item.unidentified {
         misc["identified"] = json!({ "option": "false" });
         // EE2 Unidentified: 5 chip = misc unidentified_tier.
@@ -3022,6 +3028,26 @@ mod waystone_currency_tests {
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         assert_eq!(filters.len(),1,"implicit only {body}");
         assert_eq!(filters[0]["id"],"implicit.stat_ambush");
+    }
+    #[test] fn veiled_desecrated_prefix_chip_and_search_like_ee2() {
+        // Leonardo Ghoul Cry, desecrated but not revealed:
+        // EE2 Veiled: 1 chip, 5 of 6 stats, matched 2. Ours
+        // showed a checked Desecrated Prefix New row plus
+        // banner and matched 5 revealed items too.
+        let t="Item Class: Staves\nRarity: Rare\nGhoul Cry\nVoltaic Staff\n--------\nSockets: S S \nItem Level: 81\n--------\n{ Prefix Modifier \"Mazarine\" (Tier: 2) }\n+255(249-298) to maximum Mana\n{ Prefix Modifier \"Veiled\" }\nDesecrated Prefix\n{ Suffix Modifier \"of the Skilled\" (Tier: 2) }\n30% reduced Attribute Requirements";
+        let it=parse_item(t);
+        assert_eq!(it.veiled_count,1);
+        assert!(it.desecrated_item);
+        assert!(!it.modifiers.iter().any(|m| m.name.contains("Desecrated Prefix")),"{:?}",it.modifiers);
+        assert_eq!(it.modifiers.len(),2,"5 of 6 shape, placeholder is not a stat row");
+        let (body,unmapped)=search_body_with_stats(&it,None);
+        assert!(unmapped.is_empty(),"{unmapped:?}");
+        let misc=&body["query"]["filters"]["misc_filters"]["filters"];
+        assert_eq!(misc["veiled"]["option"],"true","{body}");
+        // Suffix and multiple placeholders count too.
+        let it2=parse_item("Item Class: Rings\nRarity: Rare\nX\nGold Ring\n--------\nItem Level: 80\n--------\n{ Suffix Modifier \"Veiled\" }\nDesecrated Suffix\n{ Prefix Modifier \"Veiled\" }\nDesecrated Prefix");
+        assert_eq!(it2.veiled_count,2);
+        assert!(it2.modifiers.is_empty());
     }
     #[test] fn revealed_magic_base_empty_prefix_like_ee2() {
         // Revealed magic base, one suffix explicit: exact base
