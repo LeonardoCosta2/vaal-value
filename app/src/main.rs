@@ -883,10 +883,23 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 for (id, name) in wanted {
                     let st = state.clone();
                     std::thread::spawn(move || {
+                        // Official static art by exact id/name
+                        // first (Perfect tiers, Masterwork Rune,
+                        // base currency whose slug differs from
+                        // the official id); socketable page art
+                        // only when static has no entry (Boons,
+                        // Expedition Tablet). Cache key versioned
+                        // so a wrong/generic icon cached by an
+                        // older build can never stick.
+                        let cache_key = format!("currency-v2-{id}");
                         let bytes = embedded_currency_art(&name).map(|b| b.to_vec())
-                            .or_else(|| icon_cache_load(&format!("currency-{id}")))
-                            .or_else(|| trade::fetch_currency_icon(&id))
-                            .or_else(|| socketables::fetch_socketable_icon(&name));
+                            .or_else(|| icon_cache_load(&cache_key))
+                            .or_else(|| {
+                                let fetched = trade::fetch_reward_icon(&id, &name)
+                                    .or_else(|| socketables::fetch_socketable_icon(&name))?;
+                                icon_cache_save(&cache_key, &fetched);
+                                Some(fetched)
+                            });
                         if let Some(bytes) = bytes {
                             insert_bounded(&mut lock_state(&st).currency_images, id, bytes);
                         }

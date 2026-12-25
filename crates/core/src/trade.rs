@@ -3762,9 +3762,13 @@ static STATIC_CACHE: std::sync::Mutex<Option<std::sync::Arc<Vec<StaticCurrencyEn
     std::sync::Mutex::new(None);
 
 fn static_currency_entries() -> Option<std::sync::Arc<Vec<StaticCurrencyEntry>>> {
-    if let Ok(cache) = STATIC_CACHE.lock() {
-        if let Some(entries) = &*cache { return Some(entries.clone()); }
-    }
+    // Single-flight (Leonardo Verisium icons): every reward icon
+    // thread used to fetch data/static at once through the trade
+    // queue, so Perfect Orb art arrived late or not at all. Hold
+    // the cache lock across the one fetch; waiters then read the
+    // finished entries. Only icon threads ever wait here.
+    let mut cache = STATIC_CACHE.lock().ok()?;
+    if let Some(entries) = &*cache { return Some(entries.clone()); }
     let TradeResponse { status, body: v, .. } = trade_get_json(
         &format!("{TRADE_BASE}/api/trade2/data/static")).ok()?;
     if status != 200 { return None; }
@@ -3789,7 +3793,7 @@ fn static_currency_entries() -> Option<std::sync::Arc<Vec<StaticCurrencyEntry>>>
     }
     entries.shrink_to_fit();
     let shared = std::sync::Arc::new(entries);
-    if let Ok(mut cache) = STATIC_CACHE.lock() { *cache = Some(shared.clone()); }
+    *cache = Some(shared.clone());
     Some(shared)
 }
 pub fn static_currency_icon_url(id: &str, name: &str) -> Option<String> {
@@ -3800,21 +3804,64 @@ pub fn static_currency_icon_url(id: &str, name: &str) -> Option<String> {
             text.eq_ignore_ascii_case(name) && !url.is_empty()))
         .map(|(_, _, url)| url.clone())
 }
+fn static_icon_lookup<'a>(entries: &'a [StaticCurrencyEntry],
+                          id: &str, name: &str)
+    -> Option<&'a StaticCurrencyEntry> {
+    // Exact id first (Perfect Orb tiers, Masterwork Rune), then
+    // exact display name: pillar reward ids are name slugs, but
+    // official static ids for base currency differ (regal-orb
+    // vs regal, orb-of-augmentation vs aug, orb-of-alchemy vs
+    // alch), so slug-only lookup missed their art entirely.
+    entries.iter().find(|(entry_id, _, url)|
+            entry_id == id && !url.is_empty())
+        .or_else(|| entries.iter().find(|(_, text, url)|
+            text.eq_ignore_ascii_case(name) && !url.is_empty()))
+}
 pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
+    fetch_reward_icon(id, "")
+}
+/// Official art for one Verisium reward, by exact static id or
+/// exact display name. Never a generic or neighbouring tier
+/// image: Perfect/Greater/base tiers each resolve to their own
+/// official static entry.
+pub fn fetch_reward_icon(id: &str, name: &str) -> Option<Vec<u8>> {
     if let Some(url) = currency_icon_url(id) { return fetch_image_bytes(url); }
-    // data/static is fetched once per run, through the budget
-    // queue, not once per unknown currency per check. Only the
-    // extracted capped entries stay resident.
     let entries = static_currency_entries()?;
-    let (_, text, url) = entries.iter()
-        .find(|(entry_id, _, url)| entry_id == id && !url.is_empty())?;
-    crate::log::log(&format!("currency icon static id={id} name={text} url={url}"));
+    let (entry_id, text, url) = static_icon_lookup(&entries, id, name)?;
+    crate::log::log(&format!(
+        "reward icon static id={id} entry={entry_id} name={text} url={url}"));
     fetch_image_bytes(url)
 }
 
 #[cfg(test)]
 mod named_rates_tests {
     use super::*;
+    #[test] fn reward_icon_lookup_exact_id_then_exact_name() {
+        let entries: Vec<StaticCurrencyEntry> = vec![
+            ("aug".into(), "Orb of Augmentation".into(), "aug.png".into()),
+            ("perfect-orb-of-augmentation".into(),
+             "Perfect Orb of Augmentation".into(), "perfect-aug.png".into()),
+            ("perfect-orb-of-transmutation".into(),
+             "Perfect Orb of Transmutation".into(), "perfect-trans.png".into()),
+            ("masterwork-rune".into(), "Masterwork Rune".into(), "mw.png".into()),
+            ("regal".into(), "Regal Orb".into(), "regal.png".into()),
+        ];
+        // Perfect tiers resolve to their own entry, never base art.
+        assert_eq!(static_icon_lookup(&entries,
+            "perfect-orb-of-augmentation", "Perfect Orb of Augmentation")
+            .unwrap().2, "perfect-aug.png");
+        assert_eq!(static_icon_lookup(&entries,
+            "perfect-orb-of-transmutation", "Perfect Orb of Transmutation")
+            .unwrap().2, "perfect-trans.png");
+        assert_eq!(static_icon_lookup(&entries,
+            "masterwork-rune", "Masterwork Rune").unwrap().2, "mw.png");
+        // Slug id differs from official id: exact name finds it.
+        assert_eq!(static_icon_lookup(&entries,
+            "orb-of-augmentation", "Orb of Augmentation").unwrap().2, "aug.png");
+        assert_eq!(static_icon_lookup(&entries,
+            "regal-orb", "Regal Orb").unwrap().2, "regal.png");
+        assert!(static_icon_lookup(&entries, "nope", "Nope").is_none());
+    }
     #[test] fn named_rates_carry_display_name_and_divine() {
         let v = json!({
             "lines": [

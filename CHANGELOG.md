@@ -1,3 +1,7 @@
+## 0.4.26
+
+- Verisium reward currency images all correct (Leonardo screenshot: Masterwork Rune, Perfect Orb of Augmentation, Perfect Orb of Transmutation): reward art now resolves from the official trade static index by exact id first, so Perfect/Greater/base tiers each get their own entry, then by exact display name, because pillar reward ids are name slugs while official ids for base currency differ (regal-orb vs regal, orb-of-augmentation vs aug, orb-of-alchemy vs alch) and slug-only lookup missed that art entirely. The static index fetch is single-flight: every reward icon thread used to fetch data/static at once through the trade queue, so icons arrived late or never; now one fetch serves all waiters. Socketable page art is only the fallback when static has no entry (Boons, Expedition Tablet), and the disk icon cache key is versioned so a wrong or generic icon cached by an older build cannot stick.
+
 ## 0.4.25
 
 - Fractured mod colors in the overlay (Leonardo 2026-12-25, always yellow): reforge spellings Reforged, Forge-marked, Forgemarked and Blood-marked plus the Forgemarked/Bloodmarked/Reforged item state line now resolve to Forgemark/Bloodmark, and overlay mod text takes the priority origin color even when the mod starts unchecked, so Forgemark and Bloodmark read red and only a plain Fracturing Orb mod stays yellow. Quick view ours side uses the same priority instead of last origin winning.
