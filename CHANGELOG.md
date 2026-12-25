@@ -1,3 +1,7 @@
+## 0.4.47
+
+- Unidentified filter restored, Crescent Dagger fixed (Leonardo 2026-12-25: our filter was right, in EE2 you mark the Unidentified label and the price matched ours, except Crescent Dagger brought listings there and 0 here; remove the loosened filter from v0.4.45/v0.4.46). Unidentified non-unique again searches exact base, exact rarity, identified=false, exact unidentified tier, item level and the checked known implicit or skill, with the plain Ruby jewel category shape from v0.4.42. The one dagger fix kept: the Sockets chip is information by default and never a search filter, only a typed number filters. Live official trade proof: Crescent Dagger tier 2 full query with total_augment_sockets>=1 matched 0, without the socket filter it matched listings. Spirit and property tags compact in the header from v0.4.45 stay.
+
 ## 0.4.46
 
 - Unidentified gear searches like Exiled Exchange: exact base type, item level chip, checked known implicit or skill, no identified or tier filter, no base defence or socket filter. Vile Robe and Crescent Dagger no longer starve to 4 or 0 matched.

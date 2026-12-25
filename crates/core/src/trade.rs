@@ -1413,20 +1413,18 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // Exact resistances stay separate stat ids, never pseudo total
     // (Leonardo rule, EE2 pseudo total deliberately not used).
     let category = category_trade_id(&item.item_class);
-    // Unidentified non-unique searches like EE2: exact base
-    // type chip (VILE ROBE, CRESCENT DAGGER, RUBY), checked
-    // known stats, ilvl chip on gear, and NO identified=false
-    // or unidentified_tier filter. Proof Leonardo 2026-12-25:
-    // Vile Robe ilvl82 EE2 matched 7835 while ours matched 4
-    // (base ES equipment filter); Crescent Dagger tier 2
-    // ilvl82 implicit checked EE2 matched 4941 while ours
-    // matched 0; Rattling Sceptre tier 2 EE2 matched 5687
-    // with skill checked while exact base+rare+ilvl+tier+
-    // identified matched 1. Ruby jewel EE2 matched 10000+
-    // with no ilvl chip. Unidentified unique keeps
-    // identified=false below (chooser proof).
-    let unidentified_nonunique = item.unidentified
-        && item.rarity != "Unique";
+    // Plain unidentified jewel (Leonardo Ruby ilvl80): EE2
+    // header is just RUBY / NOT CORRUPTED / UNIDENTIFIED and
+    // matched 10000+. Live official trade 2026-12-25: category
+    // jewel + identified=false matched 9996, while our exact
+    // Ruby + rare + ilvl>=80 matched 345. EE2 sends neither
+    // exact base, rarity, corrupted=false nor an ilvl floor
+    // for this shape. Tiered unidentified bases keep the
+    // exact-base search below (Obsidian Dagger tier 5).
+    let plain_unidentified_jewel = item.unidentified
+        && item.unidentified_tier.is_none()
+        && item.rarity != "Unique"
+        && matches!(item.item_class.trim(), "Jewels" | "Abyss Jewels");
     if item.rarity == "Unique" {
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": "unique" } } });
@@ -1452,6 +1450,16 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     } else if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": "nonunique" } } });
+        // Unidentified magic/rare is a crafting-base gamble:
+        // EE2 searches the exact base (Obsidian Dagger), never
+        // the whole dagger category pool that matched 10000
+        // generic 1 Exalted listings (Leonardo 2026-12-25).
+        if item.unidentified && !item.base.is_empty()
+            && !CLASSES.contains(&item.base.as_str()) {
+            query["type"] = json!(item.base);
+            query["filters"]["type_filters"] = json!({ "filters": {
+                "rarity": { "option": item.rarity.to_lowercase() } } });
+        }
         // ALL rare/magic by EE2 category (Leonardo 16:20): ring
         // exact Pearl Ring base zeroed Fate Nail, category
         // accessory.ring finds the market like staff did.
@@ -1465,6 +1473,10 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 query["filters"]["type_filters"]["filters"]["category"] =
                     json!({ "option": cat });
             }
+        } else if item.unidentified && !item.base.is_empty()
+            && !CLASSES.contains(&item.base.as_str()) {
+            // Exact base above wins; category would reopen the
+            // generic 10000 pool.
         } else if let Some(cat) = category.filter(|c| *c != "currency") {
             query["filters"]["type_filters"]["filters"]["category"] =
                 json!({ "option": cat });
@@ -1475,18 +1487,6 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         } else if let Some(cat) = category {
             query["filters"]["type_filters"]["filters"]["category"] =
                 json!({ "option": cat });
-        }
-    }
-    if unidentified_nonunique && !item.base.is_empty()
-        && !CLASSES.contains(&item.base.as_str()) {
-        // EE2 top chip is the exact base type, not the whole
-        // category pool. Category jewel matched 9997 fresh
-        // listings where EE2 exact Ruby matched 10000+ old
-        // ones; category sceptre+skill+ilvl was 7113 live
-        // where EE2 exact Rattling Sceptre matched 5687.
-        query["type"] = json!(item.base);
-        if let Some(tf) = query["filters"]["type_filters"]["filters"].as_object_mut() {
-            tf.remove("category");
         }
     }
     // Base item mode (Leonardo): search crafting bases, never
@@ -1584,6 +1584,21 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             f.remove("type_filters");
         }
     }
+    if plain_unidentified_jewel {
+        if let Some(o) = query.as_object_mut() {
+            o.remove("type");
+            o.remove("name");
+        }
+        if let Some(cat) = category {
+            query["filters"]["type_filters"] = json!({ "filters": {
+                "category": { "option": cat } } });
+        }
+        // A Normal unidentified jewel would otherwise take the
+        // crafting-base ilvl floor above; EE2 has no ilvl chip.
+        if let Some(misc) = query["filters"]["misc_filters"]["filters"].as_object_mut() {
+            misc.remove("ilvl");
+        }
+    }
     // EE2 misc: corrupted item only excludes twice-corrupted unless
     // twice; clean item excludes corrupted. Mirrored/sanctified
     // excluded for normal/magic/rare. Sending corrupted=true (old
@@ -1593,7 +1608,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // live (4 matched without it, 0 with it; an 8-mod waystone
     // counts corrupted trade-side). Wombgifts search exact
     // name + ilvl only. Neither sends corrupted state.
-    if is_waystone || is_wombgift {
+    if is_waystone || is_wombgift
+        || (plain_unidentified_jewel && !item.corrupted && !item.twice_corrupted) {
         // no corrupted filter
     } else if item.twice_corrupted {
         misc["twice_corrupted"] = json!({ "option": "true" });
@@ -1604,9 +1620,12 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     }
     // Tablet misc is corrupted state only, like the EE2
     // "Not Corrupted" header; mirrored/sanctified never send.
-    if !tablet {
+    if !tablet && !plain_unidentified_jewel {
         misc["mirrored"] = json!({ "option": if item.mirrored { "true" } else { "false" } });
         misc["sanctified"] = json!({ "option": if item.sanctified { "true" } else { "false" } });
+    } else if plain_unidentified_jewel {
+        if item.mirrored { misc["mirrored"] = json!({ "option": "true" }); }
+        if item.sanctified { misc["sanctified"] = json!({ "option": "true" }); }
     }
     // Fractured is chip only: trade misc_filters has no
     // fractured key, sending fractured=true returned HTTP 400
@@ -1631,25 +1650,19 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             misc["ilvl"] = json!({ "min": il });
         }
     }
-    if item.unidentified && !unidentified_nonunique {
-        // Unidentified unique only: identified=false plus
-        // exact tier (Call of the Brotherhood proof).
+    if item.unidentified {
         misc["identified"] = json!({ "option": "false" });
+        // EE2 Unidentified: 5 chip = misc unidentified_tier.
+        // Exact tier, exact base and item level floor together
+        // replace the generic category pool (Obsidian Dagger
+        // ilvl80 tier5 matched 0 in EE2, 10000 for us).
         if let Some(tier) = item.unidentified_tier {
             misc["unidentified_tier"] = json!({ "min": tier, "max": tier });
         }
-        if let Some(il) = item.item_level {
-            misc["ilvl"] = json!({ "min": il });
-        }
-    }
-    if unidentified_nonunique && item.item_class != "Jewels" {
-        // Unidentified gear carries the EE2 Item Level chip
-        // as a filter, tiered or plain (Vile Robe ilvl82
-        // matched 7835, Crescent Dagger ilvl82 matched
-        // 4941); plain Ruby jewel has no ilvl chip and no
-        // ilvl floor.
-        if let Some(il) = item.item_level {
-            misc["ilvl"] = json!({ "min": il });
+        if !plain_unidentified_jewel {
+            if let Some(il) = item.item_level {
+                misc["ilvl"] = json!({ "min": il });
+            }
         }
     }
     // Equipment filters: user-chosen minimum rune sockets
@@ -1666,18 +1679,20 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // Q20 value. Keys ar/ev/es proven live; armour/evasion/
     // energy_shield keys return HTTP 400 Invalid filter.
     let mut equipment = json!({});
-    // EE2 unidentified chip Sockets: 1 is an enabled filter.
-    // Some(None) is explicit Any (user deleted the number):
-    // never fall back to the unidentified default then.
+    // Sockets chip is information by default, never a
+    // filter; only the user's typed number filters.
+    // Leonardo 2026-12-25: our unidentified filter was
+    // right (exact base, rarity, identified=false, tier,
+    // ilvl, checked implicit, EE2 marked-label price
+    // matched ours), except Crescent Dagger tier 2
+    // matched 0 while EE2 marked matched 8. Live official
+    // trade same day: the full query with
+    // total_augment_sockets>=1 matched 0 with or without
+    // implicit/state filters, and 2 without the socket
+    // filter. Veiled Ghoul Cry proved the same earlier:
+    // socket filter matched 0, ilvl alone matched EE2.
     let socket_min = match item.socket_filter_min {
         Some(v) => v,
-        // Sockets chip is information by default, never a
-        // filter: veiled Ghoul Cry socket filter matched 0
-        // live while ilvl alone matched EE2's 2, and
-        // Rattling Sceptre total_augment_sockets>=1 cut the
-        // live category+skill+ilvl pool 7113 to 2515, far
-        // under EE2's 5687. Only the user's typed number
-        // filters; explicit Any stays Any.
         None => None,
     };
     if let Some(min) = socket_min {
@@ -1691,7 +1706,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             equipment["total_augment_sockets"] = json!({ "min": min });
         }
     }
-    if !base_mode && !unidentified_nonunique
+    if !base_mode
         && matches!(item.item_class.as_str(), "Body Armours" | "Helmets" | "Boots")
         && item.rarity != "Unique" {
         for prop in &item.properties {
@@ -2642,12 +2657,18 @@ mod waystone_currency_tests {
     #[test] fn item_states_filters_each() {
         for (line,key,val) in [("Corrupted","twice_corrupted","false"),
             ("Twice Corrupted","twice_corrupted","true"),
-            ("Mirrored","mirrored","true"),("Sanctified","sanctified","true")] {
+            ("Mirrored","mirrored","true"),("Sanctified","sanctified","true"),
+            ("Unidentified","identified","false")] {
             let t=format!("Item Class: Rings\nRarity: Rare\nX\nPearl Ring\n--------\nItem Level: 80\n--------\n20% increased Cast Speed (suffix)\n--------\n{line}");
             let it=crate::parser::parse_item(&t);
             let (body,_)=search_body_with_stats(&it,None);
             assert_eq!(body["query"]["filters"]["misc_filters"]["filters"][key]["option"],val,"{line} {body}");
-            assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
+            if line == "Unidentified" {
+                assert_eq!(body["query"]["type"],"Pearl Ring","exact base {body}");
+                assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(),"{body}");
+            } else {
+                assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
+            }
         }
         // clean = not corrupted, not mirrored/sanctified
         let t="Item Class: Amulets\nRarity: Rare\nX\nSolar Amulet\n--------\nItem Level: 80\n--------\n+10 to Intelligence (suffix)";
@@ -3036,12 +3057,11 @@ mod waystone_currency_tests {
             ("pseudo.pseudo_total_elemental_resistance",47.0),
             ("explicit.stat_2923486259",17.0)], "{body}");
     }
-    #[test] fn unidentified_tier_category_known_stat_like_ee2() {
-        // Leonardo Obsidian Dagger tier 5 plus Rattling
-        // Sceptre tier 2 proof below: EE2 chips are category,
-        // ilvl, sockets and unidentified tier, but the search
-        // is exact base + checked known stat + ilvl, never
-        // identified=false + tier.
+    #[test] fn unidentified_tier_exact_base_like_ee2() {
+        // Leonardo Obsidian Dagger: EE2 exact base, Magic,
+        // ilvl80, Sockets 1, Unidentified: 5, implicit checked,
+        // matched 0. Ours matched 10000 generic daggers and
+        // showed Unidentified as a New modifier row.
         let t="Item Class: Daggers\nRarity: Magic\nObsidian Dagger\n--------\nPhysical Damage: 10-29\nCritical Hit Chance: 16.00%\nAttacks per Second: 1.80\n--------\nSockets: S\nItem Level: 80\n--------\n{ Implicit Modifier }\nAmbushing Hits with this Weapon Inflict Bleeding\n--------\nUnidentified (Tier 5)";
         let it=parse_item(t);
         assert!(it.unidentified); assert_eq!(it.unidentified_tier,Some(5));
@@ -3055,107 +3075,70 @@ mod waystone_currency_tests {
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Obsidian Dagger","{body}");
         let tf=&body["query"]["filters"]["type_filters"]["filters"];
-        assert_eq!(tf["rarity"]["option"],"nonunique","{body}");
-        assert!(tf.get("category").is_none(),"{body}");
+        assert_eq!(tf["rarity"]["option"],"magic","{body}");
+        assert!(tf["category"].is_null(),"never generic dagger pool {body}");
         let misc=&body["query"]["filters"]["misc_filters"]["filters"];
-        assert!(misc.get("identified").is_none(),"{body}");
-        assert!(misc.get("unidentified_tier").is_none(),"{body}");
+        assert_eq!(misc["identified"]["option"],"false");
+        assert_eq!(misc["unidentified_tier"]["min"],5);
+        assert_eq!(misc["unidentified_tier"]["max"],5);
         assert_eq!(misc["ilvl"]["min"],80);
         assert!(!body.to_string().contains("augment_sockets"),
-            "sockets chip is information: {body}");
+            "sockets chip is information, filter zeroed Crescent Dagger: {body}");
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         assert_eq!(filters.len(),1,"implicit only {body}");
         assert_eq!(filters[0]["id"],"implicit.stat_ambush");
     }
-    #[test] fn plain_unidentified_ruby_jewel_searches_category_like_ee2() {
-        // Leonardo Ruby ilvl80: EE2 matched 10000+ with old
-        // 1 Exalted listings; our category+identified=false
-        // matched 9997 fresh ones, exact Ruby+rare+ilvl 345.
-        // EE2 pool is exact Ruby, no identified/ilvl filter.
-        let t="Item Class: Jewels\nRarity: Rare\nRuby\n--------\nItem Level: 80\n--------\nUnidentified";
-        let it=parse_item(t);
-        assert!(it.unidentified); assert_eq!(it.unidentified_tier,None);
-        let (body,unmapped)=search_body_with_stats(&it,None);
-        assert!(unmapped.is_empty(),"{unmapped:?}");
-        assert_eq!(body["query"]["type"],"Ruby","{body}");
-        assert!(body["query"].get("name").is_none(),"{body}");
-        let tf=&body["query"]["filters"]["type_filters"]["filters"];
-        assert!(tf.get("category").is_none(),"{body}");
-        assert_eq!(tf["rarity"]["option"],"nonunique","{body}");
-        let misc=&body["query"]["filters"]["misc_filters"]["filters"];
-        assert!(misc.get("identified").is_none(),"{body}");
-        assert!(misc.get("ilvl").is_none(),"no ilvl floor {body}");
-        assert_eq!(misc["corrupted"]["option"],"false","{body}");
-        assert!(body["query"]["stats"][0]["filters"].as_array().unwrap().is_empty(),"{body}");
-    }
-    #[test] fn unidentified_rattling_sceptre_skill_checked_like_ee2() {
-        // Leonardo 2026-12-25: EE2 Rattling Sceptre tier 2,
-        // ilvl82, Sockets 1, Level 19 Skeletal Warrior Minion
-        // checked, matched 5687 at 1 Exalted. Ours exact
-        // base+rare+ilvl+tier+identified matched 1 at 3 Chaos,
-        // Sockets read 0 and skill unchecked. Live trade:
-        // category+skill19+ilvl82 was 7113, tier+identified
-        // category pool was 17.
-        let t="Item Class: Sceptres\nRarity: Rare\nRattling Sceptre\n--------\nSpirit: 100\nSockets: 1 \n--------\nItem Level: 82\n--------\nGrants Skill: Level 19 Skeletal Warrior Minion\n--------\nUnidentified (Tier 2)";
-        let it=parse_item(t);
-        assert!(it.unidentified); assert_eq!(it.unidentified_tier,Some(2));
-        assert_eq!(it.sockets,1,"numeric sockets line");
-        assert!(it.grants_skill_enabled,"known skill checked like EE2");
-        assert_eq!(it.properties.len(),1);
-        assert_eq!(it.properties[0].name,"Spirit");
-        let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
-            {"id":"skill","entries":[
-                {"id":"skill.summon_skeleton_warrior","text":"Grants Skill: Level # Skeletal Warrior Minion","type":"skill"}]}]}));
-        let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
-        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
-        assert_eq!(body["query"]["type"],"Rattling Sceptre","{body}");
-        let tf=&body["query"]["filters"]["type_filters"]["filters"];
-        assert!(tf.get("category").is_none(),"{body}");
-        assert_eq!(tf["rarity"]["option"],"nonunique","{body}");
-        let misc=&body["query"]["filters"]["misc_filters"]["filters"];
-        assert!(misc.get("identified").is_none(),"{body}");
-        assert!(misc.get("unidentified_tier").is_none(),"{body}");
-        assert_eq!(misc["ilvl"]["min"],82,"{body}");
-        assert!(!body.to_string().contains("augment_sockets"),"{body}");
-        let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
-        assert_eq!(filters.len(),1,"skill only {body}");
-        assert_eq!(filters[0]["id"],"skill.summon_skeleton_warrior");
-        assert_eq!(filters[0]["value"]["min"],19);
-    }
-    #[test] fn unidentified_vile_robe_and_crescent_dagger_like_ee2() {
-        // Leonardo 2026-12-25: EE2 Vile Robe ilvl82 plain
-        // unidentified matched 7835, ours matched 4 with the
-        // base ES 171 equipment filter; EE2 Crescent Dagger
-        // tier 2 ilvl82 Sockets 1 implicit checked matched
-        // 4941, ours matched 0. EE2 shape: exact base type,
-        // ilvl chip, checked known implicit, no identified
-        // or tier filter, no defence or socket filter.
-        let vile=parse_item("Item Class: Body Armours\nRarity: Rare\nVile Robe\n--------\nEnergy Shield: 171\n--------\nItem Level: 82\n--------\nUnidentified");
-        assert!(vile.unidentified); assert_eq!(vile.unidentified_tier,None);
-        let (body,_)=search_body_with_stats(&vile,None);
-        assert_eq!(body["query"]["type"],"Vile Robe","{body}");
-        let misc=&body["query"]["filters"]["misc_filters"]["filters"];
-        assert_eq!(misc["ilvl"]["min"],82,"{body}");
-        assert!(misc.get("identified").is_none(),"{body}");
-        assert!(body["query"]["filters"].get("equipment_filters").is_none(),
-            "no ES equipment filter on unidentified: {body}");
+    #[test] fn unidentified_crescent_dagger_keeps_filter_no_socket() {
+        // Leonardo 2026-12-25: EE2 with the Unidentified: 2
+        // label marked matched 8 on Crescent Dagger ilvl82
+        // Sockets 1 implicit checked; ours matched 0. Our
+        // unidentified filter was right, the default socket
+        // filter was the zero (live proof above). Keep exact
+        // base, rare, identified=false, tier 2, ilvl and the
+        // checked implicit; send no socket filter.
         let dag=parse_item("Item Class: Daggers\nRarity: Rare\nCrescent Dagger\n--------\nPhysical Damage: 22\nCritical Hit Chance: 15.00%\nAttacks per Second: 2.00\n--------\nSockets: S \nItem Level: 82\n--------\n{ Implicit Modifier }\nAmbushing Strikes are Lunaris Boosted\n--------\nUnidentified (Tier 2)");
         assert!(dag.unidentified); assert_eq!(dag.unidentified_tier,Some(2));
         assert_eq!(dag.sockets,1);
         let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
             {"id":"implicit","entries":[
-                {"id":"implicit.stat_lunaris","text":"Ambushing Strikes are Lunaris Boosted","type":"implicit"}]}]}));
+                {"id":"implicit.stat_1353356489","text":"Ambushing Strikes are Lunaris Boosted","type":"implicit"}]}]}));
         let (body,unmapped)=search_body_with_stats(&dag,Some(&idx));
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Crescent Dagger","{body}");
+        let tf=&body["query"]["filters"]["type_filters"]["filters"];
+        assert_eq!(tf["rarity"]["option"],"rare","{body}");
         let misc=&body["query"]["filters"]["misc_filters"]["filters"];
+        assert_eq!(misc["identified"]["option"],"false","{body}");
+        assert_eq!(misc["unidentified_tier"]["min"],2,"{body}");
+        assert_eq!(misc["unidentified_tier"]["max"],2,"{body}");
         assert_eq!(misc["ilvl"]["min"],82,"{body}");
-        assert!(misc.get("identified").is_none(),"{body}");
-        assert!(misc.get("unidentified_tier").is_none(),"{body}");
-        assert!(!body.to_string().contains("augment_sockets"),"{body}");
+        assert!(!body.to_string().contains("augment_sockets"),
+            "no default socket filter: {body}");
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         assert_eq!(filters.len(),1,"implicit only {body}");
-        assert_eq!(filters[0]["id"],"implicit.stat_lunaris");
+        assert_eq!(filters[0]["id"],"implicit.stat_1353356489");
+    }
+    #[test] fn plain_unidentified_ruby_jewel_searches_category_like_ee2() {
+        // Leonardo Ruby ilvl80: EE2 matched 10000+, ours 345.
+        // Live trade: category jewel + identified=false was
+        // 9996; exact Ruby + rare + ilvl>=80 was 345.
+        let t="Item Class: Jewels\nRarity: Rare\nRuby\n--------\nItem Level: 80\n--------\nUnidentified";
+        let it=parse_item(t);
+        assert!(it.unidentified); assert_eq!(it.unidentified_tier,None);
+        let (body,unmapped)=search_body_with_stats(&it,None);
+        assert!(unmapped.is_empty(),"{unmapped:?}");
+        assert!(body["query"].get("type").is_none(),"{body}");
+        assert!(body["query"].get("name").is_none(),"{body}");
+        let tf=&body["query"]["filters"]["type_filters"]["filters"];
+        assert_eq!(tf["category"]["option"],"jewel","{body}");
+        assert!(tf.get("rarity").is_none(),"{body}");
+        let misc=&body["query"]["filters"]["misc_filters"]["filters"];
+        assert_eq!(misc["identified"]["option"],"false","{body}");
+        assert!(misc.get("ilvl").is_none(),"no ilvl floor {body}");
+        assert!(misc.get("corrupted").is_none(),"{body}");
+        assert!(misc.get("mirrored").is_none(),"{body}");
+        assert!(misc.get("sanctified").is_none(),"{body}");
+        assert!(body["query"]["stats"][0]["filters"].as_array().unwrap().is_empty(),"{body}");
     }
     #[test] fn veiled_desecrated_prefix_chip_and_search_like_ee2() {
         // Leonardo Ghoul Cry, desecrated but not revealed:
