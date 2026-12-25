@@ -4524,6 +4524,37 @@ fn cell<R>(ui: &mut egui::Ui, width: f32, height: f32,
     child.spacing_mut().item_spacing = egui::Vec2::ZERO;
     add(&mut child)
 }
+
+/// One-line label that truncates with an ellipsis inside an
+/// exact width. egui Label::truncate can still wrap when the
+/// parent frame grows (quick view at 560: long item/rune names
+/// broke to a second line and shifted the card, Leonardo).
+/// This allocates the exact rect and paints a clipped galley,
+/// so a long name can never change the row height.
+fn truncated_label(ui: &mut egui::Ui, width: f32, height: f32,
+                   text: &str, font: egui::FontId, color: egui::Color32) {
+    let width = width.max(20.0);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, height), egui::Sense::hover());
+    let full = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
+    let shown = if full.size().x <= width { text.to_string() } else {
+        let chars: Vec<char> = text.chars().collect();
+        let (mut lo, mut hi) = (0usize, chars.len());
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2;
+            let cand: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
+            if ui.painter().layout_no_wrap(cand, font.clone(), color).size().x <= width {
+                lo = mid;
+            } else { hi = mid - 1; }
+        }
+        chars[..lo].iter().collect::<String>() + "\u{2026}"
+    };
+    let galley = ui.painter().layout_no_wrap(shown, font, color);
+    let pos = egui::pos2(rect.left(),
+        rect.center().y - galley.size().y / 2.0);
+    ui.painter().with_clip_rect(rect).galley(pos, galley, color);
+}
+
 /// Full width band with exact padding and optional border-top.
 /// Returns the band rect. Spacing zero inside, always.
 fn band<R>(ui: &mut egui::Ui, fill: egui::Color32, padding_x: f32,
@@ -5229,8 +5260,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     - if can_travel { 206.0 } else { 0.0 }).max(60.0);
                 cell(ui, avail, 20.0,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(bold(seller, 13.0,
-                        col(d::APP_TEXT))).truncate());
+                    truncated_label(ui, avail, 20.0, seller,
+                        inter_bold(13.0), col(d::APP_TEXT));
                 });
             }
             if can_travel {
@@ -5260,8 +5291,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
             }
         });
         if !travel_status.is_empty() {
-            ui.add(egui::Label::new(txt(travel_status, 11.0,
-                col(d::TOP_TEXT))).truncate());
+            truncated_label(ui, total_w, 16.0, travel_status,
+                inter(11.0), col(d::TOP_TEXT));
         }
         ui.add_space(if can_travel { d::COMPARE_TRAVEL_ROW_H - 34.0 }
             else { d::COMPARE_TRAVEL_ROW_H - 20.0 });
@@ -5350,24 +5381,27 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     ui.add_space(10.0);
                     // Fixed text cell beside the art: name/base
                     // truncate inside it, never under the card edge.
-                    cell(ui, (col_w - d::COMPARE_CARD_PADDING * 2.0 - 74.0).max(60.0),
+                    let text_w = (col_w - d::COMPARE_CARD_PADDING * 2.0 - 74.0).max(60.0);
+                    cell(ui, text_w,
                         72.0, egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        ui.add(egui::Label::new(bold(&name, 18.0,
-                            col(d::ITEM_NAME_COLOR))).truncate());
-                        ui.add(egui::Label::new(txt(&base,
-                            d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR))).truncate());
+                        truncated_label(ui, text_w, 24.0, &name,
+                            inter_bold(18.0), col(d::ITEM_NAME_COLOR));
+                        truncated_label(ui, text_w, 18.0, &base,
+                            inter(d::ITEM_SUB_FONT_SIZE), col(d::ITEM_SUB_COLOR));
                         if let Some(g) = &grants {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                let mut grants_w = text_w;
                                 if let Some(n) = vaal_core::skills::granted_skill_name_from_line(g) {
                                     if let Some(tex) = socketable_texes_h.get(&n) {
                                         image_fit(ui, 18.0, tex);
                                         ui.add_space(5.0);
+                                        grants_w -= 23.0;
                                     }
                                 }
-                                ui.add(egui::Label::new(txt(g, d::GRANTS_FONT_SIZE,
-                                    col(d::GRANTS_COLOR))).truncate());
+                                truncated_label(ui, grants_w, 18.0, g,
+                                    inter(d::GRANTS_FONT_SIZE), col(d::GRANTS_COLOR));
                             });
                         }
                         if corrupted {
@@ -5385,8 +5419,10 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     if let Some(total_line) = &total_line {
-                        ui.add(egui::Label::new(bold(total_line, 11.5,
-                            col(d::APP_TEXT))).truncate());
+                        truncated_label(ui,
+                            col_w - d::COMPARE_CARD_PADDING * 2.0,
+                            d::COMPARE_TOTAL_LINE_H, total_line,
+                            inter_bold(11.5), col(d::APP_TEXT));
                     }
                 });
                 // Price on its OWN line below all the name
@@ -5424,9 +5460,9 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                 // aligned rune row each.
                 ui.add_space(2.0);
                 let socket_count = sockets.max(runes.len() as u32);
-                ui.add(egui::Label::new(bold(
-                    &format!("Sockets: {socket_count}"),
-                    11.0, col(d::APP_TEXT))).truncate());
+                truncated_label(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
+                    16.0, &format!("Sockets: {socket_count}"),
+                    inter_bold(11.0), col(d::APP_TEXT));
                 // Only real runes get a row; an empty socket is
                 // just the count above, never an "Empty socket"
                 // row (Leonardo v0.1.44). Blank pad keeps both
@@ -5455,7 +5491,10 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         }
                         ui.add_space(8.0);
                         let c = col(vaal_core::socketables::socketable_color(name));
-                        ui.add(egui::Label::new(txt(name, 11.0, c)).truncate());
+                        truncated_label(ui,
+                            col_w - d::COMPARE_CARD_PADDING * 2.0
+                                - d::COMPARE_RUNE_ICON - 8.0,
+                            d::COMPARE_RUNE_ROW_H, name, inter(11.0), c);
                     });
                 }
                 for _ in runes.len()..header_rune_rows {

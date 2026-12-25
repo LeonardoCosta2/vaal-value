@@ -1,3 +1,7 @@
+## 0.4.12
+
+- Quick view long names truncate on one line inside the card after the width reduction: item name, base, Grants Skill, total line, rune names and seller never wrap or shift the layout.
+
 ## 0.4.11
 
 - CPU still ~10% idle (Leonardo, v0.4.10): inspected the log on his PC. After the v0.4.10 startup the toast repainted 11fps with causes at the mouse-leave/toast poll lines, and the overlay only repainted from those polls plus hover. Root cause: the UI itself repainted the full overlay just to poll the cursor. Mouse-leave now runs on a background Win32 watcher thread polling GetCursorPos every 100ms; it wakes the UI once only when it actually hides. Ctrl-held no longer schedules repaint polls either (the hook wakes on Ctrl down/up). Idle overlay now schedules zero periodic repaints. Frame cost is logged as frame_ms beside fps so the next reading is measured.

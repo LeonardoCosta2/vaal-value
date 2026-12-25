@@ -550,6 +550,25 @@ mod tests {
             assert!(compare_row_height(None, None, l.name_w) >= 25.0);
         }
     }
+
+    #[test] fn compare_long_names_truncate_inside_card_at_560() {
+        // Leonardo 2026-12-25: after quick view narrowed to 560,
+        // long names wrapped and broke the card layout. Header
+        // text (beside 64px art + gap) and rune text (beside the
+        // 24px socket + gap) get exact one-line budgets inside
+        // the card; the renderer truncates to these widths.
+        let l = compare_layout(COMPARE_WIDTH - COMPARE_PADDING * 2.0);
+        assert_eq!(l.card_w, 260.0);
+        assert_eq!(l.inner_w, 236.0);
+        let header_text_w = l.inner_w - 74.0;
+        let rune_text_w = l.inner_w - COMPARE_RUNE_ICON - 8.0;
+        assert_eq!(header_text_w, 162.0);
+        assert_eq!(rune_text_w, 204.0);
+        assert!(header_text_w + 74.0 + COMPARE_CARD_PADDING * 2.0 == l.card_w);
+        assert!(rune_text_w + COMPARE_RUNE_ICON + 8.0
+            + COMPARE_CARD_PADDING * 2.0 == l.card_w);
+    }
+
     #[test] fn compare_long_mods_get_taller_rows() {
         // Realistic long mods from Leonardo items: height grows
         // with wrapped lines, identical whichever side is longer,
