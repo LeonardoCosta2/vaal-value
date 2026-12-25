@@ -22,11 +22,14 @@ pub const APP_TEXT: Rgb = (0xe6, 0xed, 0xf7);
 pub const APP_BORDER: Rgb = (0x55, 0x51, 0x45);
 pub const APP_BORDER_WIDTH: f32 = 1.0;
 pub const APP_RADIUS: f32 = 0.0; // square corners
-pub const FONT_FAMILY: &str = "AlegreyaSC";
-/// CSS font-weight 700.
-pub const FONT_BOLD: &str = "AlegreyaSCBold";
-/// CSS font-weight 800 and 900 (ExtraBold file is the heaviest cut).
-pub const FONT_XBOLD: &str = "AlegreyaSCExtraBold";
+/// Alegreya SC has no SemiBold cut, so Leonardo's "a bit more
+/// weight" (v0.1.77) shifts every role one step up: body text is
+/// Medium 500 instead of Regular 400.
+pub const FONT_FAMILY: &str = "AlegreyaSCMedium";
+/// Bold role at ExtraBold 800 instead of Bold 700.
+pub const FONT_BOLD: &str = "AlegreyaSCExtraBold";
+/// Extra-bold role at Black 900, the heaviest cut.
+pub const FONT_XBOLD: &str = "AlegreyaSCBlack";
 /// EE2-like button corner radius (Leonardo v0.1.76).
 pub const BUTTON_RADIUS: f32 = 4.0;
 /// Alegreya SC line height, closest OFL small-caps to PoE Fontin
@@ -422,7 +425,9 @@ pub fn header_league_width(total: f32, rate_width: f32) -> f32 {
 mod tests {
     use super::*;
     #[test] fn poe_like_font_and_button_radius() {
-        assert_eq!(FONT_FAMILY, "AlegreyaSC");
+        assert_eq!(FONT_FAMILY, "AlegreyaSCMedium");
+        assert_eq!(FONT_BOLD, "AlegreyaSCExtraBold");
+        assert_eq!(FONT_XBOLD, "AlegreyaSCBlack");
         assert_eq!(BUTTON_RADIUS, 4.0);
     }
     #[test] fn grids_solve_exactly_at_design_width() {

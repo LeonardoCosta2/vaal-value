@@ -2696,17 +2696,17 @@ fn inter_bold(size: f32) -> egui::FontId {
 fn inter_xbold(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name(d::FONT_XBOLD.into()))
 }
-/// Alegreya SC Regular with explicit line height.
+/// Alegreya SC Medium (500) with explicit line height.
 fn txt(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(inter(size)).color(color)
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
 }
-/// CSS weight 700.
+/// Bold role, Alegreya SC ExtraBold (800).
 fn bold(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(inter_bold(size)).color(color)
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
 }
-/// CSS weight 800/900, Alegreya SC ExtraBold.
+/// Extra-bold role, Alegreya SC Black (900).
 fn xbold(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(inter_xbold(size)).color(color)
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
@@ -3557,9 +3557,9 @@ fn install_fonts(ctx: &egui::Context) {
     // assets/fonts/AlegreyaSC-OFL.txt), the closest free small
     // caps. Inter stays as glyph fallback for symbols.
     for (name, bytes) in [
-        (d::FONT_FAMILY, include_bytes!("../../assets/fonts/AlegreyaSC-Regular.ttf").as_slice()),
-        (d::FONT_BOLD, include_bytes!("../../assets/fonts/AlegreyaSC-Bold.ttf").as_slice()),
-        (d::FONT_XBOLD, include_bytes!("../../assets/fonts/AlegreyaSC-ExtraBold.ttf").as_slice()),
+        (d::FONT_FAMILY, include_bytes!("../../assets/fonts/AlegreyaSC-Medium.ttf").as_slice()),
+        (d::FONT_BOLD, include_bytes!("../../assets/fonts/AlegreyaSC-ExtraBold.ttf").as_slice()),
+        (d::FONT_XBOLD, include_bytes!("../../assets/fonts/AlegreyaSC-Black.ttf").as_slice()),
         ("InterFallback", include_bytes!("../../assets/fonts/Inter-Regular.ttf").as_slice()),
     ] {
         fonts.font_data.insert(name.to_string(),

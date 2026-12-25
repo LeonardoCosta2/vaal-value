@@ -1,3 +1,6 @@
+## 0.1.77
+- Typography one weight step heavier (Leonardo): Alegreya SC has no SemiBold cut, so body text moves Regular 400 to Medium 500, bold role to ExtraBold 800 and extra-bold role to Black 900.
+
 ## 0.1.76
 - PoE-like small caps typography with Alegreya SC under OFL, since Fontin SmallCaps redistribution licence is unclear. Buttons use EE2-like 4px border radius.
 
