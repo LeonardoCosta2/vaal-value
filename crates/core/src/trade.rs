@@ -443,7 +443,10 @@ pub fn parse_exchange_unit_prices(v: &Value, divine_in_exalted: f64,
             let ex_amt = offer["exchange"]["amount"].as_f64().unwrap_or(0.0);
             let ex_cur = offer["exchange"]["currency"].as_str().unwrap_or("");
             let item_amt = offer["item"]["amount"].as_f64().unwrap_or(1.0).max(1.0);
-            if item_id.is_empty() || ex_amt <= 0.0 { continue; }
+            // In-game exchange ratio only counts orders that can
+            // actually fulfill: stock must cover the offer size.
+            let stock = offer["item"]["stock"].as_f64().unwrap_or(item_amt);
+            if item_id.is_empty() || ex_amt <= 0.0 || stock < item_amt { continue; }
             if let Some(per) = currency_price_divine(ex_cur, ex_amt / item_amt,
                 divine_in_exalted, chaos_per_divine, rates)
                 .filter(|p| *p > 0.0) {
@@ -2192,6 +2195,27 @@ mod waystone_currency_tests {
             &CurrencyRates::new());
         assert!((prices["cyclonic-alloy"] - 2.0 / 24.0).abs() < 1e-9, "{prices:?}");
         assert_eq!(prices["expansive-alloy"], 2.0);
+    }
+    #[test] fn prismatic_alloy_exchange_ratio_matches_in_game() {
+        // Live 2026-12-25: poe.ninja 9 Exalted, in-game 13.
+        // Official offers: two 1-Exalted baits, then many
+        // 1-Chaos fulfillable orders (1 Chaos = 312/24.51 =
+        // 12.7 Exalted). Unfulfillable stock never prices.
+        let offer = |amt: f64, cur: &str, stock: f64| json!({"listing":{"offers":[
+            {"exchange":{"currency":cur,"amount":amt},
+             "item":{"currency":"prismatic-alloy","amount":1,"stock":stock}}]}});
+        let v = json!({"result":{
+            "a": offer(1.0, "exalted", 1.0),
+            "b": offer(1.0, "exalted", 64.0),
+            "c": offer(1.0, "chaos", 1.0),
+            "d": offer(1.0, "chaos", 3.0),
+            "e": offer(1.0, "chaos", 5.0),
+            "f": offer(1.0, "divine", 2.0),
+        }});
+        let prices = parse_exchange_unit_prices(&v, 312.0, 24.51,
+            &CurrencyRates::new());
+        let exalted = prices["prismatic-alloy"] * 312.0;
+        assert!((exalted - 12.73).abs() < 0.05, "{exalted}");
     }
     #[test] fn uncut_gems_route_exchange_by_level() {
         for (name, level, id) in [

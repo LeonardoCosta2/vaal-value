@@ -512,15 +512,20 @@ pub fn sort_rewards(rewards: &mut [PillarReward]) {
     });
 }
 
-/// Fill unpriced rows from live trade-exchange unit prices
-/// (id -> Divine per unit) and re-rank, so an alloy poe.ninja
-/// never lists can still win Best. Boons stay unpriced.
+/// Live official trade-exchange unit prices (id -> Divine per
+/// unit) override poe.ninja and re-rank. poe.ninja lags the
+/// in-game exchange (Prismatic Alloy 9 Exalted there vs 13 in
+/// game, Leonardo), so the fulfillable official ratio wins
+/// whenever it exists; ninja stays only as fallback. Boons
+/// stay unpriced.
 pub fn apply_exchange_prices(rewards: &mut Vec<PillarReward>,
                              prices: &std::collections::HashMap<String, f64>) {
     for reward in rewards.iter_mut() {
-        if reward.unit_divine.is_none() && !reward.is_boon() {
-            reward.unit_divine = prices.get(&reward.id)
-                .copied().filter(|v| *v > 0.0);
+        if !reward.is_boon() {
+            if let Some(price) = prices.get(&reward.id)
+                .copied().filter(|v| *v > 0.0) {
+                reward.unit_divine = Some(price);
+            }
         }
     }
     sort_rewards(rewards);
@@ -613,6 +618,22 @@ mod tests {
         assert_eq!(rewards[0].total_divine(), Some(2.0));
         assert!(rewards.iter().filter(|r| r.name.contains("Alloy"))
             .all(|r| r.unit_divine.is_some()));
+    }
+
+    #[test] fn exchange_price_overrides_lagging_ninja_alloy() {
+        // Prismatic Alloy: poe.ninja said 9 Exalted while the
+        // in-game exchange ratio was 13 (Leonardo). Official
+        // fulfillable exchange price must win and re-rank.
+        let mut all = rates();
+        all.push(NamedRate { name: "Prismatic Alloy".into(),
+            id: "prismatic-alloy".into(), divine: 9.0 / 312.0 });
+        let mut rewards = match_rewards("Prismatic Alloy\nExalted Orb", &all);
+        let prices = std::collections::HashMap::from([
+            ("prismatic-alloy".to_string(), 13.0 / 312.0),
+        ]);
+        apply_exchange_prices(&mut rewards, &prices);
+        assert_eq!(rewards[0].name, "Prismatic Alloy");
+        assert!((rewards[0].total_divine().unwrap() - 13.0 / 312.0).abs() < 1e-9);
     }
 
     #[test] fn uncut_gems_price_by_level_not_quantity() {

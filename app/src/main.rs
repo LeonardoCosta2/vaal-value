@@ -476,10 +476,14 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 vaal_core::expedition::apply_exchange_prices(
                     &mut rewards, &prices);
             }
-            let unpriced: Vec<String> = rewards.iter()
-                .filter(|r| r.unit_divine.is_none() && !r.is_boon()
-                    && !r.is_gem_item())
-                .map(|r| r.id.clone()).collect();
+            // Official exchange overrides poe.ninja for every
+            // stackable row: ninja lags the in-game ratio
+            // (Prismatic Alloy 9 vs 13 Exalted, Leonardo).
+            let mut unpriced: Vec<String> = Vec::new();
+            for r in rewards.iter()
+                .filter(|r| !r.is_boon() && !r.is_gem_item()) {
+                if !unpriced.contains(&r.id) { unpriced.push(r.id.clone()); }
+            }
             if !unpriced.is_empty() {
                 let prices = trade::fetch_exchange_unit_prices(
                     &settings.league, &unpriced, divine_in_exalted, &rate_map);
