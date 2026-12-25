@@ -1,4 +1,3 @@
-<p align="center"><img src="assets/icon.png" alt="Vaal Value logo" width="120"></p>
 <p align="center"><img src="assets/readme-banner.svg" alt="Vaal Value, price check for Path of Exile 2" width="900"></p>
 
 # Vaal Value
@@ -102,7 +101,7 @@ Chat commands: bind a key to a chat text. F5 with `/hideout` comes ready. The ke
 
 ## Updates and bugs
 
-The app checks GitHub when it opens, tells you the new version and what changed, and installs in place keeping your settings. Report bug opens a GitHub issue. No server to maintain.
+The app checks GitHub when it opens and every 6 hours while it sits in the tray. When a new version is out, the overlay and Settings, Updates show what changed with an **Update now** button. One click downloads the installer from the GitHub release, verifies its size and checksum, installs it silently in place, and restarts Vaal Value by itself. Your league, hotkeys and login are kept, because settings live outside the install folder. Windows may ask for administrator approval during the install. Report bug opens a GitHub issue. No server to maintain.
 
 ## Building on Windows
 

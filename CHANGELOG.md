@@ -1,3 +1,7 @@
+## 0.1.90
+
+- Self-update from GitHub (Leonardo): when a new release is out, the overlay banner and Settings, Updates show the version, what changed, and an Update now button. One click downloads the VaalValue-Setup installer asset from the GitHub release with progress, verifies exact size and SHA-256 digest when GitHub publishes one, saves settings, then a temp copy of the app waits for it to exit, runs the installer silently in place (/VERYSILENT, same folder) and relaunches Vaal Value by itself. Settings, league, hotkeys and login live in AppData and survive untouched. A failed download or installer leaves the old version running and says why, with Update now ready to retry. Check now runs in the background instead of freezing Settings, and the tray-resident app re-checks GitHub every 6 hours. Only installer assets on github.com release download URLs are ever fetched. README logo now sits only inside the gold VV circle in the banner, the separate icon above it is removed. Windows proof pending: Actions build, then Update now on a real newer release downloading, installing and restarting with settings kept. Note: the GitHub repo is still private, so the unauthenticated release check answers 404 until the repo is public or a token exists.
+
 ## 0.1.85
 
 - Expedition pillar rows get left and right panel padding, no longer glued to the overlay edge (Leonardo screenshot).

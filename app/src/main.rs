@@ -42,6 +42,13 @@ enum AppEvent {
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Messages from the self-update download thread.
+enum UpdateEvent {
+    Progress(u64, u64),
+    Downloaded(std::path::PathBuf),
+    Failed(String),
+}
 // Colors come from vaal_core::design, extracted from the approved
 // reference HTML. These aliases are only for settings and chrome.
 const BG: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x27, 0x36);
@@ -151,7 +158,14 @@ struct App {
     tray_menu_had_focus: bool,
     settings_tab: String,
     update_release: Option<update::Release>,
-    update_slot: Arc<Mutex<Option<update::Release>>>,
+    update_slot: Arc<Mutex<Option<Option<update::Release>>>>,
+    /// Self-update (Leonardo): one click downloads the GitHub
+    /// installer, installs silently in place and restarts.
+    update_rx: Option<Receiver<UpdateEvent>>,
+    update_status: String,
+    update_progress: Option<(u64, u64)>,
+    update_checking: bool,
+    last_update_check_ms: u64,
     icon: Option<egui::TextureHandle>,
     skill_icon: Option<(String, egui::TextureHandle)>,
     divine_icon: Option<egui::TextureHandle>,
@@ -2051,8 +2065,23 @@ impl App {
                     ui.label(bold(&format!("Update {} available", release.version),
                         11.0, col(d::LEAGUE_COLOR)));
                     ui.add_space(9.0);
-                    if trade_link(ui, "See what changed").clicked() { open_url(&release.url); }
+                    if self.update_rx.is_some() {
+                        ui.label(txt(&self.update_status, 11.0, col(d::TOP_TEXT)));
+                    } else if release.can_auto_update() {
+                        if trade_link(ui, "Update now").clicked() {
+                            self.start_update(&release);
+                        }
+                        ui.add_space(6.0);
+                        if trade_link(ui, "What changed").clicked() { open_url(&release.url); }
+                    } else if trade_link(ui, "See what changed").clicked() {
+                        open_url(&release.url);
+                    }
                 });
+                if !self.update_status.is_empty() && self.update_rx.is_none() {
+                    ui.add_space(4.0);
+                    ui.label(txt(&self.update_status, 11.0,
+                        egui::Color32::from_rgb(240, 190, 150)));
+                }
             });
         }
         if state.expedition.is_some() {
@@ -2954,6 +2983,114 @@ impl App {
         }
     }
 
+
+    /// Check GitHub in the background (Check now button and the
+    /// 6 hour tray re-check). Never blocks the UI thread.
+    fn check_update_now(&mut self) {
+        if self.update_checking { return; }
+        self.update_checking = true;
+        self.last_update_check_ms = now_ms();
+        let slot = self.update_slot.clone();
+        let repo = self.settings.github_repo.clone();
+        std::thread::spawn(move || {
+            let release = update::check_github(&repo, VERSION);
+            if let Some(r) = &release {
+                log(&format!("update available: {} installer={}",
+                    r.version, r.can_auto_update()));
+            }
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
+        });
+    }
+
+    /// Update now (Leonardo): download the GitHub installer in the
+    /// background with progress, then hand over to the temp helper
+    /// that installs silently in place and restarts the app.
+    /// Settings are saved first and live in AppData, so league,
+    /// hotkeys and login survive the update untouched.
+    fn start_update(&mut self, release: &update::Release) {
+        if self.update_rx.is_some() { return; }
+        if !cfg!(windows) {
+            self.update_status =
+                "Self-update installs the Windows build; open the release page instead.".into();
+            return;
+        }
+        let _ = self.settings.save();
+        self.update_status = format!("Downloading {}...", release.version);
+        self.update_progress = Some((0, release.installer_size));
+        log(&format!("self-update started: {} -> {}",
+            VERSION, release.version));
+        let (tx, rx) = channel::<UpdateEvent>();
+        self.update_rx = Some(rx);
+        let release = release.clone();
+        std::thread::spawn(move || {
+            let tx_progress = tx.clone();
+            let mut last_pct = u64::MAX;
+            let result = update::download_installer(&release, |done, total| {
+                let pct = if total > 0 { done * 100 / total } else { 0 };
+                if pct != last_pct {
+                    last_pct = pct;
+                    let _ = tx_progress.send(UpdateEvent::Progress(done, total));
+                }
+            });
+            let _ = tx.send(match result {
+                Ok(path) => UpdateEvent::Downloaded(path),
+                Err(e) => UpdateEvent::Failed(e),
+            });
+        });
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.update_rx else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        loop {
+            match rx.try_recv() {
+                Ok(UpdateEvent::Progress(done, total)) => {
+                    self.update_progress = Some((done, total));
+                    self.update_status = if total > 0 {
+                        format!("Downloading update... {:.0}%",
+                            done as f64 * 100.0 / total as f64)
+                    } else { "Downloading update...".into() };
+                }
+                Ok(UpdateEvent::Downloaded(installer)) => {
+                    self.update_rx = None;
+                    self.update_progress = None;
+                    self.update_status =
+                        "Installing update and restarting...".into();
+                    log(&format!("self-update downloaded: {}",
+                        installer.display()));
+                    let _ = self.settings.save();
+                    match spawn_update_helper(&installer) {
+                        Ok(()) => {
+                            log("self-update helper spawned, exiting for install");
+                            std::process::exit(0);
+                        }
+                        Err(e) => {
+                            log(&format!("self-update helper failed: {e}"));
+                            self.update_status = format!(
+                                "Could not start the installer: {e}. Try Update now again.");
+                        }
+                    }
+                    return;
+                }
+                Ok(UpdateEvent::Failed(e)) => {
+                    self.update_rx = None;
+                    self.update_progress = None;
+                    log(&format!("self-update failed: {e}"));
+                    self.update_status = e;
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.update_rx = None;
+                    self.update_progress = None;
+                    self.update_status =
+                        "Update download stopped. Try Update now again.".into();
+                    return;
+                }
+            }
+        }
+    }
+
     /// Drain the login channel every frame, not only while the
     /// settings tab renders: capture finishing while settings is
     /// hidden used to sit in the channel and the status never
@@ -3358,9 +3495,46 @@ impl App {
                     "Updates" => {
                         ui.horizontal(|ui| { ui.label("GitHub repo"); changed |= ui.text_edit_singleline(&mut self.settings.github_repo).changed(); });
                         changed |= ui.checkbox(&mut self.settings.check_updates_on_open, "Check for updates on open").changed();
-                        ui.label(txt("On open the app checks GitHub and asks before updating, showing what changed. No server to maintain.", 10.5, MUTED));
-                        if secondary_button(ui, "Check now").clicked() {
-                            self.update_release = update::check_github(&self.settings.github_repo, VERSION);
+                        ui.label(txt("When a new version is on GitHub, Update now downloads it, installs it in place and restarts Vaal Value by itself. Your league, hotkeys and login stay saved.", 10.5, MUTED));
+                        ui.label(txt(&format!("Installed version: v{VERSION}"), 11.0, MUTED));
+                        if let Some(release) = self.update_release.clone() {
+                            ui.label(bold(&format!("Update {} available", release.version), 13.0, SOFT_GOLD));
+                            let notes: String = release.changelog.lines()
+                                .filter(|l| !l.trim().is_empty()).take(6)
+                                .collect::<Vec<_>>().join("\n");
+                            if !notes.is_empty() {
+                                ui.label(txt(&notes, 10.5, MUTED));
+                            }
+                            if self.update_rx.is_some() {
+                                ui.label(txt(&self.update_status, 12.0, TEXT));
+                                if let Some((done, total)) = self.update_progress {
+                                    if total > 0 {
+                                        let frac = done as f32 / total as f32;
+                                        ui.add(egui::ProgressBar::new(frac)
+                                            .text(format!("{:.0}%", frac * 100.0)));
+                                    }
+                                }
+                            } else if release.can_auto_update() {
+                                if primary_button(ui, "Update now").clicked() {
+                                    self.start_update(&release);
+                                }
+                            } else {
+                                ui.label(txt("This release has no installer asset, so it cannot install itself.", 10.5, MUTED));
+                                if secondary_button(ui, "Open release page").clicked() {
+                                    open_url(&release.url);
+                                }
+                            }
+                        } else {
+                            ui.label(txt("You are on the latest version GitHub shows.", 11.0, MUTED));
+                        }
+                        if !self.update_status.is_empty() && self.update_rx.is_none() {
+                            ui.label(txt(&self.update_status, 11.0,
+                                egui::Color32::from_rgb(240, 190, 150)));
+                        }
+                        if self.update_rx.is_none() && secondary_button(ui,
+                            if self.update_checking { "Checking..." } else { "Check now" }).clicked()
+                            && !self.update_checking {
+                            self.check_update_now();
                         }
                     }
                     _ => {
@@ -4501,10 +4675,24 @@ impl eframe::App for App {
             self.mouse_leave.reset();
         }
         self.poll_login(ctx);
+        self.poll_update(ctx);
         if self.update_release.is_none() {
             if let Ok(mut slot) = self.update_slot.lock() {
-                self.update_release = slot.take();
+                // Outer Some means the check finished, even when
+                // there is no newer release: Checking must clear.
+                if let Some(release) = slot.take() {
+                    self.update_release = release;
+                    self.update_checking = false;
+                }
             }
+        }
+        // Tray-resident for days: re-check GitHub every 6 hours
+        // whenever a frame runs, so a new version still surfaces
+        // with its Update now button without reopening the app.
+        if self.settings.check_updates_on_open && self.update_release.is_none()
+            && !self.update_checking && self.update_rx.is_none()
+            && now_ms().saturating_sub(self.last_update_check_ms) > 6 * 60 * 60 * 1000 {
+            self.check_update_now();
         }
         if !self.visuals_set {
             self.visuals_set = true;
@@ -5707,8 +5895,117 @@ fn spawn_event_pump(_ctx: egui::Context, _tx: Sender<AppEvent>) {
 }
 
 
+
+/// Spawn the update helper: a copy of this exe in temp, so the
+/// installer can overwrite the installed exe after we exit. The
+/// helper waits for this process, installs silently in place and
+/// relaunches the app. Settings in AppData are never touched.
+fn spawn_update_helper(installer: &std::path::Path) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("could not find the app file: {e}"))?;
+    let dir = update::download_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("could not create update folder: {e}"))?;
+    let helper = dir.join("vaal-value-updater.exe");
+    std::fs::copy(&exe, &helper)
+        .map_err(|e| format!("could not prepare the updater: {e}"))?;
+    let mut cmd = std::process::Command::new(&helper);
+    cmd.args(update::apply_update_args(installer, std::process::id(), &exe))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: no console flash while updating.
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.spawn().map_err(|e| format!("could not start the updater: {e}"))?;
+    Ok(())
+}
+
+fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+            fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
+            fn CloseHandle(handle: isize) -> i32;
+        }
+        // SYNCHRONIZE access is enough to wait on the process.
+        let handle = OpenProcess(0x0010_0000, 0, pid);
+        if handle == 0 { return false; }
+        // WAIT_TIMEOUT (258) means still running.
+        let alive = WaitForSingleObject(handle, 0) == 258;
+        CloseHandle(handle);
+        alive
+    }
+    #[cfg(not(windows))]
+    unsafe {
+        extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
+        kill(pid as i32, 0) == 0
+    }
+}
+
+/// Helper mode, running from the temp copy: wait for the app to
+/// exit, run the installer silently in place, relaunch the app.
+/// On any failure the old app is relaunched so the user is never
+/// left with nothing running. Exit code mirrors the installer.
+fn run_apply_update(installer: &std::path::Path, parent_pid: u32,
+                    exe: &std::path::Path) -> i32 {
+    log(&format!("update helper: waiting for pid {parent_pid} to exit"));
+    for _ in 0..300 {
+        if !process_alive(parent_pid) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Small settle so file handles and the single-instance UDP
+    // lock are fully released before the installer replaces us.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let install_dir = exe.parent()
+        .map(|d| d.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
+    log(&format!("update helper: installing {} into {}",
+        installer.display(), install_dir.display()));
+    let mut cmd = std::process::Command::new(installer);
+    cmd.args(update::installer_args(&install_dir));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let code = match cmd.status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            log(&format!("update helper: installer failed to start: {e}"));
+            1
+        }
+    };
+    log(&format!("update helper: installer exit code {code}, relaunching {}",
+        exe.display()));
+    let mut relaunch = std::process::Command::new(exe);
+    relaunch.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        relaunch.creation_flags(0x0800_0000);
+    }
+    if let Err(e) = relaunch.spawn() {
+        log(&format!("update helper: relaunch failed: {e}"));
+        return 1;
+    }
+    code
+}
+
 fn main() -> eframe::Result {
     vaal_core::log::install_panic_hook();
+    // Update helper: temp copy of this exe, bypasses the
+    // single-instance lock, installs silently and restarts us.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some((installer, parent_pid, exe)) = update::parse_apply_update(&args) {
+        std::process::exit(run_apply_update(&installer, parent_pid, &exe));
+    }
     // Login child process: own main thread for tao/wry, bypasses
     // the single-instance lock, exits from inside its loop.
     if std::env::args().any(|a| a == LOGIN_CHILD_ARG) {
@@ -5782,14 +6079,14 @@ fn main() -> eframe::Result {
     let hotkey_warning = String::new();
     // Update check in the background with a timeout; it used to block
     // startup on the UI thread before the window existed.
-    let update_slot: Arc<Mutex<Option<update::Release>>> = Arc::new(Mutex::new(None));
+    let update_slot: Arc<Mutex<Option<Option<update::Release>>>> = Arc::new(Mutex::new(None));
     if settings.check_updates_on_open {
         let slot = update_slot.clone();
         let repo = settings.github_repo.clone();
         std::thread::spawn(move || {
             let release = update::check_github(&repo, VERSION);
             if let Some(r) = &release { log(&format!("update available: {}", r.version)); }
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = release;
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
         });
     }
     let window_icon = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
@@ -5858,7 +6155,7 @@ fn main() -> eframe::Result {
     overlay.settings_open = open_settings_first;
     overlay.shown_at_ms = now_ms();
     let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false, tray_menu_opened_ms: 0, tray_menu_had_focus: false, settings_tab: "General".into(),
-        update_release: None, update_slot, icon: None, skill_icon: None,
+        update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
