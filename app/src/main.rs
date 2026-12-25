@@ -3080,6 +3080,40 @@ impl App {
         let mut rune_toggle: Option<usize> = None;
         let supports_sockets =
             vaal_core::parser::supports_sockets(&item.item_class);
+        // Rune sockets live INSIDE the item art now, laid
+        // out by item type like the game (Leonardo approved
+        // preview: Runeseeker 6 sockets 2 columns, staff 3
+        // stacked). The header label circles are gone.
+        // Clicking a rune in the art still toggles its
+        // filter; an empty socket is a dim circle.
+        let mut overlay_runes: Vec<(Option<usize>,
+            Option<egui::TextureHandle>, bool)> = Vec::new();
+        if supports_sockets {
+            let mut shown = 0u32;
+            for (idx, m) in item.modifiers.iter().enumerate()
+                .filter(|(_, m)| m.socketable.is_some()
+                    || m.has_origin(&Origin::Rune)) {
+                let inferred = socketables::socketables_for_effect(
+                    &m.name, item.sockets);
+                let rune_name = m.socketable.clone()
+                    .or_else(|| inferred.first().cloned());
+                let count = if m.socketable.is_none() && inferred.len() > 1 {
+                    inferred.len() as u32 } else { 1 };
+                for _ in 0..count {
+                    let tex = rune_name.as_ref().and_then(|n|
+                        self.socketable_icons.get(
+                            &socketables::canonical_socketable_name(n)))
+                        .or_else(|| self.origin_icons.get("Rune"))
+                        .cloned();
+                    overlay_runes.push((Some(idx), tex, m.enabled));
+                    shown += 1;
+                }
+            }
+            while shown < item.sockets {
+                overlay_runes.push((None, None, false));
+                shown += 1;
+            }
+        }
         band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -3095,6 +3129,43 @@ impl App {
                 ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
                 if let Some((_, tex)) = &self.item_tex {
                     draw_image_fit(ui, rect.shrink(2.0), tex);
+                }
+                // Rune circles over the art, inside its
+                // field, positioned by item type (core
+                // rune_socket_layout). Diameter fits the
+                // grid: 6 sockets in the 48x72 art field
+                // still read clearly, a lone socket is big.
+                if !overlay_runes.is_empty() {
+                    let layout = vaal_core::overlay::rune_socket_layout(
+                        &item.item_class, overlay_runes.len());
+                    let cols = {
+                        let mut xs: Vec<i32> = layout.iter()
+                            .map(|(x, _)| (x * 100.0) as i32).collect();
+                        xs.sort(); xs.dedup(); xs.len().max(1) as f32
+                    };
+                    let rows = {
+                        let mut ys: Vec<i32> = layout.iter()
+                            .map(|(_, y)| (y * 100.0) as i32).collect();
+                        ys.sort(); ys.dedup(); ys.len().max(1) as f32
+                    };
+                    let diameter = (d::RUNE_CIRCLE_SIZE)
+                        .min((rect.width() - 4.0) / cols - 2.0)
+                        .min((rect.height() - 4.0) / rows - 2.0)
+                        .max(13.0);
+                    for ((idx, tex, enabled), (fx, fy)) in
+                        overlay_runes.iter().zip(layout.iter()) {
+                        let center = egui::pos2(
+                            rect.min.x + rect.width() * fx,
+                            rect.min.y + rect.height() * fy);
+                        let mut enabled = *enabled;
+                        if draw_rune_circle(ui, center, diameter,
+                                            &mut enabled, tex.as_ref(),
+                                            idx.is_some()) {
+                            if let Some(idx) = idx {
+                                rune_toggle = Some(*idx);
+                            }
+                        }
+                    }
                 }
                 ui.add_space(d::ITEM_GRID_GAP);
                 cell(ui, d::item_text_width(total), item_row_h,
@@ -3254,7 +3325,6 @@ impl App {
             enum HeaderLabel {
                 Chip(Option<String>, String, egui::Color32),
                 Sockets,
-                Rune(Option<usize>, Option<egui::TextureHandle>, bool),
             }
             let mut header_labels: Vec<HeaderLabel> = Vec::new();
             if !item.rarity.is_empty() {
@@ -3297,36 +3367,6 @@ impl App {
             }
             if supports_sockets {
                 header_labels.push(HeaderLabel::Sockets);
-                // Rune circles only, no names, right beside
-                // Sockets (Leonardo approved): click toggles
-                // that rune filter, empty socket is a dim
-                // circle. This replaces the old rune name row
-                // below the tabs, so listings sit higher.
-                let mut shown = 0u32;
-                for (idx, m) in item.modifiers.iter().enumerate()
-                    .filter(|(_, m)| m.socketable.is_some()
-                        || m.has_origin(&Origin::Rune)) {
-                    let inferred = socketables::socketables_for_effect(
-                        &m.name, item.sockets);
-                    let rune_name = m.socketable.clone()
-                        .or_else(|| inferred.first().cloned());
-                    let count = if m.socketable.is_none() && inferred.len() > 1 {
-                        inferred.len() as u32 } else { 1 };
-                    for _ in 0..count {
-                        let tex = rune_name.as_ref().and_then(|n|
-                            self.socketable_icons.get(
-                                &socketables::canonical_socketable_name(n)))
-                            .or_else(|| self.origin_icons.get("Rune"))
-                            .cloned();
-                        header_labels.push(HeaderLabel::Rune(
-                            Some(idx), tex, m.enabled));
-                        shown += 1;
-                    }
-                }
-                while shown < item.sockets {
-                    header_labels.push(HeaderLabel::Rune(None, None, false));
-                    shown += 1;
-                }
             }
             // Property tags (Spirit, defences, waystone tier,
             // desecrated/mirrored/sanctified state) live in the
@@ -3372,14 +3412,9 @@ impl App {
                     "Sockets:".to_string(), inter(d::CHIP_FONT_SIZE),
                     col(d::CHIP_COLOR), f32::INFINITY).size().x
                     + d::SOCKET_INPUT_WIDTH + d::CHIP_PADDING_X * 2.0 + 4.0,
-                HeaderLabel::Rune(..) => d::RUNE_CIRCLE_SIZE,
             }).collect();
-            // Rune circles wrap together, never split one
-            // beside Sockets and one below (Leonardo).
-            let rune_from = header_labels.iter().position(|l|
-                matches!(l, HeaderLabel::Rune(..)));
-            let label_rows = vaal_core::overlay::pack_chip_rows_grouped(
-                &label_widths, labels_avail, d::PROPS_GAP, rune_from);
+            let label_rows = vaal_core::overlay::pack_chip_rows(
+                &label_widths, labels_avail, d::PROPS_GAP);
             for (ri, row) in label_rows.iter().enumerate() {
                 if ri > 0 { ui.add_space(d::PROPS_GAP); }
                 ui.horizontal(|ui| {
@@ -3453,30 +3488,6 @@ impl App {
                                             }
                                         });
                                     });
-                            }
-                            HeaderLabel::Rune(idx, tex, enabled) => {
-                                match idx {
-                                    Some(idx) => {
-                                        let mut enabled = *enabled;
-                                        if socket_rune(ui, &mut enabled,
-                                                       tex.as_ref()) {
-                                            rune_toggle = Some(*idx);
-                                        }
-                                    }
-                                    None => {
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(d::RUNE_CIRCLE_SIZE,
-                                                d::RUNE_CIRCLE_SIZE),
-                                            egui::Sense::hover());
-                                        ui.painter().circle_filled(rect.center(),
-                                            d::RUNE_CIRCLE_SIZE / 2.0,
-                                            egui::Color32::from_rgb(0x11,0x18,0x27));
-                                        ui.painter().circle_stroke(rect.center(),
-                                            d::RUNE_CIRCLE_SIZE / 2.0,
-                                            egui::Stroke::new(1.5_f32,
-                                                egui::Color32::from_rgb(0x48,0x4c,0x58)));
-                                    }
-                                }
                             }
                         }
                     }
@@ -5051,20 +5062,35 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     }
     resp.clicked()
 }
-/// Socket circle containing the real rune image; click toggles.
-fn socket_rune(ui: &mut egui::Ui, enabled: &mut bool, tex: Option<&egui::TextureHandle>) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(d::RUNE_CIRCLE_SIZE, d::RUNE_CIRCLE_SIZE),
-        egui::Sense::click()); let resp = pointer(resp);
-    if resp.clicked() { *enabled = !*enabled; }
-    let c = rect.center();
-    ui.painter().circle_filled(c, d::RUNE_CIRCLE_SIZE / 2.0, egui::Color32::from_rgb(0x11,0x18,0x27));
-    ui.painter().circle_stroke(c, d::RUNE_CIRCLE_SIZE / 2.0, egui::Stroke::new(2.0_f32,
-        if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) } else { egui::Color32::from_rgb(0x6f,0x81,0x99) }));
+/// Rune circle drawn inside the item art at `center`
+/// (Leonardo: runes positioned in the image field by item
+/// type, no header circles). Real rune image inside, gold
+/// ring when the filter is on, dim when off or empty.
+/// Click toggles when clickable; returns true on click.
+fn draw_rune_circle(ui: &mut egui::Ui, center: egui::Pos2,
+                    diameter: f32, enabled: &mut bool,
+                    tex: Option<&egui::TextureHandle>,
+                    clickable: bool) -> bool {
+    let rect = egui::Rect::from_center_size(center,
+        egui::vec2(diameter, diameter));
+    let resp = ui.interact(rect, ui.id().with(center.x.to_bits())
+        .with(center.y.to_bits()),
+        if clickable { egui::Sense::click() }
+        else { egui::Sense::hover() });
+    let resp = if clickable { pointer(resp) } else { resp };
+    if clickable && resp.clicked() { *enabled = !*enabled; }
+    ui.painter().circle_filled(center, diameter / 2.0,
+        egui::Color32::from_rgb(0x11,0x18,0x27));
+    ui.painter().circle_stroke(center, diameter / 2.0,
+        egui::Stroke::new(2.0_f32,
+            if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) }
+            else { egui::Color32::from_rgb(0x48,0x4c,0x58) }));
     if let Some(tex) = tex {
-        draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(17.0,17.0)), tex);
+        let inner = (diameter - 5.0).max(8.0);
+        draw_image_fit(ui, egui::Rect::from_center_size(center,
+            egui::vec2(inner, inner)), tex);
     }
-    resp.clicked()
+    clickable && resp.clicked()
 }
 /// Rune socket circle checkbox, PoE2 socket style.
 fn socket_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {

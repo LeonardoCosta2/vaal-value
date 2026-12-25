@@ -129,8 +129,10 @@ pub const ITEM_GRID_GAP: f32 = 10.0;
 /// whole art fitted inside it (zoom cropped the staff top),
 /// long name wraps in its own column and never into the
 /// fixed Suggested slot. Labels sit on one full-width row
-/// under the header, sockets editable, rune circles only
-/// (no names) right beside the Sockets chip.
+/// under the header, sockets editable. Rune sockets sit
+/// inside the item art, positioned by item type like the
+/// game (Runeseeker 6 = 2 columns, staff 3 stacked), never
+/// as circles in the header labels (Leonardo 2026-12-25).
 pub const ITEM_IMG_BOX: f32 = 48.0;
 pub const ITEM_IMG_H: f32 = 72.0;
 pub const ITEM_IMG_MAX: f32 = 48.0;

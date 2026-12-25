@@ -300,6 +300,52 @@ impl HoverTrigger {
     }
 }
 
+
+/// Rune socket centers inside the item art, normalized
+/// 0..1 (Leonardo 2026-12-25: remove the rune circles from
+/// the header labels and put them inside the item image,
+/// positioned like the game by item type; Runeseeker's Call
+/// with 6 sockets is 2 columns x 3 rows, a staff with 3
+/// stacks in one vertical column). Tall weapons (wand,
+/// sceptre, dagger, staff, bow...) stack 1-3 sockets in a
+/// single column and go 2 columns from 4 up, so the
+/// 6-socket Runeseeker reads 2x3. Wide gear (body, helmet,
+/// gloves, boots, shield, focus, quiver, one-handers) lays
+/// 2 sockets side by side and 3 as a triangle, like the
+/// inventory art.
+pub fn rune_socket_layout(item_class: &str, count: usize)
+    -> Vec<(f32, f32)> {
+    if count == 0 { return Vec::new(); }
+    let tall = matches!(item_class.trim(),
+        "Wands" | "Sceptres" | "Daggers" | "Rune Daggers"
+        | "Claws" | "Staves" | "Warstaves" | "Bows"
+        | "Crossbows" | "Spears" | "Flails" | "Talismans"
+        | "Traps" | "Two Hand Axes" | "Two Hand Maces"
+        | "Two Hand Swords");
+    let two_col = |rows: usize, last_row: usize| -> Vec<(f32, f32)> {
+        let mut out = Vec::new();
+        for r in 0..rows {
+            let y = if rows == 1 { 0.5 }
+                else { 0.5 + (r as f32 - (rows - 1) as f32 / 2.0) * 0.24 };
+            let cols = if r + 1 == rows { last_row } else { 2 };
+            if cols == 1 { out.push((0.5, y)); }
+            else { out.push((0.32, y)); out.push((0.68, y)); }
+        }
+        out
+    };
+    match count {
+        1 => vec![(0.5, 0.5)],
+        2 if tall => vec![(0.5, 0.36), (0.5, 0.64)],
+        2 => vec![(0.34, 0.5), (0.66, 0.5)],
+        3 if tall => vec![(0.5, 0.27), (0.5, 0.5), (0.5, 0.73)],
+        3 => vec![(0.34, 0.38), (0.66, 0.38), (0.5, 0.64)],
+        4 => two_col(2, 2),
+        5 => two_col(3, 1),
+        6 => two_col(3, 2),
+        n => two_col((n + 1) / 2, if n % 2 == 0 { 2 } else { 1 }),
+    }
+}
+
 /// Pack chip widths into rows that fit `total`: the last chip
 /// that would overflow wraps whole to the next row, never clips
 /// at the edge (Evasion Rating chip cut off, Leonardo).
@@ -404,6 +450,40 @@ mod tests {
         assert_eq!(rows, vec![vec![0, 1, 2, 3], vec![4]]);
         assert_eq!(pack_chip_rows(&[500.0], 470.0, 6.0), vec![vec![0]]);
         assert!(pack_chip_rows(&[], 470.0, 6.0).is_empty());
+    }
+
+    #[test] fn rune_sockets_inside_art_by_item_type() {
+        // Runeseeker's Call wand, 6 sockets: 2 columns x 3
+        // rows inside the art (Leonardo approved preview).
+        let six = rune_socket_layout("Wands", 6);
+        assert_eq!(six.len(), 6);
+        assert!(six.iter().all(|(x, _)| *x == 0.32 || *x == 0.68));
+        let mut ys: Vec<i32> = six.iter()
+            .map(|(_, y)| (y * 100.0) as i32).collect();
+        ys.sort(); ys.dedup();
+        assert_eq!(ys.len(), 3);
+        // Staff with 3 stacks in one vertical column.
+        let staff = rune_socket_layout("Staves", 3);
+        assert!(staff.iter().all(|(x, _)| *x == 0.5));
+        assert!(staff[0].1 < staff[1].1 && staff[1].1 < staff[2].1);
+        // Dagger/wand 2 sockets stack; body/helmet 2 sit
+        // side by side, 3 as a triangle.
+        assert_eq!(rune_socket_layout("Daggers", 2)[0].0, 0.5);
+        let body = rune_socket_layout("Body Armours", 2);
+        assert!(body[0].0 < body[1].0 && body[0].1 == body[1].1);
+        let helm = rune_socket_layout("Helmets", 3);
+        assert_eq!(helm[2].0, 0.5);
+        assert!(helm[2].1 > helm[0].1);
+        // Every center stays inside the art field.
+        for class in ["Wands", "Staves", "Body Armours", "Helmets"] {
+            for n in 1..=6 {
+                for (x, y) in rune_socket_layout(class, n) {
+                    assert!((0.0..=1.0).contains(&x)
+                        && (0.0..=1.0).contains(&y));
+                }
+            }
+        }
+        assert!(rune_socket_layout("Wands", 0).is_empty());
     }
     #[test] fn rune_circles_wrap_together_never_split() {
         // Ghoul Cry labels: one 30px circle would fit after

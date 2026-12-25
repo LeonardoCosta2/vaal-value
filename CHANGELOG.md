@@ -1,3 +1,7 @@
+## 0.4.50
+
+- Rune sockets inside the item art (Leonardo approved preview 2026-12-25: Runeseeker's Call with 6 rune slots in 2 columns, staff with 3 stacked; remove the rune circles from the overlay header and position them in the image field by weapon/item type). Tall weapons (wand, sceptre, dagger, staff, bow) stack 1-3 sockets in one vertical column and go 2 columns from 4 up, so a 6-socket Runeseeker reads 2x3; wide gear (body, helmet, gloves, boots, shield, focus, quiver, one-handers) lays 2 side by side and 3 as a triangle. Clicking a rune in the art still toggles its filter, empty sockets are dim circles, and the header labels keep only the editable Sockets number.
+
 ## 0.4.49
 
 - Dread Spiral Breach Ring search matches EE2 mins (Leonardo screenshots 2026-12-25: EE2 matched 114, ours 42). The Breach Ring +20 Maximum Quality base implicit now searches as an implicit at exact min 20, never as Essence/crafted at min 18. EE2 90% mins floor instead of round: pseudo total elemental resistance 25 -> 22, evasion 101 -> 90, leech 6.87 -> 6.1, while tier floors keep cold 31 -> 29 and cast 20 -> 19, and skill levels stay exact.
