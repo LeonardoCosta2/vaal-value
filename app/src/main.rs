@@ -1750,10 +1750,13 @@ impl App {
             }
             let mut item_edit = item.clone();
             let mut dirty = false;
-            // Base item marking (Leonardo): exact base at its
-            // rarity, implicit / skill level differential only.
-            // White base or at most a rare base; uniques and
-            // currency already search their exact identity.
+            // Base item marking (Leonardo): search crafting
+            // bases, never rare listings. Normal target is base
+            // name + item level only; magic target adds the
+            // checked one prefix and/or one suffix. The label
+            // shows the target rarity the search will use, so a
+            // rare item reads normal/magic base, never rare.
+            // Uniques and currency search exact identity already.
             if matches!(item_edit.rarity.as_str(), "Normal" | "Magic" | "Rare")
                 && !trade::is_currency_item(&item_edit) {
                 ui.horizontal(|ui| {
@@ -1765,8 +1768,10 @@ impl App {
                     ui.label(bold("Base item", d::MOD_LINE_SIZE,
                         col(d::APP_TEXT)));
                     ui.add_space(8.0);
-                    ui.label(txt(&format!("exact {} \u{b7} {}",
-                        item_edit.base, item_edit.rarity.to_lowercase()),
+                    ui.label(txt(&format!("exact {} \u{b7} {} base",
+                        item_edit.base,
+                        trade::base_item_target_rarity(&item_edit)
+                            .unwrap_or("normal")),
                         11.0, col(d::ORIGIN_COLOR)));
                 });
                 ui.add_space(10.0);

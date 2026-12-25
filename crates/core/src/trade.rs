@@ -689,6 +689,58 @@ pub fn category_label(item_class: &str) -> String {
 }
 pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 }
 
+/// Checked explicit affixes that can exist on a magic base:
+/// at most one prefix and one suffix (Leonardo). Special-origin
+/// headers (fractured, essence, crafted, desecrated) do not carry
+/// their affix side in the copy text, so those count as one
+/// unknown-side affix and the total still caps at two. Implicit,
+/// rune, enchant and corrupted lines are not explicit affixes.
+fn base_checked_explicit(item: &Item) -> Vec<crate::parser::Modifier> {
+    use crate::parser::Origin;
+    let mut out: Vec<crate::parser::Modifier> = Vec::new();
+    let mut prefix_taken = false;
+    let mut suffix_taken = false;
+    for m in item.modifiers.iter().filter(|m| m.enabled) {
+        if m.all_origins().iter().any(|o| matches!(o,
+            Origin::Implicit | Origin::Rune | Origin::Enchant
+            | Origin::Corrupted | Origin::GrantsSkill | Origin::Unique)) {
+            continue;
+        }
+        let is_prefix = m.has_origin(&Origin::Prefix);
+        let is_suffix = m.has_origin(&Origin::Suffix);
+        if out.len() >= 2
+            || (is_prefix && prefix_taken)
+            || (is_suffix && suffix_taken) {
+            continue;
+        }
+        prefix_taken |= is_prefix;
+        suffix_taken |= is_suffix;
+        out.push(m.clone());
+    }
+    out
+}
+
+/// Rarity the Base item search actually targets. Base item is for
+/// finding crafting bases, never rare listings (Leonardo
+/// screenshot: rare Vile Robe with one checked prefix matched
+/// 10000 rare bodies): a normal item searches normal bases, a
+/// magic item searches magic bases, and a rare item searches
+/// magic bases when the user checked an explicit affix (one
+/// prefix and/or one suffix) or plain normal bases when nothing
+/// explicit is checked.
+pub fn base_item_target_rarity(item: &Item) -> Option<&'static str> {
+    match item.rarity.as_str() {
+        "Normal" => Some("normal"),
+        "Magic" => Some("magic"),
+        "Rare" => Some(if base_checked_explicit(item).is_empty() {
+            "normal"
+        } else {
+            "magic"
+        }),
+        _ => None,
+    }
+}
+
 /// Search body with per-modifier stat filters when a stat index is
 /// available. Returns the body plus raw texts of enabled modifiers that
 /// could not be mapped (New mods), so the UI reports them instead of
@@ -752,18 +804,24 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 json!({ "option": cat });
         }
     }
-    // Base item mode (Leonardo): exact base type at the item's
-    // own rarity, white base with nothing or at most a rare
-    // base. Category search would price the mods, not the base;
-    // a rare base can be worth 20 Divine for its skill level.
-    let base_mode = item.base_item_enabled
-        && matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare")
-        && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str());
-    if base_mode {
+    // Base item mode (Leonardo): search crafting bases, never
+    // rare listings. Normal target = exact base name + item
+    // level only. Magic target = exact base + item level + the
+    // checked mods a magic item can carry (one prefix and/or
+    // one suffix, plus a checked implicit). A rare item with
+    // one checked prefix searches magic bases with that prefix;
+    // with nothing explicit checked it searches normal bases.
+    // The old own-rarity query matched 10000 rare Vile Robes.
+    let base_target = if item.base_item_enabled
+        && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
+        base_item_target_rarity(item)
+    } else { None };
+    let base_mode = base_target.is_some();
+    if let Some(target) = base_target {
         query["type"] = json!(item.base);
         if let Some(o) = query.as_object_mut() { o.remove("name"); }
         query["filters"]["type_filters"] = json!({ "filters": {
-            "rarity": { "option": item.rarity.to_lowercase() } } });
+            "rarity": { "option": target } } });
         // Crafting base value rides on item level.
         if let Some(il) = item.item_level {
             query["filters"]["misc_filters"]["filters"]["ilvl"] =
@@ -824,7 +882,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // energy_shield keys return HTTP 400 Invalid filter.
     let mut equipment = json!({});
     if let Some(min) = item.socket_filter_min {
-        if crate::parser::supports_sockets(&item.item_class) {
+        // Normal base target is base name + item level only.
+        if base_target != Some("normal")
+            && crate::parser::supports_sockets(&item.item_class) {
             equipment["rune_sockets"] = json!({ "min": min });
         }
     }
@@ -849,24 +909,33 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
     if let Some(idx) = stats {
-        // Base mode: explicit mods are not the base. Only the
-        // implicit (skill level on the base is the differential)
-        // enters, forced on; pseudo resistance stays out.
-        let (mut filters, missing) = if base_mode {
-            let mut mods: Vec<crate::parser::Modifier> = item.modifiers.iter()
-                .filter(|m| m.has_origin(&crate::parser::Origin::Implicit))
-                .cloned().collect();
-            for m in &mut mods { m.enabled = true; }
-            idx.stat_filters_pseudo_for(&mods, false, None, &item.item_class)
-        } else {
-            idx.stat_filters_pseudo_for(&item.modifiers, item.pseudo_resistance_enabled, item.pseudo_resistance_min, &item.item_class)
+        // Base mode: normal target carries no stat filters at
+        // all (base name + item level only). Magic target
+        // carries the checked implicit plus at most one checked
+        // prefix and one checked suffix; pseudo resistance
+        // stays out so a resistance suffix searches its exact
+        // type. Unchecked mods never enter, nothing is forced.
+        let (mut filters, missing) = match base_target {
+            Some("normal") => (Vec::new(), Vec::new()),
+            Some(_) => {
+                let mut mods: Vec<crate::parser::Modifier> = item.modifiers.iter()
+                    .filter(|m| m.enabled
+                        && m.has_origin(&crate::parser::Origin::Implicit))
+                    .cloned().collect();
+                mods.extend(base_checked_explicit(item));
+                idx.stat_filters_pseudo_for(&mods, false, None, &item.item_class)
+            }
+            None => idx.stat_filters_pseudo_for(&item.modifiers,
+                item.pseudo_resistance_enabled, item.pseudo_resistance_min,
+                &item.item_class),
         };
         unmapped = missing;
-        // Granted skill differential, checked by default:
-        // exact skill and level stat (belt Purity of Ice).
-        // Unchecking removes it and widens the search. Gems
-        // grant themselves and already search by exact type.
-        if (item.grants_skill_enabled || base_mode)
+        // Granted skill differential: always starts unchecked,
+        // the user checks it to search the exact skill and
+        // level (belt Purity of Ice). Base mode never forces
+        // it, and a normal base target stays name + ilvl only.
+        // Gems grant themselves and already search exact type.
+        if item.grants_skill_enabled && base_target != Some("normal")
             && !item.item_class.contains("Gems") {
             if let Some(skill) = &item.grants_skill {
                 match idx.granted_skill_filter(skill, item.grants_skill_level) {
@@ -1739,40 +1808,97 @@ mod waystone_currency_tests {
         assert!(!filters2.iter().any(|f|f["id"].as_str().unwrap_or("").contains("purity")),
             "unchecked removes granted skill filter: {filters2:?}");
     }
-    #[test] fn base_item_mode_exact_base_rarity_implicit_skill_only() {
-        // Rare base worth 20 Divine for its skill level
-        // (Leonardo): Base item checked searches the exact base
-        // at rare rarity, ilvl floor, implicit + granted skill
-        // only, explicit mods and category out.
-        let t="Item Class: Staves\nRarity: Rare\nGrim Branch\nVoltaic Staff\n--------\nGrants Skill: Level 18 Lightning Bolt\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n+2 to Level of all Spell Skills\n{ Prefix Modifier (Tier: 1) }\n74% more Spell Damage";
-        let mut it=parse_item(t);
-        assert!(!it.base_item_enabled, "starts unchecked");
-        it.base_item_enabled=true;
+    #[test] fn base_item_mode_normal_magic_bases_never_rare() {
+        // Leonardo screenshot: rare Vile Robe, Base item plus
+        // one checked prefix (+90 ES), matched 10000 rare
+        // bodies. Base item searches crafting bases: normal =
+        // base name + item level only, magic = base + ilvl +
+        // checked one prefix and/or one suffix. A rare item
+        // targets magic with a checked affix, normal without.
         let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
             {"id":"skill","entries":[
                 {"id":"skill.lightning_bolt","text":"Grants Skill: Level # Lightning Bolt","type":"skill"}]},
             {"id":"implicit","entries":[
-                {"id":"implicit.stat_1","text":"+# to Level of all Spell Skills","type":"implicit"}]},
+                {"id":"implicit.stat_1","text":"+# to Level of all Spell Skills","type":"implicit"},
+                {"id":"implicit.stat_9","text":"#% increased Cast Speed","type":"implicit"}]},
             {"id":"explicit","entries":[
-                {"id":"explicit.stat_2","text":"#% more Spell Damage","type":"explicit"}]}]}));
+                {"id":"explicit.stat_2","text":"#% more Spell Damage","type":"explicit"},
+                {"id":"explicit.stat_3","text":"# to maximum Energy Shield (Local)","type":"explicit"},
+                {"id":"explicit.stat_4","text":"# to maximum Life","type":"explicit"},
+                {"id":"explicit.stat_5","text":"#% to Fire Resistance","type":"explicit"}]}]}));
+        let rarity=|b:&Value| b["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"].clone();
+        let ids=|b:&Value| b["query"]["stats"][0]["filters"].as_array().unwrap()
+            .iter().map(|f|f["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // Rare staff, checked implicit + checked prefix: magic
+        // Voltaic Staff bases, skill stays out until checked.
+        let t="Item Class: Staves\nRarity: Rare\nGrim Branch\nVoltaic Staff\n--------\nGrants Skill: Level 18 Lightning Bolt\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n+2 to Level of all Spell Skills\n{ Prefix Modifier (Tier: 1) }\n74% more Spell Damage";
+        let mut it=parse_item(t);
+        assert!(!it.base_item_enabled, "starts unchecked");
+        it.base_item_enabled=true;
+        assert_eq!(base_item_target_rarity(&it),Some("magic"));
         let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Voltaic Staff");
-        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"rare");
+        assert_eq!(rarity(&body),"magic","never rare listings {body}");
         assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(),"{body}");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],82);
-        let ids: Vec<&str>=body["query"]["stats"][0]["filters"].as_array().unwrap()
-            .iter().map(|f|f["id"].as_str().unwrap()).collect();
-        assert_eq!(ids,vec!["implicit.stat_1","skill.lightning_bolt"],"{body}");
+        assert_eq!(ids(&body),vec!["implicit.stat_1","explicit.stat_2"],"{body}");
         assert!(!is_generic_body(&it,&body), "base search prices the base");
-        // White base: normal rarity, no mods at all.
-        let mut white=parse_item("Item Class: Body Armours\nRarity: Normal\nVile Robe\n--------\nEnergy Shield: 200\n--------\nItem Level: 80");
+        // Checking the skill adds its exact level on top.
+        it.grants_skill_enabled=true;
+        let (body,_)=search_body_with_stats(&it,Some(&idx));
+        assert_eq!(ids(&body),
+            vec!["implicit.stat_1","explicit.stat_2","skill.lightning_bolt"],"{body}");
+        // Screenshot shape: rare body, only +90 ES prefix
+        // checked, everything else unchecked -> magic Vile
+        // Robe with that one prefix, no 10000 rare pool.
+        let t2="Item Class: Body Armours\nRarity: Rare\nApocalypse Suit\nVile Robe\n--------\nEnergy Shield: 841\n--------\nItem Level: 79\n--------\n{ Prefix Modifier (Tier: 2) }\n+90 to maximum Energy Shield\n{ Prefix Modifier (Tier: 2) }\n+25 to maximum Energy Shield\n{ Suffix Modifier (Tier: 4) }\n+27% to Fire Resistance";
+        let mut robe=parse_item(t2);
+        robe.base_item_enabled=true;
+        for m in &mut robe.modifiers { m.enabled = m.name.contains("+90"); }
+        let (body,unmapped)=search_body_with_stats(&robe,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Vile Robe");
+        assert_eq!(rarity(&body),"magic","{body}");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],79);
+        assert_eq!(ids(&body),vec!["explicit.stat_3"],"{body}");
+        assert!(body["query"]["filters"]["equipment_filters"].is_null(),
+            "no defence total in base mode {body}");
+        // Two prefixes + one suffix checked: magic cap keeps
+        // the first prefix and the suffix only.
+        for m in &mut robe.modifiers { m.enabled=true; }
+        robe.modifiers[1].name="+25 to maximum Life".into();
+        robe.modifiers[1].raw="+25 to maximum Life".into();
+        let (body,_)=search_body_with_stats(&robe,Some(&idx));
+        assert_eq!(rarity(&body),"magic","{body}");
+        assert_eq!(ids(&body),vec!["explicit.stat_3","explicit.stat_5"],
+            "one prefix + one suffix max {body}");
+        // Rare with nothing explicit checked: normal bases,
+        // base name + item level only, no stat filters.
+        for m in &mut robe.modifiers { m.enabled=false; }
+        robe.socket_filter_min=Some(2);
+        assert_eq!(base_item_target_rarity(&robe),Some("normal"));
+        let (body,_)=search_body_with_stats(&robe,Some(&idx));
+        assert_eq!(rarity(&body),"normal","{body}");
+        assert!(ids(&body).is_empty(),"normal is name + ilvl only {body}");
+        assert!(body["query"]["filters"]["equipment_filters"].is_null(),
+            "no socket filter on a normal base target {body}");
+        // Own magic item: magic bases with its checked affixes.
+        let mut magic=parse_item("Item Class: Body Armours\nRarity: Magic\nStalwart Vile Robe of Magma\nVile Robe\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 2) }\n+90 to maximum Energy Shield\n{ Suffix Modifier (Tier: 4) }\n+27% to Fire Resistance");
+        magic.base_item_enabled=true;
+        for m in &mut magic.modifiers { m.enabled=true; }
+        let (body,_)=search_body_with_stats(&magic,Some(&idx));
+        assert_eq!(rarity(&body),"magic","{body}");
+        assert_eq!(ids(&body),vec!["explicit.stat_3","explicit.stat_5"],"{body}");
+        // Own normal item with an implicit: still base name +
+        // item level only, implicit never enters.
+        let mut white=parse_item("Item Class: Rings\nRarity: Normal\nPearl Ring\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\n10% increased Cast Speed");
         white.base_item_enabled=true;
-        let (body2,_)=search_body_with_stats(&white,Some(&idx));
-        assert_eq!(body2["query"]["type"],"Vile Robe");
-        assert_eq!(body2["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"normal");
-        assert!(body2["query"]["filters"]["equipment_filters"].is_null(),
-            "no defence total in base mode {body2}");
+        let (body,_)=search_body_with_stats(&white,Some(&idx));
+        assert_eq!(body["query"]["type"],"Pearl Ring");
+        assert_eq!(rarity(&body),"normal","{body}");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],80);
+        assert!(ids(&body).is_empty(),"normal is name + ilvl only {body}");
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");

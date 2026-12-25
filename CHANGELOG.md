@@ -1,3 +1,6 @@
+## 0.1.73
+- Base item corrected (Leonardo screenshot: rare Vile Robe, Base item plus one checked prefix, matched 10000 rare bodies). Base item searches crafting bases, never rare listings: normal target is exact base name + item level only with no stat, socket or defence filters; magic target is exact base + item level + checked mods a magic item can carry, at most one prefix and one suffix plus a checked implicit, granted skill only when the user checks it. A rare item targets magic bases when an explicit affix is checked (the screenshot now searches magic Vile Robe ilvl 79 with the +90 Energy Shield prefix) and normal bases when nothing explicit is checked. Own normal items search normal, own magic items search magic. Overlay label shows the target rarity, normal/magic base, never rare.
+
 ## 0.1.72
 - Quick view own runes show (Apocalypse Suit screenshot: Sockets: 2 with no runes on our side, listing named 2x Greater Iron Rune). The game copy merges identical runes into one combined effect line, 40% increased Armour, Evasion and Energy Shield, which now identifies family, tier and count as 2x Perfect Iron Rune in the quick view header, overlay socket circles and rune row label with its icon. Exact provenance names still win, unknown effects fall back to their label, duplicates never dedupe away.
 - Quick view ilvl removed: base line only on both cards.

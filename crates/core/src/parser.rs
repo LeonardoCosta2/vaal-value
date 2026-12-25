@@ -105,11 +105,12 @@ pub struct Item {
     /// to narrow the search to that exact skill and level.
     #[serde(default)] pub grants_skill_enabled: bool,
     /// Base item search (Leonardo): user marks the item as a
-    /// base, white with nothing or at most a rare base, and the
-    /// search narrows to the exact base type at the item rarity
-    /// with only implicit / granted-skill level differentials,
-    /// because rare bases alone can be worth 20 Divine for a
-    /// skill level on the base. Starts unchecked.
+    /// crafting base and the search finds normal/magic bases,
+    /// never rare listings. Normal target is exact base name +
+    /// item level only; magic target adds the checked mods a
+    /// magic item can carry, at most one prefix and one suffix
+    /// (a rare item with one checked prefix searches magic
+    /// bases with that prefix). Starts unchecked.
     #[serde(default)] pub base_item_enabled: bool,
     #[serde(default)] pub waystone_tier: Option<u32>,
     pub modifiers: Vec<Modifier>,
