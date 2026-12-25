@@ -1,3 +1,7 @@
+## 0.4.32
+- Removed clipped exact-base text beside Pseudo/Base item tabs.
+- Item name colors by rarity: Magic blue, Normal gray, Unique orange, Rare gold.
+
 ## 0.4.31
 
 - Rune circles beside Sockets (Leonardo approved 2026-12-25): socketed runes show as image circles only, no names, right after the Sockets chip in the header label row, empty sockets as dim circles, and clicking a circle toggles that rune filter so Search appears (hover searches). The old rune image+name row below the Pseudo/Base item tabs and the socket circles overlaid on the item art are gone, so the price list sits higher. The Sockets number sits glued to its label (narrower input, no trailing space) and typing the quantity you want sets the minimum rune-socket search filter, empty means Any. Item art top cut fixed: the 1.3x zoom center-cropped tall art like a staff, now the whole art fits inside the 48x72 area.

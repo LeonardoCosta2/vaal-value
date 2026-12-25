@@ -141,6 +141,19 @@ pub const ITEM_IMG_BG: Rgb = (0x23, 0x24, 0x2a);
 pub const ITEM_IMG_BORDER: Rgb = (0x48, 0x4c, 0x58);
 pub const ITEM_NAME_SIZE: f32 = 22.0; // h2, weight 700
 pub const ITEM_NAME_COLOR: Rgb = (0xf0, 0xd4, 0x8a);
+/// Rarity name colors (Leonardo 2026-12-25): magic darkish
+/// blue, normal gray, unique orange-red, rare keeps gold.
+pub const MAGIC_NAME_COLOR: Rgb = (0x7f, 0x8f, 0xe8);
+pub const NORMAL_NAME_COLOR: Rgb = (0xb8, 0xb8, 0xb8);
+pub const UNIQUE_NAME_COLOR: Rgb = (0xe0, 0x7a, 0x2f);
+pub fn rarity_name_color(rarity: &str) -> Rgb {
+    match rarity {
+        "Magic" => MAGIC_NAME_COLOR,
+        "Normal" => NORMAL_NAME_COLOR,
+        "Unique" => UNIQUE_NAME_COLOR,
+        _ => ITEM_NAME_COLOR,
+    }
+}
 pub const GRANTS_MARGIN_TOP: f32 = 4.0;
 pub const GRANTS_FONT_SIZE: f32 = 11.5;
 pub const GRANTS_COLOR: Rgb = (0x96, 0x91, 0x84);
@@ -515,6 +528,12 @@ pub fn header_league_width(total: f32, rate_width: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn rarity_name_colors() {
+        assert_eq!(rarity_name_color("Magic"), MAGIC_NAME_COLOR);
+        assert_eq!(rarity_name_color("Normal"), NORMAL_NAME_COLOR);
+        assert_eq!(rarity_name_color("Unique"), UNIQUE_NAME_COLOR);
+        assert_eq!(rarity_name_color("Rare"), ITEM_NAME_COLOR);
+    }
     #[test] fn poe_like_font_and_button_radius() {
         // Extra weight reverted (Leonardo): Regular/Bold/ExtraBold.
         assert_eq!(FONT_FAMILY, "AlegreyaSCRegular");

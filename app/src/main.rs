@@ -2979,11 +2979,11 @@ impl App {
                             // name (Leonardo).
                             let galley = ui.painter().layout(
                                 candidate.name.clone(), inter(15.0),
-                                egui::Color32::WHITE, name_rect.width());
+                                col(d::UNIQUE_NAME_COLOR), name_rect.width());
                             ui.painter().galley(
                                 egui::pos2(name_rect.min.x,
                                     rect.center().y - galley.size().y / 2.0),
-                                galley, egui::Color32::WHITE);
+                                galley, col(d::UNIQUE_NAME_COLOR));
                             if resp.clicked() { picked = Some(candidate.clone()); }
                         }
                     });
@@ -3020,7 +3020,7 @@ impl App {
             job.wrap.max_width = d::item_text_width(total);
             job.append(&item.name, 0.0, egui::TextFormat {
                 font_id: inter_bold(d::ITEM_NAME_SIZE),
-                color: col(d::ITEM_NAME_COLOR),
+                color: col(d::rarity_name_color(&item.rarity)),
                 line_height: Some(d::ITEM_NAME_SIZE * d::LINE_HEIGHT_NORMAL),
                 extra_letter_spacing: d::ITEM_NAME_SIZE * d::LETTER_SPACING_EM,
                 ..Default::default() });
@@ -3083,7 +3083,7 @@ impl App {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     ui.add_space(((item_row_h - text_h) / 2.0).max(0.0));
                     ui.add(egui::Label::new(bold(&item.name,
-                        d::ITEM_NAME_SIZE, col(d::ITEM_NAME_COLOR)))
+                        d::ITEM_NAME_SIZE, col(d::rarity_name_color(&item.rarity))))
                         .wrap_mode(egui::TextWrapMode::Wrap));
                     if let Some(skill) = &item.grants_skill {
                         ui.add_space(d::GRANTS_MARGIN_TOP);
@@ -3498,15 +3498,7 @@ impl App {
                             dirty = true;
                         }
                     }
-                    ui.add_space(2.0);
-                    ui.label(txt(&format!("exact {} \u{b7} {} base{}",
-                        item_edit.base,
-                        trade::base_item_target_rarity(&item_edit)
-                            .unwrap_or("normal"),
-                        trade::base_empty_modifier(&item_edit)
-                            .map(|(_, _, label)| format!(" \u{b7} {label}"))
-                            .unwrap_or_default()),
-                        11.0, col(d::ORIGIN_COLOR)));
+                    // No exact-base text beside tabs: it clipped (Leonardo).
                 });
                 ui.add_space(10.0);
             }
@@ -5586,11 +5578,12 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
          compare.item.total_info_line(),
          compare.item.grants_skill.clone().map(|s| format!("Grants Skill: {s}")),
          compare.item.corrupted, compare.item.sockets,
-         compare.item.own_runes()),
+         compare.item.own_runes(), compare.item.rarity.clone()),
         (if listing_is_own { "Listing \u{b7} Yours" } else { "Listing" },
          listing_tex, listing_name, listing_base,
          li.total_info_line(&compare.item.item_class),
-         li.grants.first().cloned(), li.corrupted, li.sockets, li.socketed.clone()),
+         li.grants.first().cloned(), li.corrupted, li.sockets, li.socketed.clone(),
+         if li.rarity.is_empty() { compare.item.rarity.clone() } else { li.rarity.clone() }),
     ];
     // Equal side-by-side rows: fixed col width, shared row height
     // from the taller cell, same padding both sides (Leonardo).
@@ -5620,9 +5613,9 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
     };
     {
         let header_rune_rows = headers.iter().map(|h| h.8.len()).max().unwrap_or(0);
-        let mut cells: Vec<Box<dyn FnMut(&mut egui::Ui)>> = headers.iter().map(|(title, tex, name, base, total_line, grants, corrupted, sockets, runes)| {
-            let (title, tex, name, base, total_line, grants, corrupted, sockets, runes) =
-                (title.to_string(), (*tex).clone(), name.clone(), base.clone(), total_line.clone(), grants.clone(), *corrupted, *sockets, runes.clone());
+        let mut cells: Vec<Box<dyn FnMut(&mut egui::Ui)>> = headers.iter().map(|(title, tex, name, base, total_line, grants, corrupted, sockets, runes, rarity)| {
+            let (title, tex, name, base, total_line, grants, corrupted, sockets, runes, rarity) =
+                (title.to_string(), (*tex).clone(), name.clone(), base.clone(), total_line.clone(), grants.clone(), *corrupted, *sockets, runes.clone(), rarity.clone());
             let origin_texes_h = origin_texes.clone();
             let socketable_texes_h = socketable_texes.clone();
             let is_listing = title == "Listing";
@@ -5658,7 +5651,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         72.0, egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         truncated_label(ui, text_w, 24.0, &name,
-                            inter_bold(18.0), col(d::ITEM_NAME_COLOR));
+                            inter_bold(18.0), col(d::rarity_name_color(&rarity)));
                         truncated_label(ui, text_w, 18.0, &base,
                             inter(d::ITEM_SUB_FONT_SIZE), col(d::ITEM_SUB_COLOR));
                         if let Some(g) = &grants {
