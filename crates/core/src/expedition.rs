@@ -513,18 +513,28 @@ pub fn sort_rewards(rewards: &mut [PillarReward]) {
 }
 
 /// Live official trade-exchange unit prices (id -> Divine per
-/// unit) override poe.ninja and re-rank. poe.ninja lags the
+/// unit) override poe.ninja and re-rank, but only inside a
+/// sanity band around the ninja price. poe.ninja lags the
 /// in-game exchange (Prismatic Alloy 9 Exalted there vs 13 in
-/// game, Leonardo), so the fulfillable official ratio wins
-/// whenever it exists; ninja stays only as fallback. Boons
-/// stay unpriced.
+/// game, Leonardo), so a fulfillable official ratio up to 2x
+/// wins; beyond that the exchange answer is denomination
+/// noise, minimum 1-Chaos and 1-Divine offers on cheap orbs
+/// (Greater Chaos x3 read 1.1 Divine, Greater Regal x3 read
+/// 38 Exalted, Leonardo screenshot), and ninja stays. Rows
+/// ninja does not price (alloys) take the exchange price as
+/// before. Boons stay unpriced.
 pub fn apply_exchange_prices(rewards: &mut Vec<PillarReward>,
                              prices: &std::collections::HashMap<String, f64>) {
     for reward in rewards.iter_mut() {
         if !reward.is_boon() {
             if let Some(price) = prices.get(&reward.id)
                 .copied().filter(|v| *v > 0.0) {
-                reward.unit_divine = Some(price);
+                let sane = match reward.unit_divine {
+                    Some(base) if base > 0.0 =>
+                        price >= 0.5 * base && price <= 2.0 * base,
+                    _ => true,
+                };
+                if sane { reward.unit_divine = Some(price); }
             }
         }
     }
@@ -543,6 +553,40 @@ mod tests {
             NamedRate { name: "Aldur's Legacy".into(), id: "aldurs-legacy".into(), divine: 18.0 },
             NamedRate { name: "Perfect Chaos Orb".into(), id: "perfect-chaos-orb".into(), divine: 4.5 },
         ]
+    }
+
+    #[test] fn inflated_exchange_offers_never_override_ninja() {
+        // Leonardo screenshot: Greater Chaos x3 showed 1.1
+        // Divine, Greater Exalted x3 0.86, Greater Regal x3
+        // 38 Exalted. Exchange minimum-denomination offers
+        // (1 Chaos / 1 Divine each) priced cheap orbs many
+        // times over poe.ninja. Inside 2x still wins
+        // (Prismatic Alloy 9 -> 13 Exalted).
+        let rates = vec![
+            NamedRate { name: "Greater Chaos Orb".into(), id: "greater-chaos-orb".into(), divine: 0.1176 },
+            NamedRate { name: "Greater Exalted Orb".into(), id: "greater-exalted-orb".into(), divine: 0.01686 },
+            NamedRate { name: "Greater Regal Orb".into(), id: "greater-regal-orb".into(), divine: 0.007491 },
+            NamedRate { name: "Greater Orb of Augmentation".into(), id: "greater-orb-of-augmentation".into(), divine: 0.001398 },
+            NamedRate { name: "Prismatic Alloy".into(), id: "prismatic-alloy".into(), divine: 9.0 / 312.0 },
+        ];
+        let ocr = "Greater Chaos Orb x3\nGreater Exalted Orb x3\nGreater Regal Orb x3\nGreater Orb of Augmentation x3\nPrismatic Alloy";
+        let mut rewards = match_rewards(ocr, &rates);
+        let prices = std::collections::HashMap::from([
+            ("greater-chaos-orb".to_string(), 0.36666),
+            ("greater-exalted-orb".to_string(), 0.28518),
+            ("greater-regal-orb".to_string(), 0.04074),
+            ("greater-orb-of-augmentation".to_string(), 0.04074),
+            ("prismatic-alloy".to_string(), 12.73 / 312.0),
+        ]);
+        apply_exchange_prices(&mut rewards, &prices);
+        let total = |n: &str| rewards.iter().find(|r| r.name == n)
+            .and_then(|r| r.total_divine()).unwrap();
+        assert!((total("Greater Chaos Orb") - 0.3528).abs() < 1e-9);
+        assert!((total("Greater Exalted Orb") - 0.05058).abs() < 1e-9);
+        assert!((total("Greater Regal Orb") - 0.022473).abs() < 1e-9);
+        assert!(total("Greater Orb of Augmentation") < 0.01);
+        assert!((total("Prismatic Alloy") * 312.0 - 12.73).abs() < 0.01);
+        assert_eq!(rewards[0].name, "Greater Chaos Orb");
     }
 
     #[test] fn pillar_choices_ranked_best_first() {
