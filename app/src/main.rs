@@ -999,6 +999,7 @@ fn run_login_child() -> i32 { println!("ERR\tfailed"); 1 }
 fn login_window_blocking() -> Result<(String, String), &'static str> {
     use tao::{event::{Event, WindowEvent},
               event_loop::{ControlFlow, EventLoopBuilder},
+              platform::windows::WindowBuilderExtWindows,
               window::WindowBuilder};
     // No with_any_thread: this IS the main thread of the child.
     let event_loop = EventLoopBuilder::new().build();
@@ -1008,6 +1009,9 @@ fn login_window_blocking() -> Result<(String, String), &'static str> {
         .with_visible(true)
         .with_focused(true)
         .with_always_on_top(true)
+        // Background app like Exiled Exchange: tray only, never a
+        // taskbar button, even for the login window.
+        .with_skip_taskbar(true)
         .build(&event_loop)
         .map_err(|e| { log(&format!("poe login window failed: {e}")); "failed" })?;
     // WebView2 default user-data folder sits beside the exe.
@@ -4544,6 +4548,43 @@ fn start_cursor_drag_thread() {
     });
 }
 
+/// Extended style for a background-only window: WS_EX_TOOLWINDOW
+/// set, WS_EX_APPWINDOW clear, so Windows shows no taskbar button
+/// (and no Alt-Tab entry) for overlay, settings or tray menu,
+/// which all share this one HWND. Tray icon is the only presence,
+/// like Exiled Exchange (Leonardo 2026-12-24).
+const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+const WS_EX_APPWINDOW: isize = 0x0004_0000;
+fn background_exstyle(style: isize) -> isize {
+    (style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
+}
+
+#[cfg(windows)]
+fn apply_background_window_style(hwnd: isize) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, value: isize) -> isize;
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32,
+                        cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    if hwnd == 0 { return; }
+    let hwnd = hwnd as *mut c_void;
+    unsafe {
+        let old = GetWindowLongPtrW(hwnd, -20); // GWL_EXSTYLE
+        let new = background_exstyle(old);
+        if new != old {
+            SetWindowLongPtrW(hwnd, -20, new);
+            // SWP_NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED:
+            // make the shell drop the taskbar button immediately.
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0,
+                         0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
+            log(&format!("background window style applied exstyle {old:#x} -> {new:#x}, no taskbar button"));
+        }
+    }
+}
+
 #[cfg(windows)]
 fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) {
     use std::ffi::c_void;
@@ -4576,6 +4617,9 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         log(&format!("win32 show ({reason}) FAILED: HWND not captured yet"));
         return;
     }
+    // Reassert on every show, before the dedupe return: overlay,
+    // settings and tray menu must never gain a taskbar button.
+    apply_background_window_style(hwnd as isize);
     unsafe {
         let fg = GetForegroundWindow();
         let mut fg_rect = WinRect::default();
@@ -5283,6 +5327,9 @@ fn main() -> eframe::Result {
         .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
         .with_transparent(false)
         .with_always_on_top()
+        // Background only: no taskbar button in any mode (overlay,
+        // settings, tray menu share this window), tray icon only.
+        .with_taskbar(false)
         .with_visible(!start_in_tray)
         .with_title("Vaal Value");
     if let Some(icon) = window_icon { viewport = viewport.with_icon(icon); }
@@ -5346,6 +5393,7 @@ fn main() -> eframe::Result {
                         if let RawWindowHandle::Win32(win) = handle.as_raw() {
                             OVERLAY_HWND.store(win.hwnd.get() as isize,
                                 std::sync::atomic::Ordering::SeqCst);
+                            apply_background_window_style(win.hwnd.get() as isize);
                             log(&format!("overlay HWND captured: {:#x}", win.hwnd.get()));
                         } else { log("HWND capture: not a Win32 handle"); }
                     }
@@ -5388,6 +5436,15 @@ mod embedded_icon_tests {
             (super::VK_V, true), (super::VK_CONTROL, true),
         ]);
         assert_eq!(super::CHAT_SEND_KEYS, super::CHAT_OPEN_KEYS);
+    }
+
+    #[test] fn background_window_has_no_taskbar_button() {
+        // Toolwindow on, appwindow off, other bits untouched.
+        let style = super::background_exstyle(0x0008_0000 | super::WS_EX_APPWINDOW);
+        assert_ne!(style & super::WS_EX_TOOLWINDOW, 0);
+        assert_eq!(style & super::WS_EX_APPWINDOW, 0);
+        assert_ne!(style & 0x0008_0000, 0);
+        assert_eq!(super::background_exstyle(style), style);
     }
 
     #[test] fn origin_icons_decode() {
