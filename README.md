@@ -41,7 +41,7 @@ Holding Ctrl holds the overlay open even when you move the mouse out of it. Rele
 3. The overlay opens beside your inventory with the official item image, name, base, Suggested, Quick and Fair prices, modifiers with tier and origin, and live instant buyout listings.
 4. Check or uncheck modifiers, adjust Min and Max, then hover Search to search again. You do not need to click, entering the button already searches. Clicking works too.
 5. Hover the eye on a listing to open the quick preview comparing your item with that listing: runes, total defence or DPS, tiers on both sides, and roll differences.
-6. If the listing is instant buyout from another player, the quick preview shows Travel to Hideout at the bottom so you can go to the seller's hideout and buy it. Your own listing gets a Yours badge and no travel button.
+6. If the listing is instant buyout from another player, the quick preview shows the seller name with Travel to Hideout aligned to the right, so you can go to the seller's hideout and buy it. Your own listing gets a Yours badge and no travel button.
 7. Trade opens the exact search on the official trade site. Wiki and PoEDB open the item pages. Why this price explains the suggestion.
 
 ### How search thinks
@@ -101,7 +101,7 @@ Chat commands: bind a key to a chat text. F5 with `/hideout` comes ready. The ke
 
 ## Updates and bugs
 
-The app checks GitHub when it opens and every 6 hours while it sits in the tray. Check now always shows its result: checking, up to date, update available, or the exact failure. A private GitHub repository answers 404 without a token, so Settings says new versions cannot be seen until the repository is public. When a new version is out, the overlay and Settings, Updates show what changed with an **Update now** button. One click downloads the installer from the GitHub release, verifies its size and checksum, installs it silently in place, and restarts Vaal Value by itself. Your league, hotkeys and login are kept, because settings live outside the install folder. Windows may ask for administrator approval during the install. Report bug opens a GitHub issue. No server to maintain.
+The app checks GitHub when it opens, every time Settings opens, every 5 minutes while Settings stays open, and every 6 hours while it sits in the tray, so Settings picks a new version up by itself. Check now always shows its result: checking, up to date, update available, or the exact failure. A private GitHub repository answers 404 without a token, so Settings says new versions cannot be seen until the repository is public. When a new version is out, the overlay and Settings, Updates show what changed with an **Update now** button. One click downloads the installer from the GitHub release, verifies its size and checksum, installs it silently in place, and restarts Vaal Value by itself. Your league, hotkeys and login are kept, because settings live outside the install folder. Windows may ask for administrator approval during the install. Report bug opens a GitHub issue. No server to maintain.
 
 ## Building on Windows
 

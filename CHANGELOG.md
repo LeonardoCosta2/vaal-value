@@ -1,3 +1,10 @@
+## 0.1.94
+
+- Settings picks up updates by itself (Leonardo): opening Settings re-checks GitHub in the background, and with Settings open it re-checks every 5 minutes, so a new version surfaces in Updates with no Check now click. A check from the last minute is not repeated and a running download is left alone.
+- Clean update progress, approved design: gold Update available heading, Version X is ready. Your settings stay., Downloading with the percent in gold on the right, a thin 6px rounded gold bar and the MB count below, replacing the stock progress bar. Font unchanged.
+- Listing conversion parentheses get breathing room inside too, reading ( 49  Chaos ), space after the opening parenthesis and before the closing one.
+- Quick preview shows the seller name, Seller: account, with Travel to Hideout aligned to the right on the same row. Own listings still get Yours and no travel button.
+
 ## 0.1.93
 
 - Unsold cheap comparable listings cap the suggestion (Leonardo correction, Honour Medallion 2026-12-25): live official trade details prove the 5 Chaos 2d, 15 Chaos 4d and 1 Divine 7d rows are Stellar Amulets meeting every checked minimum with equal or better rolls and stronger extra mods, cast speed plus resistance against his unchecked life regen, securable psapi listings with a gold fee. They are buyable and unsold, not bait and not noncomparable, so Suggested 4.2 Divine above them cannot sell. A comparable instant listing listed at least a day ago now caps Fair at its price and Suggested below it, Quick lower still, with the ceiling explained in Why this price and display currency following the ceiling. Just-listed isolated bait still drops, and noncomparable, gone, or non-instant asking listings never cap.

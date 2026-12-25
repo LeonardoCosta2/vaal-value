@@ -1684,6 +1684,16 @@ impl App {
         }
         ctx.request_repaint();
         log(&format!("settings open via {reason}: now=true"));
+        // Settings picks up a new version by itself (Leonardo
+        // v0.1.94): opening Settings re-checks GitHub in the
+        // background, no Check now click needed. A check from
+        // the last minute is not repeated, and a known release
+        // or a running download is left alone.
+        if self.settings.check_updates_on_open && self.update_release.is_none()
+            && !self.update_checking && self.update_rx.is_none()
+            && now_ms().saturating_sub(self.last_update_check_ms) > 60_000 {
+            self.check_update_now();
+        }
     }
     fn close_settings(&mut self, ctx: &egui::Context, reason: &str) {
         log(&format!("settings close via {reason}: was={}", self.show_settings));
@@ -1860,8 +1870,8 @@ impl App {
         self.money(ui, l.amount, &l.currency, d::LISTING_ICON_SIZE,
                    d::LISTING_FONT_SIZE, col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
         // Parenthetical conversion (Leonardo v0.1.92): Divine
-        // reads (49  Chaos), Chaos reads (128  Exalted),
-        // Mirror/Hinekora read (812  Divine). Text only inside
+        // reads ( 49  Chaos ), Chaos reads ( 128  Exalted ),
+        // Mirror/Hinekora read ( 812  Divine ). Text only inside
         // the parentheses, no currency image, never ending in
         // Orb, more breathing room after the price and between
         // the number and the written currency.
@@ -1870,9 +1880,11 @@ impl App {
                 self.settings.chaos_per_divine) {
             ui.add_space(10.0);
             ui.label(txt("(", d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+            ui.add_space(5.0);
             ui.label(txt(&format_amount(amt), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
             ui.add_space(8.0);
             ui.label(txt(conversion_name(cur), 11.0, col(d::AGE_COLOR)));
+            ui.add_space(5.0);
             ui.label(txt(")", d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
         }
     }
@@ -2921,7 +2933,8 @@ impl App {
         // Exact fit for every mod row, top aligned beside the
         // overlay, capped only by the monitor itself.
         let height = (d::compare_panel_height(rune_rows, groups, rows_h, row_count)
-            + if can_travel { d::COMPARE_TRAVEL_ROW_H } else { 0.0 })
+            + d::COMPARE_TRAVEL_ROW_H
+            + if travel_status.is_empty() { 0.0 } else { 18.0 })
             .clamp(250.0, monitor_h.max(outer.height()).max(760.0));
         let mut x = outer.left() - d::COMPARE_WIDTH - d::COMPARE_GAP_FROM_OVERLAY;
         if x < 0.0 { x = outer.right() + d::COMPARE_GAP_FROM_OVERLAY; }
@@ -3531,7 +3544,12 @@ impl App {
                         ui.label(txt("When a new version is on GitHub, Update now downloads it, installs it in place and restarts Vaal Value by itself. Your league, hotkeys and login stay saved.", 10.5, MUTED));
                         ui.label(txt(&format!("Installed version: v{VERSION}"), 11.0, MUTED));
                         if let Some(release) = self.update_release.clone() {
-                            ui.label(bold(&format!("Update {} available", release.version), 13.0, SOFT_GOLD));
+                            // Approved clean design (Leonardo
+                            // 2026-12-25): gold heading, one line,
+                            // thin gold progress bar, no stock
+                            // egui bar. Font unchanged.
+                            ui.label(bold("Update available", 20.0, SOFT_GOLD));
+                            ui.label(txt(&format!("Version {} is ready. Your settings stay.", release.version), 12.0, TEXT));
                             let notes: String = release.changelog.lines()
                                 .filter(|l| !l.trim().is_empty()).take(6)
                                 .collect::<Vec<_>>().join("\n");
@@ -3539,13 +3557,14 @@ impl App {
                                 ui.label(txt(&notes, 10.5, MUTED));
                             }
                             if self.update_rx.is_some() {
-                                ui.label(txt(&self.update_status, 12.0, TEXT));
                                 if let Some((done, total)) = self.update_progress {
                                     if total > 0 {
-                                        let frac = done as f32 / total as f32;
-                                        ui.add(egui::ProgressBar::new(frac)
-                                            .text(format!("{:.0}%", frac * 100.0)));
+                                        clean_progress(ui, done, total);
+                                    } else {
+                                        ui.label(txt(&self.update_status, 12.0, TEXT));
                                     }
+                                } else {
+                                    ui.label(txt(&self.update_status, 12.0, TEXT));
                                 }
                             } else if release.can_auto_update() {
                                 if primary_button(ui, "Update now").clicked() {
@@ -4208,6 +4227,36 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         row_top - d::MOD_PADDING_Y + 0.5,
         egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
 }
+/// Approved clean update progress (Leonardo 2026-12-25):
+/// Downloading left, percent right in gold, 6px rounded track
+/// with gold fill, MB count below. Replaces the stock egui
+/// ProgressBar. Font unchanged.
+fn clean_progress(ui: &mut egui::Ui, done: u64, total: u64) {
+    let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        ui.label(txt("Downloading", 12.0, TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(bold(&format!("{:.0}%", frac * 100.0), 12.0, SOFT_GOLD));
+        });
+    });
+    ui.add_space(6.0);
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 3.0, egui::Color32::from_rgb(0x14, 0x1a, 0x26));
+    if frac > 0.0 {
+        let fill = egui::Rect::from_min_size(rect.min,
+            egui::vec2((rect.width() * frac).max(6.0), 6.0));
+        ui.painter().rect_filled(fill, 3.0, SOFT_GOLD);
+    }
+    ui.add_space(6.0);
+    ui.label(txt(&format!("{} of {}",
+        format_mb(done), format_mb(total)), 11.0, MUTED));
+}
+fn format_mb(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    if mb >= 10.0 { format!("{mb:.1} MB") } else { format!("{mb:.2} MB") }
+}
 /// Listed age always reads with ago and breathing room before
 /// it: 20h  ago (Leonardo v0.1.91, spacing v0.1.92).
 fn age_text(age_minutes: f64) -> String {
@@ -4275,10 +4324,26 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         ui.cursor().left() + total_w), y,
         egui::Stroke::new(2.0_f32, col(d::LEAGUE_COLOR)));
     ui.add_space(10.0);
-    // Travel to Hideout only where the trade site shows it:
-    // securable instant listing with a live hideout token.
-    if can_travel {
+    // Seller name (Leonardo v0.1.94) plus Travel to Hideout
+    // aligned to the right, approved design. Travel only where
+    // the trade site shows it: securable instant listing with a
+    // live hideout token, never on an own listing.
+    {
+        let seller = compare.listing.seller.trim();
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            if !seller.is_empty() {
+                ui.label(txt("Seller: ", 13.0, col(d::APP_TEXT)));
+                let avail = (ui.available_width()
+                    - if can_travel { 206.0 } else { 0.0 }).max(60.0);
+                cell(ui, avail, 20.0,
+                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(bold(seller, 13.0,
+                        col(d::APP_TEXT))).truncate());
+                });
+            }
+            if can_travel {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             let (rect, resp) = ui.allocate_exact_size(
                 egui::vec2(196.0, 34.0),
@@ -4300,13 +4365,15 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
             if resp.clicked() && !travel_in_flight {
                 travel_clicked = true;
             }
-            if !travel_status.is_empty() {
-                ui.add_space(10.0);
-                ui.add(egui::Label::new(txt(travel_status, 11.0,
-                    col(d::TOP_TEXT))).truncate());
+                });
             }
         });
-        ui.add_space(d::COMPARE_TRAVEL_ROW_H - 34.0);
+        if !travel_status.is_empty() {
+            ui.add(egui::Label::new(txt(travel_status, 11.0,
+                col(d::TOP_TEXT))).truncate());
+        }
+        ui.add_space(if can_travel { d::COMPARE_TRAVEL_ROW_H - 34.0 }
+            else { d::COMPARE_TRAVEL_ROW_H - 20.0 });
     }
     let listing = &compare.listing;
     let li = &listing.item;
@@ -4752,9 +4819,14 @@ impl eframe::App for App {
         // Tray-resident for days: re-check GitHub every 6 hours
         // whenever a frame runs, so a new version still surfaces
         // with its Update now button without reopening the app.
+        // With Settings open it re-checks every 5 minutes, so
+        // the Updates tab picks a new version up by itself
+        // while Leonardo is looking at it (v0.1.94).
+        let recheck_ms = if self.show_settings { 5 * 60 * 1000 }
+            else { 6 * 60 * 60 * 1000 };
         if self.settings.check_updates_on_open && self.update_release.is_none()
             && !self.update_checking && self.update_rx.is_none()
-            && now_ms().saturating_sub(self.last_update_check_ms) > 6 * 60 * 60 * 1000 {
+            && now_ms().saturating_sub(self.last_update_check_ms) > recheck_ms {
             self.check_update_now();
         }
         if !self.visuals_set {
