@@ -135,6 +135,19 @@ impl MouseLeaveTracker {
     }
 }
 
+/// Any surface on screen right now? When false the window is
+/// hidden in the tray and update() must do no rendering, no
+/// texture work and schedule no repaint polls: Leonardo saw CPU
+/// fall to 0 with the overlay open and climb back to 12% after
+/// closing it, because the hidden window kept painting the full
+/// overlay on every wake. Toast pending counts: it polls for
+/// PoE2 foreground to place the toast.
+pub fn surface_visible(overlay_visible: bool, settings: bool,
+                       tray_menu: bool, toast: bool,
+                       toast_pending: bool) -> bool {
+    overlay_visible || settings || tray_menu || toast || toast_pending
+}
+
 /// Hover-to-activate edge detector for the Search button
 /// (Leonardo: entering Search with the mouse searches, no click
 /// needed). Fires once on the entering edge only: staying
@@ -202,6 +215,16 @@ mod tests {
         assert!(!h.on_hover(true));
         assert!(!h.on_hover(false));
         assert!(h.on_hover(true));
+    }
+    #[test] fn hidden_tray_surface_renders_nothing() {
+        // Closed overlay, nothing else up: no surface, so the
+        // hidden window must not paint or poll (CPU 12% closed).
+        assert!(!surface_visible(false, false, false, false, false));
+        assert!(surface_visible(true, false, false, false, false));
+        assert!(surface_visible(false, true, false, false, false));
+        assert!(surface_visible(false, false, true, false, false));
+        assert!(surface_visible(false, false, false, true, false));
+        assert!(surface_visible(false, false, false, false, true));
     }
     #[test] fn chip_last_wraps_whole_never_clips() {
         // Item Level, Quality, Sockets, Corrupted fit; the long

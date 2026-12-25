@@ -1,3 +1,7 @@
+## 0.4.8
+
+- CPU while closed (Leonardo: 0% with overlay open, back to 12% after closing, RAM stable ~59 MB): the hidden tray window kept painting the full overlay on every wake. Now when no surface is up (overlay, settings, tray menu, toast, toast pending) update() only drains hotkey/tray events and returns, no rendering, no texture work, no mouse/checking/skill repaint polls, and Ctrl presses in game no longer wake the hidden window. Quick view design unchanged, Leonardo prefers the current one.
+
 ## 0.4.2
 
 - Verisium redesign (Leonardo approved): official Expedition/Verisium art embedded beside the centered Verisium Pillar title, reward cards with 30px item art, best card in deep blue-green with a dark-green BEST PICK pill and white text overlapping its top edge, and every price as currency image plus number only, image and number center-aligned on the same height so the text never falls below the image. No currency name is written next to Verisium prices.

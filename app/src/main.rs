@@ -2026,6 +2026,12 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
     picked
 }
 
+fn app_surface_visible(app: &App) -> bool {
+    vaal_core::overlay::surface_visible(app.overlay.visible,
+        app.show_settings, app.show_tray_menu, app.show_ready_toast,
+        app.toast_pending)
+}
+
 fn hotkey_warning_text(error: &str) -> String {
     format!("Keyboard hook failed to install ({error}). Hotkeys will not work; open Settings, Hotkeys for the self test and send the log file.")
 }
@@ -3911,9 +3917,9 @@ impl App {
         });
     }
 
-    fn poll_update(&mut self, ctx: &egui::Context) {
+    fn poll_update(&mut self, ctx: &egui::Context, surface: bool) {
         let Some(rx) = &self.update_rx else { return };
-        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        if surface { ctx.request_repaint_after(std::time::Duration::from_millis(120)); }
         loop {
             match rx.try_recv() {
                 Ok(UpdateEvent::Progress(done, total)) => {
@@ -3967,7 +3973,7 @@ impl App {
     /// settings tab renders: capture finishing while settings is
     /// hidden used to sit in the channel and the status never
     /// changed on screen.
-    fn poll_login(&mut self, ctx: &egui::Context) {
+    fn poll_login(&mut self, ctx: &egui::Context, surface: bool) {
         if let Some(rx) = &self.login_rx {
             match rx.try_recv() {
                 Ok(Ok((sess, account))) => {
@@ -3997,7 +4003,7 @@ impl App {
                 Err(_) => {} // repaint scheduled below, once
             }
         }
-        if self.login_rx.is_some() {
+        if surface && self.login_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
@@ -5699,7 +5705,7 @@ impl eframe::App for App {
         // queued repaint requests instead of painting each one;
         // the first frame after idle is never delayed because the
         // last frame start is long past.
-        {
+        if app_surface_visible(self) {
             let active = ctx.input(|i| !i.events.is_empty()
                 || i.smooth_scroll_delta != egui::Vec2::ZERO);
             let min_period_ms: u64 = if active { 40 } else { 160 };
@@ -5723,8 +5729,9 @@ impl eframe::App for App {
             self.overlay.hide();
             self.mouse_leave.reset();
         }
-        self.poll_login(ctx);
-        self.poll_update(ctx);
+        let surface = app_surface_visible(self);
+        self.poll_login(ctx, surface);
+        self.poll_update(ctx, surface);
         if let Ok(mut slot) = self.update_slot.lock() {
             // Some means the check finished: release, up to date
             // or a visible failure (private repo 404). Checking
@@ -5797,8 +5804,9 @@ impl eframe::App for App {
         if frame_now.saturating_sub(self.frame_window_start_ms) >= 1000 {
             let fps = self.frame_count;
             if cfg!(debug_assertions) || fps > 8 {
-                log(&format!("repaint fps={fps} checking={} settings={} causes={:?}",
+                log(&format!("repaint fps={fps} checking={} settings={} visible={} causes={:?}",
                     lock_state(&self.state).checking, self.show_settings,
+                    app_surface_visible(self),
                     ctx.repaint_causes()));
             }
             self.frame_count = 0;
@@ -5813,7 +5821,7 @@ impl eframe::App for App {
         // Overlay-only texture work skipped in settings: cloning
         // skill/currency image bytes and locking state every
         // settings frame taxed the native drag (lag profile).
-        if !self.show_settings && !self.show_tray_menu {
+        if app_surface_visible(self) && !self.show_settings && !self.show_tray_menu {
         // Granted skill texture keyed by skill name. Fetched icon wins;
         // embedded Cast on Critical art is only its offline fallback.
         {
@@ -5894,7 +5902,7 @@ impl eframe::App for App {
         // Overlay-only texture work is skipped in settings: the
         // item/listing byte clones below ran every settings frame
         // for a panel that is not even on screen (lag feel).
-        if !self.show_settings {
+        if app_surface_visible(self) && !self.show_settings {
         // Specific socketable icons decode on UI thread, by name.
         {
             let downloaded: Vec<(String, Vec<u8>)> = {
@@ -6114,6 +6122,16 @@ impl eframe::App for App {
             self.hotkey_warning = if status.hook_active || status.hook_error.is_empty() {
                 String::new()
             } else { hotkey_warning_text(&status.hook_error) };
+        }
+        // Hidden in tray (Leonardo: CPU 0 open, 12% closed):
+        // events above are drained so hotkey/tray can show us,
+        // but a hidden window renders nothing, runs no mouse,
+        // checking or skill polls and schedules no repaint.
+        // Whatever wakes egui while hidden now costs ~nothing.
+        if !app_surface_visible(self) {
+            self.compare = None; self.compare_pinned = false;
+            self.compare_panel_hovered = false;
+            return;
         }
         // Close button hides to tray, app and hotkeys stay alive.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit {
@@ -6871,9 +6889,15 @@ unsafe extern "system" fn keyboard_hook_proc(
     if matches!(wparam, WM_KEYUP | WM_SYSKEYUP) {
         if matches!(vk, 0x11 | 0xA2 | 0xA3) {
             CTRL_HELD_HOOK.store(false, std::sync::atomic::Ordering::SeqCst);
-            // Wake UI so normal mouse-leave/focus rules resume.
-            if let Ok(st) = hook_state().lock() {
-                if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+            // Wake UI so normal mouse-leave/focus rules resume,
+            // only while a surface is up: Ctrl in game with the
+            // overlay closed must not wake the hidden window.
+            #[link(name = "user32")] extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
+            let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void;
+            if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+                if let Ok(st) = hook_state().lock() {
+                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+                }
             }
         }
         if let Ok(mut st) = hook_state().lock() { st.down.remove(&vk); }
@@ -6884,8 +6908,12 @@ unsafe extern "system" fn keyboard_hook_proc(
     }
     if matches!(vk, 0x11 | 0xA2 | 0xA3) {
         CTRL_HELD_HOOK.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(st) = hook_state().lock() {
-            if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+        #[link(name = "user32")] extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
+        let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void;
+        if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+            if let Ok(st) = hook_state().lock() {
+                if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+            }
         }
     }
     // Modifier keys themselves never trigger.
