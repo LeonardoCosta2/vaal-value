@@ -2709,9 +2709,12 @@ impl App {
                 cell(ui, d::META_WIDTH + 40.0, item_row_h,
                     egui::Layout::top_down(egui::Align::Max), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    // 7-day trend: Lucide chevrons-up green when
-                    // rising, chevrons-down red when falling,
-                    // percent and sparkline (Leonardo).
+                    // 7-day trend, approved design 2026-12-25:
+                    // Lucide chevrons-up green / chevrons-down red,
+                    // 15px chevron aligned with the number and
+                    // lightly glued to it, "5 %" with the percent
+                    // sign at the same height as the digit, and a
+                    // 4px margin below the percent row.
                     if let Some(trend) = &state.unique_trend {
                         let rising = trend.total_change >= 0.0;
                         let color = if rising { GREEN }
@@ -2719,12 +2722,12 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(13.0, 13.0), egui::Sense::hover());
+                                egui::vec2(15.0, 15.0), egui::Sense::hover());
                             lucide_icon_at(ui,
                                 if rising { "chevrons-up" } else { "chevrons-down" },
-                                rect.center(), 13.0, color);
-                            ui.add_space(3.0);
-                            ui.label(bold(&format!("{:.0}%", trend.total_change.abs()),
+                                rect.center(), 15.0, color);
+                            ui.add_space(1.0);
+                            ui.label(bold(&format!("{:.0} %", trend.total_change.abs()),
                                 12.0, color));
                             ui.add_space(8.0);
                             // Sparkline from the daily samples.
@@ -2743,6 +2746,7 @@ impl App {
                             ui.painter().add(egui::Shape::line(pts,
                                 egui::Stroke::new(1.6_f32, color)));
                         });
+                        ui.add_space(4.0);
                         ui.label(txt("Last 7 days", 11.0, col(d::TOP_TEXT)));
                         ui.add_space(4.0);
                     }
@@ -7186,6 +7190,11 @@ mod embedded_icon_tests {
         assert!(src.contains("\"chevrons-up\""));
         assert!(src.contains("\"chevrons-down\""));
         assert!(src.contains("Last 7 days"));
+        // Approved spacing: 15px chevron glued to the number,
+        // "5 %" same-height percent, 4px margin below the row.
+        assert!(src.contains("egui::vec2(15.0, 15.0)"));
+        assert!(src.contains("rect.center(), 15.0, color"));
+        assert!(src.contains(r#"{:.0} %"#));
     }
 
     #[test] fn origin_icons_decode() {
