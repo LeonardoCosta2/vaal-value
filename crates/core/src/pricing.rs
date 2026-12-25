@@ -212,11 +212,49 @@ pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate
     estimate(&comparable)
 }
 
-/// Suggested price built to actually sell. Asking and instant
-/// listings both count, instant weighted double in fair value,
-/// inflated/duplicate/stale removed, in demand and gone raise
-/// demand, suggested below fair, quick below suggested with a floor.
-/// Never a guaranteed sale: chance and expected time only.
+/// Age weight for fair value: a listing from the last hours is
+/// the live market, a days-old unsold listing is weak evidence.
+/// Stale cheap listings must never drag the suggestion far below
+/// the fresh comparable cluster (Honour amulet v0.1.68: 5 Chaos
+/// 1d and 15 Chaos 4d beside fresh 4 Divine 4h / 5 Divine 55m
+/// suggested 14 Chaos, nowhere near the fresh market).
+fn age_weight(age_minutes: f64) -> f64 {
+    if age_minutes <= 360.0 { 3.0 }
+    else if age_minutes <= 1440.0 { 2.0 }
+    else if age_minutes <= 4320.0 { 1.0 }
+    else { 0.5 }
+}
+/// Weighted median: smallest price whose cumulative weight
+/// reaches half the total, averaging with the next price on an
+/// exact half so equal-weight samples keep the classic median.
+fn weighted_median(mut rows: Vec<(f64, f64)>) -> f64 {
+    if rows.is_empty() { return 0.0; }
+    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let total: f64 = rows.iter().map(|r| r.1).sum();
+    let half = total / 2.0;
+    let mut cum = 0.0;
+    for i in 0..rows.len() {
+        cum += rows[i].1;
+        if cum >= half - 1e-9 {
+            if (cum - half).abs() < 1e-9 && i + 1 < rows.len() {
+                return (rows[i].0 + rows[i + 1].0) / 2.0;
+            }
+            return rows[i].0;
+        }
+    }
+    rows[rows.len() - 1].0
+}
+
+/// Suggested price built to actually sell. Listings arrive in
+/// seller currency and are compared converted to Divine, so a
+/// 5 Chaos listing and a 4 Divine listing sit on one scale.
+/// Fresh listings anchor the market: stale (>3d) listings drop
+/// out when at least two fresh ones exist, fair value is an
+/// age-and-instant weighted median, isolated far-under listings
+/// are bait and leave the sample entirely, and with a fresh
+/// cluster of two or more the suggestion never sits far below
+/// the cheapest fresh comparable. Display currency follows the
+/// fresh anchor listing, never a stale-currency majority.
 pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let mut ignored = 0usize;
     // Dedupe same seller + same price (price fixing / duplicates).
@@ -228,51 +266,84 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         pool.push(l);
     }
     if pool.is_empty() { return None; }
-    let med = median(pool.iter().map(|l| l.price_divine).collect());
-    // Remove inflated: above 2.5x median. Remove stale: older than 3 days
-    // unless nothing fresher exists.
+    // Stale listings are unsold for a reason. With two or more
+    // fresh (<=3d) listings they leave the sample; alone they
+    // still price the item rather than inventing nothing.
     let fresh: Vec<&&Listing> = pool.iter().filter(|l| l.age_minutes <= 4320.0).collect();
-    let base: Vec<&&Listing> = if fresh.len() >= 3 { fresh } else { pool.iter().collect() };
+    let base: Vec<&&Listing> = if fresh.len() >= 2 {
+        ignored += pool.len() - fresh.len();
+        fresh
+    } else { pool.iter().collect() };
+    // Remove inflated: above 2.5x the base median (35 Divine
+    // beside a 4-5 Divine fresh cluster never sets fair value).
+    let med = median(base.iter().map(|l| l.price_divine).collect());
     let mut valid: Vec<&&Listing> = Vec::new();
     for l in base {
-        if l.price_divine > med * 2.5 && med > 0.0 { ignored += 1; } else { valid.push(l); }
+        if med > 0.0 && l.price_divine > med * 2.5 { ignored += 1; } else { valid.push(l); }
     }
     if valid.is_empty() { return None; }
+    // Bait: an isolated listing far under the next one and far
+    // under the sample median is price fixing or a stale bargain
+    // nobody can actually buy. It leaves the sample completely,
+    // fair included, and the note says so. Repeat while the new
+    // cheapest is still isolated (5 Chaos then 15 Chaos under a
+    // 4 Divine cluster). Three fresh listings are enough to
+    // judge: the old >=4 rule let the Honour 5 Chaos listing
+    // anchor the whole suggestion.
+    let sample_med = median(valid.iter().map(|l| l.price_divine).collect());
+    let mut note = String::new();
+    loop {
+        let mut fresh_sorted: Vec<&&Listing> = valid.iter()
+            .filter(|l| l.age_minutes <= 4320.0).copied().collect();
+        if fresh_sorted.is_empty() { fresh_sorted = valid.clone(); }
+        fresh_sorted.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine).unwrap());
+        if fresh_sorted.len() < 3 { break; }
+        let (cheapest, next) = (fresh_sorted[0], fresh_sorted[1]);
+        if cheapest.price_divine < next.price_divine * 0.5
+            && cheapest.price_divine < sample_med * 0.5 {
+            note = format!(
+                "Cheapest listing at {:.3} Divine ignored as likely bait, far under the next listing. Quick is anchored under the next valid listing instead.",
+                cheapest.price_divine);
+            ignored += 1;
+            let drop_key = (cheapest.seller.clone(), cheapest.price_divine);
+            valid.retain(|l| !(l.seller == drop_key.0
+                && (l.price_divine - drop_key.1).abs() < 1e-9));
+            if valid.is_empty() { return None; }
+        } else { break; }
+    }
     let prices: Vec<f64> = valid.iter().map(|l| l.price_divine).collect();
-    // Instant buyout is executable now, asking needs a whisper:
-    // instant counts double in fair, asking still anchors market.
-    let fair = median(valid.iter().flat_map(|l| {
-        if l.instant_buyout { vec![l.price_divine, l.price_divine] }
-        else { vec![l.price_divine] }
+    // Fair: instant buyout is executable now (double), asking
+    // needs a whisper; fresher listings weigh more (age_weight).
+    let mut fair = weighted_median(valid.iter().map(|l| {
+        (l.price_divine,
+         age_weight(l.age_minutes) * if l.instant_buyout { 2.0 } else { 1.0 })
     }).collect());
     let demand = valid.iter().filter(|l| l.in_demand || l.gone).count() as f64;
     let demand_boost = (demand / valid.len() as f64).min(0.5);
-    // Cheapest valid FRESH listing anchors the sell prices. The old
-    // floor max(cheapest*0.85, fair*0.70) pushed Quick UP toward the
-    // median: cheapest 30 with median ~47 gave Quick 39, above a
-    // listing anyone can buy right now. That can never sell first.
-    let mut fresh_prices: Vec<f64> = valid.iter()
-        .filter(|l| l.age_minutes <= 4320.0)
-        .map(|l| l.price_divine).collect();
-    if fresh_prices.is_empty() { fresh_prices = prices.clone(); }
-    fresh_prices.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let cheapest = fresh_prices[0];
-    // One extreme low outlier far under both median and the next
-    // listing is likely bait/price fixing: anchor on the next
-    // listing instead and say so, never silently price above a
-    // real cheapest without explanation.
-    let (anchor, note) = if fresh_prices.len() >= 4
-        && cheapest < fair * 0.5
-        && fresh_prices[1] > cheapest * 1.8 {
-        (fresh_prices[1], format!(
-            "Cheapest listing at {:.3} Divine ignored as likely bait, far under the next listing. Quick is anchored under the next valid listing instead.", cheapest))
-    } else { (cheapest, String::new()) };
+    // Fresh market anchor: cheapest remaining fresh comparable.
+    let mut fresh_valid: Vec<&&Listing> = valid.iter()
+        .filter(|l| l.age_minutes <= 4320.0).copied().collect();
+    if fresh_valid.is_empty() { fresh_valid = valid.clone(); }
+    fresh_valid.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine).unwrap());
+    let anchor_listing = fresh_valid[0];
+    let anchor = anchor_listing.price_divine;
+    let cheapest = anchor;
+    // A fresh cluster (two or more fresh listings within 1.6x of
+    // the anchor) is the real market: the suggestion floors at
+    // 88% of the anchor and fair never reads below the cluster,
+    // whatever stale listings survived into the sample.
+    let cluster = fresh_valid.iter()
+        .filter(|l| l.price_divine <= anchor * 1.6).count() >= 2;
+    if cluster { fair = fair.max(anchor * 0.97); }
     // Scale-aware: values are in Divine, a 10 Exalted ring is 0.034
     // Divine. Never floor to 1; round relative to magnitude.
-    // Suggested sits at most just above the cheapest valid listing
-    // (it must compete with it), Quick strictly below it.
+    // Suggested sits at most just above the cheapest fresh
+    // comparable (it must compete with it), Quick strictly below.
     let mut suggested = (fair * (0.91 + demand_boost * 0.06)).min(anchor * 1.05);
-    if suggested >= fair { suggested = fair * 0.91; }
+    if cluster { suggested = suggested.max(anchor * 0.88); }
+    if suggested >= fair {
+        suggested = (fair * 0.91).max(if cluster { anchor * 0.88 } else { 0.0 });
+    }
     let quick_cap = (anchor * 0.95).min(suggested * 0.92);
     let floor = (fair * 0.70).min(quick_cap);
     let mut quick = (fair * 0.83).clamp(floor, quick_cap);
@@ -296,16 +367,21 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         .min(suggested - step_rel(suggested))
         .min(anchor - step_rel(anchor));
     let chance = (78.0 + demand_boost * 30.0).min(94.0) as u32;
-    // Dominant currency among valid listings (mode). Cheap ring
-    // listed in Exalted suggests Exalted, Chaos listings suggest
-    // Chaos, Divine only when listings/value are Divine-scale.
-    let mut counts: std::collections::HashMap<&str, usize> = Default::default();
-    for l in &valid { *counts.entry(l.currency.as_str()).or_default() += 1; }
-    let currency = counts.into_iter().max_by_key(|(_, c)| *c)
-        .map(|(c, _)| c.to_string()).unwrap_or_else(|| "divine".into());
-    let units_per_divine = median(valid.iter()
-        .filter(|l| l.currency == currency && l.price_divine > 0.0 && l.amount > 0.0)
-        .map(|l| l.amount / l.price_divine).collect());
+    // Display currency follows the fresh anchor listing: stale
+    // Chaos listings outvoting fresh Divine ones by count is how
+    // a 4 Divine market suggested 14 Chaos. Magnitude guard: a
+    // Divine-scale suggestion shows Divine when Divine listings
+    // exist in the sample, never thousands of Exalted.
+    let mut currency = anchor_listing.currency.clone();
+    if suggested >= 2.0 && currency != "divine"
+        && valid.iter().any(|l| l.currency == "divine") {
+        currency = "divine".into();
+    }
+    let units_per_divine = if currency == "divine" { 1.0 } else {
+        median(valid.iter()
+            .filter(|l| l.currency == currency && l.price_divine > 0.0 && l.amount > 0.0)
+            .map(|l| l.amount / l.price_divine).collect())
+    };
     let factor = if units_per_divine > 0.0 { units_per_divine } else { 1.0 };
     let amt = |v: f64| { let a = v * factor;
         if a >= 10.0 { a.round() } else { (a * 10.0).round() / 10.0 } };
@@ -320,8 +396,14 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let quick_amount = amt(quick)
         .min(suggested_amount - step_amt)
         .min(((anchor_amount - step_amt) / step_amt).floor() * step_amt);
+    let inputs: Vec<String> = listings.iter()
+        .filter(|l| l.price_divine > 0.0)
+        .map(|l| format!("{} {}={:.3}div age={:.0}m", l.amount, l.currency, l.price_divine, l.age_minutes))
+        .collect();
     crate::log::log(&format!(
-        "estimate inputs valid_prices_divine={prices:?} fresh_cheapest={cheapest:.4} anchor={anchor:.4} fair={fair:.4} currency={currency} units_per_divine={factor:.4} outputs quick={quick:.4} suggested={suggested:.4} fair={fair_r:.4} patient={patient:.4} amounts quick={quick_amount} suggested={suggested_amount} fair={fair_amount} patient={patient_amount} note={note:?}"));
+        "estimate inputs listings=[{}] valid_prices_divine={prices:?} fresh_anchor={anchor:.4} cluster={cluster} fair={fair:.4} currency={currency} units_per_divine={factor:.4} outputs quick={quick:.4} suggested={suggested:.4} fair={fair_r:.4} patient={patient:.4} amounts quick={quick_amount} suggested={suggested_amount} fair={fair_amount} patient={patient_amount} note={note:?}",
+        inputs.join(", ")));
+    let _ = cheapest;
     Some(Estimate {
         suggested, quick, fair: fair_r, patient,
         sell_chance: chance,
@@ -442,6 +524,55 @@ mod tests {
         }).collect();
         let e = estimate_comparable(&item, &v).expect("5 belt listings must suggest");
         assert!(e.suggested > 0.0 && e.suggested_amount > 0.0, "{e:?}");
+    }
+    #[test] fn honour_amulet_fresh_cluster_never_suggests_stale_chaos() {
+        // Leonardo v0.1.68 screenshot, listings pulled correctly,
+        // only the suggestion was wrong: 5 Chaos 1d, 15 Chaos 4d,
+        // 1 Divine 6d, 4 Divine 4h, 5 Divine 55m, 35 Divine 7h
+        // suggested Chaos 14 (Quick 12, Fair 15). The fresh market
+        // is 4-5 Divine; stale Chaos listings and the isolated
+        // 5 Chaos bait must never anchor the suggestion.
+        let rate = 23.57; // chaos per divine
+        let mk = |amount: f64, cur: &str, age: f64, seller: &str| {
+            let price = if cur == "chaos" { amount / rate } else { amount };
+            let mut x = l(price, age, seller);
+            x.amount = amount; x.currency = cur.into(); x
+        };
+        let v = vec![
+            mk(5.0, "chaos", 1440.0, "a"),
+            mk(15.0, "chaos", 5760.0, "b"),
+            mk(1.0, "divine", 8640.0, "c"),
+            mk(4.0, "divine", 240.0, "d"),
+            mk(5.0, "divine", 55.0, "e"),
+            mk(35.0, "divine", 420.0, "f"),
+        ];
+        let e = estimate(&v).unwrap();
+        assert_eq!(e.currency, "divine", "fresh anchor currency, never stale chaos majority: {e:?}");
+        assert!((3.2..=4.2).contains(&e.suggested), "suggested near fresh 4 Divine cluster: {e:?}");
+        assert!(e.quick >= 3.0 && e.quick < e.suggested, "{e:?}");
+        assert!(e.fair >= 3.8 && e.suggested < e.fair && e.fair < e.patient, "{e:?}");
+        assert!(!e.note.is_empty(), "bait exclusion explained: {e:?}");
+        // Same market with the cheap listings fresh too: both
+        // isolated lows drop, suggestion still anchors on 4 Divine.
+        let v2 = vec![
+            mk(5.0, "chaos", 60.0, "a"),
+            mk(15.0, "chaos", 90.0, "b"),
+            mk(4.0, "divine", 240.0, "d"),
+            mk(5.0, "divine", 55.0, "e"),
+        ];
+        let e2 = estimate(&v2).unwrap();
+        assert_eq!(e2.currency, "divine", "{e2:?}");
+        assert!((3.2..=4.2).contains(&e2.suggested), "{e2:?}");
+    }
+    #[test] fn stale_cheap_never_drags_below_fresh_cluster() {
+        // Two fresh listings at 20/22, stale unsold at 8/9/10:
+        // suggestion stays near the fresh market, not the stale.
+        let mut v = vec![l(20.0, 60.0, "f1"), l(22.0, 120.0, "f2")];
+        v.extend([8.0, 9.0, 10.0].iter().enumerate()
+            .map(|(i, p)| l(*p, 9999.0, &format!("old{i}"))));
+        let e = estimate(&v).unwrap();
+        assert!(e.suggested >= 17.0, "fresh cluster floor: {e:?}");
+        assert!(e.quick < e.suggested && e.suggested < e.fair, "{e:?}");
     }
     #[test] fn empty_is_none_never_invented() { assert!(estimate(&[]).is_none()); }
     #[test] fn one_to_three_comparable_listings_still_suggest() {
