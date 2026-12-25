@@ -1686,17 +1686,29 @@ impl App {
                         });
                     }
                     ui.add_space(d::ITEM_SUB_MARGIN_TOP);
-                    let sub = match item.item_level {
+                    // Wombgift EE2 header: exact name + ilvl,
+                    // never "Currency Lavish Wombgift".
+                    let sub = if trade::is_wombgift(item) {
+                        match item.item_level {
+                            Some(il) => format!("Exact {} · Item Level {il}", item.name),
+                            None => format!("Exact {}", item.name),
+                        }
+                    } else { match item.item_level {
                         Some(il) => format!("{} {} · Item Level {}", item.rarity, item.base, il),
                         None => format!("{} {}", item.rarity, item.base),
-                    };
+                    } };
                     ui.add(egui::Label::new(txt(&sub,
                         d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR))).truncate());
                     ui.add_space(6.0);
                     let cat = trade::category_label(&item.item_class);
                     // Tablet header like EE2: exact base and
                     // corrupted state, never generic Category.
-                    let mut parts = if trade::is_tablet(item) {
+                    let mut parts = if trade::is_wombgift(item) {
+                        vec![match item.item_level {
+                            Some(il) => format!("Item Level: {il}"),
+                            None => "Wombgift".into(),
+                        }]
+                    } else if trade::is_tablet(item) {
                         vec![format!("Exact {} \u{b7} {}", item.base,
                             if item.twice_corrupted { "Twice Corrupted" }
                             else if item.corrupted { "Corrupted" }
@@ -1870,7 +1882,9 @@ impl App {
             self.waystone_mods_expanded = false;
         }
         let mut waystone_expanded = self.waystone_mods_expanded;
-        band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
+        // Wombgift has no modifiers to filter: exact name + ilvl
+        // listings only, price/ilvl/listed below (EE2).
+        if !trade::is_wombgift(item) { band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             if !state.unmapped.is_empty() {
                 ui.label(txt(&format!("{} new modifier(s) not in search yet, marked New below.",
@@ -2089,7 +2103,7 @@ impl App {
                     &self.origin_icons);
             }
             if dirty { edited_item = Some(item_edit); }
-        });
+        }); }
         self.waystone_mods_expanded = waystone_expanded;
         self.editing_filter = editing_filter;
         if let Some(edited) = edited_item {

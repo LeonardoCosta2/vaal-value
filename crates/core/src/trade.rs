@@ -350,7 +350,16 @@ pub fn currency_id_for_name(name: &str) -> Option<String> {
         _ => slug,
     })
 }
+pub fn is_wombgift(item: &Item) -> bool {
+    item.item_class.trim() == "Wombgifts"
+        || item.name.trim().ends_with("Wombgift")
+        || item.base.trim().ends_with("Wombgift")
+}
 pub fn is_currency_item(item: &Item) -> bool {
+    // Wombgift clipboard rarity is Currency, but EE2 prices it
+    // as an item: exact name + ilvl instant listings, never bulk
+    // exchange (Leonardo Lavish ilvl80: 8845+, 2 Chaos listings).
+    if is_wombgift(item) { return false; }
     // Every stackable: currency, forgemarks/bloodvials (Sanguine
     // Iron, Auric Gold), essences, runes/augments, omens, catalysts,
     // fragments. All resolve through exchange + poe.ninja, never
@@ -959,8 +968,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // Wombgift like EE2: exact name (Lavish Wombgift) plus item
     // level floor, nothing else. Live trade: type + ilvl>=79
     // matched 9584 instant; name= is HTTP 400. No Base item.
-    let is_wombgift = item.item_class.trim() == "Wombgifts"
-        || item.name.ends_with("Wombgift") || item.base.ends_with("Wombgift");
+    let is_wombgift = is_wombgift(item);
     if is_wombgift {
         let exact = if !item.name.is_empty() { &item.name } else { &item.base };
         if !exact.is_empty() { query["type"] = json!(exact); }
@@ -1696,11 +1704,14 @@ mod waystone_currency_tests {
         // EE2: exact wombgift name + item level floor only.
         // Live: type="Lavish Wombgift" ilvl>=79 matched 9584
         // instant, name= is HTTP 400. No Base item.
-        let it = parse_item("Item Class: Wombgifts\nRarity: Normal\nLavish Wombgift\n--------\nItem Level: 79\n--------\nCan grow into a Currency Item on the Genesis Tree");
+        let it = parse_item("Item Class: Wombgifts\nRarity: Currency\nLavish Wombgift\n--------\nItem Level: 80\n--------\nCan grow into a Currency Item on the Genesis Tree");
+        assert!(is_wombgift(&it));
+        assert!(!is_currency_item(&it), "item search, never bulk currency");
         let body = search_body(&it);
         assert_eq!(body["query"]["type"], "Lavish Wombgift");
         assert!(body["query"].get("name").is_none());
-        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 79);
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 80);
+        assert_eq!(body["query"]["status"]["option"], "securable");
         assert!(body["query"]["filters"].get("type_filters").is_none(), "{body}");
         assert!(body["query"]["filters"]["misc_filters"]["filters"]
             .get("corrupted").is_none());
