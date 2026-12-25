@@ -2958,7 +2958,23 @@ impl App {
         let is_waystone = item.waystone_tier.is_some()
             || item.item_class == "Waystones";
         // .item grid: 64px 1fr auto, gap 12, padding 12, align center.
-        let text_h = d::ITEM_NAME_SIZE * d::LINE_HEIGHT_NORMAL
+        // Item name never truncates (Leonardo 2026-12-25): it
+        // wraps whole in the text column and the band grows by
+        // the measured galley height, same job the label paints.
+        let name_job = {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = d::item_text_width(total);
+            job.append(&item.name, 0.0, egui::TextFormat {
+                font_id: inter_bold(d::ITEM_NAME_SIZE),
+                color: col(d::ITEM_NAME_COLOR),
+                line_height: Some(d::ITEM_NAME_SIZE * d::LINE_HEIGHT_NORMAL),
+                extra_letter_spacing: d::ITEM_NAME_SIZE * d::LETTER_SPACING_EM,
+                ..Default::default() });
+            job
+        };
+        let name_h = ui.painter().layout_job(name_job).size().y
+            .max(d::ITEM_NAME_SIZE * d::LINE_HEIGHT_NORMAL);
+        let text_h = name_h
             + if item.grants_skill.is_some() {
                 d::GRANTS_MARGIN_TOP + d::GRANTS_ICON_SIZE } else { 0.0 }
             + d::ITEM_SUB_MARGIN_TOP + d::ITEM_SUB_FONT_SIZE * d::LINE_HEIGHT_NORMAL;
@@ -3010,7 +3026,8 @@ impl App {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     ui.add_space(((item_row_h - text_h) / 2.0).max(0.0));
                     ui.add(egui::Label::new(bold(&item.name,
-                        d::ITEM_NAME_SIZE, col(d::ITEM_NAME_COLOR))).truncate());
+                        d::ITEM_NAME_SIZE, col(d::ITEM_NAME_COLOR)))
+                        .wrap_mode(egui::TextWrapMode::Wrap));
                     if let Some(skill) = &item.grants_skill {
                         ui.add_space(d::GRANTS_MARGIN_TOP);
                         ui.horizontal(|ui| {
@@ -3853,9 +3870,12 @@ impl App {
             &compare.listing.item.explicit_compare());
         let tiers: Vec<Option<u8>> = your_explicit.iter().map(|m| m.tier).collect();
         let layout = d::compare_layout(d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0);
-        let rows_h: f32 = rows_implicit.iter().chain(rows_explicit.iter()).map(|row|
-            d::compare_mod_row_height(row.ours.as_deref(), row.theirs.as_deref(), layout.inner_w)
-        ).sum();
+        let rows_h: f32 = rows_implicit.iter().chain(rows_explicit.iter()).map(|row| {
+            let theirs = row.theirs.as_ref().map(|t|
+                format!("{t}{}", compare_diff(row.ours.as_deref(), t)));
+            d::compare_mod_row_height(row.ours.as_deref(),
+                theirs.as_deref(), layout.inner_w)
+        }).sum();
         let groups = (!rows_implicit.is_empty() as usize + !rows_explicit.is_empty() as usize);
         let rune_rows = compare.item.own_runes().len()
             .max(compare.listing.item.socketed.len());
@@ -5306,6 +5326,24 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
 /// card header, aligned modifier rows with shared height, tier
 /// chips and card spacing. Not a plain table (Leonardo).
 #[allow(clippy::too_many_arguments)]
+/// Diff suffix shown after the listing mod, shared by the
+/// renderer and both height estimates so a wrapped diff can
+/// never outgrow its row.
+fn compare_diff(ours: Option<&str>, theirs: &str) -> String {
+    match ours {
+        Some(a) if vaal_core::pricing::mod_template(a)
+            == vaal_core::pricing::mod_template(theirs) => {
+            let na = vaal_core::pricing::mod_numbers(a);
+            let nb = vaal_core::pricing::mod_numbers(theirs);
+            match (na.first(), nb.first()) {
+                (Some(x), Some(y)) if (y - x).abs() > f64::EPSILON =>
+                    format!("  ({:+.0})", y - x),
+                _ => String::new(),
+            }
+        }
+        _ => String::new(),
+    }
+}
 fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  rows_implicit: &[vaal_core::pricing::CompareRow],
                  rows_explicit: &[vaal_core::pricing::CompareRow],
@@ -5618,8 +5656,10 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         };
         row2(ui, d::COMPARE_GROUP_H, &mut gl, &mut gr);
         for (row_idx, row) in rows.iter().enumerate() {
+            let theirs_h = row.theirs.as_ref().map(|t|
+                format!("{t}{}", compare_diff(row.ours.as_deref(), t)));
             let h = d::compare_mod_row_height(row.ours.as_deref(),
-                row.theirs.as_deref(), col_w - d::COMPARE_CARD_PADDING * 2.0);
+                theirs_h.as_deref(), col_w - d::COMPARE_CARD_PADDING * 2.0);
             let ours = row.ours.clone();
             let theirs = row.theirs.clone();
             let verdict = row.verdict;
@@ -5684,19 +5724,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                             CompareVerdict::Worse => col(d::COMPARE_WORSE_COLOR),
                             CompareVerdict::Neutral => col(d::MOD_LINE_COLOR),
                         };
-                        let diff = match &ours2 {
-                            Some(a) if vaal_core::pricing::mod_template(a)
-                                == vaal_core::pricing::mod_template(line) => {
-                                let na = vaal_core::pricing::mod_numbers(a);
-                                let nb = vaal_core::pricing::mod_numbers(line);
-                                match (na.first(), nb.first()) {
-                                    (Some(x), Some(y)) if (y - x).abs() > f64::EPSILON =>
-                                        format!("  ({:+.0})", y - x),
-                                    _ => String::new(),
-                                }
-                            }
-                            _ => String::new(),
-                        };
+                        let diff = compare_diff(ours2.as_deref(), line);
                         let origin = listing_item.origin_of(line);
                         let color = if verdict == CompareVerdict::Neutral {
                             origin.map(|o| col(d::origin_color(o))).unwrap_or(color)

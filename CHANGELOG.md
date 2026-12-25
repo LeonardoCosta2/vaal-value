@@ -1,3 +1,8 @@
+## 0.4.23
+
+- Overlay item name never truncates: it wraps whole and the item band grows by the measured name height.
+- Quick view modifier rows get full wrapped height (19px per line), diff suffix included in the estimate, so wrapped mods and their tier chip are never clipped.
+
 ## 0.4.22
 
 - Tray Settings still dead after v0.4.21, root cause from Leonardo PC log 2026-12-25 17:31:46Z: Settings chosen in the native tray menu, then nothing for 31 seconds until he clicked again and quit. The v0.4.21 wake only queued ViewportCommand::Visible(true) through the egui Context from the input thread, but eframe applies viewport commands inside a frame and an invisible viewport never runs a frame, so the command and the TraySettings event sat queued forever. Ctrl+D always worked because the check thread ShowWindows the HWND directly. Tray Settings and Shift+Space now wake the same way, off-screen at x=-10000 with SWP_SHOWWINDOW|SWP_NOACTIVATE so winit/eframe frames run again without flashing the stale last-search framebuffer on any monitor; the UI clears, renders Settings hidden, then reveals at the real rect. Wake is a no-op when the window is already visible.

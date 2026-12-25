@@ -415,11 +415,13 @@ pub fn compare_layout(available: f32) -> CompareLayout {
 pub fn compare_row_height(ours: Option<&str>, theirs: Option<&str>,
                           name_w: f32) -> f32 {
     // Name column shows the line without its number, wrapped by
-    // words. Estimate with real word wrap at a conservative
-    // 5.9px/char (Inter 11px) so long mods never clip or overlap
+    // words. Estimate with real word wrap at 7.2px/char
+    // (Alegreya SC 11.5 small caps, measured from Leonardo
+    // screenshot: 5.9px/char undercounted wrapped lines and
+    // clipped the tier) so long mods never clip or overlap
     // the next row; both sides share the taller height.
     fn wrapped_lines(text: &str, name_w: f32) -> f32 {
-        let chars_per_line = (name_w / 5.9).max(8.0);
+        let chars_per_line = (name_w / 7.2).max(8.0);
         let mut lines = 1.0f32; let mut used = 0.0f32;
         for word in text.split_whitespace() {
             let w = word.chars().count() as f32;
@@ -435,7 +437,11 @@ pub fn compare_row_height(ours: Option<&str>, theirs: Option<&str>,
     let lines = ours.map(|t| wrapped_lines(t, name_w)).unwrap_or(1.0)
         .max(theirs.map(|t| wrapped_lines(t, name_w)).unwrap_or(1.0))
         .max(1.0);
-    lines * 15.0 + COMPARE_ROW_PADDING_Y * 2.0
+    // Real galley line height at COMPARE_MOD_SIZE is ~17px and
+    // the tier chip sits on the last line: 15px/line clipped
+    // the second/third line and its tier (Leonardo screenshot
+    // 2026-12-25, Gain 11% mod). 19px/line + padding fits.
+    lines * 19.0 + COMPARE_ROW_PADDING_Y * 2.0
 }
 
 /// Compare modifier row height used by BOTH the viewport estimate
@@ -595,6 +601,17 @@ mod tests {
         assert_eq!(compare_mod_row_height(Some("Gain 49% of Damage as Extra Chaos Damage"), None, inner),
                    compare_mod_row_height(None, Some("Gain 49% of Damage as Extra Chaos Damage"), inner));
         assert!(compare_mod_row_height(Some("+78 to maximum Mana"), Some("+40% to Fire Resistance"), inner) >= 44.0);
+        // Leonardo screenshot mods at quick width 560: two-line
+        // and three-line wrapped mods get full height, tier on
+        // the last line never clipped by the next row.
+        let inner560 = compare_layout(COMPARE_WIDTH - COMPARE_PADDING * 2.0).inner_w;
+        assert_eq!(compare_mod_row_height(
+            Some("+5 to Level of all Chaos Spell Skills"),
+            Some("+5 to Level of all Chaos Spell Skills"), inner560), 62.0);
+        assert_eq!(compare_mod_row_height(
+            Some("Gain 11% of Elemental Damage as Extra Cold Damage"),
+            Some("Gain 16% of Elemental Damage as Extra Cold Damage  (+5)"),
+            inner560), 81.0);
     }
     #[test] fn compare_panel_height_fits_all_rows() {
         // 1 implicit + 6 explicit typical belt/gloves: height
