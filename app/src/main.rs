@@ -59,7 +59,7 @@ const SOFT_GOLD: egui::Color32 = egui::Color32::from_rgb(0xd8, 0xb4, 0x5a);
 const SETTINGS_BORDER: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x4a, 0x66);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
-const OVERLAY_SIZE: [f32; 2] = [520.0, 1100.0]; // narrower overlay (Leonardo v0.1.54)
+const OVERLAY_SIZE: [f32; 2] = [480.0, 1100.0]; // narrower overlay/currency/Verisium (Leonardo 2026-12-25)
 const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
 // Wide enough that the ready line never wraps/clips
 // (Leonardo: toast text looked broken at 304).
@@ -5659,8 +5659,8 @@ impl eframe::App for App {
         // 80 settings / 65 toast): something wakes egui far faster
         // than our 250-500ms polls, and each full redraw costs
         // ~43ms on the overlay, saturating a core. Cap the frame
-        // period: 40ms while the user is actually giving input
-        // (hover, scroll, drag, keys), 160ms for input-less
+        // period: 80ms while the user is actually giving input
+        // (hover, scroll, drag, keys), 250ms for input-less
         // repaints (polls, spurious wakes). Sleeping here coalesces
         // queued repaint requests instead of painting each one;
         // the first frame after idle is never delayed because the
@@ -5668,7 +5668,7 @@ impl eframe::App for App {
         if app_surface_visible(self) {
             let active = ctx.input(|i| !i.events.is_empty()
                 || i.smooth_scroll_delta != egui::Vec2::ZERO);
-            let min_period_ms: u64 = if active { 40 } else { 160 };
+            let min_period_ms: u64 = if active { 80 } else { 250 };
             let now = now_ms();
             if self.last_frame_start_ms > 0 {
                 let elapsed = now.saturating_sub(self.last_frame_start_ms);
@@ -6261,11 +6261,11 @@ impl eframe::App for App {
             // was sampled: entering immediately, holding Ctrl and
             // leaving must see entered + exempt on the same clock.
             if !self.overlay.pinned && !self.show_settings {
-                // CPU (Leonardo 12.6%): 60ms meant 16 full UI
-                // redraws/s while merely open. Poll at 4fps while
+                // CPU (Leonardo 10-12%, log 18-22fps visible):
+                // poll at 2fps while
                 // inside/not yet entered; 10fps only during the
                 // short outside grace window before hiding.
-                let poll_ms = if inside == Some(false) && self.mouse_leave.entered { 100 } else { 250 };
+                let poll_ms = if inside == Some(false) && self.mouse_leave.entered { 100 } else { 500 };
                 ctx.request_repaint_after(std::time::Duration::from_millis(poll_ms));
             }
         }

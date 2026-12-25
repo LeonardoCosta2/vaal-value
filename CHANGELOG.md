@@ -1,3 +1,9 @@
+## 0.4.10
+
+- Narrower surfaces (Leonardo: overlay, currency, quick view and Verisium still too wide): overlay/currency/Verisium logical width 520 to 480, quick view compare width 604 to 560, grids re-solved at the new design width.
+- CPU still ~10% (checked the log on Leonardo PC): overlay visible repainted 18-22fps, causes mouse-leave poll plus egui hover responses, each full redraw ~43ms saturating a core. Frame pacing tightened to 80ms with real input and 250ms without, mouse-leave poll inside the overlay slowed to 500ms (100ms only in the short outside grace before hiding). Hover, scroll and Search-by-hover stay responsive, idle redraws drop.
+- Native tray menu hover: embedded Common Controls 6 visual-styles manifest, so Settings/League and Quit get the Windows themed light-gray hover highlight like Exiled Exchange instead of the classic unthemed menu.
+
 ## 0.4.9
 
 - Native Windows tray menu (Leonardo screenshot): right click first showed a zoomed Vaal Value/Settings fragment, then our custom popup, because that popup reused and resized the shared overlay/settings window. Tray clicks now open the real Windows context menu via TrackPopupMenuEx, with only Settings/League, a separator and Quit, like Exiled Exchange. The shared egui window is never shown or resized for the menu, so there is no zoom fragment. The chosen command returns synchronously, with a dedicated offscreen owner window so click-outside dismisses it, and double-click events queued while the modal menu was up cannot reopen it.

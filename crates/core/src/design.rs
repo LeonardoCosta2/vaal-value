@@ -85,7 +85,7 @@ pub fn waystone_stat_short_label(label: &str) -> String {
 /// Every text run sets this explicitly except .meta (1.5).
 pub const LINE_HEIGHT_NORMAL: f32 = 1.21;
 /// Reference overlay logical width the fixed grids are solved at.
-pub const DESIGN_WIDTH: f32 = 520.0;
+pub const DESIGN_WIDTH: f32 = 480.0;
 
 // .top
 pub const TOP_PADDING_Y: f32 = 10.0;
@@ -332,10 +332,10 @@ pub const FOOT_KEY_COLOR: Rgb = (0xe6, 0xe2, 0xd6); // .foot b
 pub const FOOT_READY_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 /// Fixed footer group budgets at 512 so Ready stays right on one
 /// line (key bold + space + label at 11px), gaps FOOT_GAP.
-pub const FOOT_GROUP_WIDTHS: [f32; 4] = [88.0, 104.0, 54.0, 84.0];
+pub const FOOT_GROUP_WIDTHS: [f32; 4] = [80.0, 96.0, 50.0, 76.0];
 
 // Eye hover compare panel (new surface, same design language)
-pub const COMPARE_WIDTH: f32 = 604.0;
+pub const COMPARE_WIDTH: f32 = 560.0;
 pub const COMPARE_GAP_FROM_OVERLAY: f32 = 8.0;
 pub const COMPARE_PADDING: f32 = 16.0; // general padding around whole quick preview (Leonardo)
 pub const COMPARE_CARD_GAP: f32 = 8.0;
@@ -510,6 +510,9 @@ mod tests {
         assert!(rows as f32 * WAYSTONE_STAT_CARD_H < 150.0);
     }
     #[test] fn grids_solve_exactly_at_design_width() {
+        // Leonardo 2026-12-25: surfaces still too wide.
+        assert_eq!(DESIGN_WIDTH, 480.0);
+        assert_eq!(COMPARE_WIDTH, 560.0);
         let w = DESIGN_WIDTH;
         assert_eq!(ITEM_PADDING * 2.0 + ITEM_IMG_BOX + item_text_width(w)
             + (META_WIDTH + 40.0) + ITEM_GRID_GAP * 2.0, w);
