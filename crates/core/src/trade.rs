@@ -407,9 +407,22 @@ pub fn is_currency_item(item: &Item) -> bool {
         || item.raw_text.contains("Item Class: Augments")
 }
 pub fn exchange_body(currency_id: &str) -> Value {
-    json!({ "query": { "status": { "option": "online" },
-            "have": ["divine", "exalted", "chaos"], "want": [currency_id] },
-        "sort": { "have": "asc" }, "engine": "new" })
+    exchange_bodies(&[currency_id.to_string()]).into_iter().next().unwrap()
+}
+
+/// Exchange queries split by denomination (Leonardo Medved's
+/// Saga still 85, live 2026-12-25): sort have-asc is by raw
+/// amount, so one mixed query returns a 100-row page full of
+/// 1-Divine, 1-Chaos and 1-Exalted denomination offers and the
+/// real 5-Chaos x20 cluster never enters the page, leaving
+/// stale poe.ninja in charge. Chaos+Exalted in one query lets
+/// the real cluster in; Divine alone prices expensive rows.
+pub fn exchange_bodies(currency_ids: &[String]) -> Vec<Value> {
+    [["chaos", "exalted"].as_slice(), ["divine"].as_slice()]
+        .iter().map(|have| json!({ "query": {
+            "status": { "option": "online" },
+            "have": have, "want": currency_ids },
+            "sort": { "have": "asc" }, "engine": "new" })).collect()
 }
 
 /// One exchange query for several stackables at once. The
@@ -417,9 +430,7 @@ pub fn exchange_body(currency_id: &str) -> Value {
 /// (alloys poe.ninja does not carry) in a single POST instead
 /// of one request per row, which would invite a 429.
 pub fn exchange_body_multi(currency_ids: &[String]) -> Value {
-    json!({ "query": { "status": { "option": "online" },
-            "have": ["divine", "exalted", "chaos"], "want": currency_ids },
-        "sort": { "have": "asc" }, "engine": "new" })
+    exchange_bodies(currency_ids).into_iter().next().unwrap()
 }
 
 /// Cheapest substantial offer cluster inside the sanity band
@@ -462,13 +473,23 @@ pub fn pick_cluster_price(mut offers: Vec<(f64, f64)>,
 pub fn parse_exchange_unit_prices(v: &Value, divine_in_exalted: f64,
     chaos_per_divine: f64, rates: &CurrencyRates)
     -> std::collections::HashMap<String, f64> {
+    parse_exchange_unit_prices_multi(&[v.clone()],
+        divine_in_exalted, chaos_per_divine, rates)
+}
+
+/// Offers from the split denomination queries merged before
+/// cluster picking, so the 5-Chaos cluster and Divine offers
+/// compete in one sample.
+pub fn parse_exchange_unit_prices_multi(vs: &[Value],
+    divine_in_exalted: f64, chaos_per_divine: f64,
+    rates: &CurrencyRates) -> std::collections::HashMap<String, f64> {
     let mut by_id: std::collections::HashMap<String, Vec<(f64, f64)>> =
         std::collections::HashMap::new();
-    let rows: Vec<&Value> = match &v["result"] {
-        Value::Object(map) => map.values().collect(),
+    let rows: Vec<&Value> = vs.iter().flat_map(|v| match &v["result"] {
+        Value::Object(map) => map.values().collect::<Vec<_>>(),
         Value::Array(a) => a.iter().collect(),
         _ => vec![],
-    };
+    }).collect();
     for r in rows {
         for offer in r["listing"]["offers"].as_array()
             .map(|a| a.as_slice()).unwrap_or(&[]) {
@@ -507,26 +528,28 @@ pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
         .filter(|r| *r > 0.0).map(|r| 1.0 / r).unwrap_or(0.0);
     crate::log::log(&format!(
         "expedition exchange fallback ids={ids:?} league={league}"));
-    match trade_post_json(&exchange_url(league), &exchange_body_multi(ids)) {
-        Ok(TradeResponse { status, body: v, .. })
-            if (200..300).contains(&status) => {
-            let prices = parse_exchange_unit_prices(&v,
-                divine_in_exalted, chaos_per_divine, rates);
-            crate::log::log(&format!(
-                "expedition exchange fallback http={status} priced={prices:?}"));
-            prices
-        }
-        Ok(TradeResponse { status, body: v, .. }) => {
-            crate::log::log(&format!(
-                "expedition exchange fallback http={status} body={}",
-                snippet(&v)));
-            std::collections::HashMap::new()
-        }
-        Err(e) => {
-            crate::log::log(&format!("expedition exchange fallback failed {e:?}"));
-            std::collections::HashMap::new()
+    let mut bodies = Vec::new();
+    for body in exchange_bodies(ids) {
+        match trade_post_json(&exchange_url(league), &body) {
+            Ok(TradeResponse { status, body: v, .. })
+                if (200..300).contains(&status) => bodies.push(v),
+            Ok(TradeResponse { status, body: v, .. }) => {
+                crate::log::log(&format!(
+                    "expedition exchange fallback http={status} body={}",
+                    snippet(&v)));
+                // Rate limited: stop, never hammer the second query.
+                if status == 429 { break; }
+            }
+            Err(e) => crate::log::log(&format!(
+                "expedition exchange fallback failed {e:?}")),
         }
     }
+    let prices = parse_exchange_unit_prices_multi(&bodies,
+        divine_in_exalted, chaos_per_divine, rates);
+    crate::log::log(&format!(
+        "expedition exchange fallback responses={} priced={prices:?}",
+        bodies.len()));
+    prices
 }
 
 /// Exact-name instant trade body for a Verisium gem item
@@ -1657,13 +1680,38 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     // missed Sevira/Bloodvial entirely, empty Live only.
     crate::log::log(&format!("trade exchange currency={} id={id} path=/api/trade2/exchange/poe2/{}",
         item.name, urlencode(league)));
-    let exchange = trade_post_json(&exchange_url(league), &exchange_body(&id));
-    if let Ok(TradeResponse { status, body: v, .. }) = &exchange {
+    let mut exchange_bodies_ok: Vec<Value> = Vec::new();
+    let mut exchange_status = 0u16;
+    for body in exchange_bodies(&[id.clone()]) {
+        match trade_post_json(&exchange_url(league), &body) {
+            Ok(TradeResponse { status, body: v, .. }) => {
+                exchange_status = status;
+                if (200..300).contains(&status) { exchange_bodies_ok.push(v); }
+                else {
+                    crate::log::log(&format!("trade exchange http={status} body={}, poe.ninja fallback", snippet(&v)));
+                    if status == 429 { break; }
+                }
+            }
+            Err(e) => crate::log::log(&format!("trade exchange failed {e:?}")),
+        }
+    }
+    if let Some(v) = exchange_bodies_ok.first() {
+        let status = &exchange_status;
         if (200..300).contains(status) {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64).unwrap_or(0);
             let rates = fetch_currency_rates_map(league);
-            let mut listings = parse_exchange_listings_rated(v, divine_in_exalted, chaos_per_divine, now, &rates);
+            let mut listings: Vec<Listing> = Vec::new();
+            for body in &exchange_bodies_ok {
+                for l in parse_exchange_listings_rated(body, divine_in_exalted, chaos_per_divine, now, &rates) {
+                    if !listings.iter().any(|x: &Listing| x.id == l.id
+                        && x.currency == l.currency
+                        && x.bulk_have == l.bulk_have
+                        && x.bulk_want == l.bulk_want) {
+                        listings.push(l);
+                    }
+                }
+            }
             sort_bulk_offers(&mut listings);
             let total = v["total"].as_u64().unwrap_or(listings.len() as u64);
             crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
@@ -1672,7 +1720,8 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
                 // Full response cluster first: listings truncate
                 // to 20 Divine-first rows, which would hide the
                 // real 5-Chaos Medved's Saga cluster entirely.
-                let cluster = parse_exchange_unit_prices(v, divine_in_exalted,
+                let cluster = parse_exchange_unit_prices_multi(
+                    &exchange_bodies_ok, divine_in_exalted,
                     chaos_per_divine, &rates).get(&id).copied();
                 let price = cluster
                     .and_then(|per| currency_display_price(per, divine_in_exalted))
@@ -1686,8 +1735,6 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
                     listings, total, unmapped: vec![], relaxed: 0, similar: false,
                     currency_price: price, currency_icon_url: icon, generic: false });
             }
-        } else {
-            crate::log::log(&format!("trade exchange http={status} body={}, poe.ninja fallback", snippet(v)));
         }
     }
     // poe.ninja fallback only.
@@ -1705,7 +1752,7 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     }
     // Honest unavailable within seconds, never stuck checking:
     // empty price + no listings, UI says unavailable, no invention.
-    crate::log::log(&format!("currency unavailable id={id} exchange={exchange:?}"));
+    crate::log::log(&format!("currency unavailable id={id} exchange_status={exchange_status}"));
     Ok(SearchResult { id: String::new(), listings: vec![], total: 0,
         unmapped: vec![], relaxed: 0, similar: false,
         currency_price: None, currency_icon_url: currency_icon_url(&id).map(String::from),
@@ -2349,6 +2396,28 @@ mod waystone_currency_tests {
         let exalted = prices["medveds-saga"] * 314.6;
         assert!((exalted - 64.8).abs() < 0.5, "{exalted}");
     }
+    #[test] fn exchange_queries_split_divine_from_chaos_exalted() {
+        // Live 2026-12-25: mixed have query page was 88 Medved
+        // offers, 75 of them 1 Divine, zero 5-Chaos cluster.
+        let bodies = exchange_bodies(&["medveds-saga".to_string()]);
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["query"]["have"], json!(["chaos", "exalted"]));
+        assert_eq!(bodies[1]["query"]["have"], json!(["divine"]));
+        // Merged parse: cluster from chaos page prices it even
+        // with a divine page full of 1-Divine offers beside it.
+        let offer = |amt: f64, cur: &str| json!({"listing":{"offers":[
+            {"exchange":{"currency":cur,"amount":amt},
+             "item":{"currency":"medveds-saga","amount":1,"stock":2}}]}});
+        let mut chaos_page = serde_json::Map::new();
+        for i in 0..20 { chaos_page.insert(format!("r{i}"), offer(5.0, "chaos")); }
+        let mut divine_page = serde_json::Map::new();
+        for i in 0..75 { divine_page.insert(format!("d{i}"), offer(1.0, "divine")); }
+        let rates = CurrencyRates::from([("medveds-saga".to_string(), 0.2702)]);
+        let prices = parse_exchange_unit_prices_multi(
+            &[json!({"result": chaos_page}), json!({"result": divine_page})],
+            314.6, 24.26, &rates);
+        assert!((prices["medveds-saga"] * 314.6 - 64.8).abs() < 0.5, "{prices:?}");
+    }
     #[test] fn uncut_gems_route_exchange_by_level() {
         for (name, level, id) in [
             ("Uncut Spirit Gem", 19, "uncut-spirit-gem-19"),
@@ -2745,7 +2814,7 @@ mod fetch_fixture_tests {
         assert_ne!(body["query"]["type"], "Stackable Currency");
         let ex = exchange_body("greater-regal-orb");
         assert_eq!(ex["query"]["want"][0], "greater-regal-orb");
-        assert_eq!(ex["query"]["have"][0], "divine");
+        assert_eq!(ex["query"]["have"][0], "chaos", "split denomination query, no 1-Divine page flood");
     }
 
     #[test] fn stage2_similar_same_checked_stats_category() {
@@ -2954,7 +3023,7 @@ mod fetch_fixture_tests {
             "third real offer after bait removal, never 5 Exalted bait");
         let ex = exchange_body("auric-gold");
         assert_eq!(ex["query"]["want"][0], "auric-gold");
-        assert_eq!(ex["query"]["have"][0], "divine");
+        assert_eq!(ex["query"]["have"][0], "chaos", "split denomination query, no 1-Divine page flood");
     }
     #[test] fn omen_bulk_exact_per_unit_never_one_divine() {
         // Leonardo v0.1.46: Omen of Dextral Necromancy showed

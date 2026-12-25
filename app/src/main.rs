@@ -65,7 +65,9 @@ const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
 // Height is exactly the two buttons: 1 border + 8 margin + 34
 // Settings + 6 gap + 34 Quit + 8 margin + 1 border = 92, no slack.
 const TRAY_MENU_SIZE: [f32; 2] = [168.0, 92.0];
-const TOAST_SIZE: [f32; 2] = [304.0, 72.0];
+// Wide enough that the ready line never wraps/clips
+// (Leonardo: toast text looked broken at 304).
+const TOAST_SIZE: [f32; 2] = [344.0, 72.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
 /// when opening. Blindly win32_show(SETTINGS) on every Menu press
@@ -157,6 +159,12 @@ struct App {
     show_settings: bool,
     show_tray_menu: bool,
     show_ready_toast: bool,
+    /// Ready toast requested but waiting for PoE2 to become the
+    /// foreground window (Leonardo 2026-12-25): it must only
+    /// appear once he enters the game, bottom center of the
+    /// monitor PoE2 is on, never on the monitor he happens to
+    /// be focused on at launch.
+    toast_pending: bool,
     toast_until_ms: u64,
     toast_placed: bool,
     tray_menu_opened_ms: u64,
@@ -1675,6 +1683,7 @@ impl App {
         self.show_settings = true;
         self.show_tray_menu = false;
         self.show_ready_toast = false;
+        self.toast_pending = false;
         self.overlay.settings_open = true;
         self.overlay.show(now_ms());
         self.mouse_leave.reset();
@@ -1726,15 +1735,15 @@ impl App {
         // this bar drags, X hides to tray, never exits.
         let total = ui.available_width();
         let mut close_rect = egui::Rect::NOTHING;
-        let mut gear_rect = egui::Rect::NOTHING;
         let rect = band(ui, col(d::TOP_BG), d::TOP_PADDING_X, d::TOP_PADDING_Y, None, |ui| {
             let rate_w = if self.settings.divine_rate_exalted > 0.0 {
                 // icon = value icon, plus updated text budget
                 26.0 + d::RATE_GAP + 28.0 + d::RATE_GAP + 36.0 + d::RATE_GAP + 26.0
             } else { 76.0 };
-            // Gear slot reserved like the X slot: league truncates,
-            // settings is always reachable from the overlay itself.
-            let league_w = d::header_league_width(total, rate_w + 38.0);
+            // No gear button in overlay/Verisium header
+            // (Leonardo 2026-12-25): Settings stays on tray and
+            // Shift+Space. League gets the freed width.
+            let league_w = d::header_league_width(total, rate_w);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 cell(ui, d::TOP_ORB_SIZE, d::TOP_ORB_SIZE,
@@ -1771,35 +1780,6 @@ impl App {
                     }
                 });
                 ui.add_space(d::HEADER_CLOSE_GAP);
-                let (grect, gear) = ui.allocate_exact_size(
-                    egui::vec2(30.0, d::HEADER_CLOSE_HEIGHT), egui::Sense::click());
-                gear_rect = grect; let gear = pointer(gear);
-                {
-                    // Real Lucide settings gear: toothed outline
-                    // (8 teeth) + center circle, clean stroke, no
-                    // box behind it. Old spokes read as a sun and
-                    // Leonardo could not tell what it was (v0.1.46).
-                    let c = grect.center();
-                    let stroke = egui::Stroke::new(1.8_f32,
-                        if gear.hovered() { col(d::APP_TEXT) } else { col(d::LEAGUE_COLOR) });
-                    let mut pts: Vec<egui::Pos2> = Vec::new();
-                    for i in 0..8 {
-                        let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                        for (da, r) in [(-0.30f32, 6.4f32), (-0.16, 9.2),
-                                        (0.16, 9.2), (0.30, 6.4)] {
-                            let (sin, cos) = (a + da).sin_cos();
-                            pts.push(egui::pos2(c.x + cos * r, c.y + sin * r));
-                        }
-                    }
-                    pts.push(pts[0]);
-                    ui.painter().add(egui::Shape::line(pts, stroke));
-                    ui.painter().circle_stroke(c, 3.0, stroke);
-                }
-                if gear.on_hover_text("Settings (Shift+Space)").clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.open_settings(&ctx, "gear settings");
-                }
-                ui.add_space(8.0);
                 let (rect, close) = ui.allocate_exact_size(
                     egui::vec2(d::HEADER_CLOSE_WIDTH, d::HEADER_CLOSE_HEIGHT),
                     egui::Sense::click());
@@ -1819,22 +1799,14 @@ impl App {
             egui::Stroke::new(1.0_f32, col(d::TOP_BORDER_BOTTOM)));
         let drag = ui.interact(rect, egui::Id::new("header-drag"),
             egui::Sense::click_and_drag());
-        // The full-width drag layer sits above gear/close and was
-        // swallowing their click + tooltip (gear looked bugged).
-        // Route clicks on those slots here, tooltip included.
+        // The full-width drag layer sits above close and was
+        // swallowing its click + tooltip. Route it here.
         let hover_pos = ui.input(|i| i.pointer.hover_pos());
-        if hover_pos.map(|pos| gear_rect.contains(pos)).unwrap_or(false) {
-            drag.clone().on_hover_text("Settings (Shift+Space)");
-        } else if hover_pos.map(|pos| close_rect.contains(pos)).unwrap_or(false) {
+        if hover_pos.map(|pos| close_rect.contains(pos)).unwrap_or(false) {
             drag.clone().on_hover_text("Hide to tray (Esc)");
         }
         if drag.clicked() {
             if let Some(pos) = drag.interact_pointer_pos() {
-                if gear_rect.contains(pos) {
-                    let ctx = ui.ctx().clone();
-                    self.open_settings(&ctx, "gear settings");
-                    return;
-                }
                 if close_rect.contains(pos) {
                     let ctx = ui.ctx().clone();
                     self.hide_overlay(&ctx);
@@ -1843,7 +1815,7 @@ impl App {
             }
         }
         let pointer_on_close = drag.interact_pointer_pos()
-            .map(|pos| close_rect.contains(pos) || gear_rect.contains(pos))
+            .map(|pos| close_rect.contains(pos))
             .unwrap_or(false);
         if drag.drag_started() && !pointer_on_close {
             self.dragging_header = true;
@@ -3224,9 +3196,9 @@ impl App {
                 }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.label(bold("Vaal Value", 17.0, TEXT));
+                    ui.add(egui::Label::new(bold("Vaal Value", 17.0, TEXT)).wrap_mode(egui::TextWrapMode::Extend));
                     ui.add_space(4.0);
-                    ui.label(txt("Is ready and running in background", 13.0, MUTED));
+                    ui.add(egui::Label::new(txt("Is ready and running in background", 13.0, MUTED)).wrap_mode(egui::TextWrapMode::Extend));
                 });
             });
         });
@@ -5092,6 +5064,7 @@ impl eframe::App for App {
                     self.show_settings = false;
                     self.show_tray_menu = false;
                     self.show_ready_toast = false;
+                    self.toast_pending = false;
                     self.overlay.settings_open = false;
                     SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                     self.overlay.show(now_ms());
@@ -5111,6 +5084,7 @@ impl eframe::App for App {
                     self.show_settings = false;
                     self.show_tray_menu = false;
                     self.show_ready_toast = false;
+                    self.toast_pending = false;
                     self.overlay.settings_open = false;
                     SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                     self.overlay.show(now_ms());
@@ -5176,19 +5150,13 @@ impl eframe::App for App {
                     self.open_settings(ctx, "tray menu settings");
                 }
                 AppEvent::ReadyToast => {
-                    if !self.show_settings && !self.show_tray_menu {
-                        log("ready toast show, settings stays closed");
-                        self.show_ready_toast = true;
-                        self.toast_until_ms = now_ms() + 4_000;
-                        self.overlay.show(now_ms());
-                        self.mouse_leave.reset();
-                        #[cfg(windows)] win32_show("ready toast", TOAST_SIZE, true);
-                        #[cfg(not(windows))]
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                                egui::vec2(TOAST_SIZE[0], TOAST_SIZE[1])));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        }
+                    if !self.show_settings && !self.show_tray_menu && !self.show_ready_toast {
+                        // Wait for PoE2 foreground (Leonardo): the
+                        // toast shows when he enters the game, on
+                        // the game's monitor, not right away on
+                        // whatever monitor has focus now.
+                        log("ready toast pending until PoE2 foreground");
+                        self.toast_pending = true;
                     }
                 }
                 AppEvent::TrayLogFolder => { log("tray open log folder"); open_log_folder(); }
@@ -5282,6 +5250,41 @@ impl eframe::App for App {
         // transparent framebuffer showing the game through gaps.
         ctx.layer_painter(egui::LayerId::background())
             .rect_filled(ctx.screen_rect(), 0.0, BG);
+        if self.toast_pending {
+            if self.show_settings || self.show_tray_menu {
+                log("ready toast pending cancelled, settings or tray menu open");
+                self.toast_pending = false;
+            } else {
+                #[cfg(windows)]
+                {
+                    let (exe, title, pid) = foreground_snapshot();
+                    let poe = hotkeys::classify_foreground(
+                        exe.as_deref(), title.as_deref(), pid,
+                        std::process::id()) == hotkeys::Foreground::Poe2;
+                    if poe {
+                        log("ready toast show, PoE2 foreground on its monitor");
+                        self.toast_pending = false;
+                        self.show_ready_toast = true;
+                        self.toast_until_ms = now_ms() + 4_000;
+                        self.overlay.show(now_ms());
+                        self.mouse_leave.reset();
+                        win32_show("ready toast", TOAST_SIZE, true);
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    self.toast_pending = false;
+                    self.show_ready_toast = true;
+                    self.toast_until_ms = now_ms() + 4_000;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                        egui::vec2(TOAST_SIZE[0], TOAST_SIZE[1])));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                }
+                if self.toast_pending {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
+            }
+        }
         if self.show_ready_toast && now_ms() >= self.toast_until_ms {
             log("ready toast auto hide to tray");
             self.show_ready_toast = false;
@@ -5517,6 +5520,17 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
     extern "system" { fn GetLastError() -> u32; }
     #[repr(C)] #[derive(Clone, Copy)]
     struct WinPoint { x: i32, y: i32 }
+    if logical_size == TOAST_SIZE {
+        // Toast only over the game (Leonardo): if PoE2 is not
+        // the foreground window, showing now would put it on
+        // the wrong monitor. The pending poll retries.
+        let (exe, title, pid) = foreground_snapshot();
+        if hotkeys::classify_foreground(exe.as_deref(), title.as_deref(),
+            pid, std::process::id()) != hotkeys::Foreground::Poe2 {
+            log(&format!("win32 show ({reason}) held: PoE2 not foreground"));
+            return;
+        }
+    }
     OVERLAY_FORCE_HIDE.store(false, Ordering::SeqCst);
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
     if hwnd.is_null() {
@@ -6313,8 +6327,7 @@ fn main() -> eframe::Result {
             loop {
                 match sock.recv_from(&mut buf) {
                     Ok((n, _)) if &buf[..n] == b"ready" => {
-                        log("second instance signal: ready toast, no settings");
-                        #[cfg(windows)] win32_show("ready toast", TOAST_SIZE, true);
+                        log("second instance signal: ready toast pending PoE2 foreground, no settings");
                         let _ = tx.send(AppEvent::ReadyToast);
                     }
                     Ok(_) => {}
@@ -6359,7 +6372,7 @@ fn main() -> eframe::Result {
     let open_settings_first = first_run && !start_in_tray;
     let show_toast_first = !first_run && !start_in_tray;
     if first_run { log("first run: opening Welcome settings"); }
-    else if show_toast_first { log("later launch: background ready toast, no settings"); }
+    else if show_toast_first { log("later launch: ready toast pending PoE2 foreground, no settings"); }
     SETTINGS_OPEN.store(open_settings_first, std::sync::atomic::Ordering::SeqCst);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(if open_settings_first { SETTINGS_SIZE }
@@ -6377,7 +6390,7 @@ fn main() -> eframe::Result {
         // Background only: no taskbar button in any mode (overlay,
         // settings, tray menu share this window), tray icon only.
         .with_taskbar(false)
-        .with_visible(!start_in_tray)
+        .with_visible(open_settings_first)
         .with_title("Vaal Value");
     if let Some(icon) = window_icon { viewport = viewport.with_icon(icon); }
     // vsync off: with vsync on, every native-drag move event
@@ -6412,11 +6425,11 @@ fn main() -> eframe::Result {
         st.exalted_image = exalted;
     });
     let mut overlay = OverlayState::default();
-    overlay.visible = !start_in_tray;
+    overlay.visible = open_settings_first;
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
     let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false,
-        show_ready_toast: show_toast_first, toast_until_ms: now_ms() + 4_000, toast_placed: false, tray_menu_opened_ms: 0, tray_menu_had_focus: false, settings_tab: "General".into(),
+        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, tray_menu_opened_ms: 0, tray_menu_had_focus: false, settings_tab: "General".into(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,

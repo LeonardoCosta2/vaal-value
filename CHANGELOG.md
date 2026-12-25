@@ -1,3 +1,9 @@
+## 0.2.0
+
+- Ready toast only over the game (Leonardo): launching the app or launching it again no longer shows the toast on whatever monitor has focus. It waits pending and appears bottom center of the monitor Path of Exile 2 is on, only once PoE2 becomes the foreground window. Opening Settings, the tray menu or a price check cancels the pending toast. Toast text no longer wraps or clips, wider exact-fit card with one-line labels.
+- Medved's Saga still reading 85 fixed at the root (live check 2026-12-25): the mixed exchange query sorted by raw amount returned a 100-row page with 88 Medved offers, 75 of them 1 Divine, and the real 5-Chaos x20 cluster never entered the page, so stale poe.ninja priced it. Exchange queries now split denominations, Chaos+Exalted in one query and Divine in another, offers merged before cluster picking, in both the Verisium pillar and Ctrl+D currency checks. A 429 stops the second query instead of hammering.
+- No gear button in the overlay or Verisium header (Leonardo): Settings stays reachable from the tray menu and Shift+Space, league name gets the freed header width.
+
 ## 0.1.99
 
 - Verisium buttons pinned to the bottom like the item overlay (Leonardo screenshot): the body now reserves its full height even with only two rewards, so Wiki, PoEDB and Craft of Exile sit at the bottom instead of floating under the rows.
