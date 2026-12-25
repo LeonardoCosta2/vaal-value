@@ -2241,6 +2241,33 @@ impl App {
                   d::SUGGESTED_ICON_SIZE, d::SUGGESTED_FONT_SIZE,
                   col(d::PRICE_MAIN_COLOR), 6.0, false);
     }
+    /// Price as currency image plus number only, never the
+    /// currency name, image and number center-aligned on the
+    /// exact same height so the text never falls below the
+    /// image (Leonardo Verisium redesign).
+    fn money_image_only(&self, ui: &mut egui::Ui, amount: f64,
+                        currency: &str, font_size: f32) {
+        let text = format_amount(amount);
+        let galley = ui.painter().layout_no_wrap(text.clone(),
+            inter_xbold(font_size), col(d::PRICE_MAIN_COLOR));
+        let icon = d::VERISIUM_PRICE_ICON;
+        let has_icon = self.currency_tex(currency).is_some();
+        let width = if has_icon { icon + d::VERISIUM_PRICE_GAP + galley.size().x }
+            else { galley.size().x };
+        let height = icon.max(galley.size().y);
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, height), egui::Sense::hover());
+        let mut x = rect.left();
+        if let Some(tex) = self.currency_tex(currency) {
+            draw_image_fit(ui, egui::Rect::from_min_size(
+                egui::pos2(x, rect.center().y - icon / 2.0),
+                egui::vec2(icon, icon)), tex);
+            x += icon + d::VERISIUM_PRICE_GAP;
+        }
+        ui.painter().galley(egui::pos2(x,
+            rect.center().y - galley.size().y / 2.0), galley,
+            col(d::PRICE_MAIN_COLOR));
+    }
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
         self.money(ui, l.amount, &l.currency, d::LISTING_ICON_SIZE,
                    d::LISTING_FONT_SIZE, col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
@@ -2335,19 +2362,43 @@ impl App {
             });
         });
     }
-    /// Expedition pillar view, faithful to the approved preview:
-    /// league header and bottom bar stay, title, live reward rows
-    /// sorted best first, best row green with a Best tag, price as
-    /// currency image plus number only.
+    /// Expedition pillar view, Leonardo approved redesign:
+    /// official Expedition/Verisium art beside the centered
+    /// title, live reward cards sorted best first, best card
+    /// with a dark-green BEST PICK pill overlapping its top
+    /// edge, price as currency image plus number only, both
+    /// center-aligned.
     fn expedition_ui(&mut self, ui: &mut egui::Ui, state: &CheckState, total: f32) {
         let Some(exp) = &state.expedition else { return };
         band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
             ui.set_width(total - d::ITEM_PADDING * 2.0);
-            ui.label(bold("Verisium Pillar", 30.0, col(d::ITEM_NAME_COLOR)));
-            ui.add_space(4.0);
-            ui.label(txt("Expedition reward · live prices", 13.0, col(d::ITEM_SUB_COLOR)));
+            // Centered title row: official Expedition art,
+            // gap, title, all on one center line.
+            let galley = ui.painter().layout_no_wrap(
+                "Verisium Pillar".to_string(), inter_bold(28.0),
+                col(d::ITEM_NAME_COLOR));
+            let row_w = d::VERISIUM_TITLE_ICON + d::VERISIUM_TITLE_GAP
+                + galley.size().x;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(
+                total - d::ITEM_PADDING * 2.0, d::VERISIUM_TITLE_ICON),
+                egui::Sense::hover());
+            let x = rect.center().x - row_w / 2.0;
+            if let Some(tex) = self.currency_tex("verisium") {
+                draw_image_fit(ui, egui::Rect::from_min_size(
+                    egui::pos2(x, rect.top()),
+                    egui::vec2(d::VERISIUM_TITLE_ICON, d::VERISIUM_TITLE_ICON)), tex);
+            }
+            ui.painter().galley(egui::pos2(
+                x + d::VERISIUM_TITLE_ICON + d::VERISIUM_TITLE_GAP,
+                rect.center().y - galley.size().y / 2.0), galley,
+                col(d::ITEM_NAME_COLOR));
             ui.add_space(6.0);
-            ui.label(txt(&exp.status, 12.0, col(d::TOP_TEXT)));
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                ui.label(txt("Expedition reward · live prices", 13.0, col(d::ITEM_SUB_COLOR)));
+                ui.add_space(6.0);
+                ui.label(txt(&exp.status, 12.0, col(d::TOP_TEXT)));
+            });
         });
         if exp.checking && exp.rewards.is_empty() {
             band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
@@ -2387,37 +2438,34 @@ impl App {
                     .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
                     .unwrap_or(false);
                 let fill = if is_best {
-                    egui::Color32::from_rgb(0x2d, 0x3a, 0x2d)
-                } else { col(d::PANEL_BG) };
+                    col(d::VERISIUM_BEST_CARD_BG)
+                } else { col(d::VERISIUM_CARD_BG) };
                 let stroke_color = if is_best {
-                    egui::Color32::from_rgb(0x7f, 0xae, 0x6d)
+                    col(d::VERISIUM_BEST_CARD_BORDER)
                 } else { col(d::PANEL_BORDER) };
-                egui::Frame::none().fill(fill)
+                let radius = if is_best { d::VERISIUM_BEST_CARD_RADIUS }
+                    else { d::VERISIUM_CARD_RADIUS };
+                let pad = if is_best { 20.0 } else { 16.0 };
+                // Room for the BEST PICK pill overlapping the
+                // best card top edge, never clipped by the
+                // previous row.
+                if is_best { ui.add_space(d::VERISIUM_BEST_PICK_H / 2.0); }
+                let frame = egui::Frame::none().fill(fill)
                     .stroke(egui::Stroke::new(1.0_f32, stroke_color))
-                    .rounding(d::BUTTON_RADIUS)
-                    .inner_margin(egui::Margin::symmetric(12.0, 12.0))
+                    .rounding(radius)
+                    .inner_margin(egui::Margin::symmetric(pad, pad))
                     .show(ui, |ui| {
-                    ui.set_width(total - d::PANEL_PADDING_X * 2.0 - 24.0);
+                    ui.set_width(total - d::PANEL_PADDING_X * 2.0 - pad * 2.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         if let Some(tex) = self.currency_tex(&reward.id) {
-                            image_fit(ui, 26.0, tex);
+                            image_fit(ui, d::VERISIUM_ROW_ICON, tex);
                             ui.add_space(10.0);
                         }
                         let label = if reward.quantity > 1 {
                             format!("{} x{}", reward.name, reward.quantity)
                         } else { reward.name.clone() };
                         ui.add(egui::Label::new(bold(&label, 16.0, col(d::APP_TEXT))).truncate());
-                        if is_best {
-                            ui.add_space(8.0);
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(42.0, 20.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 4.0,
-                                egui::Color32::from_rgb(0x7f, 0xae, 0x6d));
-                            ui.painter().text(rect.center(),
-                                egui::Align2::CENTER_CENTER, "Best",
-                                inter(12.0), egui::Color32::WHITE);
-                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             // Denomination follows the market
@@ -2425,14 +2473,17 @@ impl App {
                             // reads Chaos), magnitude only as
                             // poe.ninja fallback.
                             if let Some((amount, currency)) = &reward.unit_display {
-                                self.money_suggested(ui,
-                                    amount * reward.quantity as f64, currency);
+                                self.money_image_only(ui,
+                                    amount * reward.quantity as f64, currency,
+                                    d::VERISIUM_PRICE_FONT);
                             } else { match reward.total_divine() {
                                 Some(total_divine) if total_divine >= 0.5 => {
-                                    self.money_suggested(ui, total_divine, "divine");
+                                    self.money_image_only(ui, total_divine, "divine",
+                                        d::VERISIUM_PRICE_FONT);
                                 }
                                 Some(total_divine) if rate > 0.0 => {
-                                    self.money_suggested(ui, total_divine * rate, "exalted");
+                                    self.money_image_only(ui, total_divine * rate, "exalted",
+                                        d::VERISIUM_PRICE_FONT);
                                 }
                                 Some(total_divine) => {
                                     ui.label(xbold(&format_amount(total_divine),
@@ -2448,7 +2499,27 @@ impl App {
                         });
                     });
                 });
-                ui.add_space(8.0);
+                if is_best {
+                    // Dark-green BEST PICK pill, white text,
+                    // overlapping the card top edge (approved).
+                    let galley = ui.painter().layout_no_wrap(
+                        "BEST PICK".to_string(), inter(12.0),
+                        egui::Color32::WHITE);
+                    let badge_w = galley.size().x
+                        + d::VERISIUM_BEST_PICK_PAD_X * 2.0;
+                    let badge = egui::Rect::from_min_size(egui::pos2(
+                        frame.response.rect.left() + d::VERISIUM_BEST_PICK_LEFT,
+                        frame.response.rect.top() - d::VERISIUM_BEST_PICK_H / 2.0),
+                        egui::vec2(badge_w, d::VERISIUM_BEST_PICK_H));
+                    ui.painter().rect_filled(badge,
+                        d::VERISIUM_BEST_PICK_H / 2.0,
+                        col(d::VERISIUM_BEST_PICK_BG));
+                    ui.painter().galley(egui::pos2(
+                        badge.center().x - galley.size().x / 2.0,
+                        badge.center().y - galley.size().y / 2.0),
+                        galley, egui::Color32::WHITE);
+                }
+                ui.add_space(12.0);
             }
         });
         });
@@ -5709,6 +5780,10 @@ impl eframe::App for App {
                 ("chaos", include_bytes!("../../assets/currency/chaos.webp").as_slice()),
                 ("mirror", include_bytes!("../../assets/currency/mirror.webp").as_slice()),
                 ("vaal", include_bytes!("../../assets/currency/vaal.webp").as_slice()),
+                // Official Expedition/Verisium art for the
+                // pillar title (Leonardo redesign), embedded
+                // offline like the other currency art.
+                ("verisium", include_bytes!("../../assets/expedition/verisium.webp").as_slice()),
             ] { if let Some(t)=load_texture(ctx,id,bytes){ self.currency_icons.insert(id.into(),t);} }
             for (label, bytes) in [
                 ("Desecrated", include_bytes!("../../assets/origin/desecrated.png").as_slice()),

@@ -76,7 +76,7 @@ Suggested is calculated once from the live comparable sample. Inflated and just-
 1. Open the Expedition Verisium pillar in game with the choices visible.
 2. Press Alt+E.
 3. The app captures the game screen, reads the reward names with Windows OCR, and checks live prices on the spot.
-4. Every choice shows its icon, quantity, and total value. The best choice is highlighted in green with a Best badge.
+4. Every choice shows its icon, quantity, and total value. The best choice is highlighted with a dark-green BEST PICK badge overlapping its card, and every price reads as currency image plus number only.
 5. Pick the highlighted reward, or the one your craft needs.
 
 Prices come from the live official exchange first. poe.ninja only steps in when the official exchange finds nothing, and an official offer far outside the poe.ninja price never overrides it, so cheap orbs cannot read as a Divine. This avoids stale prices, such as an alloy showing cheaper than it is in game.

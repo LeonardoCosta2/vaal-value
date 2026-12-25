@@ -38,6 +38,26 @@ pub const BUTTON_RADIUS: f32 = 4.0;
 /// name, number sized proportionally to the image (Leonardo).
 pub const SUGGESTED_ICON_SIZE: f32 = 24.0;
 pub const SUGGESTED_FONT_SIZE: f32 = 24.0;
+/// Verisium redesign (Leonardo approved 2026-12-25): official
+/// Expedition/Verisium art beside the centered title, reward
+/// cards, best card with a dark-green BEST PICK pill overlapping
+/// its top edge, white text legible inside, price as currency
+/// image plus number only, both center-aligned on one height.
+pub const VERISIUM_TITLE_ICON: f32 = 42.0;
+pub const VERISIUM_TITLE_GAP: f32 = 12.0;
+pub const VERISIUM_ROW_ICON: f32 = 30.0;
+pub const VERISIUM_PRICE_ICON: f32 = 24.0;
+pub const VERISIUM_PRICE_FONT: f32 = 22.0;
+pub const VERISIUM_PRICE_GAP: f32 = 8.0;
+pub const VERISIUM_CARD_BG: Rgb = (0x1b, 0x22, 0x30);
+pub const VERISIUM_CARD_RADIUS: f32 = 8.0;
+pub const VERISIUM_BEST_CARD_BG: Rgb = (0x1e, 0x2b, 0x3a);
+pub const VERISIUM_BEST_CARD_BORDER: Rgb = (0x2f, 0x6b, 0x45);
+pub const VERISIUM_BEST_CARD_RADIUS: f32 = 10.0;
+pub const VERISIUM_BEST_PICK_BG: Rgb = (0x1f, 0x7a, 0x3a);
+pub const VERISIUM_BEST_PICK_H: f32 = 22.0;
+pub const VERISIUM_BEST_PICK_PAD_X: f32 = 14.0;
+pub const VERISIUM_BEST_PICK_LEFT: f32 = 18.0;
 /// Compact waystone pseudo grid: two columns of stat cards,
 /// explicit mods collapsed behind one expandable row, so the
 /// price list stays visible without scrolling the overlay.
@@ -566,6 +586,18 @@ mod tests {
         assert_eq!(compare_panel_height(0, 0, 0.0, 0),
             COMPARE_PADDING * 2.0 + 40.0
             + compare_header_height(0) + 28.0 + COMPARE_SOCKET_LINE_H + 12.0 + 18.0);
+    }
+    #[test] fn verisium_redesign_values_pinned() {
+        // Approved design: dark green pill, white text legible,
+        // title art 42, row art 30, price image 24 + number only.
+        assert_eq!(VERISIUM_BEST_PICK_BG, (0x1f, 0x7a, 0x3a));
+        assert_eq!(VERISIUM_BEST_CARD_BG, (0x1e, 0x2b, 0x3a));
+        assert_eq!(VERISIUM_BEST_CARD_BORDER, (0x2f, 0x6b, 0x45));
+        assert_eq!(VERISIUM_CARD_BG, (0x1b, 0x22, 0x30));
+        assert_eq!(VERISIUM_TITLE_ICON, 42.0);
+        assert_eq!(VERISIUM_ROW_ICON, 30.0);
+        assert_eq!(VERISIUM_PRICE_ICON, 24.0);
+        assert!(VERISIUM_PRICE_FONT <= VERISIUM_PRICE_ICON);
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (0x23, 0x2b, 0x3a));

@@ -1,3 +1,7 @@
+## 0.4.2
+
+- Verisium redesign (Leonardo approved): official Expedition/Verisium art embedded beside the centered Verisium Pillar title, reward cards with 30px item art, best card in deep blue-green with a dark-green BEST PICK pill and white text overlapping its top edge, and every price as currency image plus number only, image and number center-aligned on the same height so the text never falls below the image. No currency name is written next to Verisium prices.
+
 ## 0.4.1
 
 - Currency page redesign (Leonardo approved): official item image centered in its own card, full untruncated name, Currency/category line, big central price with currency image, chevron/percent/Volume line, You have/Stack totals with currency name, Best/Bulk/Stock cards where Best is the modal offer cluster never one isolated bait row, then clean Price/Bulk/Stock/Listed offers. Generic truncated item header and weak left-aligned currency table page are gone for currency/stackables.
