@@ -1,0 +1,389 @@
+//! Unidentified unique identification for every base type.
+//!
+//! Clipboard text for an unidentified unique carries only the
+//! base ("Topaz Ring"), never which unique it is. The official
+//! trade data/items index lists every unique by exact base type
+//! (flags.unique), so the chooser is complete for all bases and
+//! picks up new-league uniques without an app update. Official
+//! item art and the 7-day price trend come from the poe.ninja
+//! PoE2 unique overview line for that exact name + base (its
+//! icon is the official web.poecdn art); a candidate poe.ninja
+//! does not list still shows, with art from the normal item-art
+//! fallback and no invented trend.
+use crate::parser::Item;
+use crate::trade::{http_client, read_response_json_limited, urlencode,
+                   MAX_JSON_RESPONSE_BYTES};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UniqueTrend {
+    /// Percent change over the last 7 days (poe.ninja totalChange).
+    pub total_change: f64,
+    /// Daily percent samples for the sparkline, oldest first.
+    pub data: Vec<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UniqueCandidate {
+    pub name: String,
+    pub base: String,
+    pub icon_url: Option<String>,
+    pub trend: Option<UniqueTrend>,
+}
+
+/// True when the item is an unidentified unique whose identity
+/// is still unknown: parser leaves name == base for those.
+pub fn needs_unique_choice(item: &Item) -> bool {
+    item.rarity == "Unique" && item.unidentified
+        && (item.name.is_empty() || item.name == item.base)
+}
+
+/// Every unique on this exact base from official data/items.
+/// Legacy discriminator rows are skipped when a current row for
+/// the same name exists; names dedupe, order is alphabetical.
+pub fn parse_official_candidates(v: &Value, base: &str) -> Vec<UniqueCandidate> {
+    let mut names: Vec<String> = Vec::new();
+    let mut legacy: Vec<String> = Vec::new();
+    for group in v["result"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        for e in group["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if e["type"].as_str() != Some(base)
+                || e["flags"]["unique"].as_bool() != Some(true) {
+                continue;
+            }
+            let Some(name) = e["name"].as_str().filter(|n| !n.is_empty()) else { continue };
+            if e["disc"].as_str() == Some("legacy") {
+                if !legacy.iter().any(|n| n == name) { legacy.push(name.into()); }
+            } else if !names.iter().any(|n| n == name) {
+                names.push(name.into());
+            }
+        }
+    }
+    for name in legacy {
+        if !names.contains(&name) { names.push(name); }
+    }
+    names.sort();
+    names.into_iter().map(|name| UniqueCandidate {
+        name, base: base.into(), icon_url: None, trend: None,
+    }).collect()
+}
+
+/// poe.ninja PoE2 unique overview type for an item class.
+/// Unknown classes return every type so a new class still
+/// resolves art/trend instead of silently showing neither.
+pub fn ninja_unique_types(item_class: &str) -> Vec<&'static str> {
+    match item_class {
+        "Rings" | "Amulets" | "Belts" => vec!["UniqueAccessories"],
+        "Helmets" | "Body Armours" | "Gloves" | "Boots" | "Shields"
+        | "Bucklers" | "Targes" | "Foci" | "Quivers" => vec!["UniqueArmours"],
+        "Wands" | "Staves" | "Sceptres" | "Bows" | "Crossbows" | "Spears"
+        | "Flails" | "Daggers" | "Claws" | "One Hand Swords"
+        | "Two Hand Swords" | "One Hand Axes" | "Two Hand Axes"
+        | "One Hand Maces" | "Two Hand Maces" | "Quarterstaves"
+        | "Traps" => vec!["UniqueWeapons"],
+        "Flasks" => vec!["UniqueFlasks"],
+        "Charms" => vec!["UniqueCharms"],
+        "Jewels" => vec!["UniqueJewels"],
+        "Relics" => vec!["UniqueSanctumRelics"],
+        "Tablets" => vec!["UniqueTablets"],
+        _ => vec!["UniqueAccessories", "UniqueArmours", "UniqueWeapons",
+                  "UniqueFlasks", "UniqueCharms", "UniqueJewels",
+                  "UniqueSanctumRelics", "UniqueTablets"],
+    }
+}
+
+pub fn parse_trend(line: &Value) -> Option<UniqueTrend> {
+    let spark = if line["sparkLine"].is_object() { &line["sparkLine"] }
+        else { &line["sparkline"] };
+    let total = spark["totalChange"].as_f64()?;
+    let data: Vec<f64> = spark["data"].as_array()?
+        .iter().filter_map(|n| n.as_f64()).collect();
+    if data.len() < 2 { return None; }
+    Some(UniqueTrend { total_change: total, data })
+}
+
+/// Attach official art + 7-day trend from poe.ninja lines,
+/// matched on exact name AND base (same name can sit on two
+/// bases, e.g. Eventide Petals).
+pub fn enrich_candidates(candidates: &mut [UniqueCandidate], overview: &Value) {
+    for line in overview["lines"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        let (Some(name), Some(base)) =
+            (line["name"].as_str(), line["baseType"].as_str()) else { continue };
+        for c in candidates.iter_mut() {
+            if c.name == name && c.base == base {
+                if c.icon_url.is_none() {
+                    // Official art only: GGG CDN host.
+                    c.icon_url = line["icon"].as_str()
+                        .filter(|u| u.starts_with("https://web.poecdn.com/"))
+                        .map(|u| u.to_string());
+                }
+                if c.trend.is_none() { c.trend = parse_trend(line); }
+            }
+        }
+    }
+}
+
+type CandidateCache = HashMap<String, Vec<UniqueCandidate>>;
+static OFFICIAL_CACHE: Mutex<Option<(Instant, CandidateCache)>> = Mutex::new(None);
+static NINJA_CACHE: Mutex<Option<(Instant, String, HashMap<String, Value>)>> =
+    Mutex::new(None);
+
+fn fetch_json(url: &str) -> Option<Value> {
+    let resp = http_client().get(url)
+        .timeout(Duration::from_secs(6)).send().ok()?;
+    if !resp.status().is_success() {
+        crate::log::log(&format!("unique data fetch FAILED status={} url={url}", resp.status()));
+        return None;
+    }
+    read_response_json_limited(resp, MAX_JSON_RESPONSE_BYTES)
+}
+
+/// Official unique-by-base index, cached 24h in memory only.
+/// The full index is reduced to base -> candidates on parse, so
+/// the retained map stays small.
+fn official_candidates(base: &str) -> Vec<UniqueCandidate> {
+    {
+        let cache = OFFICIAL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, map)) = &*cache {
+            if at.elapsed() < Duration::from_secs(24 * 3600) {
+                return map.get(base).cloned().unwrap_or_default();
+            }
+        }
+    }
+    let Some(v) = fetch_json("https://www.pathofexile.com/api/trade2/data/items")
+    else { return Vec::new() };
+    // Reduce every base at once: one fetch serves all choosers.
+    let mut map: CandidateCache = HashMap::new();
+    for group in v["result"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        for e in group["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if e["flags"]["unique"].as_bool() != Some(true) { continue; }
+            let (Some(base), Some(name)) =
+                (e["type"].as_str(), e["name"].as_str()) else { continue };
+            let list = map.entry(base.to_string()).or_default();
+            if !list.iter().any(|c| c.name == name) {
+                list.push(UniqueCandidate { name: name.into(), base: base.into(),
+                    icon_url: None, trend: None });
+            }
+        }
+    }
+    for list in map.values_mut() { list.sort_by(|a, b| a.name.cmp(&b.name)); }
+    crate::log::log(&format!("official unique index bases={} uniques={}",
+        map.len(), map.values().map(|l| l.len()).sum::<usize>()));
+    let out = map.get(base).cloned().unwrap_or_default();
+    *OFFICIAL_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((Instant::now(), map));
+    out
+}
+
+/// poe.ninja unique overviews for the needed types, cached 1h
+/// per league (their data refreshes roughly hourly).
+fn ninja_overviews(league: &str, types: &[&str]) -> Vec<Value> {
+    {
+        let cache = NINJA_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, cached_league, map)) = &*cache {
+            if cached_league == league && at.elapsed() < Duration::from_secs(3600)
+                && types.iter().all(|t| map.contains_key(*t)) {
+                return types.iter().filter_map(|t| map.get(*t).cloned()).collect();
+            }
+        }
+    }
+    let mut fetched: HashMap<String, Value> = HashMap::new();
+    for t in types {
+        let url = format!(
+            "https://poe.ninja/poe2/api/economy/stash/current/item/overview?league={}&type={}",
+            urlencode(league), t);
+        if let Some(v) = fetch_json(&url) { fetched.insert(t.to_string(), v); }
+    }
+    let out: Vec<Value> = types.iter()
+        .filter_map(|t| fetched.get(*t).cloned()).collect();
+    if !fetched.is_empty() {
+        *NINJA_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), league.to_string(), fetched));
+    }
+    out
+}
+
+/// Chooser candidates for an unidentified unique: complete from
+/// the official index, enriched with official art + trend.
+pub fn fetch_unique_candidates(league: &str, item: &Item) -> Vec<UniqueCandidate> {
+    let mut candidates = official_candidates(&item.base);
+    if candidates.is_empty() {
+        crate::log::log(&format!(
+            "unique chooser no official candidates base={}", item.base));
+        return candidates;
+    }
+    for overview in ninja_overviews(league, &ninja_unique_types(&item.item_class)) {
+        enrich_candidates(&mut candidates, &overview);
+    }
+    crate::log::log(&format!(
+        "unique chooser base={} candidates={} with_art={} with_trend={}",
+        item.base, candidates.len(),
+        candidates.iter().filter(|c| c.icon_url.is_some()).count(),
+        candidates.iter().filter(|c| c.trend.is_some()).count()));
+    candidates
+}
+
+/// 7-day trend for an identified (or just chosen) unique.
+pub fn fetch_unique_trend(league: &str, item: &Item) -> Option<UniqueTrend> {
+    if item.rarity != "Unique" || needs_unique_choice(item) { return None; }
+    let mut candidate = vec![UniqueCandidate { name: item.name.clone(),
+        base: item.base.clone(), icon_url: None, trend: None }];
+    for overview in ninja_overviews(league, &ninja_unique_types(&item.item_class)) {
+        enrich_candidates(&mut candidate, &overview);
+    }
+    candidate.into_iter().next().and_then(|c| c.trend)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn official() -> Value {
+        json!({"result":[
+            {"id":"accessory","entries":[
+                {"type":"Topaz Ring"},
+                {"type":"Topaz Ring","name":"Call of the Brotherhood","flags":{"unique":true}},
+                {"type":"Topaz Ring","name":"Levinstone","flags":{"unique":true}},
+                {"type":"Topaz Ring","name":"The Burrower","flags":{"unique":true}},
+                {"type":"Sapphire Ring","name":"Whisper of the Brotherhood","flags":{"unique":true}},
+                {"type":"Heavy Belt","name":"Headhunter","flags":{"unique":true}},
+                {"type":"Heavy Belt","name":"Waistgate","flags":{"unique":true}},
+                {"type":"Artillery Bow","name":"Widowhail","flags":{"unique":true}},
+                {"type":"Utility Belt","name":"Mageblood","flags":{"unique":true}},
+                {"type":"Linen Belt","name":"Midnight Braid","disc":"legacy","flags":{"unique":true}},
+                {"type":"Linen Belt","name":"Midnight Braid","flags":{"unique":true}}
+            ]},
+            {"id":"armour","entries":[
+                {"type":"Tribal Mask","name":"The Vertex","flags":{"unique":true}},
+                {"type":"Feathered Sandals","name":"Windscream","flags":{"unique":true}}
+            ]}
+        ]})
+    }
+
+    #[test]
+    fn topaz_ring_candidates_exact_three() {
+        let c = parse_official_candidates(&official(), "Topaz Ring");
+        assert_eq!(c.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["Call of the Brotherhood", "Levinstone", "The Burrower"]);
+    }
+
+    #[test]
+    fn every_base_resolves_not_only_rings() {
+        for (base, want) in [("Heavy Belt", 2), ("Artillery Bow", 1),
+                             ("Tribal Mask", 1), ("Feathered Sandals", 1),
+                             ("Linen Belt", 1), ("No Such Base", 0)] {
+            assert_eq!(parse_official_candidates(&official(), base).len(), want, "{base}");
+        }
+    }
+
+    #[test]
+    fn enrich_exact_name_and_base_with_art_and_trend() {
+        let mut c = parse_official_candidates(&official(), "Topaz Ring");
+        let overview = json!({"lines":[
+            {"name":"Call of the Brotherhood","baseType":"Topaz Ring",
+             "icon":"https://web.poecdn.com/gen/image/x/Call.png",
+             "sparkLine":{"totalChange":5.0,"data":[0,1.2,3.0,5.0]}},
+            {"name":"Levinstone","baseType":"Sapphire Ring",
+             "icon":"https://web.poecdn.com/gen/image/x/Wrong.png",
+             "sparkLine":{"totalChange":-9.0,"data":[0,-9.0]}}
+        ]});
+        enrich_candidates(&mut c, &overview);
+        assert_eq!(c[0].icon_url.as_deref(),
+            Some("https://web.poecdn.com/gen/image/x/Call.png"));
+        assert_eq!(c[0].trend.as_ref().unwrap().total_change, 5.0);
+        // Wrong-base line never paints Levinstone.
+        assert!(c[1].icon_url.is_none() && c[1].trend.is_none());
+    }
+
+    #[test]
+    fn falling_trend_keeps_negative_change() {
+        let line = json!({"sparkLine":{"totalChange":-27.18,
+            "data":[0,-2.05,-10.77,-27.18]}});
+        let t = parse_trend(&line).unwrap();
+        assert!(t.total_change < 0.0);
+        assert!(parse_trend(&json!({})).is_none());
+    }
+
+    #[test]
+    fn ninja_type_by_class_all_covered() {
+        assert_eq!(ninja_unique_types("Rings"), ["UniqueAccessories"]);
+        assert_eq!(ninja_unique_types("Bows"), ["UniqueWeapons"]);
+        assert_eq!(ninja_unique_types("Helmets"), ["UniqueArmours"]);
+        assert_eq!(ninja_unique_types("Flasks"), ["UniqueFlasks"]);
+        assert_eq!(ninja_unique_types("Charms"), ["UniqueCharms"]);
+        assert_eq!(ninja_unique_types("Jewels"), ["UniqueJewels"]);
+        assert_eq!(ninja_unique_types("Relics"), ["UniqueSanctumRelics"]);
+        assert_eq!(ninja_unique_types("Tablets"), ["UniqueTablets"]);
+        assert_eq!(ninja_unique_types("Brand New Class").len(), 8);
+    }
+
+    #[test]
+    fn exchange_sparkline_lowercase_parses() {
+        // Currency/stackable lines carry lowercase sparkline.
+        let line = json!({"id":"divine","sparkline":
+            {"totalChange":12.5,"data":[0,4.0,12.5]}});
+        assert_eq!(parse_trend(&line).unwrap().total_change, 12.5);
+    }
+
+    #[test]
+    fn needs_choice_only_unidentified_unknown_unique() {
+        let un = crate::parse_item(
+            "Item Class: Rings\nRarity: Unique\nTopaz Ring\n--------\nItem Level: 70\n--------\nUnidentified");
+        assert!(needs_unique_choice(&un));
+        let mut chosen = un.clone();
+        chosen.name = "Call of the Brotherhood".into();
+        assert!(!needs_unique_choice(&chosen));
+        let id = crate::parse_item(
+            "Item Class: Rings\nRarity: Unique\nCall of the Brotherhood\nTopaz Ring\n--------\nItem Level: 70");
+        assert!(!needs_unique_choice(&id));
+    }
+}
+
+static EXCHANGE_CACHE: Mutex<Option<(Instant, String, Vec<Value>)>> = Mutex::new(None);
+
+fn exchange_overviews(league: &str) -> Vec<Value> {
+    {
+        let cache = EXCHANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, cached_league, views)) = &*cache {
+            if cached_league == league && at.elapsed() < Duration::from_secs(3600) {
+                return views.clone();
+            }
+        }
+    }
+    let handles: Vec<_> = crate::trade::NINJA_TYPES.iter().map(|typ| {
+        let url = format!(
+            "https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={}",
+            urlencode(league), typ);
+        std::thread::spawn(move || fetch_json(&url))
+    }).collect();
+    let views: Vec<Value> = handles.into_iter()
+        .filter_map(|h| h.join().ok().flatten()).collect();
+    if !views.is_empty() {
+        *EXCHANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), league.to_string(), views.clone()));
+    }
+    views
+}
+
+/// 7-day trend for every item kind with a real source: uniques
+/// from the stash overview, currency and stackables (runes,
+/// essences, omens, uncut/lineage gems, fragments...) from the
+/// exchange overview sparkline. Rare/magic gear has no market
+/// series, so no trend is invented for it.
+pub fn fetch_item_trend(league: &str, item: &Item) -> Option<UniqueTrend> {
+    if item.rarity == "Unique" {
+        return fetch_unique_trend(league, item);
+    }
+    let id = crate::trade::currency_id_for_item(item)?;
+    for overview in exchange_overviews(league) {
+        for line in overview["lines"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if line["id"].as_str() == Some(id.as_str()) {
+                if let Some(trend) = parse_trend(line) { return Some(trend); }
+            }
+        }
+    }
+    None
+}

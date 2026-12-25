@@ -1317,7 +1317,12 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     if item.rarity == "Unique" {
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": "unique" } } });
-        if item.unidentified || item.name.is_empty() {
+        // Unidentified unique with identity still unknown
+        // (name == base) searches type only. Once the user picks
+        // which unique it is in the chooser, name + base search
+        // with identified=false below, like EE2 (Call of the
+        // Brotherhood, Unidentified, 54 matched).
+        if item.name.is_empty() || item.name == item.base {
             if !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
                 query["type"] = json!(item.base);
             } else if let Some(cat) = category {
@@ -1616,7 +1621,7 @@ pub fn open_in_trade_url(league: &str, search_id: &str) -> String {
     format!("{TRADE_BASE}/trade2/search/poe2/{}/{}", urlencode(league), search_id)
 }
 
-fn urlencode(s: &str) -> String { s.replace(' ', "%20") }
+pub fn urlencode(s: &str) -> String { s.replace(' ', "%20") }
 
 /// Plain total info, Leonardo v0.1.22: never "showing cheapest",
 /// that framing hid that a broadened pool was pricing the item.
@@ -2020,7 +2025,7 @@ pub fn parse_item_icon_from_data(v: &Value, item: &Item) -> Option<String> {
         for e in g["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             let icon = e["icon"].as_str().filter(|u| !u.is_empty());
             let Some(icon) = icon else { continue };
-            if !item.unidentified && e["name"].as_str() == Some(item.name.as_str()) {
+            if item.name != item.base && e["name"].as_str() == Some(item.name.as_str()) {
                 return Some(icon.into());
             }
             if e["type"].as_str() == Some(item.base.as_str())
@@ -2059,7 +2064,7 @@ pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
     let mut names = vec![];
     // Own art: unique by name, rare/magic by exact base only.
     // A rare name slug hits a generic og card, never the base art.
-    if item.rarity == "Unique" && !item.unidentified && !item.name.is_empty() {
+    if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
         names.push(item.name.clone());
     }
     names.push(item.base.clone());
@@ -3062,6 +3067,18 @@ mod fetch_fixture_tests {
             assert_eq!(b3["query"]["type"], base);
             assert!(b3["query"].get("name").is_none());
         }
+    }
+    #[test] fn chosen_unidentified_unique_searches_name_base_identified_false() {
+        // Chooser pick (Leonardo Topaz Ring): identity known,
+        // item still unidentified. EE2 matched 54 instant with
+        // name + base + Unidentified + implicit stat.
+        let mut it = parse_item("Item Class: Rings\nRarity: Unique\nTopaz Ring\n--------\nItem Level: 70\n--------\n{ Implicit Modifier }\n24% to Lightning Resistance (implicit)\n--------\nUnidentified");
+        it.name = "Call of the Brotherhood".into();
+        let (body, _) = search_body_with_stats(&it, None);
+        assert_eq!(body["query"]["name"], "Call of the Brotherhood");
+        assert_eq!(body["query"]["type"], "Topaz Ring");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["identified"]["option"], "false");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "unique");
     }
     #[test] fn item_icon_fallback_parse() {
         let v=json!({"result":[{"entries":[

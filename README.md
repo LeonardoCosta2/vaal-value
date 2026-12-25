@@ -46,6 +46,7 @@ Holding Ctrl holds the overlay open even when you move the mouse out of it. Rele
 ### How search thinks
 
 - Rare and magic items search by category and checked modifiers, never by name. Uniques search by name, base, corrupted state, and rolls.
+- An unidentified unique only carries its base type, so the overlay asks which unique it is: every unique on that exact base, from the official trade index, as buttons with the official item art. Pick the art you see in game and it searches that unique still unidentified. Every item with a real market series shows the 7-day price trend graph: uniques, currency and stackables, with small Lucide chevrons-up in green when rising and chevrons-down in red when falling, percent and sparkline. Rare and magic gear has no market series, so no trend is invented there.
 - Elemental resistance uses the pseudo total by default. Separate resistances only by turning pseudo off.
 - Essence, crafted, fractured, and rune modifiers start unchecked. Recheck them if you want to filter by them. Price holding exceptions, such as flat Mana and chaos resistance on body armour, start checked.
 - Grants Skill is optional and starts unchecked. Checking it searches the exact skill and level.

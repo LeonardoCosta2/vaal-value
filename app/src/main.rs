@@ -13,6 +13,7 @@ use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action, HotkeyStatus};
 use vaal_core::skills;
 use vaal_core::socketables;
+use vaal_core::uniques::{self, UniqueCandidate, UniqueTrend};
 use vaal_core::update;
 use vaal_core::log::log;
 use vaal_core::overlay::{HoverTrigger, MouseLeaveTracker, OverlayState};
@@ -164,6 +165,12 @@ struct CheckState {
     /// Some while the overlay shows the Expedition pillar scan
     /// instead of an item price check.
     expedition: Option<ExpeditionState>,
+    /// Unidentified unique chooser: every unique on this base
+    /// from the official index, with official art + trend.
+    unique_candidates: Vec<UniqueCandidate>,
+    unique_images: std::collections::HashMap<String, Vec<u8>>,
+    /// 7-day price trend of the identified/chosen unique.
+    unique_trend: Option<UniqueTrend>,
 }
 
 /// Bounded insert for icon byte caches: disk cache reloads
@@ -292,6 +299,8 @@ impl CheckState {
             currency_price: self.currency_price.clone(),
             divine_rate_exalted: self.divine_rate_exalted,
             expedition: self.expedition.clone(),
+            unique_candidates: self.unique_candidates.clone(),
+            unique_trend: self.unique_trend.clone(),
             ..Default::default()
         }
     }
@@ -349,6 +358,7 @@ struct App {
     compare_last_pos: [f32; 2],
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    unique_icons: std::collections::HashMap<String, egui::TextureHandle>,
     filters_dirty: bool,
     /// Waystone explicit mods start collapsed behind the
     /// "N modifiers" row; expanding is per checked waystone, a
@@ -471,6 +481,9 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.skill_image = None; s.skill_image_for.clear(); s.sample_fetched = 0;
     s.similar = false; s.currency_price = None; s.item_image = None;
     s.expedition = None;
+    s.unique_candidates.clear(); s.unique_candidates.shrink_to_fit();
+    s.unique_images.clear(); s.unique_images.shrink_to_fit();
+    s.unique_trend = None;
     s.status = "Checking...".into();
     s.generation
 }
@@ -1024,6 +1037,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
         s.listing_images.clear(); s.listing_images.shrink_to_fit();
         s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0;
         s.expedition = None;
+        s.unique_candidates.clear(); s.unique_candidates.shrink_to_fit();
         s.status = "Checking live trade...".into(); s.generation
     };
     std::thread::spawn(move || {
@@ -1039,7 +1053,89 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
     });
 }
 
+
+/// Unidentified unique: clipboard carries only the base, so
+/// price is meaningless until the user matches the art in game
+/// to one candidate (Leonardo Topaz Ring: Call of the
+/// Brotherhood / Levinstone / The Burrower). Candidates come
+/// from the official index for EVERY base; art is the official
+/// item art per candidate. One candidate = no ambiguity, it
+/// identifies itself and searches at once. Zero candidates
+/// (brand new unique) falls through to the old base search.
+fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
+                      mut item: Item, generation: u64) -> bool {
+    if !uniques::needs_unique_choice(&item) { return false; }
+    {
+        let mut s = lock_state(&state);
+        s.item = Some(item.clone());
+        s.checking = true;
+        s.status = format!("Which unique is this {}?", item.base);
+    }
+    let candidates = uniques::fetch_unique_candidates(&settings.league, &item);
+    if !is_current(&state, generation) { return true; }
+    if candidates.len() == 1 {
+        item.name = candidates[0].name.clone();
+        log(&format!("unique chooser single candidate auto base={} name={}", item.base, item.name));
+        search_item(state, settings, item, generation);
+        return true;
+    }
+    if candidates.is_empty() { return false; }
+    {
+        let mut s = lock_state(&state);
+        s.unique_candidates = candidates.clone();
+        s.checking = false;
+        s.status = format!("Unidentified {}: pick the art you see in game.", item.base);
+    }
+    // Official art per candidate in parallel; disk cache first
+    // so repeat choosers paint instantly.
+    for candidate in candidates {
+        let st = state.clone();
+        let base = item.base.clone();
+        std::thread::spawn(move || {
+            let bytes = icon_cache_load(&candidate.name).or_else(|| {
+                let fetched = candidate.icon_url.as_deref()
+                    .and_then(trade::fetch_image_bytes)
+                    .or_else(|| {
+                        let mut probe = Item::default();
+                        probe.rarity = "Unique".into();
+                        probe.name = candidate.name.clone();
+                        probe.base = base.clone();
+                        trade::fetch_item_icon_fallback(&probe)
+                    });
+                if let Some(b) = &fetched { icon_cache_save(&candidate.name, b); }
+                fetched
+            });
+            if let Some(bytes) = bytes {
+                let mut s = lock_state(&st);
+                if s.generation == generation {
+                    insert_bounded(&mut s.unique_images, candidate.name.clone(), bytes.clone());
+                    insert_bounded(&mut s.item_icon_cache, candidate.name, bytes);
+                }
+            }
+        });
+    }
+    true
+}
+
 fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, generation: u64) {
+        if run_unique_chooser(state.clone(), settings.clone(), item.clone(), generation) {
+            return;
+        }
+        // 7-day trend in parallel, never blocking the live search.
+        {
+            let st = state.clone();
+            let league = settings.league.clone();
+            let probe = item.clone();
+            std::thread::spawn(move || {
+                if let Some(trend) = uniques::fetch_item_trend(&league, &probe) {
+                    let mut s = lock_state(&st);
+                    if s.generation == generation {
+                        log(&format!("item trend name={} change={:.1}%", probe.name, trend.total_change));
+                        s.unique_trend = Some(trend);
+                    }
+                }
+            });
+        }
         {
             let mut s = lock_state(&state);
             s.status = format!("Checking {} live in {}...", item.name, settings.league);
@@ -1781,6 +1877,16 @@ fn lucide_icon_at(ui: &egui::Ui, kind: &str, center: egui::Pos2, size: f32, colo
     };
     match kind {
         "chevron-down" => line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
+        // Lucide chevrons-up / chevrons-down (price trend):
+        // m17 11-5-5-5 5 / m17 18-5-5-5 5 and mirrored.
+        "chevrons-up" => {
+            line(&[(17.0, 11.0), (12.0, 6.0), (7.0, 11.0)]);
+            line(&[(17.0, 18.0), (12.0, 13.0), (7.0, 18.0)]);
+        }
+        "chevrons-down" => {
+            line(&[(7.0, 6.0), (12.0, 11.0), (17.0, 6.0)]);
+            line(&[(7.0, 13.0), (12.0, 18.0), (17.0, 13.0)]);
+        }
         "check" => line(&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]),
         "info" => {
             p.circle_stroke(center, 10.0 * k, stroke);
@@ -2429,6 +2535,68 @@ impl App {
             });
             return;
         };
+        // Unidentified unique chooser (approved design): match
+        // the art in game, image in every button, two columns.
+        if !state.unique_candidates.is_empty() && uniques::needs_unique_choice(item) {
+            let mut picked: Option<UniqueCandidate> = None;
+            band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
+                ui.set_width(total - d::ITEM_PADDING * 2.0);
+                ui.label(bold("Which unique is this?", 24.0, col(d::LEAGUE_COLOR)));
+                ui.add_space(4.0);
+                ui.label(txt(&format!("Unidentified {} · match the art in game", item.base),
+                    13.0, col(d::ITEM_SUB_COLOR)));
+                ui.add_space(14.0);
+                let avail = total - d::ITEM_PADDING * 2.0;
+                let card_w = (avail - 10.0) / 2.0;
+                for row in state.unique_candidates.chunks(2) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        for (i, candidate) in row.iter().enumerate() {
+                            if i > 0 { ui.add_space(10.0); }
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(card_w, 76.0), egui::Sense::click());
+                            let resp = pointer(resp);
+                            ui.painter().rect_filled(rect, 6.0,
+                                egui::Color32::from_rgb(0x34, 0x41, 0x5a));
+                            if resp.hovered() {
+                                ui.painter().rect_stroke(rect, 6.0,
+                                    egui::Stroke::new(1.0_f32, SOFT_GOLD));
+                            }
+                            if let Some(tex) = self.unique_icons.get(&candidate.name) {
+                                let img_box = egui::Rect::from_center_size(
+                                    egui::pos2(rect.min.x + 38.0, rect.center().y),
+                                    egui::vec2(56.0, 64.0));
+                                draw_image_fit(ui, img_box, tex);
+                            }
+                            // Name wraps inside the card, never clips.
+                            let name_rect = egui::Rect::from_min_max(
+                                egui::pos2(rect.min.x + 72.0, rect.min.y + 8.0),
+                                egui::pos2(rect.max.x - 10.0, rect.max.y - 8.0));
+                            let mut name_ui = ui.child_ui(name_rect,
+                                egui::Layout::left_to_right(egui::Align::Center), None);
+                            name_ui.add(egui::Label::new(
+                                bold(&candidate.name, 15.0, egui::Color32::WHITE)).wrap());
+                            if resp.clicked() { picked = Some(candidate.clone()); }
+                        }
+                    });
+                    ui.add_space(10.0);
+                }
+            });
+            if let Some(candidate) = picked {
+                let mut chosen = item.clone();
+                chosen.name = candidate.name.clone();
+                {
+                    let mut st = lock_state(&self.state);
+                    st.unique_trend = candidate.trend.clone();
+                    if let Some(bytes) = st.unique_images.get(&candidate.name).cloned() {
+                        st.item_image = Some(bytes);
+                    }
+                }
+                log(&format!("unique chooser picked base={} name={}", chosen.base, chosen.name));
+                run_research(self.state.clone(), self.settings.clone(), chosen);
+            }
+            return;
+        }
         let is_waystone = item.waystone_tier.is_some()
             || item.item_class == "Waystones";
         // .item grid: 64px 1fr auto, gap 12, padding 12, align center.
@@ -2541,6 +2709,43 @@ impl App {
                 cell(ui, d::META_WIDTH + 40.0, item_row_h,
                     egui::Layout::top_down(egui::Align::Max), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    // 7-day trend: Lucide chevrons-up green when
+                    // rising, chevrons-down red when falling,
+                    // percent and sparkline (Leonardo).
+                    if let Some(trend) = &state.unique_trend {
+                        let rising = trend.total_change >= 0.0;
+                        let color = if rising { GREEN }
+                            else { egui::Color32::from_rgb(240, 120, 110) };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(13.0, 13.0), egui::Sense::hover());
+                            lucide_icon_at(ui,
+                                if rising { "chevrons-up" } else { "chevrons-down" },
+                                rect.center(), 13.0, color);
+                            ui.add_space(3.0);
+                            ui.label(bold(&format!("{:.0}%", trend.total_change.abs()),
+                                12.0, color));
+                            ui.add_space(8.0);
+                            // Sparkline from the daily samples.
+                            let (srect, _) = ui.allocate_exact_size(
+                                egui::vec2(52.0, 18.0), egui::Sense::hover());
+                            let min = trend.data.iter().cloned().fold(f64::MAX, f64::min);
+                            let max = trend.data.iter().cloned().fold(f64::MIN, f64::max);
+                            let span = (max - min).max(1.0);
+                            let pts: Vec<egui::Pos2> = trend.data.iter().enumerate()
+                                .map(|(i, v)| egui::pos2(
+                                    srect.min.x + srect.width() * i as f32
+                                        / (trend.data.len() - 1).max(1) as f32,
+                                    srect.max.y - 2.0 - ((v - min) / span) as f32
+                                        * (srect.height() - 4.0)))
+                                .collect();
+                            ui.painter().add(egui::Shape::line(pts,
+                                egui::Stroke::new(1.6_f32, color)));
+                        });
+                        ui.label(txt("Last 7 days", 11.0, col(d::TOP_TEXT)));
+                        ui.add_space(4.0);
+                    }
                     if let Some(e) = &state.estimate {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -5297,6 +5502,22 @@ impl eframe::App for App {
                 }
             }
         }
+        // Unique chooser candidate art decode on UI thread.
+        {
+            let downloaded: Vec<(String, Vec<u8>)> = {
+                let st = lock_state(&self.state);
+                st.unique_images.iter()
+                    .filter(|(name, _)| !self.unique_icons.contains_key(*name)
+                        && !self.texture_failures.contains(&format!("unique:{name}")))
+                    .map(|(name, b)| (name.clone(), b.clone())).collect()
+            };
+            for (name, bytes) in downloaded {
+                match load_texture(ctx, &format!("unique-{name}"), &bytes) {
+                    Some(tex) => { insert_texture_bounded(&mut self.unique_icons, name, tex); }
+                    None => { remember_texture_failure(&mut self.texture_failures, format!("unique:{name}")); }
+                }
+            }
+        }
         // Downloaded currency icons (other currencies) decode on UI thread.
         {
             let downloaded: Vec<(String, Vec<u8>)> = {
@@ -6786,7 +7007,7 @@ fn main() -> eframe::Result {
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN],
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, trade_hold: Default::default(),
-        listing_icons: Default::default(), socketable_icons: Default::default(),
+        listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(),
         login_rx: None, login_status: String::new(), login_paste: String::new() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         install_fonts(&cc.egui_ctx);
@@ -6953,6 +7174,18 @@ mod embedded_icon_tests {
         let src = include_str!("main.rs");
         assert!(!src.contains(concat!("Tray", "Open")));
         assert!(src.contains("opening quick menu Settings/Quit"));
+    }
+
+    #[test] fn unique_chooser_and_chevrons_trend_wired() {
+        // Leonardo 2026-12-25: unidentified unique asks which
+        // one with the item image in every button; trend is
+        // Lucide chevrons-up green / chevrons-down red.
+        let src = include_str!("main.rs");
+        assert!(src.contains("Which unique is this?"));
+        assert!(src.contains("unique_icons.get(&candidate.name)"));
+        assert!(src.contains("\"chevrons-up\""));
+        assert!(src.contains("\"chevrons-down\""));
+        assert!(src.contains("Last 7 days"));
     }
 
     #[test] fn origin_icons_decode() {

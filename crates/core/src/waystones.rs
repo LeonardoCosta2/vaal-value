@@ -12,7 +12,7 @@ pub fn instant_item_icon(item: &Item) -> Option<&'static [u8]> {
 }
 pub fn item_icon_key(item: &Item) -> String {
     if let Some(t) = item.waystone_tier { format!("Waystone Tier {t}") }
-    else if item.rarity == "Unique" && !item.name.is_empty() { item.name.clone() }
+    else if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base { item.name.clone() }
     else { item.base.clone() }
 }
 #[cfg(test)] mod tests {
