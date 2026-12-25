@@ -5305,13 +5305,15 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
     child.add_space(6.0);
     let label_w = (inner.width() - d::CHECK_SIZE - 6.0
         - d::MOD_INPUT_WIDTH - 6.0).max(40.0);
-    cell(&mut child, label_w, d::WAYSTONE_STAT_CARD_H,
+    // Clicking the stat name toggles its checkbox too.
+    let label_clicked = cell(&mut child, label_w, d::WAYSTONE_STAT_CARD_H,
         egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.add(egui::Label::new(bold(
+        pointer(ui.add(egui::Label::new(bold(
             &d::waystone_stat_short_label(&st.label), 11.5,
             if st.enabled { col(d::APP_TEXT) } else { col(d::ORIGIN_COLOR) }))
-            .truncate());
+            .truncate().sense(egui::Sense::click()))).clicked()
     });
+    if label_clicked { st.enabled = !st.enabled; *dirty = true; }
     child.add_space(6.0);
     let mut text = st.min.map(|v| format!("{v:.0}")).unwrap_or_default();
     let edit = egui::TextEdit::singleline(&mut text)
@@ -5475,11 +5477,14 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             name_h + d::ORIGIN_MARGIN_TOP
                 + d::ORIGIN_SIZE * d::LINE_HEIGHT_NORMAL
         };
-        cell(ui, text_w, mod_h.max(d::MOD_INPUT_HEIGHT),
+        // Clicking the mod name toggles its checkbox, no need
+        // to aim at the small box (Leonardo 2026-12-25).
+        let name_clicked = cell(ui, text_w, mod_h.max(d::MOD_INPUT_HEIGHT),
             egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(text_w, name_h), egui::Sense::hover());
+            let (rect, name_resp) = ui.allocate_exact_size(
+                egui::vec2(text_w, name_h), egui::Sense::click());
+            let name_resp = pointer(name_resp);
             if icon_w > 0.0 {
                 if let Some(tex) = origin_texes.first() {
                     draw_image_fit(ui, egui::Rect::from_min_size(
@@ -5550,7 +5555,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 }
             });
             }
+            name_resp.clicked()
         });
+        if name_clicked { m.enabled = !m.enabled; *dirty = true; }
         ui.add_space(d::MOD_GRID_GAP);
         if m.value.is_none() {
             // No numeric roll: no Min/Max boxes (Leonardo).
@@ -8910,6 +8917,11 @@ mod embedded_icon_tests {
         assert!(src.contains("let search_visible = self.filters_dirty"));
         assert!(src.contains("if search_visible {"));
         assert!(src.contains("if !search_visible { self.search_hover.reset(); }"));
+        // Clicking the mod name toggles its checkbox, waystone
+        // stat names too (Leonardo 2026-12-25).
+        assert!(src.contains("let name_clicked = cell(ui, text_w"));
+        assert!(src.contains("if name_clicked { m.enabled = !m.enabled; *dirty = true; }"));
+        assert!(src.contains("if label_clicked { st.enabled = !st.enabled; *dirty = true; }"));
     }
 
 }
