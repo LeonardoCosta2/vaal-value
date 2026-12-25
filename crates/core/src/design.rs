@@ -136,7 +136,11 @@ pub const ITEM_GRID_GAP: f32 = 10.0;
 pub const ITEM_IMG_BOX: f32 = 48.0;
 pub const ITEM_IMG_H: f32 = 72.0;
 pub const ITEM_IMG_MAX: f32 = 48.0;
-pub const RUNE_CIRCLE_SIZE: f32 = 24.0;
+/// Small balls only (Leonardo screenshot 2026-12-25: 24px
+/// circles swallowed the whole 48x72 art). 15px keeps the
+/// rune readable without covering the item; the click
+/// target stays larger than the drawing.
+pub const RUNE_CIRCLE_SIZE: f32 = 15.0;
 pub const HEADER_LABEL_ROW_H: f32 = 26.0;
 pub const SOCKET_INPUT_WIDTH: f32 = 16.0;
 pub const ITEM_IMG_BG: Rgb = (0x23, 0x24, 0x2a);
@@ -703,7 +707,7 @@ mod tests {
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
         // Smaller header art, standardized mod type scale.
         assert_eq!(ITEM_IMG_BOX, 48.0); assert_eq!(ITEM_IMG_H, 72.0);
-        assert_eq!(RUNE_CIRCLE_SIZE, 24.0);
+        assert_eq!(RUNE_CIRCLE_SIZE, 15.0);
         assert!(SOCKET_INPUT_WIDTH <= 16.0);
         assert_eq!(SUGGESTED_WIDTH, 118.0);
         assert!(SUGGESTED_FONT_SIZE > PRICE_SUB_SIZE * 2.0);

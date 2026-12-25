@@ -3151,7 +3151,7 @@ impl App {
                     let diameter = (d::RUNE_CIRCLE_SIZE)
                         .min((rect.width() - 4.0) / cols - 2.0)
                         .min((rect.height() - 4.0) / rows - 2.0)
-                        .max(13.0);
+                        .max(11.0);
                     for ((idx, tex, enabled), (fx, fy)) in
                         overlay_runes.iter().zip(layout.iter()) {
                         let center = egui::pos2(
@@ -5071,8 +5071,10 @@ fn draw_rune_circle(ui: &mut egui::Ui, center: egui::Pos2,
                     diameter: f32, enabled: &mut bool,
                     tex: Option<&egui::TextureHandle>,
                     clickable: bool) -> bool {
+    // Small drawn ball, comfortable click target.
+    let hit = diameter.max(20.0);
     let rect = egui::Rect::from_center_size(center,
-        egui::vec2(diameter, diameter));
+        egui::vec2(hit, hit));
     let resp = ui.interact(rect, ui.id().with(center.x.to_bits())
         .with(center.y.to_bits()),
         if clickable { egui::Sense::click() }
@@ -5082,11 +5084,11 @@ fn draw_rune_circle(ui: &mut egui::Ui, center: egui::Pos2,
     ui.painter().circle_filled(center, diameter / 2.0,
         egui::Color32::from_rgb(0x11,0x18,0x27));
     ui.painter().circle_stroke(center, diameter / 2.0,
-        egui::Stroke::new(2.0_f32,
+        egui::Stroke::new(1.25_f32,
             if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) }
             else { egui::Color32::from_rgb(0x48,0x4c,0x58) }));
     if let Some(tex) = tex {
-        let inner = (diameter - 5.0).max(8.0);
+        let inner = (diameter - 3.0).max(8.0);
         draw_image_fit(ui, egui::Rect::from_center_size(center,
             egui::vec2(inner, inner)), tex);
     }

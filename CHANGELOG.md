@@ -1,3 +1,7 @@
+## 0.4.51
+
+- Rune circles inside the item art are small balls now (Leonardo screenshot 2026-12-25: the 24px circles swallowed the whole 48x72 art). Diameter 15px with a thinner ring, rune image fitted inside, click target stays 20px so toggling the filter is still easy. Positions by item type unchanged: staff/wand stack, 6 sockets read 2 columns.
+
 ## 0.4.50
 
 - Rune sockets inside the item art (Leonardo approved preview 2026-12-25: Runeseeker's Call with 6 rune slots in 2 columns, staff with 3 stacked; remove the rune circles from the overlay header and position them in the image field by weapon/item type). Tall weapons (wand, sceptre, dagger, staff, bow) stack 1-3 sockets in one vertical column and go 2 columns from 4 up, so a 6-socket Runeseeker reads 2x3; wide gear (body, helmet, gloves, boots, shield, focus, quiver, one-handers) lays 2 side by side and 3 as a triangle. Clicking a rune in the art still toggles its filter, empty sockets are dim circles, and the header labels keep only the editable Sockets number.
