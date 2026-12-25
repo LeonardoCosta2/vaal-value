@@ -2616,7 +2616,11 @@ impl App {
             + d::ITEM_SUB_MARGIN_TOP + d::ITEM_SUB_FONT_SIZE * d::LINE_HEIGHT_NORMAL;
         let meta_lines = 1.0 + if state.estimate.is_some() { 1.0 } else { 0.0 }
             + if state.checked_at_unix > 0 || state.checking { 1.0 } else { 0.0 };
-        let meta_h = meta_lines * d::META_FONT_SIZE * d::META_LINE_HEIGHT;
+        // Trend block (row + margin + Last 7 days + margin)
+        // reserves its own height: Death's Hand suggested
+        // price clipped under the band without it.
+        let trend_h = if state.unique_trend.is_some() { 43.0 } else { 0.0 };
+        let meta_h = meta_lines * d::META_FONT_SIZE * d::META_LINE_HEIGHT + trend_h;
         let item_row_h = d::ITEM_IMG_BOX.max(text_h).max(meta_h);
         band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
             ui.horizontal(|ui| {
@@ -2735,6 +2739,9 @@ impl App {
                         // Order is chevron, number %, graph.
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            // Right-align the whole trend row
+                            // with Last 7 days below it.
+                            ui.add_space((d::META_WIDTH + 40.0 - 112.0).max(0.0));
                             let (rect, _) = ui.allocate_exact_size(
                                 egui::vec2(15.0, 15.0), egui::Sense::hover());
                             lucide_icon_at(ui,

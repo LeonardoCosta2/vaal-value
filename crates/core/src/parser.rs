@@ -426,6 +426,11 @@ fn is_phrase_line(line: &str) -> bool {
         || l.starts_with("travel to") || l.starts_with("opens a portal")
         || l.starts_with("this item") || l.starts_with("drag ")
         || l.starts_with("use this") || l.starts_with("consumes ")
+        // Flask/charm inherent properties, never searchable
+        // mods (Ultimate Mana Flask: Recovers/Currently has
+        // checked as New zeroed the search, EE2 2887 matched).
+        || l.starts_with("recovers ") || l.starts_with("currently has ")
+        || l.starts_with("lasts ") || l.starts_with("used when ")
         || l.starts_with("note:") || l.starts_with("requires")
 }
 
@@ -866,6 +871,30 @@ pub fn parse_item(text: &str) -> Item {
         item.name = header_lines[0].into();
         item.base = header_lines[0].into();
         if item.rarity == "Unique" { item.unidentified = true; }
+    }
+    // Magic one-line header carries affixes in the name:
+    // "Vicious Ultimate Mana Flask of the Brewer" is base
+    // Ultimate Mana Flask (EE2 title/search), never the long
+    // affixed name as exact type. Strip the known prefix and
+    // suffix affix names from the advanced headers.
+    if item.rarity == "Magic" && header_lines.len() == 1 {
+        let mut base = item.base.clone();
+        for m in &item.modifiers {
+            if let Some(affix) = &m.affix {
+                if let Some(rest) = base.strip_prefix(&format!("{affix} ")) {
+                    base = rest.to_string();
+                }
+                if let Some(rest) = base.strip_suffix(&format!(" {affix}")) {
+                    base = rest.to_string();
+                }
+            }
+        }
+        if !base.is_empty() && base != item.base {
+            item.base = base;
+            if matches!(item.item_class.as_str(), "Flasks" | "Charms") {
+                item.name = item.base.clone();
+            }
+        }
     }
     if item.base.is_empty() { item.base = item.item_class.clone(); }
     if item.waystone_tier.is_none() {

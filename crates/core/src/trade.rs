@@ -1248,7 +1248,8 @@ pub fn is_tablet(item: &Item) -> bool {
 }
 pub fn base_item_applies(item: &Item) -> bool {
     !item.unidentified && !is_tablet(item)
-        && !matches!(item.item_class.trim(), "Waystones" | "Wombgifts")
+        && !matches!(item.item_class.trim(),
+            "Waystones" | "Wombgifts" | "Flasks" | "Charms")
         && !item.item_class.contains("Gems")
         && item.waystone_tier.is_none()
         && !is_currency_item(item)
@@ -1352,7 +1353,17 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         // ALL rare/magic by EE2 category (Leonardo 16:20): ring
         // exact Pearl Ring base zeroed Fate Nail, category
         // accessory.ring finds the market like staff did.
-        if item.unidentified && !item.base.is_empty()
+        if matches!(item.item_class.trim(), "Flasks" | "Charms")
+            && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
+            // Flask/charm like EE2: exact base type (Ultimate
+            // Mana Flask, 2887 matched), category alone mixes
+            // every life/mana flask and charm base.
+            query["type"] = json!(item.base);
+            if let Some(cat) = category {
+                query["filters"]["type_filters"]["filters"]["category"] =
+                    json!({ "option": cat });
+            }
+        } else if item.unidentified && !item.base.is_empty()
             && !CLASSES.contains(&item.base.as_str()) {
             // Exact base above wins; category would reopen the
             // generic 10000 pool.
@@ -2211,7 +2222,7 @@ mod waystone_currency_tests {
         // rarity 18, effectiveness 47, 8 modifiers, tier 15);
         // our AND of all 8 explicit mods matched 1.
         let t = "Item Class: Waystones\nRarity: Rare\nDark Route\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\nRevives Available: 0\nItem Rarity: +44% (augmented)\nMonster Pack Size: +9% (augmented)\nWaystone Drop Chance: +135% (augmented)\nMonster Rarity: +18% (augmented)\nMonster Effectiveness: +47% (augmented)\n--------\nItem Level: 83\n--------\n{ Prefix Modifier \"Penetrating\" (Tier: 1) }\nMonster Damage Penetrates 14(12-14)% Elemental Resistances\n{ Prefix Modifier \"Profane\" (Tier: 1) }\nMonsters deal 18(15-19)% of Damage as Extra Chaos\n{ Prefix Modifier \"Infernal\" (Tier: 1) }\nMonsters deal 18(15-19)% of Damage as Extra Fire\n{ Prefix Modifier \"Fleeting\" (Tier: 1) }\nMonsters have 12(10-15)% increased Attack, Cast and Movement Speed\n{ Suffix Modifier \"of Flames\" (Tier: 1) }\nArea has patches of Ignited Ground\n{ Suffix Modifier \"of Buffering\" (Tier: 1) }\nMonsters gain 21(12-25)% of maximum Life as Extra maximum Energy Shield\n{ Suffix Modifier \"of Obstruction\" (Tier: 1) }\nMonsters take 28(26-30)% reduced Extra Damage from Critical Hits\n{ Suffix Modifier \"of Enfeebling\" (Tier: 1) }\nPlayers are periodically Cursed with Enfeeble";
-        let it = parse_item(t);
+        let it = crate::parser::parse_item(t);
         assert_eq!(it.waystone_tier, Some(15));
         assert!(it.modifiers.iter().all(|m| !m.enabled),
             "explicit waystone mods start unchecked");
@@ -2280,7 +2291,7 @@ mod waystone_currency_tests {
         // 90% mins, 4 unmapped, 10000 matched at 1 Chaos.
         // Clipboard class is singular "Tablet".
         let t = "Item Class: Tablet\nRarity: Rare\nGodless Dictate\nRitual Tablet\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\nAdds Ritual Altars to a Map\n10 uses remaining\n--------\n{ Prefix Modifier \"Collector's\" (Tier: 1) }\n10(8-12)% increased Rarity of Items found in Map\n{ Prefix Modifier \"Breeding\" (Tier: 1) }\n7(5-7)% increased Pack Size in Map\n{ Suffix Modifier \"of Devotion\" (Tier: 1) }\nDeferring Favours at Ritual Altars in Map costs 27(20-30)% reduced Tribute\n{ Suffix Modifier \"of the Dogma\" (Tier: 1) }\nRerolling Favours at Ritual Altars in Map costs 30(30-20)% reduced Tribute";
-        let it = parse_item(t);
+        let it = crate::parser::parse_item(t);
         assert_eq!(it.item_class, "Tablets");
         assert!(is_tablet(&it));
         assert!(!base_item_applies(&it), "no Base item on tablet");
@@ -3658,5 +3669,24 @@ mod named_rates_tests {
         assert_eq!(named[0].divine, 18.0);
         assert!(NINJA_TYPES.contains(&"Expedition"));
         assert!(NINJA_TYPES.contains(&"Runes"));
+    }
+    #[test] fn magic_flask_like_ee2_exact_base_no_inherent_mods() {
+        // Leonardo 2026-12-25: EE2 Ultimate Mana Flask ilvl65
+        // Q20, 1 of 2 stats, reduced charges checked min 27,
+        // 2887 matched. Ours searched the long affixed name
+        // with Recovers/Currently has as checked New mods, 0.
+        let t = "Item Class: Flasks\nRarity: Magic\nVicious Ultimate Mana Flask of the Brewer\n--------\nQuality: +20% (augmented)\n--------\nItem Level: 65\n--------\nRecovers 372 Mana over 1.90 Seconds\nConsumes 10 of 75 Charges on use\nCurrently has 0 Charges\n--------\n{ Prefix Modifier \"Vicious\" (Tier: 3) }\n56(56-60)% increased Recovery rate\n{ Suffix Modifier \"of the Brewer\" (Tier: 2) }\n28(27-29)% reduced Charges per use";
+        let it = crate::parser::parse_item(t);
+        assert_eq!(it.name, "Ultimate Mana Flask");
+        assert_eq!(it.base, "Ultimate Mana Flask");
+        assert_eq!(it.modifiers.len(), 2, "{:?}", it.modifiers);
+        assert!(!it.modifiers[0].enabled);
+        assert!(it.modifiers[1].enabled);
+        assert_eq!(it.modifiers[1].min, Some(27.0));
+        assert!(!base_item_applies(&it));
+        let body = search_body(&it);
+        assert_eq!(body["query"]["type"], "Ultimate Mana Flask");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "flask");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "nonunique");
     }
 }
