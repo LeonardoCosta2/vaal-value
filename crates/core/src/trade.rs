@@ -522,7 +522,15 @@ fn winning_cluster(offers: &[(f64, f64)]) -> Option<usize> {
             depth += offers[j].1.min(10.0);
             j += 1;
         }
-        if j - i >= 5 { clusters.push((i, start, depth)); }
+        // Omen of Dextral Crystallisation 2026-12-25: game
+        // 5 Chaos, app 10. Only 3 offers sat at 5 Chaos but
+        // their stock was 1+1+9, a real fulfillable market,
+        // while the first 5-offer cluster was 10 Chaos.
+        // Depth qualifies a cluster too: 3+ sellers with
+        // capped depth 10+ is substantial, one whale is not.
+        if j - i >= 5 || (j - i >= 3 && depth >= 10.0) {
+            clusters.push((i, start, depth));
+        }
         i = j;
     }
     let &(first_idx, first_price, first_depth) = clusters.first()?;
@@ -2679,6 +2687,29 @@ mod waystone_currency_tests {
         let p = &prices["masterwork-rune"];
         assert_eq!((p.amount, p.currency.as_str()), (10.0, "chaos"));
         assert!((p.divine * 314.6 - 129.7).abs() < 1.0, "{p:?}");
+    }
+    #[test] fn omen_deep_stock_cluster_beats_ten_chaos() {
+        // Leonardo 2026-12-25 screenshot: Omen of Dextral
+        // Crystallisation game exchange 5 Chaos, app 10 Chaos,
+        // offers 2, 3, then 5 Chaos stock 1/1/9, Best card
+        // 1 Divine. Depth at 5 Chaos is the real market.
+        let offer = |amt: f64, cur: &str, stock: u32| json!({"listing":{"offers":[
+            {"exchange":{"currency":cur,"amount":amt},
+             "item":{"currency":"omen-of-dextral-crystallisation","amount":1,"stock":stock}}]}});
+        let mut result = serde_json::Map::new();
+        result.insert("a".into(), offer(2.0, "chaos", 1));
+        result.insert("b".into(), offer(3.0, "chaos", 1));
+        for (i, stock) in [1, 1, 9].iter().enumerate() {
+            result.insert(format!("real{i}"), offer(5.0, "chaos", *stock));
+        }
+        for i in 0..10 { result.insert(format!("ten{i}"), offer(10.0, "chaos", 2)); }
+        for i in 0..10 { result.insert(format!("div{i}"), offer(1.0, "divine", 13)); }
+        let v = json!({"result": result});
+        let rates = CurrencyRates::from([
+            ("omen-of-dextral-crystallisation".to_string(), 0.24)]);
+        let prices = parse_exchange_unit_prices(&v, 318.0, 24.7, &rates);
+        let p = &prices["omen-of-dextral-crystallisation"];
+        assert_eq!((p.amount, p.currency.as_str()), (5.0, "chaos"), "{p:?}");
     }
     #[test] fn modal_cluster_beats_thin_cheaper_cluster() {
         // Leonardo flake 2026-12-25: Master Workrune read

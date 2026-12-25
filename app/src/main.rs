@@ -2162,6 +2162,8 @@ impl App {
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     if self.settings.divine_rate_exalted > 0.0 {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         // Conversion with NO box background
                         // (Leonardo v0.1.46), left to right exactly:
                         // Divine image, 1, =, 301, Exalted image.
@@ -2172,6 +2174,7 @@ impl App {
                         ui.label(bold(&format!("{:.0}", self.settings.divine_rate_exalted), 13.0, col(d::RATE_VALUE_COLOR)));
                         ui.add_space(d::RATE_GAP);
                         if let Some(tex) = &self.exalted_icon { image_fit(ui, 26.0, tex); }
+                        });
                     } else {
                         ui.label(txt("rate loading", d::TOP_FONT_SIZE, col(d::TOP_TEXT)));
                     }
@@ -2456,7 +2459,7 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(pad, pad))
                     .show(ui, |ui| {
                     ui.set_width(total - d::PANEL_PADDING_X * 2.0 - pad * 2.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         if let Some(tex) = self.currency_tex(&reward.id) {
                             image_fit(ui, d::VERISIUM_ROW_ICON, tex);
@@ -2603,9 +2606,17 @@ impl App {
         // Best is the modal offer cluster, never one isolated
         // bait row: most rows at the same amount/currency,
         // then deepest stock, then cheapest.
-        let mut best: Option<&Listing> = None;
+        // Best follows the priced modal cluster: counting
+        // rows alone crowned 1-Divine denomination noise
+        // (Omen screenshot Best 1 Divine vs real 5 Chaos).
+        let mut best: Option<&Listing> = state.currency_price.as_ref()
+            .and_then(|(amount, cur)| state.listings.iter()
+                .filter(|l| &l.currency == cur
+                    && (l.amount - amount).abs() < 0.001)
+                .max_by(|a, b| a.stock.partial_cmp(&b.stock)
+                    .unwrap_or(std::cmp::Ordering::Equal)));
         let mut best_key = (0usize, 0i64);
-        for l in &state.listings {
+        for l in if best.is_some() { &[][..] } else { &state.listings[..] } {
             let count = state.listings.iter().filter(|x|
                 x.currency == l.currency && (x.amount - l.amount).abs() < 0.001)
                 .count();
@@ -5119,20 +5130,40 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
              amount: f64, currency: &str, icon_size: f32,
              font_size: f32, color: egui::Color32, gap: f32,
              show_name: bool) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        if let Some(tex) = tex {
-            image_fit(ui, icon_size, tex);
-            ui.add_space(gap);
-        }
-        ui.label(xbold(&format_amount(amount), font_size, color));
-        if show_name {
-            if let Some(name) = currency_label(currency) {
-                ui.add_space(gap);
-                ui.label(bold(&name, 11.0, color));
-            }
-        }
-    });
+    // Exact rect, image and every text centered on the same
+    // center line (Leonardo 2026-12-25: header and currency
+    // text fell below the currency image). egui horizontal
+    // top-aligns, and small-caps line leading drops glyphs.
+    let amount_galley = ui.painter().layout_no_wrap(
+        format_amount(amount), inter_xbold(font_size), color);
+    let name_galley = if show_name {
+        currency_label(currency).map(|name| ui.painter()
+            .layout_no_wrap(name, inter_bold(11.0), color))
+    } else { None };
+    let mut width = amount_galley.size().x;
+    if tex.is_some() { width += icon_size + gap; }
+    if let Some(g) = &name_galley { width += gap + g.size().x; }
+    let height = icon_size.max(amount_galley.size().y)
+        .max(name_galley.as_ref().map(|g| g.size().y).unwrap_or(0.0));
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, height), egui::Sense::hover());
+    let mut x = rect.left();
+    if let Some(tex) = tex {
+        draw_image_fit(ui, egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - icon_size / 2.0),
+            egui::vec2(icon_size, icon_size)), tex);
+        x += icon_size + gap;
+    }
+    let amount_w = amount_galley.size().x;
+    ui.painter().galley(egui::pos2(x,
+        rect.center().y - amount_galley.size().y / 2.0),
+        amount_galley, color);
+    x += amount_w;
+    if let Some(g) = name_galley {
+        x += gap;
+        ui.painter().galley(egui::pos2(x,
+            rect.center().y - g.size().y / 2.0), g, color);
+    }
 }
 /// Compare panel, approved design: two cards side by side with
 /// art, name, base/ilvl, listing price+status on one line in its
