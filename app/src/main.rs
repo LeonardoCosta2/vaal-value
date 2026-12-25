@@ -86,11 +86,13 @@ fn toast_pending_renders_blank(toast_pending: bool, show_ready_toast: bool) -> b
 /// settings would not open).
 static SETTINGS_OPEN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-/// Set by every Win32 hide, including the Esc hook thread that
-/// hides the HWND without touching UI state. The next UI frame
-/// consumes it and closes the quick preview with the overlay:
-/// the compare viewport must never outlive the overlay
-/// (Leonardo). Cleared by win32_show so a fast reopen wins.
+/// External close request only (watcher mouse leave, click
+/// outside, Esc hook): the HWND already moved off-screen and
+/// the next UI frame must clear the search, close the quick
+/// preview and present one blank frame before the real hide.
+/// The final SW_HIDE never sets this, or a late frame would
+/// resurrect the window off-screen. Cleared by win32_show and
+/// by a fresh check so a fast reopen wins.
 static OVERLAY_FORCE_HIDE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 /// Mouse-leave watcher state, written by the UI frame and read
@@ -6307,10 +6309,24 @@ impl eframe::App for App {
         let _frame_timer = FrameTimer(std::time::Instant::now());
         // Overlay hidden from any path (Esc hook thread, focus,
         // mouse leave, X): quick preview closes with it, always.
-        if OVERLAY_FORCE_HIDE.swap(false, std::sync::atomic::Ordering::SeqCst)
-            && (self.compare.is_some() || self.overlay.visible) {
+        if OVERLAY_FORCE_HIDE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            // Unconditional, even when overlay.visible is
+            // already false: Leonardo log 2026-12-25 21:29:55Z,
+            // click outside started the clear, Esc woke the UI
+            // and the close finished, then the Esc hook thread
+            // ran late and moved the HWND off-screen visible
+            // again. The old visible/compare gate consumed
+            // this flag and did nothing, so the window stayed
+            // OS-visible off-screen forever and the hook
+            // swallowed every Esc meant for the game. An
+            // external close always clears and really hides.
             log("overlay hide closes quick preview");
             self.settings_show_pending = 0;
+            self.show_settings = false;
+            self.overlay.settings_open = false;
+            SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.show_ready_toast = false;
+            self.toast_pending = false;
             // External close paths (watcher mouse leave, click
             // outside, escape hook) only set the flag: the last
             // search, its image and marked mods must drop here
@@ -7589,7 +7605,10 @@ fn win32_hide(reason: &str) -> bool {
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
         fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     }
-    OVERLAY_FORCE_HIDE.store(true, Ordering::SeqCst);
+    // Final hide only: never queue another external close.
+    // Setting OVERLAY_FORCE_HIDE here left a stale flag that
+    // a later frame consumed against an already hidden UI,
+    // stranding the HWND off-screen visible (Esc dead).
     // Settings-open clear renders one hidden Settings frame
     // before reveal, so that hide must not stop eframe updates.
     if reason != "settings open clear stale frame" {
@@ -7617,9 +7636,32 @@ fn win32_hide_clearing(reason: &str) {
     win32_offscreen_for_settings(reason);
     OVERLAY_FORCE_HIDE.store(true, std::sync::atomic::Ordering::SeqCst);
     log(&format!("win32 hide clearing ({reason}): offscreen, UI clears drawing"));
+    // Wake after the flag is set, never before: the Esc hook
+    // requests a repaint before spawning this thread, and a
+    // frame that ran in between used to leave the flag with
+    // no wake behind it, stranding the off-screen window.
+    wake_ui();
 }
 #[cfg(not(windows))]
 fn win32_hide_clearing(_reason: &str) {}
+
+/// True only when the shared window is actually on a monitor.
+/// The clear-frame close parks it OS-visible at x=-10000, so
+/// IsWindowVisible alone made the Esc hook swallow every Esc
+/// meant for the game while no overlay was on screen
+/// (Leonardo log 2026-12-25 21:30:51Z to 21:31:43Z, Esc
+/// repeated, nothing opened). A second monitor at negative x
+/// still counts: only the -10000 park is off-screen.
+#[cfg(windows)]
+fn win32_window_on_screen(hwnd: *mut std::ffi::c_void) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinRect) -> i32;
+    }
+    if hwnd.is_null() { return false; }
+    let mut rect = WinRect::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) != 0 && rect.right > -5000 }
+}
 
 /// Wake the UI from a worker thread after it lands new
 /// state. Checking frames repaint at 4fps, but that chain
@@ -7914,7 +7956,11 @@ unsafe extern "system" fn keyboard_hook_proc(
         let (process, _t, pid) = foreground_snapshot();
         let in_poe = process.as_deref().map(|p| p.contains("PathOfExile")).unwrap_or(false)
             || pid == Some(std::process::id());
-        if in_poe && !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+        // Swallow Esc only for a surface really on screen.
+        // Off-screen visible is the clear-frame park (or a
+        // Settings reveal in flight): Esc belongs to the game.
+        if in_poe && !hwnd.is_null() && IsWindowVisible(hwnd) != 0
+            && win32_window_on_screen(hwnd) {
             log("escape hide via hook (no-activate overlay)");
             static ESCAPE_HIDE_RUNNING: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
@@ -8789,6 +8835,33 @@ mod embedded_icon_tests {
         // A fresh Ctrl+D cancels a queued close so it can
         // never clear the new check in a later UI frame.
         assert!(src.contains("A close queued just before this press"));
+    }
+
+    #[test] fn escape_never_swallowed_by_offscreen_clear_window() {
+        // Leonardo 2026-12-25: Esc stopped working with the
+        // app open. Log 21:29:54Z click outside started the
+        // clear, 21:29:55Z Esc woke the UI and the close
+        // finished, then the Esc hook thread ran late, parked
+        // the HWND off-screen visible and set the flag against
+        // an already hidden UI. The gated consumption did
+        // nothing, the window stayed OS-visible at x=-10000,
+        // and every later Esc (21:30:51Z to 21:31:43Z) was
+        // swallowed by the hook instead of reaching the game.
+        let src = include_str!("main.rs");
+        // External close consumption is unconditional.
+        assert!(!src.contains(concat!(
+            "OVERLAY_FORCE_HIDE.swap(false, std::sync::atomic::Ordering::SeqCst)\n            && (self.compare.is_some()")));
+        // Final SW_HIDE never queues another external close.
+        let hide = src.split("fn win32_hide(reason: &str) -> bool {")
+            .nth(1).unwrap().split("fn win32_hide_clearing").next().unwrap();
+        assert!(!hide.contains("OVERLAY_FORCE_HIDE.store(true"));
+        // Clearing wakes the UI after setting the flag.
+        let clearing = src.split("fn win32_hide_clearing(reason: &str) {")
+            .nth(1).unwrap().split("fn win32_window_on_screen").next().unwrap();
+        assert!(clearing.contains("wake_ui();"));
+        // Esc is swallowed only for an on-screen surface.
+        assert!(src.contains("win32_window_on_screen(hwnd)"));
+        assert!(src.contains("rect.right > -5000"));
     }
 
     #[test] fn tray_settings_wakes_invisible_viewport_and_stale_event_dropped() {
