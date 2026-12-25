@@ -177,8 +177,9 @@ struct CheckState {
 /// evicted art, RAM never grows without limit in a tray app
 /// that runs for days (memory minimum, Leonardo 2026-12-25).
 const MAX_CACHED_ICON_BYTES: usize = 512 * 1024;
-const MAX_ICON_CACHE_ENTRIES: usize = 64;
-const MAX_ICON_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ICON_CACHE_ENTRIES: usize = 32;
+const MAX_TEXTURE_CACHE_ENTRIES: usize = 32;
+const MAX_ICON_CACHE_BYTES: usize = 2 * 1024 * 1024;
 fn insert_bounded(map: &mut std::collections::HashMap<String, Vec<u8>>,
                   key: String, bytes: Vec<u8>) {
     if bytes.is_empty() || bytes.len() > MAX_CACHED_ICON_BYTES || key.len() > 2048 {
@@ -202,7 +203,7 @@ fn insert_texture_bounded(
     key: String, tex: egui::TextureHandle,
 ) {
     if key.len() > 2048 { return; }
-    if !map.contains_key(&key) && map.len() >= MAX_ICON_CACHE_ENTRIES {
+    if !map.contains_key(&key) && map.len() >= MAX_TEXTURE_CACHE_ENTRIES {
         map.clear();
         map.shrink_to_fit();
     }
@@ -478,6 +479,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.item = None; s.estimate = None; s.listings.clear(); s.listings.shrink_to_fit();
     s.search_total = 0;
     s.listing_images.clear(); s.listing_images.shrink_to_fit();
+    s.unique_images.clear(); s.unique_images.shrink_to_fit();
     s.search_id.clear(); s.market = None; s.unmapped.clear();
     s.skill_image = None; s.skill_image_for.clear(); s.sample_fetched = 0;
     s.similar = false; s.currency_price = None; s.item_image = None;
@@ -638,6 +640,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         s.checking = true;
         s.item = None; s.estimate = None; s.listings.clear(); s.listings.shrink_to_fit();
         s.listing_images.clear(); s.listing_images.shrink_to_fit();
+    s.unique_images.clear(); s.unique_images.shrink_to_fit();
         s.item_image = None; s.skill_image = None; s.skill_image_for.clear();
         s.search_total = 0; s.search_id.clear(); s.currency_price = None;
         s.similar = false; s.unmapped.clear(); s.why_open = false;
@@ -1036,6 +1039,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
         s.generation += 1; s.checking = true; s.checked_at_unix = 0;
         s.estimate = None; s.listings.clear(); s.listings.shrink_to_fit();
         s.listing_images.clear(); s.listing_images.shrink_to_fit();
+    s.unique_images.clear(); s.unique_images.shrink_to_fit();
         s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0;
         s.expedition = None;
         s.unique_candidates.clear(); s.unique_candidates.shrink_to_fit();
@@ -2055,11 +2059,13 @@ impl App {
         // textures/bytes and failure keys. Small bounded reusable
         // currency/socketable art stays for instant reopen.
         self.listing_icons.clear(); self.listing_icons.shrink_to_fit();
+        self.unique_icons.clear(); self.unique_icons.shrink_to_fit();
         self.texture_failures.retain(|k| !k.starts_with("listing:") && !k.starts_with("item:"));
         self.texture_failures.shrink_to_fit();
         {
             let mut s = lock_state(&self.state);
             s.listing_images.clear(); s.listing_images.shrink_to_fit();
+    s.unique_images.clear(); s.unique_images.shrink_to_fit();
         }
         self.compare_panel_hovered = false;
         self.mouse_leave.reset();
@@ -7380,7 +7386,7 @@ fn main() -> eframe::Result {
                 .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
                 .collect();
             files.sort_by(|a, b| b.0.cmp(&a.0));
-            files.truncate(24); // warm only recent art; disk cache stays the store, RAM stays lean
+            files.truncate(12); // warm only recent art; disk cache stays the store, RAM stays lean
             let mut warmed = 0usize;
             for (_, path) in files {
                 let Some(stem) = path.file_stem().and_then(|x| x.to_str()).map(|x| x.to_string()) else { continue };
