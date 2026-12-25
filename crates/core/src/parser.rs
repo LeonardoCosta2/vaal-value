@@ -122,6 +122,12 @@ pub struct Item {
     /// +23 and prefix +149 = 172 total, min 154).
     #[serde(default = "default_true")] pub pseudo_mana_enabled: bool,
     #[serde(default)] pub pseudo_mana_min: Option<f64>,
+    /// EE2 pseudo total increased maximum Energy Shield row
+    /// (Woe Beads: prefix 29% tier 4 checked as pseudo min 27,
+    /// while the desecrated body-armour ES stayed unchecked;
+    /// ours checked the desecrated roll and matched 0).
+    #[serde(default = "default_true")] pub pseudo_es_enabled: bool,
+    #[serde(default)] pub pseudo_es_min: Option<f64>,
     /// User-chosen minimum rune sockets (Any=None, else 0..=3),
     /// EE2 equipment_filters.total_augment_sockets. Any item that can
     /// carry sockets exposes the selector (Leonardo v0.1.38).
@@ -164,7 +170,8 @@ impl Default for Item {
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false, veiled_count: 0,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None,
-        pseudo_mana_enabled: true, pseudo_mana_min: None, socket_filter_min: None,
+        pseudo_mana_enabled: true, pseudo_mana_min: None,
+        pseudo_es_enabled: true, pseudo_es_min: None, socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_origin: None, grants_skill_enabled: false,
         base_item_enabled: false, base_empty_side: None, waystone_tier: None, waystone_stats: Vec::new(),
         modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
@@ -882,6 +889,13 @@ pub fn parse_item(text: &str) -> Item {
             // without those two, 4 instant listings). They start
             // unchecked, user re-checks + Search.
             let weak_off = clean.starts_with("Allocates ")
+                // Conditional on another equipped item (Woe Beads
+                // desecrated 46% increased Energy Shield from
+                // Equipped Body Armour): EE2 leaves it unchecked
+                // and checks the pseudo ES row instead; ANDing
+                // it with spell skills + rarity + pseudo res
+                // matched 0 against EE2 matched 10.
+                || clean.contains("from Equipped")
                 || clean.contains("during any Flask Effect")
                 || clean.contains("chance for Remnants")
                 || clean.contains("Withered Magnitude")

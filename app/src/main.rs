@@ -3711,8 +3711,26 @@ impl App {
                 item_edit.pseudo_mana_enabled = pm.enabled;
                 item_edit.pseudo_mana_min = pm.min;
             }
+            // EE2 pseudo total increased maximum Energy Shield
+            // row (Woe Beads prefix 29% tier 4, min 27).
+            let pseudo_es = vaal_core::stats::pseudo_es(&item_edit.modifiers);
+            if let Some((total_es, default_min)) = pseudo_es {
+                let mut pm = vaal_core::parser::Modifier {
+                    raw: format!("{total_es:.0}% total increased maximum Energy Shield"),
+                    value: Some(total_es),
+                    name: format!("{total_es:.0}% total increased maximum Energy Shield"),
+                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    enabled: item_edit.pseudo_es_enabled,
+                    min: Some(item_edit.pseudo_es_min.unwrap_or(default_min)),
+                    max: None, affix: Some("Pseudo".into()), range: None,
+                    socketable: None, essence: None };
+                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[]);
+                item_edit.pseudo_es_enabled = pm.enabled;
+                item_edit.pseudo_es_min = pm.min;
+            }
             let pseudo_arg = pseudo.filter(|_| item_edit.pseudo_resistance_enabled);
             let pseudo_mana_arg = pseudo_mana.filter(|_| item_edit.pseudo_mana_enabled);
+            let pseudo_es_arg = pseudo_es.filter(|_| item_edit.pseudo_es_enabled);
             if is_waystone {
                 // Explicit mods collapsed behind one row; opened,
                 // only this mods area scrolls (capped height),
@@ -3738,7 +3756,7 @@ impl App {
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 explicit_mod_rows(ui, total, &mut item_edit,
-                                    pseudo_arg, pseudo_mana_arg,
+                                    pseudo_arg, pseudo_mana_arg, pseudo_es_arg,
                                     &mut dirty, &mut editing_filter,
                                     &self.socketable_icons, &self.essence_icons,
                                     &self.origin_icons);
@@ -3747,7 +3765,7 @@ impl App {
                 }
             } else {
                 explicit_mod_rows(ui, total, &mut item_edit,
-                    pseudo_arg, pseudo_mana_arg,
+                    pseudo_arg, pseudo_mana_arg, pseudo_es_arg,
                     &mut dirty, &mut editing_filter,
                     &self.socketable_icons, &self.essence_icons,
                     &self.origin_icons);
@@ -5304,7 +5322,8 @@ fn waystone_mods_header(ui: &mut egui::Ui, width: f32, count: usize,
 #[allow(clippy::too_many_arguments)]
 fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                      pseudo: Option<(f64, f64)>,
-                     pseudo_mana: Option<(f64, f64)>, dirty: &mut bool,
+                     pseudo_mana: Option<(f64, f64)>,
+                     pseudo_es: Option<(f64, f64)>, dirty: &mut bool,
                      editing_filter: &mut bool,
                      socketable_icons: &std::collections::HashMap<String, egui::TextureHandle>,
                      essence_icons: &std::collections::HashMap<String, egui::TextureHandle>,
@@ -5319,7 +5338,9 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
         .filter(|m| pseudo.is_none()
             || !vaal_core::stats::is_elemental_resistance(m))
         .filter(|m| pseudo_mana.is_none()
-            || !vaal_core::stats::is_flat_mana(m)) {
+            || !vaal_core::stats::is_flat_mana(m))
+        .filter(|m| pseudo_es.is_none()
+            || !vaal_core::stats::is_increased_max_es(m)) {
         // Named socketable: its own icon only. Generic rune art
         // is only for unnamed rune mods. Every origin icon side
         // by side: desecrated bone + Fracturing Orb when a mod

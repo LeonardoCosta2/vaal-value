@@ -1,3 +1,7 @@
+## 0.4.52
+
+- Woe Beads amulet search matches EE2 (Leonardo screenshots 2026-12-25: EE2 matched 10, ours 0; PC log query was pseudo resistance>=55, implicit rarity>=17, desecrated body-armour ES>=41, spell skills>=4). The Breach Maximum Quality was unchecked on both sides and was not the cause. EE2 checks the pseudo total increased maximum Energy Shield row (prefix 29% tier 4, min 27) and leaves the conditional desecrated 46% increased Energy Shield from Equipped Body Armour unchecked; ours left the tier 4 prefix unchecked and checked the desecrated roll. Global increased maximum Energy Shield now collapses into the official pseudo.pseudo_increased_energy_shield row like pseudo Mana, conditional from-Equipped mods start unchecked, and the pseudo resistance min keeps the summed tier floors (lightning 37 + cold 25 = 62 total, EE2 min 57, ours 55).
+
 ## 0.4.51
 
 - Rune circles inside the item art are small balls now (Leonardo screenshot 2026-12-25: the 24px circles swallowed the whole 48x72 art). Diameter 15px with a thinner ring, rune image fitted inside, click target stays 20px so toggling the filter is still easy. Positions by item type unchanged: staff/wand stack, 6 sockets read 2 columns.

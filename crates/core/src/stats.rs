@@ -102,6 +102,28 @@ pub fn is_flat_mana(m: &Modifier) -> bool {
     m.name.contains("to maximum Mana")
         && !m.all_origins().contains(&Origin::Rune)
 }
+/// EE2 pseudo total increased maximum Energy Shield row (Woe
+/// Beads Gold Amulet: prefix 29% tier 4, range 27-32, checked
+/// as pseudo min 27 while the desecrated 46% increased Energy
+/// Shield from Equipped Body Armour stayed unchecked; ours
+/// left the tier 4 prefix unchecked, checked the desecrated
+/// roll, and matched 0 against EE2 matched 10). Only the
+/// global "increased maximum Energy Shield" text collapses;
+/// local armour "increased Energy Shield" never does.
+pub fn is_increased_max_es(m: &Modifier) -> bool {
+    m.name.contains("increased maximum Energy Shield")
+        && !m.all_origins().contains(&Origin::Rune)
+}
+pub fn pseudo_es(mods: &[Modifier]) -> Option<(f64, f64)> {
+    let inc: Vec<&Modifier> = mods.iter()
+        .filter(|m| is_increased_max_es(m)).collect();
+    if inc.is_empty() { return None; }
+    let total: f64 = inc.iter().filter_map(|m| m.value).sum();
+    if total <= 0.0 { return None; }
+    let tier_floor: f64 = inc.iter()
+        .filter_map(|m| m.range.map(|(lo, _)| lo)).sum();
+    Some((total, (total * 0.9).floor().max(tier_floor).min(total)))
+}
 pub fn pseudo_resistance_for(mods: &[Modifier], item_class: &str)
     -> Option<(f64, f64)> {
     let res: Vec<&Modifier> = mods.iter()
@@ -111,7 +133,17 @@ pub fn pseudo_resistance_for(mods: &[Modifier], item_class: &str)
     let min = if matches!(item_class, "Body Armours" | "Helmets" | "Boots") {
         (total - 1.0).max(0.0)
     } else {
-        (total * 0.9).floor()
+        // EE2 pseudo min keeps the summed tier floors (Woe
+        // Beads: lightning 37 + cold 25 = 62 total, EE2 min
+        // 57, ours floored 90% to 55). Components without a
+        // known range fall back to their 90% floor, and the
+        // result never drops below the 90% total floor.
+        let tier_floor: f64 = res.iter().map(|m| {
+            let lo = m.range.map(|(lo, _)| lo)
+                .unwrap_or_else(|| (m.value.unwrap_or(0.0) * 0.9).floor());
+            if m.name.contains("all Elemental Resistances") { lo * 3.0 } else { lo }
+        }).sum();
+        (total * 0.9).floor().max(tier_floor).min(total)
     };
     Some((total, min))
 }
@@ -251,11 +283,13 @@ impl StatIndex {
     }
     pub fn stat_filters_pseudo(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>) -> (Vec<Value>, Vec<String>) {
-        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, true, None, "")
+        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, true, None, true, None, "")
     }
     pub fn stat_filters_pseudo_for(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>, pseudo_mana_enabled: bool,
                                pseudo_mana_min: Option<f64>,
+                               pseudo_es_enabled: bool,
+                               pseudo_es_min: Option<f64>,
                                item_class: &str) -> (Vec<Value>, Vec<String>) {
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
         // Evasion rolls are one total stat on trade). Two filters with
@@ -286,9 +320,18 @@ impl StatIndex {
                 .unwrap_or_else(|| "pseudo.pseudo_total_mana".into());
             merged.push((id, Some(pseudo_mana_min.unwrap_or(default_min)), None));
         }
+        let es_pseudo = if pseudo_es_enabled { pseudo_es(mods) } else { None };
+        if let Some((_, default_min)) = es_pseudo {
+            let id = self.by_template.values().flatten()
+                .find(|c| c.kind=="pseudo" && c.id=="pseudo.pseudo_increased_energy_shield")
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| "pseudo.pseudo_increased_energy_shield".into());
+            merged.push((id, Some(pseudo_es_min.unwrap_or(default_min)), None));
+        }
         for m in mods.iter().filter(|m| m.enabled) {
             if use_pseudo && is_elemental_resistance(m) { continue; }
             if mana_pseudo.is_some() && is_flat_mana(m) { continue; }
+            if es_pseudo.is_some() && is_increased_max_es(m) { continue; }
             match self.map_modifier_for(m, item_class) {
                 Some(id) => {
                     // Merge only the SAME full stat id (hybrid
@@ -566,7 +609,7 @@ mod tests {
         assert!(off.iter().any(|n| n.contains("Withered")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("Leech")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("per Enemy Killed")), "{off:?}");
-        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, &item.item_class);
+        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, true, None, &item.item_class);
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let ids: Vec<(&str, f64)> = filters.iter().map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 36.0)), "{ids:?}");
@@ -676,7 +719,7 @@ mod tests {
         let item = parse_item(t);
         assert_eq!(pseudo_mana(&item.modifiers), Some((255.0, 249.0)));
         let (filters, unmapped) = idx.stat_filters_pseudo_for(
-            &item.modifiers, true, None, true, None, &item.item_class);
+            &item.modifiers, true, None, true, None, true, None, &item.item_class);
         assert!(unmapped.is_empty(), "reduced requirements mapped: {unmapped:?}");
         let get = |id: &str| filters.iter()
             .find(|f| f["id"] == id).unwrap_or_else(|| panic!("{id} in {filters:?}"));
@@ -688,5 +731,47 @@ mod tests {
         assert_eq!(get("explicit.stat_2891184298")["value"]["min"], 34.0);
         assert_eq!(get("explicit.stat_1368271171")["value"]["min"], 37.0);
         assert_eq!(filters.len(), 5, "EE2 5 of 7 stats: {filters:?}");
+    }
+
+    #[test] fn woe_beads_pseudo_es_desecrated_body_off_ee2() {
+        // Leonardo 2026-12-25: EE2 matched 10, ours 0. PC log
+        // query was pseudo res>=55, implicit rarity>=17,
+        // desecrated body-armour ES>=41, spell skills>=4.
+        // EE2 checks pseudo res 62 min 57 (tier floors 36+21),
+        // pseudo total increased maximum Energy Shield 29
+        // min 27 (tier 4 prefix), implicit rarity and spell
+        // skills; Breach Maximum Quality and the desecrated
+        // body-armour ES stay unchecked.
+        let v = json!({"result":[
+            {"id":"pseudo","entries":[
+                {"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"},
+                {"id":"pseudo.pseudo_increased_energy_shield","text":"#% total increased maximum Energy Shield","type":"pseudo"}]},
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_3917489142","text":"#% increased Rarity of Items found","type":"implicit"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_2482852589","text":"#% increased maximum Energy Shield","type":"explicit"},
+                {"id":"explicit.stat_1195319608","text":"#% increased Energy Shield from Equipped Body Armour","type":"explicit"},
+                {"id":"explicit.stat_124131830","text":"# to Level of all Spell Skills","type":"explicit"},
+                {"id":"explicit.stat_1671376347","text":"#% to Lightning Resistance","type":"explicit"},
+                {"id":"explicit.stat_4220027924","text":"#% to Cold Resistance","type":"explicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nQuality (Caster Modifiers): +35%\nItem Level: 80\n--------\n{ Enchant Modifier }\nAllocates Conservative Casting\n{ Implicit Modifier }\n19(12-20)% increased Rarity of Items found\n{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality\n{ Prefix Modifier \"Fearless\" (Tier: 4) }\n29(27-32)% increased maximum Energy Shield\n{ Desecrated Prefix Modifier \"Kurgal's\" (Tier: 1) }\n46(35-50)% increased Energy Shield from Equipped Body Armour\n{ Fractured Suffix Modifier \"of the Lightning\" (Tier: 2) }\n+37(36-40)% to Lightning Resistance\n{ Suffix Modifier \"of the Sorcerer\" (Tier: 1) }\n+3(2-3) to Level of all Spell Skills\n{ Suffix Modifier (Tier: 2) }\n+25(21-25)% to Cold Resistance\n--------\nFractured Item";
+        let item = parse_item(t);
+        let desecrated = item.modifiers.iter()
+            .find(|m| m.name.contains("from Equipped Body Armour")).unwrap();
+        assert!(!desecrated.enabled, "conditional desecrated starts unchecked like EE2");
+        assert_eq!(pseudo_resistance_for(&item.modifiers, "Amulets"), Some((62.0, 57.0)));
+        assert_eq!(pseudo_es(&item.modifiers), Some((29.0, 27.0)));
+        let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let ids: Vec<(&str, f64)> = filters.iter().map(|f| (
+            f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
+        assert_eq!(ids.len(), 4, "EE2 4 of 11 stats: {ids:?}");
+        assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 57.0)), "{ids:?}");
+        assert!(ids.contains(&("pseudo.pseudo_increased_energy_shield", 27.0)), "{ids:?}");
+        assert!(ids.contains(&("implicit.stat_3917489142", 17.0)), "{ids:?}");
+        assert!(ids.contains(&("explicit.stat_124131830", 4.0)), "{ids:?}");
+        assert!(!ids.iter().any(|(i, _)| *i == "explicit.stat_1195319608"
+            || *i == "explicit.stat_2482852589"), "no desecrated/split ES AND: {ids:?}");
     }
 }
