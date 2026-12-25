@@ -15,6 +15,22 @@ pub const FOCUS_GRACE_MS: u64 = 4_000;
 /// normal Ctrl+D glance never pins by accident.
 pub const CTRL_HOLD_PIN_MS: u64 = 2_000;
 
+/// Frame pacing period by input kind (Leonardo 2026-12-25:
+/// scroll list felt 10fps, idle CPU ~10%). Scroll, drag, keys
+/// and Ctrl transitions are never paced: the old flat 80ms
+/// active period capped scrolling at about 12fps exactly.
+/// Pointer movement alone caps at 16ms (hover stays smooth,
+/// vsync still bounds it). Input-less wakes (hover tooltip
+/// timers, polls, spurious egui repaints) cap at 250ms so an
+/// idle overlay cannot redraw itself into a full core.
+pub fn frame_pacing_ms(scroll_or_drag_or_key: bool,
+                       pointer_moved: bool,
+                       ctrl_transition: bool) -> u64 {
+    if ctrl_transition || scroll_or_drag_or_key { 0 }
+    else if pointer_moved { 16 }
+    else { 250 }
+}
+
 /// Header layout budget inside the 440px overlay. The close button is
 /// a fixed slot at the top right that league name and Divine rate can
 /// never push off screen: Leonardo reported no visible close button
@@ -331,6 +347,16 @@ mod tests {
         assert!(!h.on_hover(true));
         assert!(!h.on_hover(false));
         assert!(h.on_hover(true));
+    }
+    #[test] fn scroll_never_paced_idle_capped() {
+        // Scroll/drag/keys/Ctrl: zero pacing, vsync bounds it.
+        assert_eq!(frame_pacing_ms(true, false, false), 0);
+        assert_eq!(frame_pacing_ms(true, true, false), 0);
+        assert_eq!(frame_pacing_ms(false, false, true), 0);
+        // Pointer move only: 16ms hover cap.
+        assert_eq!(frame_pacing_ms(false, true, false), 16);
+        // No input: 250ms, idle cannot saturate a core.
+        assert_eq!(frame_pacing_ms(false, false, false), 250);
     }
     #[test] fn hidden_tray_surface_renders_nothing() {
         // Closed overlay, nothing else up: no surface, so the

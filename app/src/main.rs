@@ -16,7 +16,7 @@ use vaal_core::socketables;
 use vaal_core::uniques::{self, UniqueCandidate, UniqueTrend};
 use vaal_core::update;
 use vaal_core::log::log;
-use vaal_core::overlay::{HoverTrigger, MouseLeaveTracker, OverlayState};
+use vaal_core::overlay::{frame_pacing_ms, HoverTrigger, MouseLeaveTracker, OverlayState};
 use vaal_core::design as d;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
@@ -2232,7 +2232,7 @@ impl App {
                 let c = rect.center(); let r = 7.0;
                 ui.painter().line_segment([egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)], stroke);
                 ui.painter().line_segment([egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)], stroke);
-                if close.on_hover_text("Hide to tray (Esc)").clicked() {
+                if close.clicked() {
                     let ctx = ui.ctx().clone();
                     self.hide_overlay(&ctx);
                 }
@@ -2246,7 +2246,6 @@ impl App {
         // swallowing its click + tooltip. Route it here.
         let hover_pos = ui.input(|i| i.pointer.hover_pos());
         if hover_pos.map(|pos| close_rect.contains(pos)).unwrap_or(false) {
-            drag.clone().on_hover_text("Hide to tray (Esc)");
         }
         if drag.clicked() {
             if let Some(pos) = drag.interact_pointer_pos() {
@@ -5744,38 +5743,45 @@ fn open_url(url: &str) { open_path(url); }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let frame_t0 = std::time::Instant::now();
-        struct FrameTimer(std::time::Instant);
-        impl Drop for FrameTimer {
-            fn drop(&mut self) {
-                FRAME_MS_ACCUM.fetch_add(
-                    self.0.elapsed().as_millis() as u64,
-                    std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        let _frame_timer = FrameTimer(frame_t0);
-        // Frame pacing (Leonardo CPU 12% idle, log fps=23 overlay /
-        // 80 settings / 65 toast): something wakes egui far faster
-        // than our 250-500ms polls, and each full redraw costs
-        // ~43ms on the overlay, saturating a core. Cap the frame
-        // period: 80ms while the user is actually giving input
-        // (hover, scroll, drag, keys), 250ms for input-less
-        // repaints (polls, spurious wakes). Sleeping here coalesces
-        // queued repaint requests instead of painting each one;
-        // the first frame after idle is never delayed because the
-        // last frame start is long past.
+        // Frame pacing by input kind (Leonardo 2026-12-25, log
+        // on his PC: overlay 9-13fps, frame_ms ~1000/s, scroll
+        // felt 10fps, idle CPU ~10%). The old flat 80ms active
+        // period capped scrolling at about 12fps exactly, and
+        // sleeping inside update() queued wheel events behind
+        // the sleep. Now scroll/drag/keys/Ctrl are never paced
+        // (vsync bounds them), pointer movement caps at 16ms,
+        // and only input-less wakes (tooltip timers, polls,
+        // spurious egui repaints) cap at 250ms so idle cannot
+        // redraw itself into a full core. The frame timer
+        // starts after pacing, so frame_ms in the log is real
+        // update cost, never sleep masquerading as render.
         if app_surface_visible(self) {
-            let active = ctx.input(|i| !i.events.is_empty()
-                || i.smooth_scroll_delta != egui::Vec2::ZERO);
-            // Ctrl press/release is real input the no-activate
-            // overlay never sees as an egui event: never pace
-            // that frame, hold-to-keep must react at once.
+            let (scroll_or_drag_or_key, pointer_moved) = ctx.input(|i| {
+                let mut hard = i.smooth_scroll_delta != egui::Vec2::ZERO
+                    || i.raw_scroll_delta != egui::Vec2::ZERO
+                    || i.pointer.primary_down()
+                    || i.pointer.secondary_down()
+                    || i.pointer.middle_down();
+                let mut moved = false;
+                for e in &i.events {
+                    match e {
+                        egui::Event::MouseWheel { .. }
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Touch { .. } => hard = true,
+                        egui::Event::PointerMoved(_) => moved = true,
+                        _ => {}
+                    }
+                }
+                (hard, moved)
+            });
             let ctrl_transition = CTRL_TRANSITION_WAKE
                 .swap(false, std::sync::atomic::Ordering::SeqCst);
-            let min_period_ms: u64 = if ctrl_transition { 0 }
-                else if active { 80 } else { 250 };
+            let min_period_ms = frame_pacing_ms(
+                scroll_or_drag_or_key, pointer_moved, ctrl_transition);
             let now = now_ms();
-            if self.last_frame_start_ms > 0 {
+            if self.last_frame_start_ms > 0 && min_period_ms > 0 {
                 let elapsed = now.saturating_sub(self.last_frame_start_ms);
                 if elapsed < min_period_ms {
                     std::thread::sleep(std::time::Duration::from_millis(
@@ -5784,6 +5790,15 @@ impl eframe::App for App {
             }
             self.last_frame_start_ms = now_ms();
         }
+        struct FrameTimer(std::time::Instant);
+        impl Drop for FrameTimer {
+            fn drop(&mut self) {
+                FRAME_MS_ACCUM.fetch_add(
+                    self.0.elapsed().as_millis() as u64,
+                    std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _frame_timer = FrameTimer(std::time::Instant::now());
         // Overlay hidden from any path (Esc hook thread, focus,
         // mouse leave, X): quick preview closes with it, always.
         if OVERLAY_FORCE_HIDE.swap(false, std::sync::atomic::Ordering::SeqCst)
