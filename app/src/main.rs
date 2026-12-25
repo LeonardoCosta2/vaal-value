@@ -385,6 +385,13 @@ struct App {
     /// flashed the previous item search still in the shared
     /// window framebuffer (Leonardo 2026-12-25).
     settings_show_pending: u8,
+    /// Close clears the drawing itself (Leonardo 2026-12-25:
+    /// researching another item first pulled the previous
+    /// item image with its marked mods, then updated). The
+    /// shared window framebuffer keeps the last item until a
+    /// cleared frame presents, so a close moves off-screen,
+    /// paints one blank frame (1), then really hides (2).
+    clear_frame_pending: u8,
     settings_tab: String,
     update_release: Option<update::Release>,
     update_slot: Arc<Mutex<Option<update::UpdateCheck>>>,
@@ -653,6 +660,9 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
         log("price check dropped: two workers already in flight");
         return;
     };
+    // A close queued just before this press must never land
+    // in a UI frame now and clear the fresh check.
+    OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst);
     let generation = begin_fresh_check(&state);
     std::thread::spawn(move || {
         let _permit = permit;
@@ -725,6 +735,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         }
         return;
     };
+    OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst);
     let generation = {
         let mut s = lock_state(&state);
         s.generation += 1;
@@ -2206,6 +2217,8 @@ impl App {
         self.texture_failures.retain(|k| !k.starts_with("listing:") && !k.starts_with("item:"));
         self.texture_failures.shrink_to_fit();
         self.filters_dirty = false; self.editing_filter = false;
+        self.socket_input.clear(); self.socket_input_for = 0;
+        self.socket_editing = false; self.search_hover.reset();
         self.waystone_mods_expanded = false; self.waystone_mods_key.clear();
         self.travel_status.clear(); self.travel_listing_id.clear();
         self.travel_rx = None;
@@ -2222,7 +2235,13 @@ impl App {
         OVERLAY_PINNED.store(false, std::sync::atomic::Ordering::SeqCst);
         lock_state(&self.state).pinned = false;
         log(&format!("{reason} hide overlay to tray"));
-        #[cfg(windows)] win32_hide(reason);
+        // Off-screen visible, never SW_HIDE yet: one cleared
+        // frame must present or the framebuffer still holds
+        // the last item image and marked mods for the next
+        // Ctrl+D show to flash (Leonardo 2026-12-25).
+        #[cfg(windows)]
+        { win32_offscreen_for_settings("close clear frame");
+          self.clear_frame_pending = 1; }
         #[cfg(not(windows))]
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         ctx.request_repaint();
@@ -2237,6 +2256,7 @@ impl App {
         // Clear first, render Settings hidden, reveal after:
         // the shared window still holds the last item frame.
         self.clear_last_search();
+        self.clear_frame_pending = 0;
         self.settings_show_pending = 1;
         #[cfg(windows)]
         { win32_offscreen_for_settings("settings open clear stale frame");
@@ -6263,7 +6283,7 @@ impl eframe::App for App {
             });
             let ctrl_transition = CTRL_TRANSITION_WAKE
                 .swap(false, std::sync::atomic::Ordering::SeqCst);
-            let min_period_ms = if self.settings_show_pending > 0 { 0 }
+            let min_period_ms = if self.settings_show_pending > 0 || self.clear_frame_pending > 0 { 0 }
                 else { frame_pacing_ms(
                     scroll_or_drag_or_key, pointer_moved, ctrl_transition) };
             let now = now_ms();
@@ -6291,6 +6311,12 @@ impl eframe::App for App {
             && (self.compare.is_some() || self.overlay.visible) {
             log("overlay hide closes quick preview");
             self.settings_show_pending = 0;
+            // External close paths (watcher mouse leave, click
+            // outside, escape hook) only set the flag: the last
+            // search, its image and marked mods must drop here
+            // too, not survive into the next item.
+            self.clear_last_search();
+            #[cfg(windows)] { self.clear_frame_pending = 1; }
             self.compare = None; self.compare_pinned = false;
             self.compare_panel_hovered = false;
             COMPARE_PANEL_HOVERED.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -6627,6 +6653,7 @@ impl eframe::App for App {
                 AppEvent::Action(Action::PriceCheck) => {
                     log("hotkey price check");
                     self.settings_show_pending = 0;
+                    self.clear_frame_pending = 0;
                     self.show_settings = false;
                     self.show_ready_toast = false;
                     self.toast_pending = false;
@@ -6647,6 +6674,7 @@ impl eframe::App for App {
                 AppEvent::Action(Action::Expedition) => {
                     log("hotkey expedition pillar scan");
                     self.settings_show_pending = 0;
+                    self.clear_frame_pending = 0;
                     self.show_settings = false;
                     self.show_ready_toast = false;
                     self.toast_pending = false;
@@ -6728,6 +6756,22 @@ impl eframe::App for App {
                 std::sync::atomic::Ordering::SeqCst);
             self.compare = None; self.compare_pinned = false;
             self.compare_panel_hovered = false;
+            // One blank frame off-screen replaces the last item
+            // drawing in the framebuffer; the next frame hides
+            // for real. No repaint is scheduled after that, so
+            // hidden CPU stays at zero.
+            if self.clear_frame_pending == 1 {
+                ctx.layer_painter(egui::LayerId::background())
+                    .rect_filled(ctx.screen_rect(), 0.0, BG);
+                self.clear_frame_pending = 2;
+                ctx.request_repaint();
+            } else if self.clear_frame_pending == 2 {
+                self.clear_frame_pending = 0;
+                log("close clear frame presented, hide to tray");
+                #[cfg(windows)] win32_hide("close clear frame done");
+                #[cfg(not(windows))]
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
             return;
         }
         // Close button hides to tray, app and hotkeys stay alive.
@@ -6740,9 +6784,7 @@ impl eframe::App for App {
             log("escape hide"); self.compare = None; self.compare_pinned = false;
             self.show_settings = false; self.overlay.settings_open = false;
             SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-            #[cfg(windows)] win32_hide("escape");
-            #[cfg(not(windows))]
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hide_overlay_reason(ctx, "escape");
         }
         // Hold Ctrl to keep the overlay, release closes it
         // (Leonardo 2026-12-25). Armed only by a Ctrl hold
@@ -6827,9 +6869,7 @@ impl eframe::App for App {
             };
             if !self.trade_hold.suppresses_hide() && !in_win32_grace && !self.show_ready_toast && self.overlay.on_focus(focused, now_ms()) {
                 log("focus loss hide"); self.compare = None; self.compare_pinned = false;
-                #[cfg(windows)] win32_hide("focus loss");
-                #[cfg(not(windows))]
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.hide_overlay_reason(ctx, "focus loss");
             }
         }
         // NO dynamic zoom. v0.1.9 set zoom = avail/600 every frame:
@@ -7517,7 +7557,7 @@ fn spawn_mouse_leave_watcher() {
                 OVERLAY_PINNED.store(false, Ordering::SeqCst);
                 OVERLAY_WATCH_ACTIVE.store(false, Ordering::SeqCst);
                 tracker.reset();
-                win32_hide("click outside");
+                win32_hide_clearing("click outside");
                 if let Ok(st) = hook_state().lock() {
                     if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
                 }
@@ -7529,7 +7569,7 @@ fn spawn_mouse_leave_watcher() {
             if tracker.on_cursor(inside, exempt, now_ms()) {
                 log("mouse leave hide (watcher thread)");
                 OVERLAY_WATCH_ACTIVE.store(false, Ordering::SeqCst);
-                win32_hide("mouse leave");
+                win32_hide_clearing("mouse leave");
                 if let Ok(st) = hook_state().lock() {
                     if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
                 }
@@ -7566,6 +7606,20 @@ fn win32_hide(reason: &str) -> bool {
 }
 #[cfg(not(windows))]
 fn win32_hide(_reason: &str) -> bool { false }
+
+/// Close from a non-UI thread (watcher, escape hook): move
+/// off-screen visible instead of SW_HIDE, so the UI wake can
+/// clear the last search and present one blank frame before
+/// the real hide. SW_HIDE here left the item drawing in the
+/// framebuffer and stopped frames from running to clear it.
+#[cfg(windows)]
+fn win32_hide_clearing(reason: &str) {
+    win32_offscreen_for_settings(reason);
+    OVERLAY_FORCE_HIDE.store(true, std::sync::atomic::Ordering::SeqCst);
+    log(&format!("win32 hide clearing ({reason}): offscreen, UI clears drawing"));
+}
+#[cfg(not(windows))]
+fn win32_hide_clearing(_reason: &str) {}
 
 /// Wake the UI from a worker thread after it lands new
 /// state. Checking frames repaint at 4fps, but that chain
@@ -7866,7 +7920,7 @@ unsafe extern "system" fn keyboard_hook_proc(
                 std::sync::atomic::AtomicBool::new(false);
             if !ESCAPE_HIDE_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 std::thread::spawn(|| {
-                    win32_hide("escape hook");
+                    win32_hide_clearing("escape hook");
                     ESCAPE_HIDE_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
                 });
             }
@@ -8525,7 +8579,7 @@ fn main() -> eframe::Result {
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
     let app = App { settings, state, show_settings: open_settings_first,
-        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, settings_show_pending: 0, settings_tab: "General".into(),
+        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, settings_show_pending: 0, clear_frame_pending: 0, settings_tab: "General".into(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
@@ -8712,6 +8766,29 @@ mod embedded_icon_tests {
         assert!(!src.contains(concat!("win32_show(\"tray menu settings\"")));
         assert!(!src.contains(concat!("win32_show(\"menu\", SETTINGS_SIZE")));
         assert!(src.contains("settings reveal after hidden settings frame"));
+    }
+
+    #[test] fn close_clears_overlay_drawing_before_next_item() {
+        // Leonardo 2026-12-25: closing must clear the overlay
+        // drawing; researching another item first pulled the
+        // previous item image with its marked mods, then
+        // updated. Every close path drops the search and one
+        // blank frame presents off-screen before the real
+        // hide, so the framebuffer holds no stale item.
+        let src = include_str!("main.rs");
+        assert!(src.contains("win32_offscreen_for_settings(\"close clear frame\")"));
+        assert!(src.contains("clear_frame_pending = 1"));
+        assert!(src.contains("close clear frame presented, hide to tray"));
+        assert!(src.contains("win32_hide_clearing(\"mouse leave\")"));
+        assert!(src.contains("win32_hide_clearing(\"click outside\")"));
+        assert!(src.contains("win32_hide_clearing(\"escape hook\")"));
+        assert!(src.contains("hide_overlay_reason(ctx, \"escape\")"));
+        assert!(src.contains("hide_overlay_reason(ctx, \"focus loss\")"));
+        assert!(!src.contains(concat!("win32_hide(\"mouse", " leave\")")));
+        assert!(!src.contains(concat!("win32_hide(\"click", " outside\")")));
+        // A fresh Ctrl+D cancels a queued close so it can
+        // never clear the new check in a later UI frame.
+        assert!(src.contains("A close queued just before this press"));
     }
 
     #[test] fn tray_settings_wakes_invisible_viewport_and_stale_event_dropped() {
