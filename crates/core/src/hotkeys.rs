@@ -63,7 +63,7 @@ pub fn all_bindings(settings: &Settings) -> Vec<(Binding, Action)> {
     push(&settings.hotkey_wiki, Action::Wiki);
     push(&settings.hotkey_expedition, Action::Expedition);
     push(&settings.hotkey_menu, Action::Menu);
-    for (key, text) in &settings.chat_commands {
+    for (key, text) in settings.chat_commands.iter().take(32) {
         if !text.trim().is_empty() {
             push(key, Action::ChatCommand(text.clone()));
         }
@@ -104,9 +104,9 @@ impl HotkeyStatus {
     pub fn record(&mut self, now_unix: i64, action: &str,
                   foreground: &str, decision: &str) {
         self.last_event_unix = now_unix;
-        self.last_action = action.into();
-        self.last_foreground = foreground.into();
-        self.last_decision = decision.into();
+        self.last_action = action.chars().take(128).collect();
+        self.last_foreground = foreground.chars().take(256).collect();
+        self.last_decision = decision.chars().take(256).collect();
     }
 }
 

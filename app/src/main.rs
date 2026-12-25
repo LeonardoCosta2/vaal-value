@@ -17,7 +17,7 @@ use vaal_core::update;
 use vaal_core::log::log;
 use vaal_core::overlay::{HoverTrigger, MouseLeaveTracker, OverlayState};
 use vaal_core::design as d;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
 /// Lock that survives a panicked thread: a poisoned mutex must never
 /// take the whole overlay down with it (v0.1.1 crash path).
@@ -170,11 +170,86 @@ struct CheckState {
 /// Bounded insert for icon byte caches: disk cache reloads
 /// evicted art, RAM never grows without limit in a tray app
 /// that runs for days (memory minimum, Leonardo 2026-12-25).
+const MAX_CACHED_ICON_BYTES: usize = 512 * 1024;
+const MAX_ICON_CACHE_ENTRIES: usize = 64;
+const MAX_ICON_CACHE_BYTES: usize = 4 * 1024 * 1024;
 fn insert_bounded(map: &mut std::collections::HashMap<String, Vec<u8>>,
                   key: String, bytes: Vec<u8>) {
-    if map.len() >= 192 && !map.contains_key(&key) { map.clear(); }
+    if bytes.is_empty() || bytes.len() > MAX_CACHED_ICON_BYTES || key.len() > 2048 {
+        return;
+    }
+    // Entry count alone was not a memory bound: 192 icons at
+    // 512 KiB could retain ~96 MiB per map. Enforce both the
+    // entry and total-byte budgets; disk cache reloads evicted
+    // art, so clearing a full map costs no correctness.
+    let replaced = map.get(&key).map(|b| b.len()).unwrap_or(0);
+    let total: usize = map.values().map(|b| b.len()).sum();
+    if (!map.contains_key(&key) && map.len() >= MAX_ICON_CACHE_ENTRIES)
+        || total - replaced + bytes.len() > MAX_ICON_CACHE_BYTES {
+        map.clear();
+        map.shrink_to_fit();
+    }
     map.insert(key, bytes);
 }
+fn insert_texture_bounded(
+    map: &mut std::collections::HashMap<String, egui::TextureHandle>,
+    key: String, tex: egui::TextureHandle,
+) {
+    if key.len() > 2048 { return; }
+    if !map.contains_key(&key) && map.len() >= MAX_ICON_CACHE_ENTRIES {
+        map.clear();
+        map.shrink_to_fit();
+    }
+    map.insert(key, tex);
+}
+fn remember_texture_failure(
+    failures: &mut std::collections::HashSet<String>, key: String,
+) {
+    if key.len() > 2048 { return; }
+    if !failures.contains(&key) && failures.len() >= 128 {
+        failures.clear();
+        failures.shrink_to_fit();
+    }
+    failures.insert(key);
+}
+/// Hard cap on concurrent check/scan workers. Repeated hotkeys
+/// or Search-hover re-entry must coalesce/drop, never queue an
+/// unbounded stack of threads waiting on the trade mutex.
+static WORK_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+struct WorkPermit;
+impl WorkPermit {
+    fn try_acquire() -> Option<Self> {
+        let mut current = WORK_IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst);
+        loop {
+            if current >= 2 { return None; }
+            match WORK_IN_FLIGHT.compare_exchange_weak(
+                current, current + 1,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst) {
+                Ok(_) => return Some(Self),
+                Err(next) => current = next,
+            }
+        }
+    }
+}
+impl Drop for WorkPermit {
+    fn drop(&mut self) {
+        WORK_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+static CHAT_MACRO_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+fn spawn_chat_command(text: String) {
+    if CHAT_MACRO_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        send_chat_command(&text);
+        CHAT_MACRO_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
 impl CheckState {
     /// Per-frame UI snapshot without image byte caches: cloning
     /// every cached icon Vec each frame churned megabytes and
@@ -288,7 +363,10 @@ fn now_unix() -> i64 {
 
 /// Simulate Ctrl+C so the game copies the hovered item, then read clipboard.
 fn clipboard_text() -> Option<String> {
+    // Item copy text is a few KiB. Never parse/log an unbounded
+    // clipboard payload if another app put megabytes there.
     arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok()
+        .filter(|text| text.len() <= 64 * 1024)
 }
 /// Copy hovered item while PoE2 is STILL foreground. v0.1.6 showed
 /// the overlay and took foreground first, so simulated Ctrl+C went
@@ -365,8 +443,9 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.generation += 1;
     s.checking = true;
     s.checked_at_unix = 0;
-    s.item = None; s.estimate = None; s.listings.clear(); s.search_total = 0;
-    s.listing_images.clear();
+    s.item = None; s.estimate = None; s.listings.clear(); s.listings.shrink_to_fit();
+    s.search_total = 0;
+    s.listing_images.clear(); s.listing_images.shrink_to_fit();
     s.search_id.clear(); s.market = None; s.unmapped.clear();
     s.skill_image = None; s.skill_image_for.clear(); s.sample_fetched = 0;
     s.similar = false; s.currency_price = None; s.item_image = None;
@@ -389,12 +468,44 @@ fn icon_cache_path(key: &str) -> Option<std::path::PathBuf> {
     Some(base.join("VaalValue").join("icon-cache").join(format!("{safe}.bin")))
 }
 fn icon_cache_load(key: &str) -> Option<Vec<u8>> {
-    std::fs::read(icon_cache_path(key)?).ok().filter(|b| b.len() > 100)
+    if key.len() > 512 { return None; }
+    let path = icon_cache_path(key)?;
+    if std::fs::metadata(&path).map(|m| m.len() > MAX_CACHED_ICON_BYTES as u64)
+        .unwrap_or(true) {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    std::fs::read(path).ok()
+        .filter(|b| b.len() > 100 && b.len() <= MAX_CACHED_ICON_BYTES)
+}
+fn prune_icon_cache(dir: &std::path::Path) {
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<(std::path::PathBuf, u64, i64)> = read.flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() { return None; }
+            let modified = meta.modified().ok()?
+                .duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+            Some((e.path(), meta.len(), modified))
+        }).collect();
+    let mut total: u64 = entries.iter().map(|e| e.1).sum();
+    entries.sort_by_key(|e| e.2);
+    for (path, size, _) in entries {
+        if total <= LIMIT { break; }
+        total = total.saturating_sub(size);
+        let _ = std::fs::remove_file(path);
+    }
 }
 fn icon_cache_save(key: &str, bytes: &[u8]) {
+    if key.len() > 512 || bytes.is_empty() || bytes.len() > MAX_CACHED_ICON_BYTES {
+        return;
+    }
     if let Some(path) = icon_cache_path(key) {
-        if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
-        let _ = std::fs::write(path, bytes);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+            if std::fs::write(&path, bytes).is_ok() { prune_icon_cache(dir); }
+        }
     }
 }
 fn embedded_base_art(base: &str) -> Option<&'static [u8]> {
@@ -424,8 +535,13 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
         log("ctrl+d debounced, ignoring repeat press");
         return;
     }
+    let Some(permit) = WorkPermit::try_acquire() else {
+        log("price check dropped: two workers already in flight");
+        return;
+    };
     let generation = begin_fresh_check(&state);
     std::thread::spawn(move || {
+        let _permit = permit;
         let state2 = state.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let copied = copy_hovered_item();
@@ -463,11 +579,23 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
 /// price check clears this state and this clears the item state,
 /// so neither flow can break the other.
 fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
+    let Some(permit) = WorkPermit::try_acquire() else {
+        // Never a silent no-op (Leonardo: scan read no item):
+        // the running scan still finishes into this state.
+        log("expedition scan dropped: two workers already in flight");
+        let mut s = lock_state(&state);
+        if s.expedition.as_ref().is_some_and(|e| e.checking) {
+            s.status = "Scan already running, one moment...".into();
+        }
+        return;
+    };
     let generation = {
         let mut s = lock_state(&state);
         s.generation += 1;
         s.checking = true;
-        s.item = None; s.estimate = None; s.listings.clear();
+        s.item = None; s.estimate = None; s.listings.clear(); s.listings.shrink_to_fit();
+        s.listing_images.clear(); s.listing_images.shrink_to_fit();
+        s.item_image = None; s.skill_image = None; s.skill_image_for.clear();
         s.search_total = 0; s.search_id.clear(); s.currency_price = None;
         s.similar = false; s.unmapped.clear(); s.why_open = false;
         s.expedition = Some(ExpeditionState {
@@ -478,11 +606,18 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         s.generation
     };
     std::thread::spawn(move || {
+        let _permit = permit;
         let state2 = state.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            // Capture first, while only the game is on screen.
-            let shot = capture_foreground_bmp();
-            #[cfg(windows)] win32_show("expedition after capture", OVERLAY_SIZE, true);
+            let scan_started = std::time::Instant::now();
+            // Reference rates fetch in parallel with capture and
+            // OCR: serial, they added their whole latency to
+            // every scan (speed, Leonardo 2026-12-25).
+            let rates_handle = {
+                let league = settings.league.clone();
+                std::thread::spawn(move ||
+                    trade::fetch_named_currency_rates(&league))
+            };
             let finish = |state: &Arc<Mutex<CheckState>>, rewards: Vec<vaal_core::expedition::PillarReward>, status: String| {
                 if !is_current(state, generation) { return; }
                 let mut s = lock_state(state);
@@ -493,37 +628,56 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 });
                 s.status = status;
             };
-            let path = match shot {
-                Ok(p) => p,
-                Err(e) => {
-                    log(&format!("expedition screenshot failed: {e}"));
-                    finish(&state, Vec::new(),
-                        "Could not capture the game screen. Open the pillar and press Alt+E again.".into());
-                    return;
+            // Capture with only the game on screen. Our own
+            // overlay from the previous scan covered the pillar
+            // on a repeat Alt+E, so OCR read our panel instead
+            // of the rewards and found no item (Leonardo
+            // 2026-12-25 flake). Hide first, settle one frame,
+            // capture, show again.
+            let capture_ocr = || -> Result<String, String> {
+                #[cfg(windows)]
+                if win32_hide("expedition before capture") {
+                    std::thread::sleep(std::time::Duration::from_millis(70));
                 }
+                let shot = capture_foreground_bmp();
+                #[cfg(windows)] win32_show("expedition after capture", OVERLAY_SIZE, true);
+                let path = shot?;
+                let ocr = ocr_image_text(&path);
+                let _ = std::fs::remove_file(&path);
+                ocr
             };
-            let ocr = ocr_image_text(&path);
-            let _ = std::fs::remove_file(&path);
-            let text = match ocr {
+            let text = match capture_ocr() {
                 Ok(t) => t,
                 Err(e) => {
-                    log(&format!("expedition OCR failed: {e}"));
+                    log(&format!("expedition capture/OCR failed: {e}"));
                     finish(&state, Vec::new(),
-                        "Windows OCR could not read the screen. Open the pillar choices and press Alt+E again.".into());
+                        "Could not read the pillar choices. Open the pillar and press Alt+E again.".into());
                     return;
                 }
             };
-            log(&format!("expedition OCR lines={} text={}",
+            let ocr_ms = scan_started.elapsed().as_millis();
+            log(&format!("expedition OCR lines={} ms={ocr_ms} text={}",
                 text.lines().count(),
                 text.replace('\n', " | ").chars().take(2000).collect::<String>()));
-            // Live prices at press time, never the cached map.
-            let rates = trade::fetch_named_currency_rates(&settings.league);
+            let rates = rates_handle.join().unwrap_or_default();
             if let Some(exalted) = rates.iter().find(|r| r.id == "exalted") {
                 if exalted.divine > 0.0 {
                     lock_state(&state).divine_rate_exalted = 1.0 / exalted.divine;
                 }
             }
             let mut rewards = vaal_core::expedition::match_rewards(&text, &rates);
+            if rewards.len() < 2 {
+                // One retry: pillar opening animation or a frame
+                // where the panel was not up yet reads as no
+                // item. Bounded to a single extra capture.
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                if let Ok(text2) = capture_ocr() {
+                    let rewards2 = vaal_core::expedition::match_rewards(&text2, &rates);
+                    log(&format!("expedition OCR retry rewards={} (first {})",
+                        rewards2.len(), rewards.len()));
+                    if rewards2.len() > rewards.len() { rewards = rewards2; }
+                }
+            }
             // Alloys and other stackables poe.ninja does not
             // carry showed price unavailable (Leonardo pillar
             // screenshot). One live trade-exchange query prices
@@ -569,28 +723,32 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 rewards.iter().map(|r| format!("{} x{} total={:?}",
                     r.name, r.quantity, r.total_divine()))
                     .collect::<Vec<_>>().join(", ")));
-            // Reward icons in parallel, text-only fallback per row.
+            // Reward icons detached, text-only fallback per
+            // row: prices show first, icons fill in, joining
+            // every icon thread delayed the whole result.
             {
-                let handles: Vec<_> = rewards.iter()
+                let wanted: Vec<(String, String)> = rewards.iter()
                     .map(|r| (r.id.clone(), r.name.clone()))
                     .chain(std::iter::once(("divine".to_string(), "Divine Orb".to_string())))
                     .chain(std::iter::once(("exalted".to_string(), "Exalted Orb".to_string())))
                     .chain(std::iter::once(("chaos".to_string(), "Chaos Orb".to_string())))
-                    .map(|(id, name)| {
-                        let st = state.clone();
-                        std::thread::spawn(move || {
-                            if lock_state(&st).currency_images.contains_key(&id) { return; }
-                            let bytes = embedded_currency_art(&name).map(|b| b.to_vec())
-                                .or_else(|| icon_cache_load(&format!("currency-{id}")))
-                                .or_else(|| trade::fetch_currency_icon(&id))
-                                .or_else(|| socketables::fetch_socketable_icon(&name));
-                            if let Some(bytes) = bytes {
-                                insert_bounded(&mut lock_state(&st).currency_images, id, bytes);
-                            }
-                        })
-                    }).collect();
-                for h in handles { let _ = h.join(); }
+                    .filter(|(id, _)| !lock_state(&state).currency_images.contains_key(id))
+                    .take(35).collect();
+                for (id, name) in wanted {
+                    let st = state.clone();
+                    std::thread::spawn(move || {
+                        let bytes = embedded_currency_art(&name).map(|b| b.to_vec())
+                            .or_else(|| icon_cache_load(&format!("currency-{id}")))
+                            .or_else(|| trade::fetch_currency_icon(&id))
+                            .or_else(|| socketables::fetch_socketable_icon(&name));
+                        if let Some(bytes) = bytes {
+                            insert_bounded(&mut lock_state(&st).currency_images, id, bytes);
+                        }
+                    });
+                }
             }
+            log(&format!("expedition scan total ms={}",
+                scan_started.elapsed().as_millis()));
             let status = if rewards.len() >= 2 {
                 "Live prices, best total highlighted.".to_string()
             } else if rewards.len() == 1 {
@@ -655,7 +813,8 @@ fn capture_foreground_bmp() -> Result<std::path::PathBuf, String> {
         }
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
-        if !(100..=10000).contains(&width) || !(100..=10000).contains(&height) {
+        if !(100..=7680).contains(&width) || !(100..=4320).contains(&height)
+            || (width as i64) * (height as i64) > 16_777_216 {
             return Err(format!("foreground rect {width}x{height} unusable"));
         }
         let screen_dc = GetDC(std::ptr::null_mut());
@@ -688,28 +847,35 @@ fn capture_foreground_bmp() -> Result<std::path::PathBuf, String> {
         DeleteDC(mem_dc);
         ReleaseDC(std::ptr::null_mut(), screen_dc);
         if lines == 0 { return Err("BitBlt/GetDIBits failed".into()); }
-        // 32bpp BMP, bottom-up rows for the Windows bitmap decoder.
+        // 32bpp BMP, bottom-up rows, streamed to disk: never
+        // duplicate the whole frame in a second Vec.
         let row = (width * 4) as usize;
-        let mut bmp = Vec::with_capacity(54 + pixels.len());
-        bmp.extend_from_slice(b"BM");
-        bmp.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
-        bmp.extend_from_slice(&[0u8; 4]);
-        bmp.extend_from_slice(&54u32.to_le_bytes());
-        bmp.extend_from_slice(&40u32.to_le_bytes());
-        bmp.extend_from_slice(&width.to_le_bytes());
-        bmp.extend_from_slice(&height.to_le_bytes());
-        bmp.extend_from_slice(&1u16.to_le_bytes());
-        bmp.extend_from_slice(&32u16.to_le_bytes());
-        bmp.extend_from_slice(&[0u8; 24]);
-        for y in (0..height as usize).rev() {
-            bmp.extend_from_slice(&pixels[y * row..(y + 1) * row]);
-        }
         let dir = std::env::var_os("TEMP").map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let path = dir.join(format!("vaal-expedition-{}-{}.bmp",
             std::process::id(), now_ms()));
-        std::fs::write(&path, &bmp).map_err(|e| e.to_string())?;
-        log(&format!("expedition screenshot {width}x{height} bytes={}", bmp.len()));
+        {
+            use std::io::Write;
+            let mut file = std::io::BufWriter::new(
+                std::fs::File::create(&path).map_err(|e| e.to_string())?);
+            file.write_all(b"BM").map_err(|e| e.to_string())?;
+            file.write_all(&((54 + pixels.len()) as u32).to_le_bytes())
+                .map_err(|e| e.to_string())?;
+            file.write_all(&[0u8; 4]).map_err(|e| e.to_string())?;
+            file.write_all(&54u32.to_le_bytes()).map_err(|e| e.to_string())?;
+            file.write_all(&40u32.to_le_bytes()).map_err(|e| e.to_string())?;
+            file.write_all(&width.to_le_bytes()).map_err(|e| e.to_string())?;
+            file.write_all(&height.to_le_bytes()).map_err(|e| e.to_string())?;
+            file.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
+            file.write_all(&32u16.to_le_bytes()).map_err(|e| e.to_string())?;
+            file.write_all(&[0u8; 24]).map_err(|e| e.to_string())?;
+            for y in (0..height as usize).rev() {
+                file.write_all(&pixels[y * row..(y + 1) * row])
+                    .map_err(|e| e.to_string())?;
+            }
+            file.flush().map_err(|e| e.to_string())?;
+        }
+        log(&format!("expedition screenshot {width}x{height} bytes={}", 54 + pixels.len()));
         Ok(path)
     }
 }
@@ -782,7 +948,8 @@ $result.Lines | ForEach-Object {{ $_.Text }}
         return Err(format!("OCR exit {}: {}", out.status,
             String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    Ok(String::from_utf8_lossy(
+        &out.stdout[..out.stdout.len().min(64 * 1024)]).to_string())
 }
 #[cfg(not(windows))]
 fn ocr_image_text(_path: &std::path::Path) -> Result<String, String> {
@@ -794,14 +961,21 @@ fn ocr_image_text(_path: &std::path::Path) -> Result<String, String> {
 fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
     log(&format!("re-search after filter edit item={} enabled={}/{}",
         item.name, item.modifiers.iter().filter(|m| m.enabled).count(), item.modifiers.len()));
+    let Some(permit) = WorkPermit::try_acquire() else {
+        log("re-search dropped: two workers already in flight");
+        return;
+    };
     let generation = {
         let mut s = lock_state(&state);
         s.generation += 1; s.checking = true; s.checked_at_unix = 0;
-        s.estimate = None; s.listings.clear(); s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0;
+        s.estimate = None; s.listings.clear(); s.listings.shrink_to_fit();
+        s.listing_images.clear(); s.listing_images.shrink_to_fit();
+        s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0;
         s.expedition = None;
         s.status = "Checking live trade...".into(); s.generation
     };
     std::thread::spawn(move || {
+        let _permit = permit;
         let state2 = state.clone();
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             search_item(state, settings, item, generation)
@@ -825,11 +999,11 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             if let Some(bytes) = vaal_core::waystones::instant_item_icon(&item) {
                 // Embedded Waystone tier art: instant, before search.
                 s.item_image = Some(bytes.to_vec());
-                s.item_icon_cache.insert(icon_key.clone(), bytes.to_vec());
+                insert_bounded(&mut s.item_icon_cache, icon_key.clone(), bytes.to_vec());
                 log(&format!("item icon embedded instant key={icon_key} bytes={}", bytes.len()));
             } else if let Some(bytes) = embedded_base_art(&item.base) {
                 s.item_image = Some(bytes.to_vec());
-                s.item_icon_cache.insert(icon_key.clone(), bytes.to_vec());
+                insert_bounded(&mut s.item_icon_cache, icon_key.clone(), bytes.to_vec());
                 log(&format!("item icon embedded base instant base={}", item.base));
             } else if let Some(bytes) = embedded_currency_art(&item.name) {
                 s.item_image = Some(bytes.to_vec());
@@ -838,7 +1012,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.item_image = Some(bytes.clone());
             } else if let Some(bytes) = icon_cache_load(&icon_key) {
                 log(&format!("item icon disk cache instant key={icon_key} bytes={}", bytes.len()));
-                s.item_icon_cache.insert(icon_key.clone(), bytes.clone());
+                insert_bounded(&mut s.item_icon_cache, icon_key.clone(), bytes.clone());
                 s.item_image = Some(bytes);
             } else {
                 // Never stale other-item art (ring on staff screenshot).
@@ -862,7 +1036,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     match fetched {
                         Some(bytes) => {
                             log(&format!("grants skill icon ready skill={skill} bytes={}", bytes.len()));
-                            s.socketable_images.insert(skill.clone(), bytes.clone());
+                            insert_bounded(&mut s.socketable_images, skill.clone(), bytes.clone());
                             s.skill_image = Some(bytes);
                         }
                         None => log(&format!("grants skill icon unresolved skill={skill}, text only")),
@@ -898,7 +1072,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                         let mut st = lock_state(&state_icons);
                         if st.item.as_ref().map(|i| i.base == item_icons.base).unwrap_or(false) {
                             icon_cache_save(&vaal_core::waystones::item_icon_key(&item_icons), &bytes);
-                            st.item_icon_cache.insert(
+                            insert_bounded(&mut st.item_icon_cache,
                                 vaal_core::waystones::item_icon_key(&item_icons), bytes.clone());
                             st.item_image = Some(bytes);
                             log("item icon base preload ready parallel");
@@ -918,7 +1092,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 for name in names {
                     if lock_state(&state_icons).socketable_images.contains_key(&name) { continue; }
                     match socketables::fetch_socketable_icon(&name) {
-                        Some(bytes) => { lock_state(&state_icons).socketable_images.insert(name, bytes); }
+                        Some(bytes) => { insert_bounded(&mut lock_state(&state_icons).socketable_images, name, bytes); }
                         None => log(&format!("socketable icon unresolved name={name}, text only")),
                     }
                 }
@@ -1001,7 +1175,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                             let mut st = lock_state(&state);
                             let key = vaal_core::waystones::item_icon_key(&item);
                             icon_cache_save(&key, &bytes);
-                            st.item_icon_cache.insert(key, bytes.clone());
+                            insert_bounded(&mut st.item_icon_cache, key, bytes.clone());
                             st.item_image = Some(bytes); got_icon = true;
                         }
                     }
@@ -1011,7 +1185,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                         if is_current(&state, generation) {
                             let mut st = lock_state(&state);
                             let key = vaal_core::waystones::item_icon_key(&item);
-                            st.item_icon_cache.insert(key, bytes.clone());
+                            insert_bounded(&mut st.item_icon_cache, key, bytes.clone());
                             st.item_image = Some(bytes);
                         }
                     } else {
@@ -1055,8 +1229,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                         if lock_state(&state).listing_images.contains_key(&url) { continue; }
                         if let Some(bytes) = trade::fetch_image_bytes(&url) {
                             let mut st = lock_state(&state);
-                            if st.listing_images.len() < 24 {
-                                st.listing_images.insert(url, bytes);
+                            if st.listing_images.len() < 20 {
+                                insert_bounded(&mut st.listing_images, url, bytes);
                             }
                         }
                     }
@@ -1081,7 +1255,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                             skills::fetch_skill_icon(&name)
                         } else { socketables::fetch_socketable_icon(&name) };
                         if let Some(bytes) = bytes {
-                            lock_state(&state).socketable_images.insert(name, bytes);
+                            insert_bounded(&mut lock_state(&state).socketable_images, name, bytes);
                         }
                     }
                 }
@@ -1335,7 +1509,7 @@ const LOGIN_FAIL_UI: &str = "Login window could not open. Use Open login in brow
 
 #[cfg(windows)]
 fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
-    let (tx, rx) = channel();
+    let (tx, rx) = sync_channel(1);
     log("poe login button clicked, spawning login child process");
     std::thread::spawn(move || {
         let exe = match std::env::current_exe() {
@@ -1353,11 +1527,13 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
             Err(e) => { log(&format!("poe login child spawn failed: {e}"));
                 let _ = tx.send(Err(LOGIN_FAIL_UI.into())); return; }
         };
-        let err_text = String::from_utf8_lossy(&out.stderr);
+        let err_text = String::from_utf8_lossy(
+            &out.stderr[..out.stderr.len().min(64 * 1024)]);
         if !err_text.trim().is_empty() {
             log(&format!("poe login child stderr: {}", err_text.trim()));
         }
-        let text = String::from_utf8_lossy(&out.stdout);
+        let text = String::from_utf8_lossy(
+            &out.stdout[..out.stdout.len().min(64 * 1024)]);
         let line = text.lines().next().unwrap_or("").trim().to_string();
         log(&format!("poe login child exited status={} result={}",
             out.status, if line.starts_with("OK\t") { "ok" } else { "not-ok" }));
@@ -1380,7 +1556,7 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
 }
 #[cfg(not(windows))]
 fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
-    let (tx, rx) = channel();
+    let (tx, rx) = sync_channel(1);
     let _ = tx.send(Err("Login window is Windows only in this build.".into()));
     rx
 }
@@ -1712,6 +1888,16 @@ impl App {
     }
     fn hide_overlay_reason(&mut self, ctx: &egui::Context, reason: &str) {
         self.compare = None; self.compare_pinned = false;
+        // Task done, back to tray: release per-check listing
+        // textures/bytes and failure keys. Small bounded reusable
+        // currency/socketable art stays for instant reopen.
+        self.listing_icons.clear(); self.listing_icons.shrink_to_fit();
+        self.texture_failures.retain(|k| !k.starts_with("listing:") && !k.starts_with("item:"));
+        self.texture_failures.shrink_to_fit();
+        {
+            let mut s = lock_state(&self.state);
+            s.listing_images.clear(); s.listing_images.shrink_to_fit();
+        }
         self.compare_panel_hovered = false;
         self.mouse_leave.reset();
         self.dragging_header = false;
@@ -3060,7 +3246,7 @@ impl App {
             // One human click, one POST with the hideout token.
             // Token moves into the worker thread only, never logged.
             let token = travel_token;
-            let (tx, rx) = std::sync::mpsc::channel();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
             self.travel_rx = Some(rx);
             self.travel_listing_id = travel_listing_id;
             self.travel_status = "Traveling...".into();
@@ -3119,7 +3305,7 @@ impl App {
         self.update_progress = Some((0, release.installer_size));
         log(&format!("self-update started: {} -> {}",
             VERSION, release.version));
-        let (tx, rx) = channel::<UpdateEvent>();
+        let (tx, rx) = sync_channel::<UpdateEvent>(4);
         self.update_rx = Some(rx);
         let release = release.clone();
         std::thread::spawn(move || {
@@ -3129,7 +3315,7 @@ impl App {
                 let pct = if total > 0 { done * 100 / total } else { 0 };
                 if pct != last_pct {
                     last_pct = pct;
-                    let _ = tx_progress.send(UpdateEvent::Progress(done, total));
+                    let _ = tx_progress.try_send(UpdateEvent::Progress(done, total));
                 }
             });
             let _ = tx.send(match result {
@@ -3550,7 +3736,10 @@ impl App {
                                 self.login_status = "Opening login window...".into();
                             }
                             ui.add_space(4.0);
-                            ui.label(txt("Window did not open? Log in in your browser, then paste the POESESSID cookie value from pathofexile.com here. It stays on this PC, encrypted, never logged.", 10.5, MUTED));
+                            if self.login_paste.len() > 1024 {
+                            self.login_paste = self.login_paste.chars().take(1024).collect();
+                        }
+                        ui.label(txt("Window did not open? Log in in your browser, then paste the POESESSID cookie value from pathofexile.com here. It stays on this PC, encrypted, never logged.", 10.5, MUTED));
                             if secondary_button(ui, "Open login in browser").clicked() {
                                 log("poe login fallback: opening official login in default browser");
                                 open_url("https://www.pathofexile.com/login");
@@ -3563,7 +3752,7 @@ impl App {
                                     let sess = self.login_paste.trim()
                                         .trim_start_matches("POESESSID=").trim().to_string();
                                     self.login_paste.clear();
-                                    let (tx, rx) = channel();
+                                    let (tx, rx) = sync_channel(1);
                                     self.login_rx = Some(rx);
                                     self.login_status = "Verifying session...".into();
                                     std::thread::spawn(move || {
@@ -3613,7 +3802,8 @@ impl App {
                             });
                         }
                         if let Some(i) = remove { self.settings.chat_commands.remove(i); changed = true; }
-                        if secondary_button(ui, "Add chat command").clicked() {
+                        if self.settings.chat_commands.len() < 32
+                            && secondary_button(ui, "Add chat command").clicked() {
                             self.settings.chat_commands.push((String::new(), String::new()));
                             changed = true;
                         }
@@ -4984,20 +5174,20 @@ impl eframe::App for App {
                 if self.skill_icon.is_none() && skill_bytes.is_some() {
                     log(&format!("grants skill icon decode FAILED skill={skill_name}, cache invalidated"));
                     skills::invalidate_skill_icon_cache(&skill_name);
-                    self.texture_failures.insert(skill_key);
+                    remember_texture_failure(&mut self.texture_failures, skill_key);
                 }
             }
         }
         if self.divine_icon.is_none() && !self.texture_failures.contains("divine-download") {
             if let Some(bytes) = &lock_state(&self.state).divine_image {
                 self.divine_icon = load_texture(ctx, "divine-orb", bytes);
-                if self.divine_icon.is_none() { self.texture_failures.insert("divine-download".into()); }
+                if self.divine_icon.is_none() { remember_texture_failure(&mut self.texture_failures, "divine-download".into()); }
             }
         }
         if self.exalted_icon.is_none() && !self.texture_failures.contains("exalted-download") {
             if let Some(bytes) = &lock_state(&self.state).exalted_image {
                 self.exalted_icon = load_texture(ctx, "exalted-orb", bytes);
-                if self.exalted_icon.is_none() { self.texture_failures.insert("exalted-download".into()); }
+                if self.exalted_icon.is_none() { remember_texture_failure(&mut self.texture_failures, "exalted-download".into()); }
             }
         }
         }
@@ -5045,11 +5235,11 @@ impl eframe::App for App {
                 match load_texture(ctx, &format!("socketable-{name}"), &bytes) {
                     Some(tex) => {
                         log(&format!("socketable icon texture loaded name={name}"));
-                        self.socketable_icons.insert(name, tex);
+                        insert_texture_bounded(&mut self.socketable_icons, name, tex);
                     }
                     None => {
                         log(&format!("socketable icon decode FAILED name={name} bytes={}", bytes.len()));
-                        self.texture_failures.insert(format!("socketable:{name}"));
+                        remember_texture_failure(&mut self.texture_failures, format!("socketable:{name}"));
                     }
                 }
             }
@@ -5065,10 +5255,10 @@ impl eframe::App for App {
             };
             for (id, bytes) in downloaded {
                 match load_texture(ctx, &format!("currency-{id}"), &bytes) {
-                    Some(tex) => { self.currency_icons.insert(id, tex); }
+                    Some(tex) => { insert_texture_bounded(&mut self.currency_icons, id, tex); }
                     None => {
                         log(&format!("currency icon decode FAILED id={id} bytes={}", bytes.len()));
-                        self.texture_failures.insert(format!("currency:{id}"));
+                        remember_texture_failure(&mut self.texture_failures, format!("currency:{id}"));
                     }
                 }
             }
@@ -5083,7 +5273,7 @@ impl eframe::App for App {
                     && !self.texture_failures.contains(&fail_key) {
                     match load_texture(ctx, "item-image", &bytes) {
                         Some(tex) => { self.item_tex = Some((key, tex)); }
-                        None => { self.texture_failures.insert(fail_key); }
+                        None => { remember_texture_failure(&mut self.texture_failures, fail_key); }
                     }
                 }
             }
@@ -5103,8 +5293,8 @@ impl eframe::App for App {
             }
             for (url, bytes) in downloaded {
                 match load_texture(ctx, "listing-item", &bytes) {
-                    Some(tex) => { self.listing_icons.insert(url, tex); }
-                    None => { self.texture_failures.insert(format!("listing:{url}")); }
+                    Some(tex) => { insert_texture_bounded(&mut self.listing_icons, url, tex); }
+                    None => { remember_texture_failure(&mut self.texture_failures, format!("listing:{url}")); }
                 }
             }
         }
@@ -5176,7 +5366,7 @@ impl eframe::App for App {
                     }
                 }
                 AppEvent::Action(Action::ChatCommand(text)) => {
-                    std::thread::spawn(move || send_chat_command(&text));
+                    spawn_chat_command(text.clone());
                 }
                 AppEvent::TrayOpen => {
                     log("tray open received in UI, forcing visible");
@@ -5484,11 +5674,17 @@ struct MonitorInfo { cb_size: u32, rc_monitor: WinRect, rc_work: WinRect, flags:
 /// window tracks the mouse even when an egui frame is heavy.
 /// Content is never hidden or skipped (Leonardo v0.1.60/61).
 #[cfg(windows)]
+static DRAG_THREAD_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(not(windows))]
+fn start_cursor_drag_thread() {}
+#[cfg(windows)]
 fn start_cursor_drag_thread() {
     use std::ffi::c_void;
     use std::sync::atomic::Ordering;
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst);
     if hwnd == 0 { return; }
+    if DRAG_THREAD_RUNNING.swap(true, Ordering::SeqCst) { return; }
     std::thread::spawn(move || {
         #[link(name = "user32")]
         extern "system" {
@@ -5502,7 +5698,9 @@ fn start_cursor_drag_thread() {
         unsafe {
             let mut pt = [0i32; 2];
             let mut rect = WinRect::default();
-            if GetCursorPos(&mut pt) == 0 || GetWindowRect(hwnd, &mut rect) == 0 { return; }
+            if GetCursorPos(&mut pt) == 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+                DRAG_THREAD_RUNNING.store(false, Ordering::SeqCst); return;
+            }
             let (ox, oy) = (pt[0] - rect.left, pt[1] - rect.top);
             // SWP_NOSIZE|NOZORDER|NOACTIVATE|NOSENDCHANGING
             let flags = 0x0001 | 0x0004 | 0x0010 | 0x0400;
@@ -5515,6 +5713,7 @@ fn start_cursor_drag_thread() {
                 std::thread::sleep(std::time::Duration::from_millis(4));
             }
         }
+        DRAG_THREAD_RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -5786,7 +5985,7 @@ fn cursor_inside_overlay(ctx: &egui::Context) -> Option<bool> {
 }
 
 #[cfg(windows)]
-fn win32_hide(reason: &str) {
+fn win32_hide(reason: &str) -> bool {
     use std::ffi::c_void;
     use std::sync::atomic::Ordering;
     #[link(name = "user32")]
@@ -5796,12 +5995,16 @@ fn win32_hide(reason: &str) {
     }
     OVERLAY_FORCE_HIDE.store(true, Ordering::SeqCst);
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
-    if hwnd.is_null() { log(&format!("win32 hide ({reason}): no HWND")); return; }
+    if hwnd.is_null() { log(&format!("win32 hide ({reason}): no HWND")); return false; }
     unsafe {
+        let was_visible = IsWindowVisible(hwnd) != 0;
         ShowWindow(hwnd, 0); // SW_HIDE
-        log(&format!("win32 hide ({reason}): IsWindowVisible={}", IsWindowVisible(hwnd)));
+        log(&format!("win32 hide ({reason}): was_visible={was_visible}"));
+        was_visible
     }
 }
+#[cfg(not(windows))]
+fn win32_hide(_reason: &str) -> bool { false }
 
 /// Action dispatch from the input thread. Showing the window and
 /// starting work must not wait for the hidden UI to wake: shared
@@ -5829,7 +6032,7 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
             open_url(&hotkeys::wiki_url(&name));
         }
         Action::ChatCommand(text) => {
-            std::thread::spawn(move || send_chat_command(&text));
+            spawn_chat_command(text.clone());
         }
         Action::Expedition => {
             log("dispatch expedition: capturing pillar before overlay shows");
@@ -5906,7 +6109,7 @@ fn foreground_snapshot() -> (Option<String>, Option<String>, Option<u32>) {
 #[cfg(windows)]
 struct HookState {
     bindings: Vec<(hotkeys::Binding, Action)>,
-    tx: Option<Sender<AppEvent>>,
+    tx: Option<SyncSender<AppEvent>>,
     ctx: Option<egui::Context>,
     status: Option<Arc<Mutex<HotkeyStatus>>>,
     state: Option<Arc<Mutex<CheckState>>>,
@@ -6000,7 +6203,14 @@ unsafe extern "system" fn keyboard_hook_proc(
             || pid == Some(std::process::id());
         if in_poe && !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
             log("escape hide via hook (no-activate overlay)");
-            std::thread::spawn(|| win32_hide("escape hook"));
+            static ESCAPE_HIDE_RUNNING: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !ESCAPE_HIDE_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::thread::spawn(|| {
+                    win32_hide("escape hook");
+                    ESCAPE_HIDE_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+                });
+            }
             // Wake UI: it consumes OVERLAY_FORCE_HIDE and closes
             // the quick preview viewport with the overlay.
             if let Ok(st) = hook_state().lock() {
@@ -6054,20 +6264,30 @@ unsafe extern "system" fn keyboard_hook_proc(
             (st.state.clone(), st.settings_shared.clone())
         };
         if let (Some(state), Some(settings_shared)) = (state, settings_shared) {
-            let action2 = action.clone();
-            std::thread::spawn(move || dispatch_action(action2, &state, &settings_shared));
+            static DISPATCH_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            if DISPATCH_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 4 {
+                DISPATCH_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                log("hotkey dispatch dropped: queue full");
+            } else {
+                let action2 = action.clone();
+                std::thread::spawn(move || {
+                    dispatch_action(action2, &state, &settings_shared);
+                    DISPATCH_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                });
+            }
         } else {
             log("dispatch skipped: shared state not wired yet");
         }
     }
-    if let Some(tx) = tx { let _ = tx.send(AppEvent::Action(action)); }
+    if let Some(tx) = tx { let _ = tx.try_send(AppEvent::Action(action)); }
     if let Some(ctx) = ctx { ctx.request_repaint(); }
     1 // swallow: D must not move the character
 }
 
 #[cfg(windows)]
 fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
-                       tx: Sender<AppEvent>, state: Arc<Mutex<CheckState>>,
+                       tx: SyncSender<AppEvent>, state: Arc<Mutex<CheckState>>,
                        settings_shared: Arc<Mutex<Settings>>) {
     {
         let mut st = hook_state().lock().unwrap_or_else(|e| e.into_inner());
@@ -6146,7 +6366,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     log("tray right click: opening quick menu Settings/Quit");
                     SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
                     win32_show("tray menu popup", TRAY_MENU_SIZE, true);
-                    let _ = tx.send(AppEvent::TrayMenu); sent = true;
+                    let _ = tx.try_send(AppEvent::TrayMenu); sent = true;
                 }
                 let open = matches!(event,
                     TrayIconEvent::Click { button: MouseButton::Left,
@@ -6159,7 +6379,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                 }
                 if open {
                     win32_show("tray click", OVERLAY_SIZE, true);
-                    let _ = tx.send(AppEvent::TrayOpen); sent = true;
+                    let _ = tx.try_send(AppEvent::TrayOpen); sent = true;
                 }
             }
             while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
@@ -6201,7 +6421,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     }
                     _ => {}
                 }
-                if let Some(msg) = msg { let _ = tx.send(msg); sent = true; }
+                if let Some(msg) = msg { let _ = tx.try_send(msg); sent = true; }
             }
             if sent {
                 if let Ok(st) = hook_state().lock() {
@@ -6215,7 +6435,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
 
 /// Non-Windows dev build: no hook/tray, just keep the UI waking.
 #[cfg(not(windows))]
-fn spawn_event_pump(_ctx: egui::Context, _tx: Sender<AppEvent>) {
+fn spawn_event_pump(_ctx: egui::Context, _tx: SyncSender<AppEvent>) {
     // No periodic repaint (flicker). State changes request repaints.
 }
 
@@ -6364,7 +6584,7 @@ fn main() -> eframe::Result {
         settings.github_repo = "LeonardoCosta2/vaal-value".into();
     }
     let state = Arc::new(Mutex::new(CheckState::default()));
-    let (event_tx, event_rx) = channel::<AppEvent>();
+    let (event_tx, event_rx) = sync_channel::<AppEvent>(32);
     // Lazy leagues: no trade request at startup. Cached list or
     // built-in fallback now, live refresh only from Settings.
     // The old startup burst (leagues + stats + rates) spent the
@@ -6389,7 +6609,7 @@ fn main() -> eframe::Result {
                 match sock.recv_from(&mut buf) {
                     Ok((n, _)) if &buf[..n] == b"ready" => {
                         log("second instance signal: ready toast pending PoE2 foreground, no settings");
-                        let _ = tx.send(AppEvent::ReadyToast);
+                        let _ = tx.try_send(AppEvent::ReadyToast);
                     }
                     Ok(_) => {}
                     Err(e) => { log(&format!("instance signal recv failed: {e}")); break; }

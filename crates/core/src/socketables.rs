@@ -182,7 +182,8 @@ fn download_image(url: &str) -> Option<Vec<u8>> {
         .and_then(|v| v.to_str().ok())
         .map(|v| v.starts_with("image/")).unwrap_or(false);
     if !is_image { return None; }
-    let bytes = resp.bytes().ok()?;
+    let bytes = crate::trade::read_response_limited(
+        resp, MAX_ICON_BYTES).ok()?;
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES { return None; }
     Some(bytes.to_vec())
 }
@@ -218,11 +219,13 @@ pub fn fetch_socketable_icon(name: &str) -> Option<Vec<u8>> {
         return Some(bytes.to_vec());
     }
     let file = cache_file(name);
-    if let Ok(bytes) = std::fs::read(&file) {
+    if std::fs::metadata(&file).map(|m| m.len() <= MAX_ICON_BYTES as u64).unwrap_or(false) {
+      if let Ok(bytes) = std::fs::read(&file) {
         if !bytes.is_empty() && bytes.len() <= MAX_ICON_BYTES {
             crate::log::log(&format!("socketable icon cache hit name={name} bytes={}", bytes.len()));
             return Some(bytes);
         }
+    }
     }
     let mut found = known_icon_url(name).and_then(|url| {
         let bytes = download_image(url);
@@ -236,7 +239,8 @@ pub fn fetch_socketable_icon(name: &str) -> Option<Vec<u8>> {
         let page = format!("https://poe2db.tw/{slug}");
         if let Ok(resp) = crate::trade::http_client().get(&page).send() {
             if resp.status().is_success() {
-                if let Ok(html) = resp.text() {
+                if let Ok(html) = crate::trade::read_response_text_limited(
+                    resp, crate::trade::MAX_HTML_RESPONSE_BYTES) {
                     if let Some(url) = crate::trade::parse_og_image(&html) {
                         found = download_image(&url);
                         crate::log::log(&format!(

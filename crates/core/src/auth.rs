@@ -56,6 +56,7 @@ impl SessionCapturePoll {
             *last = now_ms;
             return true;
         }
+        if self.attempts.len() >= 16 { self.attempts.remove(0); }
         self.attempts.push((value.to_string(), now_ms));
         true
     }
@@ -68,6 +69,7 @@ impl SessionCapturePoll {
 pub fn order_session_candidates(
     mut cands: Vec<(String, Option<String>, Option<String>, Option<bool>)>,
 ) -> Vec<String> {
+    cands.truncate(32);
     cands.sort_by_key(|(_, domain, path, http_only)| {
         let domain_rank = match domain.as_deref() {
             Some(".pathofexile.com") => 0,
@@ -81,7 +83,7 @@ pub fn order_session_candidates(
     });
     let mut out: Vec<String> = Vec::new();
     for (value, ..) in cands {
-        if valid_session(&value) && !out.contains(&value) { out.push(value); }
+        if out.len() < 16 && valid_session(&value) && !out.contains(&value) { out.push(value); }
     }
     out
 }
@@ -93,7 +95,7 @@ pub fn profile_account_name(v: &serde_json::Value) -> Option<String> {
         .or_else(|| v["account"]["name"].as_str())
         .or_else(|| v["profile"]["name"].as_str())
         .filter(|n| !n.is_empty())
-        .map(String::from)
+        .map(|n| n.chars().take(128).collect())
 }
 
 pub fn has_session() -> bool {
@@ -118,6 +120,7 @@ pub fn save_session(value: &str) -> std::io::Result<()> {
 
 pub fn load_session() -> bool {
     let Ok(bytes) = std::fs::read(session_path()) else { return false };
+    if bytes.len() > 4096 { return false; }
     let Some(plain) = unprotect(&bytes) else { return false };
     let Ok(value) = String::from_utf8(plain) else { return false };
     if !valid_session(&value) { return false; }
@@ -151,7 +154,8 @@ pub fn verify_session(value: &str) -> Option<String> {
         }
     };
     let status = resp.status().as_u16();
-    let text = resp.text().unwrap_or_default();
+    let text = crate::trade::read_response_text_limited(resp, 64 * 1024)
+        .unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let keys: Vec<&str> = v.as_object()
         .map(|o| o.keys().map(|k| k.as_str()).collect())

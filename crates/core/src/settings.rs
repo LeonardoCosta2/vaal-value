@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,8 +58,12 @@ impl Settings {
         // League and every pref must survive close/update: if the
         // main file is ever torn, fall back to the last good backup
         // instead of defaults (which reset league + first run).
-        let read = |p: PathBuf| std::fs::read_to_string(p).ok()
-            .and_then(|s| serde_json::from_str::<Self>(&s).ok());
+        let read = |p: PathBuf| {
+            let mut text = String::new();
+            std::fs::File::open(p).ok()?
+                .take(256 * 1024).read_to_string(&mut text).ok()?;
+            serde_json::from_str::<Self>(&text).ok()
+        };
         let mut s: Self = read(Self::path())
             .or_else(|| read(Self::path().with_extension("json.bak")))
             .unwrap_or_default();
@@ -85,7 +90,29 @@ impl Settings {
             s.settings_version = 4;
             let _ = s.save();
         }
+        s.sanitize();
         s
+    }
+    /// Persisted/user-edited values can never make tray memory or
+    /// hotkey work grow without limit.
+    pub fn sanitize(&mut self) {
+        fn cap(value: &mut String, max: usize) {
+            if value.len() > max { *value = value.chars().take(max).collect(); }
+            value.shrink_to_fit();
+        }
+        cap(&mut self.language, 16); cap(&mut self.league, 128);
+        cap(&mut self.github_repo, 256); cap(&mut self.poe_account, 128);
+        for hotkey in [&mut self.hotkey_price_check, &mut self.hotkey_pin,
+                       &mut self.hotkey_wiki, &mut self.hotkey_expedition,
+                       &mut self.hotkey_menu] { cap(hotkey, 64); }
+        self.chat_commands.truncate(32);
+        for (key, text) in &mut self.chat_commands { cap(key, 64); cap(text, 512); }
+        self.chat_commands.shrink_to_fit();
+        self.leagues_cache.truncate(64);
+        for league in &mut self.leagues_cache { cap(league, 128); }
+        self.leagues_cache.shrink_to_fit();
+        if !self.font_size.is_finite() { self.font_size = 13.0; }
+        if !self.overlay_opacity.is_finite() { self.overlay_opacity = 0.97; }
     }
     pub fn save(&self) -> std::io::Result<()> {
         // Atomic: write temp, keep last good as .bak, rename over.
@@ -93,7 +120,9 @@ impl Settings {
         let p = Self::path();
         if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
         let tmp = p.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap())?;
+        let mut bounded = self.clone();
+        bounded.sanitize();
+        std::fs::write(&tmp, serde_json::to_string_pretty(&bounded).unwrap())?;
         if p.exists() { let _ = std::fs::copy(&p, p.with_extension("json.bak")); }
         std::fs::rename(&tmp, &p)
     }
@@ -129,6 +158,15 @@ mod tests {
         let mut s = Settings::default(); s.league = "Standard".into(); s.start_with_windows = true;
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.league, "Standard"); assert!(back.start_with_windows);
+    }
+    #[test] fn sanitize_bounds_persisted_collections() {
+        let mut s = Settings::default();
+        s.chat_commands = (0..100).map(|i| (format!("F{i}"), "x".repeat(1000))).collect();
+        s.leagues_cache = (0..100).map(|i| format!("League {i}")).collect();
+        s.sanitize();
+        assert_eq!(s.chat_commands.len(), 32);
+        assert!(s.chat_commands.iter().all(|(_, t)| t.len() <= 512));
+        assert_eq!(s.leagues_cache.len(), 64);
     }
     #[test] fn rate_cache_31_min() {
         let mut s = Settings::default(); s.divine_rate_exalted = 306.0; s.divine_rate_updated_unix = 1000;

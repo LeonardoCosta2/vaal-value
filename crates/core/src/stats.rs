@@ -82,17 +82,21 @@ impl StatIndex {
     pub fn from_stats_json(v: &Value) -> Self {
         let mut by_template: HashMap<String, Vec<StatDef>> = HashMap::new();
         if let Some(groups) = v["result"].as_array() {
-            for g in groups {
-                let kind = g["id"].as_str().unwrap_or("").to_string();
-                if kind == "sanctum" { continue; }
+            let mut total = 0usize;
+            for g in groups.iter().take(64) {
+                let kind = g["id"].as_str().unwrap_or("");
+                if kind == "sanctum" || kind.len() > 64 { continue; }
                 if let Some(entries) = g["entries"].as_array() {
-                    for e in entries {
+                    for e in entries.iter().take(8192) {
+                        if total >= 32768 { break; }
                         if let (Some(id), Some(text)) = (e["id"].as_str(), e["text"].as_str()) {
+                            if id.len() > 256 || text.len() > 512 { continue; }
+                            total += 1;
                             // Entry type for runes is "augment" while the
                             // group id is "rune"; keep the group id so the
                             // origin preference above matches.
                             by_template.entry(normalize_template(text)).or_default()
-                                .push(StatDef { id: id.into(), text: text.into(), kind: kind.clone() });
+                                .push(StatDef { id: id.into(), text: text.into(), kind: kind.to_string() });
                         }
                     }
                 }
@@ -276,22 +280,34 @@ pub fn cache_path() -> PathBuf {
     base.join("VaalValue").join("stats-cache-v2.json")
 }
 
-static INDEX_CACHE: std::sync::Mutex<Option<StatIndex>> = std::sync::Mutex::new(None);
+static INDEX_CACHE: std::sync::Mutex<Option<std::sync::Arc<StatIndex>>> =
+    std::sync::Mutex::new(None);
 
 /// Fetch stats, cache to disk, fall back to the cache when offline.
 /// Cache is considered fresh for 24h so a new league's stats arrive alone.
 /// In memory after first load: every price check used to re-read and
 /// re-parse the whole stats file, and a stale file re-fetched
 /// data/stats on every check, spending trade rate budget.
-pub fn load_stat_index() -> Option<StatIndex> {
+pub fn load_stat_index() -> Option<std::sync::Arc<StatIndex>> {
     if let Ok(cache) = INDEX_CACHE.lock() {
         if let Some(idx) = &*cache { return Some(idx.clone()); }
     }
-    let loaded = load_stat_index_uncached();
+    // Arc sharing: a search borrows the one resident index, it
+    // never clones the whole map for every Ctrl+D.
+    let loaded = load_stat_index_uncached().map(std::sync::Arc::new);
     if let Some(idx) = &loaded {
         if let Ok(mut cache) = INDEX_CACHE.lock() { *cache = Some(idx.clone()); }
     }
     loaded
+}
+fn read_stats_cache(path: &PathBuf) -> Option<Value> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?
+        .take(crate::trade::MAX_TRADE_RESPONSE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes).ok()?;
+    if bytes.len() > crate::trade::MAX_TRADE_RESPONSE_BYTES { return None; }
+    serde_json::from_slice(&bytes).ok()
 }
 fn load_stat_index_uncached() -> Option<StatIndex> {
     let path = cache_path();
@@ -306,11 +322,9 @@ fn load_stat_index_uncached() -> Option<StatIndex> {
         .and_then(|t| t.elapsed().ok())
         .map(|age| age.as_secs() < 24 * 3600).unwrap_or(false);
     if fresh {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                let idx = StatIndex::from_stats_json(&v);
-                if !idx.is_empty() { return Some(idx); }
-            }
+        if let Some(v) = read_stats_cache(&path) {
+            let idx = StatIndex::from_stats_json(&v);
+            if !idx.is_empty() { return Some(idx); }
         }
     }
     // Through the rate budget queue; during cooldown this sends
@@ -325,8 +339,7 @@ fn load_stat_index_uncached() -> Option<StatIndex> {
         }
     }
     // Offline: stale cache beats no mapping.
-    let text = std::fs::read_to_string(&path).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
+    let v = read_stats_cache(&path)?;
     let idx = StatIndex::from_stats_json(&v);
     if idx.is_empty() { None } else { Some(idx) }
 }

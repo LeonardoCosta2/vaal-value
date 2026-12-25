@@ -8,6 +8,11 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::new(());
+pub const MAX_LOG_EVENT_CHARS: usize = 4096;
+pub const MAX_LOG_BYTES: u64 = 1_000_000;
+fn bounded_event(event: &str) -> String {
+    event.chars().take(MAX_LOG_EVENT_CHARS).collect()
+}
 
 pub fn log_dir() -> PathBuf {
     let base = std::env::var("APPDATA").map(PathBuf::from)
@@ -32,12 +37,16 @@ pub fn log(event: &str) {
     let path = log_path();
     if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
     if let Ok(meta) = std::fs::metadata(&path) {
-        if meta.len() > 1_000_000 {
-            let _ = std::fs::rename(&path, path.with_extension("log.old"));
+        if meta.len() > MAX_LOG_BYTES {
+            // One current + one old file, never an archive chain.
+            // If rename is blocked, truncate rather than append forever.
+            if std::fs::rename(&path, path.with_extension("log.old")).is_err() {
+                let _ = std::fs::File::create(&path);
+            }
         }
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(f, "[{}] {}", timestamp(), event);
+        let _ = writeln!(f, "[{}] {}", timestamp(), bounded_event(event));
     }
 }
 
@@ -49,4 +58,12 @@ pub fn install_panic_hook() {
         log(&format!("PANIC: {info}"));
         default_hook(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn log_event_is_bounded() {
+        assert_eq!(bounded_event(&"x".repeat(10_000)).len(), MAX_LOG_EVENT_CHARS);
+    }
 }

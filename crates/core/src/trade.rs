@@ -31,6 +31,10 @@ pub fn http_client() -> reqwest::blocking::Client {
 fn build_http_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
+        // Tray app: keep at most two idle sockets per host and
+        // release them after a task, instead of a growing pool.
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(std::time::Duration::from_secs(30))
         .user_agent(concat!("VaalValue/", env!("CARGO_PKG_VERSION"), " (+https://github.com/LeonardoCosta2/vaal-value; price check overlay)"));
     // Honour the system proxy when present (corporate networks, tests).
     if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
@@ -39,6 +43,44 @@ fn build_http_client() -> reqwest::blocking::Client {
     builder.build().unwrap_or_else(|_| reqwest::blocking::Client::new())
 }
 fn agent() -> reqwest::blocking::Client { http_client() }
+
+pub const MAX_TRADE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_JSON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_HTML_RESPONSE_BYTES: usize = 1024 * 1024;
+pub const MAX_IMAGE_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// Stream a response with a hard byte ceiling. Checking length
+/// after resp.bytes()/text() is too late: a bad or hostile
+/// endpoint could already have allocated unbounded RAM.
+pub fn read_response_limited(
+    mut resp: reqwest::blocking::Response, max_bytes: usize,
+) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData, "response exceeds memory limit"));
+    }
+    let mut bytes = Vec::with_capacity(
+        resp.content_length().unwrap_or(0).min(max_bytes as u64) as usize);
+    resp.by_ref().take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData, "response exceeds memory limit"));
+    }
+    bytes.shrink_to_fit();
+    Ok(bytes)
+}
+pub fn read_response_text_limited(
+    resp: reqwest::blocking::Response, max_bytes: usize,
+) -> std::io::Result<String> {
+    String::from_utf8(read_response_limited(resp, max_bytes)?)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+pub fn read_response_json_limited(
+    resp: reqwest::blocking::Response, max_bytes: usize,
+) -> Option<Value> {
+    serde_json::from_slice(&read_response_limited(resp, max_bytes).ok()?).ok()
+}
 
 /// One official trade response. retry_after_secs is the real
 /// Retry-After header (seconds or HTTP date), never invented.
@@ -128,7 +170,8 @@ fn trade_send_json_retry(label: &str,
         // resp.json() used to turn it into a generic network
         // error with no status logged (Trade unavailable with no
         // proof). Non-JSON becomes a labelled error body instead.
-        let text = resp.text().map_err(|e| TradeError::Network(e.to_string()))?;
+        let text = read_response_text_limited(resp, MAX_TRADE_RESPONSE_BYTES)
+            .map_err(|e| TradeError::Network(e.to_string()))?;
         let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({
             "error": { "message": "non-JSON response from trade" } }));
         crate::log::log(&format!(
@@ -227,8 +270,10 @@ pub const FALLBACK_LEAGUES: &[&str] =
     &["Conquerors of Wraeclast", "HC Conquerors of Wraeclast", "Standard", "Hardcore"];
 
 pub fn parse_leagues(v: &Value) -> Vec<String> {
-    v["result"].as_array().map(|a| a.iter()
-        .filter_map(|l| l["id"].as_str().map(String::from)).collect()).unwrap_or_default()
+    v["result"].as_array().map(|a| a.iter().take(64)
+        .filter_map(|l| l["id"].as_str()
+            .map(|id| id.chars().take(128).collect()))
+        .collect()).unwrap_or_default()
 }
 
 static LEAGUES_CACHE: std::sync::Mutex<Option<(u64, Vec<String>)>> =
@@ -259,7 +304,7 @@ pub fn fetch_leagues() -> Result<Vec<String>, String> {
 pub fn leagues_with_fallback(cached: &[String]) -> (Vec<String>, bool) {
     match fetch_leagues() {
         Ok(l) => (l, true),
-        Err(_) if !cached.is_empty() => (cached.to_vec(), false),
+        Err(_) if !cached.is_empty() => (cached.iter().take(64).cloned().collect(), false),
         Err(_) => (FALLBACK_LEAGUES.iter().map(|s| s.to_string()).collect(), false),
     }
 }
@@ -419,11 +464,24 @@ pub fn exchange_body(currency_id: &str) -> Value {
 /// stale poe.ninja in charge. Chaos+Exalted in one query lets
 /// the real cluster in; Divine alone prices expensive rows.
 pub fn exchange_bodies(currency_ids: &[String]) -> Vec<Value> {
-    [["chaos", "exalted"].as_slice(), ["divine"].as_slice()]
-        .iter().map(|have| json!({ "query": {
-            "status": { "option": "online" },
-            "have": have, "want": currency_ids },
-            "sort": { "have": "asc" }, "engine": "new" })).collect()
+    exchange_bodies_for(currency_ids, true, true)
+}
+
+/// Denomination queries, Divine page optional: a row the
+/// shared page starved usually trades in Chaos (Master
+/// Workrune 10 Chaos), so its rescue query skips the Divine
+/// page unless the reference says it is Divine-priced. Fewer
+/// POSTs per scan means fewer 429s, and a 429 is exactly what
+/// left stale poe.ninja in charge (152 Exalted flake).
+pub fn exchange_bodies_for(currency_ids: &[String], chaos: bool,
+    divine: bool) -> Vec<Value> {
+    let mut sets: Vec<&[&str]> = Vec::new();
+    if chaos { sets.push(&["chaos", "exalted"]); }
+    if divine { sets.push(&["divine"]); }
+    sets.iter().map(|have| json!({ "query": {
+        "status": { "option": "online" },
+        "have": have, "want": currency_ids },
+        "sort": { "have": "asc" }, "engine": "new" })).collect()
 }
 
 /// One exchange query for several stackables at once. The
@@ -443,6 +501,40 @@ pub fn exchange_body_multi(currency_ids: &[String]) -> Value {
 /// poe.ninja stayed. A cluster needs 5+ offers at one price
 /// (within 3%) to override; without one, None and poe.ninja
 /// stays. No reference (alloys) keeps third-cheapest fallback.
+/// Index of the winning substantial cluster in price-sorted
+/// (price, stock) offers. Cheapest cluster of 5+ normally wins,
+/// but a thin cluster just under the real market flips scan to
+/// scan as sellers come and go (Master Workrune 2026-12-25:
+/// 9 Chaos x4-5 sellers vs the real 10 Chaos x26, app read 9,
+/// then nothing, then stale poe.ninja 152). A nearby cluster
+/// (within 25%) with at least 1.5x the depth, depth being
+/// stock capped per seller so one whale cannot fake a market,
+/// is the modal market price and wins. Far or shallow
+/// challengers never move the price.
+fn winning_cluster(offers: &[(f64, f64)]) -> Option<usize> {
+    let mut clusters: Vec<(usize, f64, f64)> = Vec::new(); // start, price, depth
+    let mut i = 0;
+    while i < offers.len() {
+        let start = offers[i].0;
+        let mut j = i;
+        let mut depth = 0.0;
+        while j < offers.len() && offers[j].0 <= start * 1.03 {
+            depth += offers[j].1.min(10.0);
+            j += 1;
+        }
+        if j - i >= 5 { clusters.push((i, start, depth)); }
+        i = j;
+    }
+    let &(first_idx, first_price, first_depth) = clusters.first()?;
+    let mut best = (first_idx, first_depth);
+    for &(idx, price, depth) in &clusters[1..] {
+        if price <= first_price * 1.25 && depth >= first_depth * 1.5
+            && depth > best.1 {
+            best = (idx, depth);
+        }
+    }
+    Some(best.0)
+}
 pub fn pick_cluster_price(mut offers: Vec<(f64, f64)>,
     reference: Option<f64>) -> Option<f64> {
     offers.retain(|(price, stock)| *price > 0.0 && *stock >= 1.0);
@@ -451,13 +543,8 @@ pub fn pick_cluster_price(mut offers: Vec<(f64, f64)>,
     }
     offers.sort_by(|a, b| a.0.partial_cmp(&b.0)
         .unwrap_or(std::cmp::Ordering::Equal));
-    let mut i = 0;
-    while i < offers.len() {
-        let start = offers[i].0;
-        let mut j = i;
-        while j < offers.len() && offers[j].0 <= start * 1.03 { j += 1; }
-        if j - i >= 5 { return Some(start); }
-        i = j;
+    if let Some(idx) = winning_cluster(&offers) {
+        return Some(offers[idx].0);
     }
     if reference.is_some() { return None; }
     let mut prices: Vec<f64> = offers.iter().map(|o| o.0).collect();
@@ -479,17 +566,11 @@ pub fn pick_cluster_offer(mut offers: Vec<(f64, f64, f64, String)>,
     }
     offers.sort_by(|a, b| a.0.partial_cmp(&b.0)
         .unwrap_or(std::cmp::Ordering::Equal));
-    let mut i = 0;
-    while i < offers.len() {
-        let start = offers[i].0;
-        let mut j = i;
-        while j < offers.len() && offers[j].0 <= start * 1.03 { j += 1; }
-        if j - i >= 5 {
-            let o = &offers[i];
-            return Some(MarketPrice { divine: o.0, amount: o.2,
-                currency: canonical_currency_id(&o.3) });
-        }
-        i = j;
+    let pairs: Vec<(f64, f64)> = offers.iter().map(|o| (o.0, o.1)).collect();
+    if let Some(idx) = winning_cluster(&pairs) {
+        let o = &offers[idx];
+        return Some(MarketPrice { divine: o.0, amount: o.2,
+            currency: canonical_currency_id(&o.3) });
     }
     if reference.is_some() { return None; }
     while offers.len() >= 3 && offers[0].0 < 0.35 * offers[2].0 {
@@ -572,10 +653,10 @@ pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
         "expedition exchange fallback ids={ids:?} league={league}"));
     // Denomination queries in parallel: Verisium scan speed is
     // the slowest POST, never the sum (fluid, Leonardo).
-    let fetch_bodies = |want: &[String]| -> (Vec<Value>, bool) {
+    let fetch_bodies = |want: &[String], chaos: bool, divine: bool| -> (Vec<Value>, bool) {
         let url = exchange_url(league);
         let results: Vec<_> = std::thread::scope(|scope| {
-            exchange_bodies(want).into_iter().map(|body| {
+            exchange_bodies_for(want, chaos, divine).into_iter().map(|body| {
                 let url = &url;
                 scope.spawn(move || trade_post_json(url, &body))
             }).collect::<Vec<_>>().into_iter()
@@ -600,7 +681,7 @@ pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
         }
         (bodies, limited)
     };
-    let (bodies, mut rate_limited) = fetch_bodies(ids);
+    let (bodies, mut rate_limited) = fetch_bodies(ids, true, true);
     let mut prices = parse_exchange_unit_prices_multi(&bodies,
         divine_in_exalted, chaos_per_divine, rates);
     drop(bodies);
@@ -608,10 +689,23 @@ pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
         let missing: Vec<String> = ids.iter()
             .filter(|id| !prices.contains_key(*id)).cloned().collect();
         for id in &missing {
-            let (single, limited) = fetch_bodies(std::slice::from_ref(id));
+            // Chaos/Exalted page first; the Divine page only
+            // when the reference prices this row near or above
+            // a Divine, or nothing priced it and no reference
+            // exists to rule Divine out.
+            let reference = rates.get(id).copied().filter(|r| *r > 0.0);
+            let (single, limited) = fetch_bodies(
+                std::slice::from_ref(id), true, reference.is_some_and(|r| r >= 0.8));
             rate_limited = limited;
-            let got = parse_exchange_unit_prices_multi(&single,
+            let mut got = parse_exchange_unit_prices_multi(&single,
                 divine_in_exalted, chaos_per_divine, rates);
+            if !rate_limited && !got.contains_key(id) && reference.is_none() {
+                let (divine_page, limited) = fetch_bodies(
+                    std::slice::from_ref(id), false, true);
+                rate_limited = limited;
+                got.extend(parse_exchange_unit_prices_multi(&divine_page,
+                    divine_in_exalted, chaos_per_divine, rates));
+            }
             if let Some(price) = got.get(id) {
                 prices.insert(id.clone(), price.clone());
             }
@@ -1627,7 +1721,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // auto-relax, no silently dropping key mods, no broad pool.
     // Zero means zero and no price; the user unchecks a modifier
     // and presses Search, like Exiled Exchange.
-    let (body, unmapped) = search_body_with_stats(item, stats.as_ref());
+    let (body, unmapped) = search_body_with_stats(item, stats.as_deref());
     crate::log::log(&format!("trade search single query path=/api/trade2/search/poe2/{} {} query_json={}",
         urlencode(league), body_summary(&body), body["query"].to_string()));
     let t_attempt = std::time::Instant::now();
@@ -1886,12 +1980,16 @@ pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
     match agent().get(url).send() {
         Ok(resp) => {
             let status = resp.status();
-            match resp.bytes() {
-                Ok(bytes) if status.is_success() && bytes.len() <= 2_000_000 => {
+            if !status.is_success() {
+                crate::log::log(&format!("item icon fetch FAILED status={status} url={url}"));
+                return None;
+            }
+            match read_response_limited(resp, MAX_IMAGE_RESPONSE_BYTES) {
+                Ok(bytes) if !bytes.is_empty() => {
                     crate::log::log(&format!("item icon fetch ok status={status} bytes={} url={url}", bytes.len()));
-                    Some(bytes.to_vec())
+                    Some(bytes)
                 }
-                Ok(bytes) => { crate::log::log(&format!("item icon fetch FAILED status={status} bytes={} url={url}", bytes.len())); None }
+                Ok(_) => None,
                 Err(e) => { crate::log::log(&format!("item icon fetch FAILED status={status} error={e} url={url}")); None }
             }
         }
@@ -1956,7 +2054,7 @@ pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
         for page in [format!("https://poe2db.tw/us/{}", poe2db_slug(&name)),
                      format!("https://metabot.gg/en/path-of-exile-2/uniques/{}", slugify(&name))] {
             if let Ok(resp) = agent().get(&page).send() {
-                if let Ok(html) = resp.text() {
+                if let Ok(html) = read_response_text_limited(resp, MAX_HTML_RESPONSE_BYTES) {
                     if let Some(icon) = parse_og_image(&html)
                         .filter(|u| !u.contains("metabot_og_card")) {
                         crate::log::log(&format!("item icon fallback page={page} url={icon}"));
@@ -2021,7 +2119,8 @@ pub fn fetch_divine_rate(league: &str) -> Option<f64> {
     let url = format!(
         "https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency",
         urlencode(league));
-    let v: Value = agent().get(&url).timeout(std::time::Duration::from_secs(3)).send().ok()?.json().ok()?;
+    let resp = agent().get(&url).timeout(std::time::Duration::from_secs(3)).send().ok()?;
+    let v: Value = read_response_json_limited(resp, MAX_JSON_RESPONSE_BYTES)?;
     parse_divine_rate(&v)
 }
 
@@ -2036,7 +2135,8 @@ pub fn parse_currency_rates(v: &Value) -> Option<(f64, f64)> {
 }
 pub fn fetch_currency_rates(league: &str) -> Option<(f64, f64)> {
     let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency", urlencode(league));
-    let v: Value = agent().get(&url).timeout(std::time::Duration::from_secs(3)).send().ok()?.json().ok()?;
+    let resp = agent().get(&url).timeout(std::time::Duration::from_secs(3)).send().ok()?;
+    let v: Value = read_response_json_limited(resp, MAX_JSON_RESPONSE_BYTES)?;
     parse_currency_rates(&v)
 }
 /// Official currency art by trade currency id. Unknown id returns
@@ -2493,6 +2593,44 @@ mod waystone_currency_tests {
         let p = &prices["masterwork-rune"];
         assert_eq!((p.amount, p.currency.as_str()), (10.0, "chaos"));
         assert!((p.divine * 314.6 - 129.7).abs() < 1.0, "{p:?}");
+    }
+    #[test] fn modal_cluster_beats_thin_cheaper_cluster() {
+        // Leonardo flake 2026-12-25: Master Workrune read
+        // 9 Chaos, then no item, then poe.ninja 152. Live page:
+        // 9 Chaos x4 sellers stock 21, real market 10 Chaos
+        // x26 stock 79. A thin cluster just under the modal
+        // price flips as sellers come and go; depth decides.
+        let offer = |amt: f64, stock: u32| json!({"listing":{"offers":[
+            {"exchange":{"currency":"chaos","amount":amt},
+             "item":{"currency":"masterwork-rune","amount":1,"stock":stock}}]}});
+        let mut result = serde_json::Map::new();
+        for (i, stock) in [6, 1, 13, 1, 2].iter().enumerate() {
+            result.insert(format!("thin{i}"), offer(9.0, *stock));
+        }
+        for i in 0..26 {
+            result.insert(format!("real{i}"), offer(10.0, 3));
+        }
+        let v = json!({"result": result});
+        let rates = CurrencyRates::from([("masterwork-rune".to_string(), 0.4843)]);
+        let prices = parse_exchange_unit_prices(&v, 314.6, 24.26, &rates);
+        let p = &prices["masterwork-rune"];
+        assert_eq!((p.amount, p.currency.as_str()), (10.0, "chaos"), "{p:?}");
+    }
+    #[test] fn deep_cheap_cluster_stays_and_far_challenger_never_moves() {
+        // Genuinely cheap deep market stays cheap; a deeper
+        // cluster 40% above never overrides it.
+        let cheap: Vec<(f64, f64, f64, String)> = (0..20)
+            .map(|_| (0.20, 3.0, 5.0, "chaos".to_string())).collect();
+        let mut offers = cheap.clone();
+        offers.extend((0..30).map(|_| (0.28, 5.0, 7.0, "chaos".to_string())));
+        let p = pick_cluster_offer(offers, Some(0.30)).unwrap();
+        assert_eq!(p.amount, 5.0);
+        // Thin cheap, deep near: modal wins.
+        let mut offers: Vec<(f64, f64, f64, String)> = (0..5)
+            .map(|_| (0.20, 1.0, 5.0, "chaos".to_string())).collect();
+        offers.extend((0..20).map(|_| (0.22, 3.0, 6.0, "chaos".to_string())));
+        let p = pick_cluster_offer(offers, Some(0.30)).unwrap();
+        assert_eq!(p.amount, 6.0);
     }
     #[test] fn exchange_queries_split_divine_from_chaos_exalted() {
         // Live 2026-12-25: mixed have query page was 88 Medved
@@ -3183,19 +3321,22 @@ pub fn parse_currency_rates_map(v: &Value) -> CurrencyRates {
     let mut out = CurrencyRates::new();
     out.insert("divine".into(), 1.0);
     if let Some(lines) = v["lines"].as_array() {
-        for l in lines {
+        for l in lines.iter().take(4096) {
             if let (Some(id), Some(val)) = (l["id"].as_str(), l["primaryValue"].as_f64()) {
-                if val > 0.0 { out.insert(id.to_string(), val); }
+                if val > 0.0 && id.len() <= 128 { out.insert(id.to_string(), val); }
             }
         }
     }
     // poe.ninja ids differ from name slugs (alch vs orb-of-alchemy):
     // also key by normalized item name so every currency resolves.
     if let Some(items) = v["items"].as_array() {
-        for it in items {
+        for it in items.iter().take(4096) {
+            if out.len() >= 8192 { break; }
             if let (Some(id), Some(name)) = (it["id"].as_str(), it["name"].as_str()) {
-                if let Some(val) = out.get(id).copied() {
-                    out.insert(name.to_lowercase().replace(' ', "-").replace('\'', ""), val);
+                if name.len() <= 128 {
+                    if let Some(val) = out.get(id).copied() {
+                        out.insert(name.to_lowercase().replace(' ', "-").replace('\'', ""), val);
+                    }
                 }
             }
         }
@@ -3219,10 +3360,12 @@ pub fn parse_named_currency_rates(v: &Value)
     let map = parse_currency_rates_map(v);
     let mut out = Vec::new();
     if let Some(items) = v["items"].as_array() {
-        for it in items {
+        for it in items.iter().take(4096) {
+            if out.len() >= 4096 { break; }
             if let (Some(id), Some(name)) =
                 (it["id"].as_str(), it["name"].as_str()) {
                 if let Some(val) = map.get(id).copied().filter(|x| *x > 0.0) {
+                    if name.len() > 128 || id.len() > 128 { continue; }
                     out.push(crate::expedition::NamedRate {
                         name: name.to_string(), id: id.to_string(),
                         divine: val,
@@ -3234,18 +3377,31 @@ pub fn parse_named_currency_rates(v: &Value)
     out
 }
 
-/// Fresh named rates for an Expedition pillar scan: fetched at
-/// Alt+E press time, never the 31 minute cache, because the
-/// whole point is not walking past an expensive Aldur rune on a
-/// stale price (Leonardo). Parallel, 3s timeout each, and the
-/// merged map refreshes the shared cache for price checks.
+/// Named rates for an Expedition pillar scan. poe.ninja is
+/// only the reference and fallback here, the official exchange
+/// prices every row live at press time, so a 60 second cache
+/// costs no accuracy and removes twelve GETs from repeat scans
+/// of the same pillar (speed, Leonardo 2026-12-25). Parallel,
+/// 3s timeout each, merged map refreshes the shared cache.
+static NAMED_RATES_CACHE: std::sync::Mutex<Option<(
+    String, u64, std::sync::Arc<Vec<crate::expedition::NamedRate>>)>> =
+    std::sync::Mutex::new(None);
 pub fn fetch_named_currency_rates(league: &str)
     -> Vec<crate::expedition::NamedRate> {
+    if let Ok(cache) = NAMED_RATES_CACHE.lock() {
+        if let Some((cached_league, at_ms, rates)) = &*cache {
+            if cached_league == league
+                && crate::ratelimit::now_ms().saturating_sub(*at_ms) < 60_000
+                && !rates.is_empty() {
+                return (**rates).clone();
+            }
+        }
+    }
     let handles: Vec<_> = NINJA_TYPES.iter().map(|typ| {
         let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}", urlencode(league));
         std::thread::spawn(move || {
             agent().get(&url).timeout(std::time::Duration::from_secs(3))
-                .send().and_then(|r| r.json::<Value>()).ok()
+                .send().ok().and_then(|r| read_response_json_limited(r, MAX_JSON_RESPONSE_BYTES))
         })
     }).collect();
     let mut named: Vec<crate::expedition::NamedRate> = Vec::new();
@@ -3265,7 +3421,15 @@ pub fn fetch_named_currency_rates(league: &str)
     if !merged.is_empty() {
         if let Ok(mut cache) = RATES_MAP_CACHE.lock() {
             *cache = Some((league.to_string(),
-                crate::ratelimit::now_ms(), merged));
+                crate::ratelimit::now_ms(), std::sync::Arc::new(merged)));
+        }
+    }
+    named.truncate(1024);
+    if !named.is_empty() {
+        if let Ok(mut cache) = NAMED_RATES_CACHE.lock() {
+            *cache = Some((league.to_string(),
+                crate::ratelimit::now_ms(),
+                std::sync::Arc::new(named.clone())));
         }
     }
     crate::log::log(&format!(
@@ -3273,9 +3437,9 @@ pub fn fetch_named_currency_rates(league: &str)
     named
 }
 
-static RATES_MAP_CACHE: std::sync::Mutex<Option<(String, u64, CurrencyRates)>> =
+static RATES_MAP_CACHE: std::sync::Mutex<Option<(String, u64, std::sync::Arc<CurrencyRates>)>> =
     std::sync::Mutex::new(None);
-pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
+pub fn fetch_currency_rates_map(league: &str) -> std::sync::Arc<CurrencyRates> {
     // Cached 31 minutes like the Divine rate: this used to hit
     // poe.ninja on every single price check.
     if let Ok(cache) = RATES_MAP_CACHE.lock() {
@@ -3296,7 +3460,7 @@ pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
         let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}", urlencode(league));
         std::thread::spawn(move || {
             agent().get(&url).timeout(std::time::Duration::from_secs(3))
-                .send().and_then(|r| r.json::<Value>()).ok()
+                .send().ok().and_then(|r| read_response_json_limited(r, MAX_JSON_RESPONSE_BYTES))
                 .map(|v| parse_currency_rates_map(&v))
         })
     }).collect();
@@ -3308,11 +3472,12 @@ pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
     match if merged.is_empty() { Err("no rates") } else { Ok(merged) } {
         Ok(m) => {
             crate::log::log(&format!("currency rates map entries={}", m.len()));
+            let shared = std::sync::Arc::new(m);
             if let Ok(mut cache) = RATES_MAP_CACHE.lock() {
-                *cache = Some((league.to_string(), crate::ratelimit::now_ms(), m.clone()));
+                *cache = Some((league.to_string(), crate::ratelimit::now_ms(), shared.clone()));
             }
-            m }
-        Err(e) => { crate::log::log(&format!("currency rates map FAILED {e}")); CurrencyRates::new() }
+            shared }
+        Err(e) => { crate::log::log(&format!("currency rates map FAILED {e}")); std::sync::Arc::new(CurrencyRates::new()) }
     }
 }
 /// Currency name/icon from official trade data/static.
@@ -3344,46 +3509,59 @@ pub fn parse_static_currency_name(v: &Value, name: &str) -> Option<(String, Stri
     }
     None
 }
-fn static_currency_value() -> Option<Value> {
-    let cached = STATIC_CACHE.lock().ok().and_then(|c| c.clone());
-    match cached {
-        Some(v) => Some(v),
-        None => {
-            let TradeResponse { status, body: v, .. } = trade_get_json(
-                &format!("{TRADE_BASE}/api/trade2/data/static")).ok()?;
-            if status != 200 { return None; }
-            if let Ok(mut cache) = STATIC_CACHE.lock() { *cache = Some(v.clone()); }
-            Some(v)
+type StaticCurrencyEntry = (String, String, String); // id, text, icon url
+static STATIC_CACHE: std::sync::Mutex<Option<std::sync::Arc<Vec<StaticCurrencyEntry>>>> =
+    std::sync::Mutex::new(None);
+
+fn static_currency_entries() -> Option<std::sync::Arc<Vec<StaticCurrencyEntry>>> {
+    if let Ok(cache) = STATIC_CACHE.lock() {
+        if let Some(entries) = &*cache { return Some(entries.clone()); }
+    }
+    let TradeResponse { status, body: v, .. } = trade_get_json(
+        &format!("{TRADE_BASE}/api/trade2/data/static")).ok()?;
+    if status != 200 { return None; }
+    // Keep only the three short fields the app uses, capped, and
+    // drop the full JSON tree as soon as this task ends.
+    let mut entries = Vec::new();
+    if let Some(groups) = v["result"].as_array() {
+        for group in groups.iter().take(64) {
+            let Some(rows) = group["entries"].as_array() else { continue };
+            for entry in rows.iter().take(1024) {
+                if entries.len() >= 4096 { break; }
+                let Some(id) = entry["id"].as_str().filter(|v| v.len() <= 128) else { continue };
+                let text = entry["text"].as_str().unwrap_or(id);
+                let image = entry["image"].as_str().unwrap_or("");
+                if text.len() > 128 || image.len() > 2048 { continue; }
+                let url = if image.starts_with("http") { image.to_string() }
+                    else if image.is_empty() { String::new() }
+                    else { format!("{TRADE_BASE}{image}") };
+                entries.push((id.to_string(), text.to_string(), url));
+            }
         }
     }
+    entries.shrink_to_fit();
+    let shared = std::sync::Arc::new(entries);
+    if let Ok(mut cache) = STATIC_CACHE.lock() { *cache = Some(shared.clone()); }
+    Some(shared)
 }
 pub fn static_currency_icon_url(id: &str, name: &str) -> Option<String> {
     if let Some(url) = currency_icon_url(id) { return Some(url.into()); }
-    let v = static_currency_value()?;
-    parse_static_currency(&v, id).map(|(_, u)| u)
-        .or_else(|| parse_static_currency_name(&v, name).map(|(_, u)| u))
+    let entries = static_currency_entries()?;
+    entries.iter().find(|(entry_id, _, url)| entry_id == id && !url.is_empty())
+        .or_else(|| entries.iter().find(|(_, text, url)|
+            text.eq_ignore_ascii_case(name) && !url.is_empty()))
+        .map(|(_, _, url)| url.clone())
 }
-static STATIC_CACHE: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
 pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
     if let Some(url) = currency_icon_url(id) { return fetch_image_bytes(url); }
     // data/static is fetched once per run, through the budget
-    // queue, not once per unknown currency per check.
-    let cached = STATIC_CACHE.lock().ok().and_then(|c| c.clone());
-    let v = match cached {
-        Some(v) => v,
-        None => {
-            let TradeResponse { status, body: v, .. } = trade_get_json(
-                &format!("{TRADE_BASE}/api/trade2/data/static")).ok()?;
-            if status != 200 { return None; }
-            if let Ok(mut cache) = STATIC_CACHE.lock() { *cache = Some(v.clone()); }
-            v
-        }
-    };
-    let (text, url) = parse_static_currency(&v, id)?;
+    // queue, not once per unknown currency per check. Only the
+    // extracted capped entries stay resident.
+    let entries = static_currency_entries()?;
+    let (_, text, url) = entries.iter()
+        .find(|(entry_id, _, url)| entry_id == id && !url.is_empty())?;
     crate::log::log(&format!("currency icon static id={id} name={text} url={url}"));
-    fetch_image_bytes(&url)
-
-
+    fetch_image_bytes(url)
 }
 
 #[cfg(test)]

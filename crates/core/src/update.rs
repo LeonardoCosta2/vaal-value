@@ -60,22 +60,24 @@ pub fn parse_release(v: &Value, current: &str) -> Option<Release> {
     let tag = v["tag_name"].as_str()?.to_string();
     if !is_newer(&tag, current) { return None; }
     let mut release = Release {
-        version: tag,
-        changelog: v["body"].as_str().unwrap_or("").into(),
-        url: v["html_url"].as_str().unwrap_or("").into(),
+        version: tag.chars().take(64).collect(),
+        changelog: v["body"].as_str().unwrap_or("")
+            .chars().take(16_384).collect(),
+        url: v["html_url"].as_str().unwrap_or("")
+            .chars().take(2048).collect(),
         installer_name: String::new(), installer_url: String::new(),
         installer_size: 0, installer_digest: String::new(),
     };
     if let Some(assets) = v["assets"].as_array() {
-        for asset in assets {
+        for asset in assets.iter().take(64) {
             let name = asset["name"].as_str().unwrap_or("");
             let url = asset["browser_download_url"].as_str().unwrap_or("");
             if is_installer_asset(name) && is_github_download_url(url) {
-                release.installer_name = name.into();
-                release.installer_url = url.into();
+                release.installer_name = name.chars().take(256).collect();
+                release.installer_url = url.chars().take(2048).collect();
                 release.installer_size = asset["size"].as_u64().unwrap_or(0);
-                release.installer_digest =
-                    asset["digest"].as_str().unwrap_or("").into();
+                release.installer_digest = asset["digest"].as_str()
+                    .unwrap_or("").chars().take(256).collect();
                 break;
             }
         }
@@ -125,10 +127,11 @@ pub fn check_github(repo: &str, current: &str) -> UpdateCheck {
     if !resp.status().is_success() {
         return UpdateCheck::Failed(update_check_error(status, repo));
     }
-    let v: Value = match resp.json() {
-        Ok(v) => v,
-        Err(e) => return UpdateCheck::Failed(
-            format!("Could not read the GitHub release answer: {e}")),
+    let v: Value = match crate::trade::read_response_json_limited(
+        resp, 2 * 1024 * 1024) {
+        Some(v) => v,
+        None => return UpdateCheck::Failed(
+            "Could not read the GitHub release answer.".into()),
     };
     match parse_release(&v, current) {
         Some(release) => UpdateCheck::Release(release),
@@ -154,8 +157,22 @@ pub fn download_installer(
     if !release.can_auto_update() {
         return Err("This release has no installer to download.".into());
     }
+    if release.installer_size > 512 * 1024 * 1024 {
+        return Err("Installer is larger than the safety limit.".into());
+    }
     let dir = download_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create update folder: {e}"))?;
+    // A tray app must not accumulate old installers/partials in
+    // temp across versions. Only our own known file shapes go.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten().take(128) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("VaalValue-Setup-")
+                && (name.ends_with(".exe") || name.ends_with(".exe.part")) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
     let dest = dir.join(&release.installer_name);
     let part = dir.join(format!("{}.part", release.installer_name));
     let client = reqwest::blocking::Client::builder()
@@ -183,6 +200,10 @@ pub fn download_installer(
                 .map_err(|e| format!("Could not write update file: {e}"))?;
             hasher.update(&buf[..n]);
             done += n as u64;
+            if done > 512 * 1024 * 1024
+                || (release.installer_size > 0 && done > release.installer_size) {
+                return Err("Download exceeded the expected installer size.".into());
+            }
             progress(done, total);
         }
         file.flush().map_err(|e| format!("Could not write update file: {e}"))?;

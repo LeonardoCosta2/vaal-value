@@ -381,7 +381,7 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
     // Candidate pool: live names first (they carry the price),
     // then static names ninja may not list.
     let mut candidates: Vec<(String, String, Option<f64>)> = Vec::new();
-    for r in rates {
+    for r in rates.iter().take(4096) {
         if r.divine > 0.0 && !r.name.trim().is_empty() {
             candidates.push((r.name.clone(), r.id.clone(), Some(r.divine)));
         }
@@ -437,7 +437,8 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
     // gems: join a bare level line onto the previous line so
     // the level prices the variant and never reads as quantity.
     let mut lines: Vec<String> = Vec::new();
-    for raw in ocr_text.lines() {
+    for raw in ocr_text.lines().take(128) {
+        let raw = &raw.chars().take(512).collect::<String>();
         let t = raw.trim().to_lowercase();
         let bare = t.trim_matches(|c| c == '(' || c == ')');
         let bare_level = bare.strip_prefix("level")
@@ -493,7 +494,7 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
     }
     // Name wrapped across two OCR lines: joined-text pass for
     // anything still missing, quantity unknown so 1.
-    let norm_all = normalize_ocr(&ocr_text.lines()
+    let norm_all = normalize_ocr(&ocr_text.lines().take(128)
         .filter(|l| !is_chrome(l)).collect::<Vec<_>>().join("\n"));
     for cand in &candidates {
         let norm_name = normalize_ocr(&cand.0);
@@ -509,6 +510,8 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
         }
     }
 
+    found.truncate(32);
+    found.shrink_to_fit();
     sort_rewards(&mut found);
     found
 }

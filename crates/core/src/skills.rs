@@ -403,7 +403,8 @@ pub fn is_image_bytes(bytes: &[u8]) -> bool {
 fn download_image(url: &str) -> Option<Vec<u8>> {
     let resp = crate::trade::http_client().get(url).send().ok()?;
     if !resp.status().is_success() { return None; }
-    let bytes = resp.bytes().ok()?;
+    let bytes = crate::trade::read_response_limited(
+        resp, MAX_ICON_BYTES).ok()?;
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES || !is_image_bytes(&bytes) {
         return None;
     }
@@ -422,13 +423,15 @@ pub fn invalidate_skill_icon_cache(name: &str) {
 pub fn fetch_skill_icon(name: &str) -> Option<Vec<u8>> {
     if normalize_skill_name(name).is_empty() { return None; }
     let file = cache_file(name);
-    if let Ok(bytes) = std::fs::read(&file) {
+    if std::fs::metadata(&file).map(|m| m.len() <= MAX_ICON_BYTES as u64).unwrap_or(false) {
+      if let Ok(bytes) = std::fs::read(&file) {
         if !bytes.is_empty() && bytes.len() <= MAX_ICON_BYTES && is_image_bytes(&bytes) {
             return Some(bytes);
         }
         // Corrupt cache: drop it and refetch instead of showing
         // text only forever (Purity of Ice missing icon).
         let _ = std::fs::remove_file(&file);
+    }
     }
     let mut found = None;
     for url in candidate_icon_urls(name) {
@@ -437,7 +440,8 @@ pub fn fetch_skill_icon(name: &str) -> Option<Vec<u8>> {
     if found.is_none() {
         if let Ok(resp) = crate::trade::http_client().get(skill_page_url(name)).send() {
             if resp.status().is_success() {
-                if let Ok(html) = resp.text() {
+                if let Ok(html) = crate::trade::read_response_text_limited(
+                    resp, crate::trade::MAX_HTML_RESPONSE_BYTES) {
                     if let Some(url) = og_skill_icon_url(&html) {
                         found = download_image(&url);
                     }
@@ -451,7 +455,8 @@ pub fn fetch_skill_icon(name: &str) -> Option<Vec<u8>> {
         let url = format!("https://poe2db.tw/us/{slug}");
         if let Ok(resp) = crate::trade::http_client().get(&url).send() {
             if resp.status().is_success() {
-                if let Ok(html) = resp.text() {
+                if let Ok(html) = crate::trade::read_response_text_limited(
+                    resp, crate::trade::MAX_HTML_RESPONSE_BYTES) {
                     if let Some(icon) = poe2db_icon_url(&html) {
                         found = download_image(&icon);
                     }
