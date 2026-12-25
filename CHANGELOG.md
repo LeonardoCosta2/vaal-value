@@ -1,3 +1,6 @@
+## 0.4.35
+- Socket number delete stays empty (explicit Any), no reset or crash on edit.
+
 ## 0.4.34
 - Magic label blue like the item name (Leonardo screenshot: Hoarder's Sapphire Ring name blue, Magic chip still yellow): the header rarity label now uses the same rarity color as the name, Magic blue, Normal gray, Unique orange, Rare gold.
 

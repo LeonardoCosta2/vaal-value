@@ -120,7 +120,7 @@ pub struct Item {
     /// User-chosen minimum rune sockets (Any=None, else 0..=3),
     /// EE2 equipment_filters.rune_sockets. Any item that can
     /// carry sockets exposes the selector (Leonardo v0.1.38).
-    #[serde(default)] pub socket_filter_min: Option<u32>,
+    #[serde(default)] pub socket_filter_min: Option<Option<u32>>,
     pub grants_skill: Option<String>,
     pub grants_skill_level: Option<u32>,
     /// Fractured source when the granted skill itself is the

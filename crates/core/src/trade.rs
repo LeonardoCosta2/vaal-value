@@ -1628,9 +1628,13 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // energy_shield keys return HTTP 400 Invalid filter.
     let mut equipment = json!({});
     // EE2 unidentified chip Sockets: 1 is an enabled filter.
-    let socket_min = item.socket_filter_min.or_else(|| {
-        if item.unidentified && item.sockets > 0 { Some(item.sockets) } else { None }
-    });
+    // Some(None) is explicit Any (user deleted the number):
+    // never fall back to the unidentified default then.
+    let socket_min = match item.socket_filter_min {
+        Some(v) => v,
+        None if item.unidentified && item.sockets > 0 => Some(item.sockets),
+        None => None,
+    };
     if let Some(min) = socket_min {
         // Normal base target is base name + item level only.
         if base_target != Some("normal")
@@ -2886,10 +2890,13 @@ mod waystone_currency_tests {
         assert!(!body.to_string().contains("mocking"));
         // Socket selector 0/1/2/3 -> equipment rune_sockets min.
         for min in [0,1,2,3] {
-            let mut it2=it.clone(); it2.socket_filter_min=Some(min);
+            let mut it2=it.clone(); it2.socket_filter_min=Some(Some(min));
             let b=search_body(&it2);
             assert_eq!(b["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],min,"{b}");
         }
+        // Deleted socket number = explicit Any, no filter.
+        let mut any=it.clone(); any.socket_filter_min=Some(None);
+        assert!(!search_body(&any).to_string().contains("rune_sockets"));
         let hands="Item Class: Gloves\nRarity: Unique\nHands of Wisdom and Action\nSinister Gloves\n--------\nSockets: S S\n--------\nItem Level: 82\n--------\n{ Unique Modifier }\nAdds 1(1-10) to 10(10-20) Lightning Damage to Attacks per 10 Intelligence\n{ Unique Modifier }\n+25(20-30) to Intelligence\n{ Unique Modifier }\n+30(25-35)% to Lightning Resistance\n--------\nCorrupted\n--------\nWisdom is the mother of action,\nand action is the proof of wisdom.";
         let it=parse_item(hands);
         assert_eq!(category_trade_id(&it.item_class),Some("armour.gloves"));
@@ -3137,7 +3144,7 @@ mod waystone_currency_tests {
         // Rare with nothing explicit checked: normal bases,
         // base name + item level only, no stat filters.
         for m in &mut robe.modifiers { m.enabled=false; }
-        robe.socket_filter_min=Some(2);
+        robe.socket_filter_min=Some(Some(2));
         assert_eq!(base_item_target_rarity(&robe),Some("normal"));
         let (body,_)=search_body_with_stats(&robe,Some(&idx));
         assert_eq!(rarity(&body),"normal","{body}");

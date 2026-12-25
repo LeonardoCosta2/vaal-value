@@ -3052,8 +3052,11 @@ impl App {
         let item_ptr_now = Arc::as_ptr(item) as usize;
         if self.socket_input_for != item_ptr_now {
             self.socket_input_for = item_ptr_now;
-            self.socket_input = item.socket_filter_min
-                .unwrap_or(item.sockets).to_string();
+            self.socket_input = match item.socket_filter_min {
+                Some(Some(n)) => n.to_string(),
+                Some(None) => String::new(),
+                None => item.sockets.to_string(),
+            };
         }
         let mut socket_input = std::mem::take(&mut self.socket_input);
         let mut socket_editing = false;
@@ -3425,7 +3428,7 @@ impl App {
             // overwrites it with the old value.
             let mut edited = (**item).clone();
             if let Some(min) = socket_change {
-                edited.socket_filter_min = min;
+                edited.socket_filter_min = Some(min);
             }
             if let Some(idx) = rune_toggle {
                 if let Some(m) = edited.modifiers.get_mut(idx) {
@@ -3444,7 +3447,16 @@ impl App {
                     }
                 }
             }
-            lock_state(&self.state).item = Some(Arc::new(edited));
+            let edited = Arc::new(edited);
+            // New Arc must not reset the socket input next
+            // frame (deleted value came back, Leonardo).
+            self.socket_input_for = Arc::as_ptr(&edited) as usize;
+            if let Some((ptr, _)) = &mut self.edit_cache {
+                if *ptr == item_ptr_now { *ptr = self.socket_input_for; }
+            }
+            log(&format!("socket filter edit input={:?} min={:?}",
+                self.socket_input, edited.socket_filter_min));
+            lock_state(&self.state).item = Some(edited);
             self.filters_dirty = true;
         }
         // .props chips only for extra properties; category line
@@ -8569,7 +8581,7 @@ mod embedded_icon_tests {
         assert!(src.contains("draw_image_fit(ui, rect.shrink(2.0), tex)"));
         assert!(src.contains("cell(ui, d::SUGGESTED_WIDTH, item_row_h,"));
         assert!(src.contains("TextEdit::singleline(&mut socket_input)"));
-        assert!(src.contains("edited.socket_filter_min = min;"));
+        assert!(src.contains("edited.socket_filter_min = Some(min);"));
         // Rune circles beside Sockets, no name row below.
         assert!(src.contains("Rune circles only, no names, right beside"));
         assert!(src.contains("rune_toggle = Some(idx);"));
