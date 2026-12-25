@@ -2616,12 +2616,13 @@ impl App {
             + d::ITEM_SUB_MARGIN_TOP + d::ITEM_SUB_FONT_SIZE * d::LINE_HEIGHT_NORMAL;
         let meta_lines = 1.0 + if state.estimate.is_some() { 1.0 } else { 0.0 }
             + if state.checked_at_unix > 0 || state.checking { 1.0 } else { 0.0 };
-        // Trend block (row + margin + Last 7 days + margin)
-        // reserves its own height: Death's Hand suggested
-        // price clipped under the band without it.
-        let trend_h = if state.unique_trend.is_some() { 43.0 } else { 0.0 };
+        // Trend block is fixed height: 18 row + 4 margin +
+        // 14 Last 7 days + 4 margin = 40. It never grows the
+        // band beyond the 110px image row (Leonardo: graph
+        // pushed everything below it down).
+        let trend_h = if state.unique_trend.is_some() { 40.0 } else { 0.0 };
         let meta_h = meta_lines * d::META_FONT_SIZE * d::META_LINE_HEIGHT + trend_h;
-        let item_row_h = d::ITEM_IMG_BOX.max(text_h).max(meta_h);
+        let item_row_h = 110.0_f32.max(text_h).max(meta_h);
         band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -2733,56 +2734,44 @@ impl App {
                         let rising = trend.total_change >= 0.0;
                         let color = if rising { GREEN }
                             else { egui::Color32::from_rgb(240, 120, 110) };
-                        // Explicit left-to-right: the right-
-                        // aligned cell reversed the row, putting
-                        // graph first (Leonardo screenshot).
-                        // Order is chevron, number %, graph.
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            // Right-align the whole trend row
-                            // with Last 7 days below it.
-                            ui.add_space((d::META_WIDTH + 40.0 - 112.0).max(0.0));
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(15.0, 15.0), egui::Sense::hover());
-                            lucide_icon_at(ui,
-                                if rising { "chevrons-up" } else { "chevrons-down" },
-                                rect.center(), 15.0, color);
-                            ui.add_space(1.0);
-                            ui.label(bold(&format!("{:.0} %", trend.total_change.abs()),
-                                12.0, color));
-                            ui.add_space(8.0);
-                            // Sparkline from the daily samples.
-                            let (srect, _) = ui.allocate_exact_size(
-                                egui::vec2(52.0, 18.0), egui::Sense::hover());
-                            let min = trend.data.iter().cloned().fold(f64::MAX, f64::min);
-                            let max = trend.data.iter().cloned().fold(f64::MIN, f64::max);
-                            let span = (max - min).max(1.0);
-                            let pts: Vec<egui::Pos2> = trend.data.iter().enumerate()
-                                .map(|(i, v)| egui::pos2(
-                                    srect.min.x + srect.width() * i as f32
-                                        / (trend.data.len() - 1).max(1) as f32,
-                                    srect.max.y - 2.0 - ((v - min) / span) as f32
-                                        * (srect.height() - 4.0)))
-                                .collect();
-                            // Filled area + endpoint dot reads
-                            // as a market graph, not a scratch.
-                            let mut area = pts.clone();
-                            area.push(egui::pos2(srect.max.x, srect.max.y));
-                            area.push(egui::pos2(srect.min.x, srect.max.y));
-                            ui.painter().add(egui::Shape::convex_polygon(
-                                area, color.gamma_multiply(0.18),
-                                egui::Stroke::NONE));
-                            ui.painter().line_segment(
-                                [egui::pos2(srect.min.x, srect.max.y),
-                                 egui::pos2(srect.max.x, srect.max.y)],
-                                egui::Stroke::new(1.0_f32,
-                                    egui::Color32::from_rgba_unmultiplied(255,255,255,36)));
-                            ui.painter().add(egui::Shape::line(pts.clone(),
-                                egui::Stroke::new(1.8_f32, color)));
-                            if let Some(last) = pts.last() {
-                                ui.painter().circle_filled(*last, 2.2, color);
-                            }
-                        });
+                        // Exact 18px rect: with_layout inside the
+                        // tall right-aligned cell grabbed the full
+                        // cell height and shoved Last 7 days and
+                        // the price to the bottom. Order is
+                        // chevron, number %, simple graph line.
+                        let (trend_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(d::META_WIDTH + 40.0, 18.0),
+                            egui::Sense::hover());
+                        let mut row = ui.new_child(egui::UiBuilder::new()
+                            .max_rect(trend_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)));
+                        row.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        row.add_space((d::META_WIDTH + 40.0 - 112.0).max(0.0));
+                        let (rect, _) = row.allocate_exact_size(
+                            egui::vec2(15.0, 15.0), egui::Sense::hover());
+                        lucide_icon_at(&mut row,
+                            if rising { "chevrons-up" } else { "chevrons-down" },
+                            rect.center(), 15.0, color);
+                        row.add_space(1.0);
+                        row.label(bold(&format!("{:.0} %", trend.total_change.abs()),
+                            12.0, color));
+                        row.add_space(8.0);
+                        let (srect, _) = row.allocate_exact_size(
+                            egui::vec2(52.0, 18.0), egui::Sense::hover());
+                        let min = trend.data.iter().cloned().fold(f64::MAX, f64::min);
+                        let max = trend.data.iter().cloned().fold(f64::MIN, f64::max);
+                        let span = (max - min).max(1.0);
+                        let pts: Vec<egui::Pos2> = trend.data.iter().enumerate()
+                            .map(|(i, v)| egui::pos2(
+                                srect.min.x + srect.width() * i as f32
+                                    / (trend.data.len() - 1).max(1) as f32,
+                                srect.max.y - 2.0 - ((v - min) / span) as f32
+                                    * (srect.height() - 4.0)))
+                            .collect();
+                        // Simple graph again: one clean line,
+                        // no filled area, baseline or dot.
+                        row.painter().add(egui::Shape::line(pts,
+                            egui::Stroke::new(1.8_f32, color)));
                         ui.add_space(4.0);
                         ui.label(txt("Last 7 days", 11.0, col(d::TOP_TEXT)));
                         ui.add_space(4.0);
@@ -7232,6 +7221,11 @@ mod embedded_icon_tests {
         assert!(src.contains("egui::vec2(15.0, 15.0)"));
         assert!(src.contains("rect.center(), 15.0, color"));
         assert!(src.contains(r#"{:.0} %"#));
+        // Fixed-height trend: exact rect, simple line only,
+        // never pushes the price below the band.
+        assert!(src.contains("egui::vec2(d::META_WIDTH + 40.0, 18.0)"));
+        assert!(!src.contains(concat!("convex_", "polygon")));
+        assert!(src.contains("110.0_f32.max(text_h).max(meta_h)"));
     }
 
     #[test] fn origin_icons_decode() {
