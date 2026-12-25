@@ -1255,21 +1255,22 @@ pub fn base_item_applies(item: &Item) -> bool {
         && !is_currency_item(item)
 }
 
-/// EE2 "# Empty Modifier" (item.has_empty_modifier): a revealed
-/// magic base with only a suffix still has its prefix open, and
-/// that open side is value. Option 1=Prefix, 2=Suffix, 0=Any.
-/// Returns (option, count, label) for the Base item magic target,
-/// based on the checked explicit sides that will be searched.
-pub fn base_empty_modifier(item: &Item) -> Option<(u32, u32, &'static str)> {
+/// EE2 "# Empty Modifier": a revealed magic base with only a
+/// suffix still has its prefix open, and that open side is
+/// value. Official data/stats ids are pseudo counters, there
+/// is no item.has_empty_modifier domain: sending it returned
+/// HTTP 400 Unsupported stat domain (Leonardo Sapphire Ring).
+/// Returns (stat id, count, label) for the Base item target.
+pub fn base_empty_modifier(item: &Item) -> Option<(&'static str, u32, &'static str)> {
     if base_item_target_rarity(item) != Some("magic") { return None; }
     let explicit = base_checked_explicit(item);
     if explicit.is_empty() || explicit.len() >= 2 { return None; }
     let has_prefix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Prefix));
     let has_suffix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Suffix));
     match (has_prefix, has_suffix) {
-        (false, true) => Some((1, 1, "Empty Prefix")),
-        (true, false) => Some((2, 1, "Empty Suffix")),
-        _ => Some((0, 1, "Empty Modifier")),
+        (false, true) => Some(("pseudo.pseudo_number_of_empty_prefix_mods", 1, "Empty Prefix")),
+        (true, false) => Some(("pseudo.pseudo_number_of_empty_suffix_mods", 1, "Empty Suffix")),
+        _ => Some(("pseudo.pseudo_number_of_empty_affix_mods", 1, "Empty Modifier")),
     }
 }
 
@@ -1640,9 +1641,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // one-suffix magic base also matched two-affix bases with
     // no crafting room left.
     if base_target == Some("magic") {
-        if let Some((option, count, _label)) = base_empty_modifier(item) {
-            stat_filters.push(json!({ "id": "item.has_empty_modifier",
-                "value": { "min": count, "option": option },
+        if let Some((id, count, _label)) = base_empty_modifier(item) {
+            stat_filters.push(json!({ "id": id,
+                "value": { "min": count },
                 "disabled": false }));
         }
     }
@@ -2916,7 +2917,7 @@ mod waystone_currency_tests {
     #[test] fn revealed_magic_base_empty_prefix_like_ee2() {
         // Revealed magic base, one suffix explicit: exact base
         // + checked implicit + checked explicit + empty prefix
-        // (EE2 item.has_empty_modifier option 1=Prefix).
+        // (official pseudo empty prefix counter).
         let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
             {"id":"implicit","entries":[
                 {"id":"implicit.stat_ambush","text":"Ambushing Hits with this Weapon Inflict Bleeding","type":"implicit"}]},
@@ -2924,7 +2925,7 @@ mod waystone_currency_tests {
                 {"id":"explicit.stat_melee","text":"+# to Level of all Melee Skills","type":"explicit"}]}]}));
         let mut it=parse_item("Item Class: Daggers\nRarity: Magic\nPhantom Kris of Dueling\nObsidian Dagger\n--------\nSockets: S\nItem Level: 80\n--------\n{ Implicit Modifier }\nAmbushing Hits with this Weapon Inflict Bleeding\n{ Suffix Modifier (Tier: 4) }\n+1 to Level of all Melee Skills");
         it.base_item_enabled=true;
-        assert_eq!(base_empty_modifier(&it),Some((1,1,"Empty Prefix")));
+        assert_eq!(base_empty_modifier(&it),Some(("pseudo.pseudo_number_of_empty_prefix_mods",1,"Empty Prefix")));
         let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Obsidian Dagger");
@@ -2932,10 +2933,10 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],80);
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         let ids: Vec<&str>=filters.iter().map(|f|f["id"].as_str().unwrap()).collect();
-        assert_eq!(ids,vec!["implicit.stat_ambush","explicit.stat_melee","item.has_empty_modifier"],"{body}");
-        let empty=filters.iter().find(|f|f["id"]=="item.has_empty_modifier").unwrap();
+        assert_eq!(ids,vec!["implicit.stat_ambush","explicit.stat_melee","pseudo.pseudo_number_of_empty_prefix_mods"],"{body}");
+        let empty=filters.iter().find(|f|f["id"]=="pseudo.pseudo_number_of_empty_prefix_mods").unwrap();
         assert_eq!(empty["value"]["min"],1);
-        assert_eq!(empty["value"]["option"],1,"1 = empty prefix");
+        assert!(empty["value"]["option"].is_null(),"pseudo counter, no option");
     }
     #[test] fn granted_skill_unchecked_default_check_exact_level() {
         // Belt Purity of Ice differential (Leonardo): always
@@ -3000,13 +3001,13 @@ mod waystone_currency_tests {
         assert_eq!(rarity(&body),"magic","never rare listings {body}");
         assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(),"{body}");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],82);
-        assert_eq!(ids(&body),vec!["implicit.stat_1","explicit.stat_2","item.has_empty_modifier"],"{body}");
+        assert_eq!(ids(&body),vec!["implicit.stat_1","explicit.stat_2","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
         assert!(!is_generic_body(&it,&body), "base search prices the base");
         // Checking the skill adds its exact level on top.
         it.grants_skill_enabled=true;
         let (body,_)=search_body_with_stats(&it,Some(&idx));
         assert_eq!(ids(&body),
-            vec!["implicit.stat_1","explicit.stat_2","skill.lightning_bolt","item.has_empty_modifier"],"{body}");
+            vec!["implicit.stat_1","explicit.stat_2","skill.lightning_bolt","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
         // Screenshot shape: rare body, only +90 ES prefix
         // checked, everything else unchecked -> magic Vile
         // Robe with that one prefix, no 10000 rare pool.
@@ -3019,7 +3020,7 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["type"],"Vile Robe");
         assert_eq!(rarity(&body),"magic","{body}");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],79);
-        assert_eq!(ids(&body),vec!["explicit.stat_3","item.has_empty_modifier"],"{body}");
+        assert_eq!(ids(&body),vec!["explicit.stat_3","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
         assert!(body["query"]["filters"]["equipment_filters"].is_null(),
             "no defence total in base mode {body}");
         // Two prefixes + one suffix checked: magic cap keeps
@@ -3078,15 +3079,15 @@ mod waystone_currency_tests {
             {"id":"explicit","entries":[{"id":"explicit.rarity","text":"#% increased Rarity of Items found","type":"explicit"}]}]}));
         let mut it=parse_item("Item Class: Rings\nRarity: Magic\nHoarder's Sapphire Ring\nSapphire Ring\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\n21% to Cold Resistance\n{ Prefix Modifier (Tier: 1) }\n16% increased Rarity of Items found");
         activate_base_item(&mut it);
-        assert_eq!(base_empty_modifier(&it),Some((2,1,"Empty Suffix")));
+        assert_eq!(base_empty_modifier(&it),Some(("pseudo.pseudo_number_of_empty_suffix_mods",1,"Empty Suffix")));
         let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Sapphire Ring");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"magic");
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         let ids:Vec<&str>=filters.iter().map(|f|f["id"].as_str().unwrap()).collect();
-        assert_eq!(ids,vec!["implicit.cold","explicit.rarity","item.has_empty_modifier"],"{body}");
-        assert_eq!(filters[2]["value"]["option"],2);
+        assert_eq!(ids,vec!["implicit.cold","explicit.rarity","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
+        assert_eq!(filters[2]["value"]["min"],1); assert!(filters[2]["value"]["option"].is_null());
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");
