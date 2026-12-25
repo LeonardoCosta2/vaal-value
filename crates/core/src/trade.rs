@@ -633,6 +633,14 @@ pub fn parse_exchange_unit_prices_multi(vs: &[Value],
     out
 }
 
+/// Divine denomination page only when a row can actually
+/// trade near a Divine or has no reference to rule it out.
+pub fn needs_divine_page(ids: &[String], rates: &CurrencyRates) -> bool {
+    ids.iter().any(|id| match rates.get(id) {
+        Some(r) if *r > 0.0 => *r >= 0.8,
+        _ => true,
+    })
+}
 /// Fetch live exchange unit prices for pillar rows. Multi-want
 /// split-denomination queries first (fast common case, 2 POSTs
 /// total). Master Workrune 2026-12-25: app read poe.ninja 152
@@ -681,7 +689,12 @@ pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
         }
         (bodies, limited)
     };
-    let (bodies, mut rate_limited) = fetch_bodies(ids, true, true);
+    // Skip the Divine page when every row has a sub-Divine
+    // reference: it cannot price them, and the extra POST is
+    // pure latency plus 429 risk under Alt+E spam (Leonardo:
+    // price query still slow, spam falls to poe.ninja).
+    let divine_page = needs_divine_page(ids, rates);
+    let (bodies, mut rate_limited) = fetch_bodies(ids, true, divine_page);
     let mut prices = parse_exchange_unit_prices_multi(&bodies,
         divine_in_exalted, chaos_per_divine, rates);
     drop(bodies);
@@ -2653,6 +2666,18 @@ mod waystone_currency_tests {
             &[json!({"result": chaos_page}), json!({"result": divine_page})],
             314.6, 24.26, &rates);
         assert!((prices["medveds-saga"].divine * 314.6 - 64.8).abs() < 0.5, "{prices:?}");
+    }
+    #[test] fn divine_page_skipped_for_sub_divine_rows() {
+        // Alt+E spam speed: sub-Divine rows need one POST, not
+        // two; Divine-priced or unknown rows keep both pages.
+        let rates = CurrencyRates::from([
+            ("medveds-saga".to_string(), 0.2702),
+            ("masterwork-rune".to_string(), 0.4843),
+            ("aldurs-legacy".to_string(), 18.0)]);
+        assert!(!needs_divine_page(
+            &["medveds-saga".into(), "masterwork-rune".into()], &rates));
+        assert!(needs_divine_page(&["aldurs-legacy".into()], &rates));
+        assert!(needs_divine_page(&["cyclonic-alloy".into()], &rates));
     }
     #[test] fn uncut_gems_route_exchange_by_level() {
         for (name, level, id) in [

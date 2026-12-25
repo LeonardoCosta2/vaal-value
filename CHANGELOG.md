@@ -1,3 +1,8 @@
+## 0.2.4
+
+- Alt+E spam coalesces into one Verisium scan (Leonardo: spamming fell back to poe.ninja, and once the panel opened checking, closed itself and reopened with the poe.ninja price). Extra presses while a scan runs now join that scan and touch nothing: no concurrent scan blanking rewards, no hide/show capture flicker, no doubled exchange POSTs into a 429. Previous rewards stay on screen while re-scanning, poe.ninja-priced rows paint as soon as OCR matches and the official exchange updates them in place, and capture excludes our window via WDA_EXCLUDEFROMCAPTURE instead of hiding it, falling back to hide/show only if Windows refuses or the first read finds under two rewards.
+- Faster price query: the Divine denomination page is skipped when every pillar row has a sub-Divine reference, one POST instead of two for the common pillar, less latency and less 429 risk. Divine-priced or unknown rows keep both pages, rescue queries unchanged, poe.ninja stays fallback only when the main query cannot price a row.
+
 ## 0.2.1
 
 - Windows icon cache busted on update (Leonardo: icon still unfilled after updating): Windows caches shortcut icons by path and the exe path never changes, so Explorer kept serving the old padded icon. The installer now ships the filled icon under a versioned filename, points the Start menu and desktop shortcuts and Control Panel at that new path, deletes old versioned icons, and notifies Explorer with SHChangeNotify after install.

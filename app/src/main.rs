@@ -238,6 +238,28 @@ impl Drop for WorkPermit {
         WORK_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
+/// One Expedition scan at a time. Spamming Alt+E used to start
+/// a second concurrent scan: it blanked the rewards back to
+/// checking, hid and re-showed the overlay for its capture
+/// (close/reopen flicker), doubled exchange POSTs into a 429,
+/// and the survivor priced from stale poe.ninja (Leonardo
+/// 2026-12-25). Extra presses while a scan runs coalesce into
+/// that scan and touch nothing.
+static EXPEDITION_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+struct ExpeditionPermit;
+impl ExpeditionPermit {
+    fn try_acquire() -> Option<Self> {
+        if EXPEDITION_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            None
+        } else { Some(Self) }
+    }
+}
+impl Drop for ExpeditionPermit {
+    fn drop(&mut self) {
+        EXPEDITION_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 static CHAT_MACRO_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 fn spawn_chat_command(text: String) {
@@ -579,6 +601,10 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
 /// price check clears this state and this clears the item state,
 /// so neither flow can break the other.
 fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
+    let Some(expedition_permit) = ExpeditionPermit::try_acquire() else {
+        log("expedition scan coalesced: Alt+E spam joins the running scan, no hide/show, no extra POSTs");
+        return;
+    };
     let Some(permit) = WorkPermit::try_acquire() else {
         // Never a silent no-op (Leonardo: scan read no item):
         // the running scan still finishes into this state.
@@ -598,8 +624,12 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         s.item_image = None; s.skill_image = None; s.skill_image_for.clear();
         s.search_total = 0; s.search_id.clear(); s.currency_price = None;
         s.similar = false; s.unmapped.clear(); s.why_open = false;
+        // Keep the previous rewards on screen while re-scanning:
+        // blanking to a checking panel read as close/reopen.
+        let previous = s.expedition.take()
+            .map(|e| e.rewards).unwrap_or_default();
         s.expedition = Some(ExpeditionState {
-            rewards: Vec::new(), checking: true,
+            rewards: previous, checking: true,
             status: "Reading the pillar choices...".into(),
         });
         s.status = "Reading the pillar choices...".into();
@@ -607,6 +637,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
     };
     std::thread::spawn(move || {
         let _permit = permit;
+        let _expedition_permit = expedition_permit;
         let state2 = state.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let scan_started = std::time::Instant::now();
@@ -634,19 +665,33 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // of the rewards and found no item (Leonardo
             // 2026-12-25 flake). Hide first, settle one frame,
             // capture, show again.
-            let capture_ocr = || -> Result<String, String> {
-                #[cfg(windows)]
-                if win32_hide("expedition before capture") {
+            let capture_ocr = |force_hide: bool| -> Result<String, String> {
+                // Exclude our window from capture instead of
+                // hiding it: hide/show was the visible close and
+                // reopen on every repeat Alt+E (Leonardo). Only
+                // when the affinity call fails, or on the forced
+                // retry, fall back to hide, settle, capture, show.
+                let excluded = !force_hide && set_capture_excluded(true);
+                let hid = if excluded { false } else {
+                    #[cfg(windows)]
+                    { win32_hide("expedition before capture") }
+                    #[cfg(not(windows))]
+                    { false }
+                };
+                if hid {
                     std::thread::sleep(std::time::Duration::from_millis(70));
                 }
                 let shot = capture_foreground_bmp();
-                #[cfg(windows)] win32_show("expedition after capture", OVERLAY_SIZE, true);
+                if excluded { set_capture_excluded(false); }
+                if hid {
+                    #[cfg(windows)] win32_show("expedition after capture", OVERLAY_SIZE, true);
+                }
                 let path = shot?;
                 let ocr = ocr_image_text(&path);
                 let _ = std::fs::remove_file(&path);
                 ocr
             };
-            let text = match capture_ocr() {
+            let text = match capture_ocr(false) {
                 Ok(t) => t,
                 Err(e) => {
                     log(&format!("expedition capture/OCR failed: {e}"));
@@ -671,12 +716,25 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 // where the panel was not up yet reads as no
                 // item. Bounded to a single extra capture.
                 std::thread::sleep(std::time::Duration::from_millis(250));
-                if let Ok(text2) = capture_ocr() {
+                if let Ok(text2) = capture_ocr(true) {
                     let rewards2 = vaal_core::expedition::match_rewards(&text2, &rates);
                     log(&format!("expedition OCR retry rewards={} (first {})",
                         rewards2.len(), rewards.len()));
                     if rewards2.len() > rewards.len() { rewards = rewards2; }
                 }
+            }
+            // Show poe.ninja-priced rows immediately, exchange
+            // updates them in place: waiting for every POST
+            // before first paint was the slow feeling, and
+            // Leonardo accepts poe.ninja when the main query
+            // cannot answer. No blank checking panel.
+            if rewards.len() >= 2 && is_current(&state, generation) {
+                let mut s = lock_state(&state);
+                s.expedition = Some(ExpeditionState {
+                    rewards: rewards.clone(), checking: true,
+                    status: "Checking live prices...".into(),
+                });
+                s.status = "Checking live prices...".into();
             }
             // Alloys and other stackables poe.ninja does not
             // carry showed price unavailable (Leonardo pillar
@@ -2187,7 +2245,7 @@ impl App {
             ui.add_space(6.0);
             ui.label(txt(&exp.status, 12.0, col(d::TOP_TEXT)));
         });
-        if exp.checking {
+        if exp.checking && exp.rewards.is_empty() {
             band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
                 ui.set_width(total - d::PANEL_PADDING_X * 2.0);
                 ui.horizontal(|ui| {
@@ -5984,6 +6042,37 @@ fn cursor_inside_overlay(ctx: &egui::Context) -> Option<bool> {
     Some(ctx.input(|i| i.pointer.hover_pos().is_some()))
 }
 
+/// WDA_EXCLUDEFROMCAPTURE: the overlay stays visible to
+/// Leonardo but absent from the screenshot OCR reads, so a
+/// repeat Alt+E never hides and re-shows the window. Returns
+/// false when Windows refuses, caller falls back to hide/show.
+#[cfg(windows)]
+fn set_capture_excluded(excluded: bool) -> bool {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowDisplayAffinity(hwnd: *mut c_void, affinity: u32) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+    }
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() { return false; }
+    unsafe {
+        if excluded && IsWindowVisible(hwnd) == 0 {
+            // Nothing on screen to exclude; capture directly.
+            return true;
+        }
+        // WDA_EXCLUDEFROMCAPTURE=0x11, WDA_NONE=0.
+        let ok = SetWindowDisplayAffinity(hwnd, if excluded { 0x11 } else { 0 }) != 0;
+        if excluded {
+            log(&format!("expedition capture exclude affinity ok={ok}, overlay stays visible"));
+        }
+        ok
+    }
+}
+#[cfg(not(windows))]
+fn set_capture_excluded(_excluded: bool) -> bool { false }
+
 #[cfg(windows)]
 fn win32_hide(reason: &str) -> bool {
     use std::ffi::c_void;
@@ -6854,6 +6943,18 @@ mod embedded_icon_tests {
         assert!(iss.contains("vaal-value-icon-*.ico"));
         assert!(iss.contains("SHChangeNotify"));
         assert!(!iss.contains("IconFilename: \"{app}\\vaal-value.exe\""));
+    }
+
+    #[test] fn expedition_spam_coalesces_to_one_scan() {
+        // Leonardo spamming Alt+E: second press must join the
+        // running scan, never start a concurrent one that
+        // blanks rewards, hides/shows and doubles POSTs into
+        // a 429 poe.ninja fallback.
+        let first = super::ExpeditionPermit::try_acquire();
+        assert!(first.is_some());
+        assert!(super::ExpeditionPermit::try_acquire().is_none());
+        drop(first);
+        assert!(super::ExpeditionPermit::try_acquire().is_some());
     }
 
     #[test] fn origin_icons_decode() {
