@@ -1,3 +1,7 @@
+## 0.2.6
+
+- Tray click only opens Settings/Quit (Leonardo): left click no longer opens the overlay window. Any tray click, left, right or double, opens only the quick menu with Settings and Quit; the overlay stays on Ctrl+D inside PoE2. Double-click second event is deduped so it cannot re-show the menu.
+
 ## 0.2.5
 
 - Alt+E capture affinity reverted (Leonardo: Alt+E stopped opening, only tray left click opened). WDA_EXCLUDEFROMCAPTURE reported success while the overlay was hidden, so the after-capture show was skipped. Restored the working hide, settle, capture, always show scan from v0.2.3. Spam coalescing, previous rewards staying on screen, early poe.ninja paint and the faster one-POST query stay.

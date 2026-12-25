@@ -29,8 +29,7 @@ Every hotkey only works while Path of Exile 2 is in focus. Outside the game, not
 | Shift+Space | Open Settings |
 | F5 | Return to your hideout, the `/hideout` command |
 | Esc | Close the overlay and quick preview |
-| Left click the tray icon | Open the price check |
-| Right click the tray icon | Quick menu with Settings and Quit |
+| Click the tray icon | Quick menu with Settings and Quit |
 
 Holding Ctrl holds the overlay open even when you move the mouse out of it. Release Ctrl and it closes when you leave. Clicking outside the tray menu closes the menu.
 

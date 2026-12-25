@@ -34,7 +34,6 @@ fn now_ms() -> u64 {
 /// so a hidden window can never starve hotkey/tray handling.
 enum AppEvent {
     Action(Action),
-    TrayOpen,
     TrayMenu,
     TraySettings,
     ReadyToast,
@@ -5417,17 +5416,6 @@ impl eframe::App for App {
                 AppEvent::Action(Action::ChatCommand(text)) => {
                     spawn_chat_command(text.clone());
                 }
-                AppEvent::TrayOpen => {
-                    log("tray open received in UI, forcing visible");
-                    self.toast_pending = false;
-                    self.show_settings = false;
-                    self.show_tray_menu = false;
-                    self.overlay.settings_open = false;
-                    SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-                    self.overlay.show(now_ms());
-                    self.mouse_leave.reset();
-                    self.show_overlay_at(ctx, true);
-                }
                 AppEvent::TrayMenu => {
                     log("tray menu popup open");
                     self.show_tray_menu = true;
@@ -6408,44 +6396,37 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             }
             let mut sent = false;
             while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
-                use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-                if matches!(event, TrayIconEvent::Click { button: MouseButton::Right,
-                        button_state: MouseButtonState::Up, .. }) {
-                    last_tray_menu_ms = now_ms();
-                    log("tray right click: opening quick menu Settings/Quit");
-                    SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                    win32_show("tray menu popup", TRAY_MENU_SIZE, true);
-                    let _ = tx.try_send(AppEvent::TrayMenu); sent = true;
-                }
-                let open = matches!(event,
-                    TrayIconEvent::Click { button: MouseButton::Left,
-                        button_state: MouseButtonState::Up, .. }
-                    | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. });
-                // No Move/Enter/Leave spam (v0.1.4 log was mostly that).
-                if matches!(event, TrayIconEvent::Click { .. }
-                    | TrayIconEvent::DoubleClick { .. }) {
-                    log(&format!("tray icon event {event:?} open={open}"));
-                }
-                if open {
-                    win32_show("tray click", OVERLAY_SIZE, true);
-                    let _ = tx.try_send(AppEvent::TrayOpen); sent = true;
+                use tray_icon::{MouseButtonState, TrayIconEvent};
+                // Leonardo 2026-12-25: any tray click, left,
+                // right or double, only opens the Settings/Quit
+                // quick menu. The tray never opens the overlay;
+                // price check stays on Ctrl+D inside PoE2.
+                let click = matches!(event,
+                    TrayIconEvent::Click { button_state: MouseButtonState::Up, .. }
+                    | TrayIconEvent::DoubleClick { .. });
+                if click {
+                    log(&format!("tray icon event {event:?}: opening quick menu Settings/Quit"));
+                    // A double click arrives as Click then
+                    // DoubleClick; the second event must not
+                    // re-show the menu it just opened.
+                    if now_ms().saturating_sub(last_tray_menu_ms) > 400 {
+                        last_tray_menu_ms = now_ms();
+                        SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                        win32_show("tray menu popup", TRAY_MENU_SIZE, true);
+                        let _ = tx.try_send(AppEvent::TrayMenu); sent = true;
+                    }
                 }
             }
             while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
                 last_tray_menu_ms = now_ms();
                 log(&format!("tray menu event {}", event.id.as_ref()));
                 let msg = match event.id.as_ref() {
-                    "open" => Some(AppEvent::TrayOpen),
                     "settings" => Some(AppEvent::TraySettings),
                     "logfolder" => Some(AppEvent::TrayLogFolder),
                     "quit" => Some(AppEvent::TrayQuit),
                     _ => None,
                 };
                 match &msg {
-                    Some(AppEvent::TrayOpen) => {
-                        SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-                        win32_show("tray menu open", OVERLAY_SIZE, true);
-                    }
                     Some(AppEvent::TraySettings) => {
                         SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
                         log("tray settings dispatch: forcing settings visible");
@@ -6915,6 +6896,14 @@ mod embedded_icon_tests {
         assert!(super::ExpeditionPermit::try_acquire().is_none());
         drop(first);
         assert!(super::ExpeditionPermit::try_acquire().is_some());
+    }
+
+    #[test] fn tray_click_never_opens_overlay() {
+        // Leonardo 2026-12-25: any tray click only opens the
+        // Settings/Quit quick menu, never the overlay window.
+        let src = include_str!("main.rs");
+        assert!(!src.contains(concat!("Tray", "Open")));
+        assert!(src.contains("opening quick menu Settings/Quit"));
     }
 
     #[test] fn origin_icons_decode() {
