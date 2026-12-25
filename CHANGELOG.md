@@ -1,3 +1,7 @@
+## 0.4.9
+
+- Native Windows tray menu (Leonardo screenshot): right click first showed a zoomed Vaal Value/Settings fragment, then our custom popup, because that popup reused and resized the shared overlay/settings window. Tray clicks now open the real Windows context menu via TrackPopupMenuEx, with only Settings/League, a separator and Quit, like Exiled Exchange. The shared egui window is never shown or resized for the menu, so there is no zoom fragment. The chosen command returns synchronously, with a dedicated offscreen owner window so click-outside dismisses it, and double-click events queued while the modal menu was up cannot reopen it.
+
 ## 0.4.8
 
 - CPU while closed (Leonardo: 0% with overlay open, back to 12% after closing, RAM stable ~59 MB): the hidden tray window kept painting the full overlay on every wake. Now when no surface is up (overlay, settings, tray menu, toast, toast pending) update() only drains hotkey/tray events and returns, no rendering, no texture work, no mouse/checking/skill repaint polls, and Ctrl presses in game no longer wake the hidden window. Quick view design unchanged, Leonardo prefers the current one.

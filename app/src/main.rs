@@ -35,7 +35,6 @@ fn now_ms() -> u64 {
 /// so a hidden window can never starve hotkey/tray handling.
 enum AppEvent {
     Action(Action),
-    TrayMenu,
     TraySettings,
     ReadyToast,
     TrayLogFolder,
@@ -62,9 +61,6 @@ const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
 const OVERLAY_SIZE: [f32; 2] = [520.0, 1100.0]; // narrower overlay (Leonardo v0.1.54)
 const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
-// Height is exactly the two buttons: 1 border + 8 margin + 34
-// Settings + 6 gap + 34 Quit + 8 margin + 1 border = 92, no slack.
-const TRAY_MENU_SIZE: [f32; 2] = [168.0, 92.0];
 // Wide enough that the ready line never wraps/clips
 // (Leonardo: toast text looked broken at 304).
 const TOAST_SIZE: [f32; 2] = [344.0, 72.0];
@@ -311,7 +307,6 @@ struct App {
     settings: Settings,
     state: Arc<Mutex<CheckState>>,
     show_settings: bool,
-    show_tray_menu: bool,
     show_ready_toast: bool,
     /// Ready toast requested but waiting for PoE2 to become the
     /// foreground window (Leonardo 2026-12-25): it must only
@@ -321,8 +316,6 @@ struct App {
     toast_pending: bool,
     toast_until_ms: u64,
     toast_placed: bool,
-    tray_menu_opened_ms: u64,
-    tray_menu_had_focus: bool,
     settings_tab: String,
     update_release: Option<update::Release>,
     update_slot: Arc<Mutex<Option<update::UpdateCheck>>>,
@@ -2028,7 +2021,7 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
 
 fn app_surface_visible(app: &App) -> bool {
     vaal_core::overlay::surface_visible(app.overlay.visible,
-        app.show_settings, app.show_tray_menu, app.show_ready_toast,
+        app.show_settings, app.show_ready_toast,
         app.toast_pending)
 }
 
@@ -2091,7 +2084,6 @@ impl App {
         log(&format!("settings open via {reason}: was={} visible={}",
             self.show_settings, self.overlay.visible));
         self.show_settings = true;
-        self.show_tray_menu = false;
         self.show_ready_toast = false;
         self.toast_pending = false;
         self.overlay.settings_open = true;
@@ -4008,10 +4000,6 @@ impl App {
         }
     }
 
-    /// Our own tray menu popup: native muda menu opened but its
-    /// items never delivered clicks on Leonardo's Windows, then
-    /// right click went straight to settings and Quit vanished.
-    /// This egui popup always delivers: Open, Settings, log, Quit.
     fn ready_toast_ui(&mut self, ui: &mut egui::Ui) {
         // EE2-style ready toast (Leonardo screenshot): logo,
         // name, one line, no focus steal, auto-hides to tray.
@@ -4035,34 +4023,6 @@ impl App {
                     ui.add(egui::Label::new(txt("Is ready and running in background", 13.0, MUTED)).wrap_mode(egui::TextWrapMode::Extend));
                 });
             });
-        });
-    }
-    fn tray_menu_ui(&mut self, ui: &mut egui::Ui) {
-        // Discreet quick menu only: Settings and Quit, no title.
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        egui::Frame::none().fill(SIDEBAR)
-            .inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let ctx = ui.ctx().clone();
-            for (i, label) in ["Settings", "Quit"].iter().enumerate() {
-                let label = *label;
-                let resp = pointer(ui.add_sized([ui.available_width(), 34.0],
-                    egui::Button::new(bold(label, 13.0, TEXT))
-                        .fill(INPUT_BG)
-                        .stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
-                        .rounding(d::BUTTON_RADIUS)));
-                if resp.clicked() {
-                    if label == "Settings" {
-                        self.show_tray_menu = false;
-                        self.open_settings(&ctx, "tray menu settings");
-                    } else {
-                        log("quit requested from tray menu");
-                        let _ = self.settings.save();
-                        std::process::exit(0);
-                    }
-                }
-                if i == 0 { ui.add_space(6.0); }
-            }
         });
     }
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
@@ -5821,7 +5781,7 @@ impl eframe::App for App {
         // Overlay-only texture work skipped in settings: cloning
         // skill/currency image bytes and locking state every
         // settings frame taxed the native drag (lag profile).
-        if app_surface_visible(self) && !self.show_settings && !self.show_tray_menu {
+        if app_surface_visible(self) && !self.show_settings {
         // Granted skill texture keyed by skill name. Fetched icon wins;
         // embedded Cast on Critical art is only its offline fallback.
         {
@@ -6019,7 +5979,6 @@ impl eframe::App for App {
                 AppEvent::Action(Action::PriceCheck) => {
                     log("hotkey price check");
                     self.show_settings = false;
-                    self.show_tray_menu = false;
                     self.show_ready_toast = false;
                     self.toast_pending = false;
                     self.overlay.settings_open = false;
@@ -6039,7 +5998,6 @@ impl eframe::App for App {
                 AppEvent::Action(Action::Expedition) => {
                     log("hotkey expedition pillar scan");
                     self.show_settings = false;
-                    self.show_tray_menu = false;
                     self.show_ready_toast = false;
                     self.toast_pending = false;
                     self.overlay.settings_open = false;
@@ -6079,25 +6037,11 @@ impl eframe::App for App {
                 AppEvent::Action(Action::ChatCommand(text)) => {
                     spawn_chat_command(text.clone());
                 }
-                AppEvent::TrayMenu => {
-                    log("tray menu popup open");
-                    self.show_tray_menu = true;
-                    self.tray_menu_opened_ms = now_ms();
-                    self.tray_menu_had_focus = false;
-                    self.show_settings = false;
-                    self.overlay.settings_open = true;
-                    self.overlay.show(now_ms());
-                    self.mouse_leave.reset();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                        egui::vec2(TRAY_MENU_SIZE[0], TRAY_MENU_SIZE[1])));
-                    ctx.request_repaint();
-                }
                 AppEvent::TraySettings => {
-                    self.show_tray_menu = false;
                     self.open_settings(ctx, "tray menu settings");
                 }
                 AppEvent::ReadyToast => {
-                    if !self.show_settings && !self.show_tray_menu && !self.show_ready_toast && !self.overlay.visible {
+                    if !self.show_settings && !self.show_ready_toast && !self.overlay.visible {
                         // Wait for PoE2 foreground (Leonardo): the
                         // toast shows when he enters the game, on
                         // the game's monitor, not right away on
@@ -6169,7 +6113,7 @@ impl eframe::App for App {
         // Ctrl held holds overlay open through focus loss and
         // mouse leave; closing resumes only after release.
         self.overlay.ctrl_held = ctrl_held(ctx); // fresh GetAsyncKeyState
-        if self.overlay.ctrl_held && self.overlay.visible && !self.show_settings && !self.show_tray_menu {
+        if self.overlay.ctrl_held && self.overlay.visible && !self.show_settings {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         if let Some(focused) = ctx.input(|i| i.viewport().focused) {
@@ -6177,19 +6121,7 @@ impl eframe::App for App {
                 #[cfg(windows)] { now_ms().saturating_sub(LAST_WIN32_SHOW_MS.load(std::sync::atomic::Ordering::SeqCst)) <= vaal_core::overlay::FOCUS_GRACE_MS }
                 #[cfg(not(windows))] { false }
             };
-            // Tray quick menu: click outside closes it. It is
-            // activated on open, so focus loss after real focus
-            // is the click-away signal (Leonardo: it stayed up).
-            if self.show_tray_menu {
-                if focused { self.tray_menu_had_focus = true; }
-                else if self.tray_menu_had_focus
-                    && now_ms().saturating_sub(self.tray_menu_opened_ms) > 300 {
-                    log("tray menu click outside hide");
-                    self.show_tray_menu = false;
-                    self.hide_overlay_reason(ctx, "tray menu click outside");
-                }
-            }
-            if !self.trade_hold.suppresses_hide() && !in_win32_grace && !self.show_tray_menu && !self.show_ready_toast && self.overlay.on_focus(focused, now_ms()) {
+            if !self.trade_hold.suppresses_hide() && !in_win32_grace && !self.show_ready_toast && self.overlay.on_focus(focused, now_ms()) {
                 log("focus loss hide"); self.compare = None; self.compare_pinned = false;
                 #[cfg(windows)] win32_hide("focus loss");
                 #[cfg(not(windows))]
@@ -6208,8 +6140,8 @@ impl eframe::App for App {
         ctx.layer_painter(egui::LayerId::background())
             .rect_filled(ctx.screen_rect(), 0.0, BG);
         if self.toast_pending {
-            if self.show_settings || self.show_tray_menu {
-                log("ready toast pending cancelled, settings or tray menu open");
+            if self.show_settings {
+                log("ready toast pending cancelled, settings open");
                 self.toast_pending = false;
             } else {
                 #[cfg(windows)]
@@ -6276,8 +6208,6 @@ impl eframe::App for App {
                 // Blank until PoE2 foreground places the toast.
             } else if self.show_ready_toast {
                 self.ready_toast_ui(ui);
-            } else if self.show_tray_menu {
-                self.tray_menu_ui(ui);
             } else if self.show_settings {
                 // Always render, drag included: the v0.1.60 render
                 // skip blanked the content while dragging.
@@ -6288,7 +6218,7 @@ impl eframe::App for App {
                 self.overlay(ui);
             }
         });
-        if !self.show_settings && !self.show_tray_menu && !self.show_ready_toast && self.overlay.visible {
+        if !self.show_settings && !self.show_ready_toast && self.overlay.visible {
             self.render_compare(ctx);
         } else {
             self.compare = None; self.compare_pinned = false;
@@ -6322,7 +6252,6 @@ impl eframe::App for App {
             if let Some(inside) = inside {
                 if self.mouse_leave.on_cursor(inside, exempt, now_ms()) {
                     log("mouse leave hide");
-                    self.show_tray_menu = false;
                     self.hide_overlay_reason(ctx, "mouse leave");
                 }
             }
@@ -6479,7 +6408,6 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
         fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
         fn MonitorFromRect(rect: *const WinRect, flags: u32) -> *mut c_void;
-        fn MonitorFromPoint(pt: WinPoint, flags: u32) -> *mut c_void;
         fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
         fn IsIconic(hwnd: *mut c_void) -> i32;
@@ -6493,8 +6421,6 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
     }
     #[link(name = "kernel32")]
     extern "system" { fn GetLastError() -> u32; }
-    #[repr(C)] #[derive(Clone, Copy)]
-    struct WinPoint { x: i32, y: i32 }
     if logical_size == TOAST_SIZE {
         // Toast only over the game (Leonardo): if PoE2 is not
         // the foreground window, showing now would put it on
@@ -6513,7 +6439,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         return;
     }
     // Reassert on every show, before the dedupe return: overlay,
-    // settings and tray menu must never gain a taskbar button.
+    // settings must never gain a taskbar button.
     apply_background_window_style(hwnd as isize);
     unsafe {
         let fg = GetForegroundWindow();
@@ -6539,15 +6465,9 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
                 }
             }
         }
-        // Tray menu belongs on the screen the user clicked: its
-        // monitor comes from the cursor, never cached PoE rect
-        // (menu opened on the other monitor). Overlay/settings
-        // keep the cached PoE monitor.
         let mut cursor_pt = [0i32; 2];
         let have_cursor = GetCursorPos(&mut cursor_pt) != 0;
-        let monitor = if logical_size == TRAY_MENU_SIZE && have_cursor {
-            MonitorFromPoint(WinPoint { x: cursor_pt[0], y: cursor_pt[1] }, 2)
-        } else if have_fg { MonitorFromRect(&fg_rect, 2) }
+        let monitor = if have_fg { MonitorFromRect(&fg_rect, 2) }
             else { MonitorFromWindow(hwnd, 2) };
         let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32,
             rc_monitor: WinRect::default(), rc_work: WinRect::default(), flags: 0 };
@@ -6559,8 +6479,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let anchor_tmp = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) } else { None };
         let work_tmp = vaal_core::overlay::RectI { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
-        let full_height = logical_size != SETTINGS_SIZE && logical_size != TRAY_MENU_SIZE
-            && logical_size != TOAST_SIZE;
+        let full_height = logical_size != SETTINGS_SIZE && logical_size != TOAST_SIZE;
         let (w, h) = vaal_core::overlay::responsive_size_for(anchor_tmp, work_tmp, logical_size, scale, full_height);
         let anchor = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) }
@@ -6572,11 +6491,6 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let (x, y) = if logical_size == TOAST_SIZE {
             // Bottom center of the work area (Leonardo).
             vaal_core::overlay::toast_position(work_i, w, h)
-        } else if logical_size == TRAY_MENU_SIZE {
-            // Beside the tray click, clamped inside that monitor.
-            let (cx, cy) = cursor.unwrap_or((work.right, work.bottom));
-            ((cx - w).clamp(work.left + 4, (work.right - w - 4).max(work.left + 4)),
-             (cy - h - 8).clamp(work.top + 4, (work.bottom - h - 4).max(work.top + 4)))
         } else {
             vaal_core::overlay::overlay_position_beside_panel(anchor, work_i, w, h, pos_cursor)
         };
@@ -7010,6 +6924,117 @@ unsafe extern "system" fn keyboard_hook_proc(
     1 // swallow: D must not move the character
 }
 
+
+/// Native Windows tray context menu, like Exiled Exchange:
+/// TrackPopupMenuEx with only Settings/League and Quit. The old
+/// custom egui popup reused the shared overlay/settings window,
+/// so right click first showed a zoomed Vaal Value/Settings
+/// fragment while that window resized, then the popup. This menu
+/// never shows or resizes the egui window. TPM_RETURNCMD gives
+/// the chosen command synchronously, so it does not depend on
+/// muda MenuEvent delivery, which never arrived on Leonardo's
+/// Windows in v0.1.52. Owner is a dedicated 1x1 offscreen tool
+/// window on the input thread, shown no-activate only while the
+/// menu is up so click-outside dismisses it.
+#[cfg(windows)]
+fn show_native_tray_menu(owner: &mut isize, x: i32, y: i32) -> i32 {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct WndClassW {
+        style: u32,
+        wnd_proc: Option<unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize>,
+        cls_extra: i32,
+        wnd_extra: i32,
+        instance: *mut c_void,
+        icon: *mut c_void,
+        cursor: *mut c_void,
+        background: *mut c_void,
+        menu_name: *const u16,
+        class_name: *const u16,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn RegisterClassW(class: *const WndClassW) -> u16;
+        fn CreateWindowExW(ex_style: u32, class_name: *const u16, window_name: *const u16,
+                           style: u32, x: i32, y: i32, w: i32, h: i32,
+                           parent: *mut c_void, menu: *mut c_void,
+                           instance: *mut c_void, param: *mut c_void) -> *mut c_void;
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+        fn CreatePopupMenu() -> *mut c_void;
+        fn AppendMenuW(menu: *mut c_void, flags: u32, id: usize, item: *const u16) -> i32;
+        fn TrackPopupMenuEx(menu: *mut c_void, flags: u32, x: i32, y: i32,
+                            hwnd: *mut c_void, params: *mut c_void) -> i32;
+        fn DestroyMenu(menu: *mut c_void) -> i32;
+        fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    unsafe {
+        if *owner == 0 {
+            let class_name = wide("VaalValueTrayMenuOwner");
+            let instance = GetModuleHandleW(std::ptr::null());
+            let class = WndClassW {
+                style: 0,
+                wnd_proc: Some(DefWindowProcW),
+                cls_extra: 0,
+                wnd_extra: 0,
+                instance,
+                icon: std::ptr::null_mut(),
+                cursor: std::ptr::null_mut(),
+                background: std::ptr::null_mut(),
+                menu_name: std::ptr::null(),
+                class_name: class_name.as_ptr(),
+            };
+            if RegisterClassW(&class) == 0 {
+                log(&format!("native tray menu RegisterClassW failed err={}", GetLastError()));
+                return 0;
+            }
+            // WS_EX_TOOLWINDOW | WS_POPUP, far off every monitor.
+            let hwnd = CreateWindowExW(0x0000_0080, class_name.as_ptr(),
+                std::ptr::null(), 0x8000_0000, -32_000, -32_000, 1, 1,
+                std::ptr::null_mut(), std::ptr::null_mut(), instance,
+                std::ptr::null_mut());
+            if hwnd.is_null() {
+                log(&format!("native tray menu owner create failed err={}", GetLastError()));
+                return 0;
+            }
+            *owner = hwnd as isize;
+        }
+        let hwnd = *owner as *mut c_void;
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            log(&format!("native tray menu CreatePopupMenu failed err={}", GetLastError()));
+            return 0;
+        }
+        let settings = wide("Settings/League");
+        let quit = wide("Quit");
+        AppendMenuW(menu, 0, 1001, settings.as_ptr()); // MF_STRING
+        AppendMenuW(menu, 0x0000_0800, 0, std::ptr::null()); // MF_SEPARATOR
+        AppendMenuW(menu, 0, 1002, quit.as_ptr());
+        ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE, offscreen owner
+        let foreground = SetForegroundWindow(hwnd);
+        // TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON |
+        // TPM_RETURNCMD | TPM_NONOTIFY: native menu above the
+        // tray click, chosen id returned directly.
+        let command = TrackPopupMenuEx(menu,
+            0x0000_0020 | 0x0000_0002 | 0x0000_0100 | 0x0000_0080,
+            x, y, hwnd, std::ptr::null_mut());
+        DestroyMenu(menu);
+        PostMessageW(hwnd, 0, 0, 0); // WM_NULL, dismiss bookkeeping
+        ShowWindow(hwnd, 0); // SW_HIDE owner again
+        log(&format!("native tray menu command={command} foreground={foreground} at={x},{y}"));
+        command
+    }
+}
+
 #[cfg(windows)]
 fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                        tx: SyncSender<AppEvent>, state: Arc<Mutex<CheckState>>,
@@ -7047,12 +7072,10 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
         let tray = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
             .and_then(|(rgba, w, h)| tray_icon::Icon::from_rgba(rgba, w, h).ok())
             .and_then(|icon| {
-                // No native muda menu: on Leonardo's Windows the
-                // menu opened but its items never delivered clicks
-                // (v0.1.52). Right click opens OUR egui quick menu
-                // (Settings, Quit only), left click opens overlay.
+                // No muda menu and no custom egui popup: tray
+                // clicks open the native Windows menu below.
                 tray_icon::TrayIconBuilder::new().with_icon(icon)
-                    .with_tooltip("Vaal Value - left click: price check, right click: menu")
+                    .with_tooltip("Vaal Value")
                     .build().map_err(|e| log(&format!("tray build failed: {e}"))).ok()
             });
         log(if tray.is_some() { "tray icon created on input thread" }
@@ -7072,7 +7095,8 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             if let Ok(mut st) = status.lock() { st.hook_active = true; }
         }
         let _tray_alive = tray; // lives for the whole pump loop
-        let mut last_tray_menu_ms: u64 = 0;
+        let mut tray_menu_owner: isize = 0;
+        let mut last_tray_menu_closed_ms: u64 = 0;
         loop {
             unsafe {
                 let mut msg = Msg { hwnd: std::ptr::null_mut(), message: 0,
@@ -7084,62 +7108,52 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             }
             let mut sent = false;
             while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
-                use tray_icon::{MouseButtonState, TrayIconEvent};
-                // Leonardo 2026-12-25: any tray click, left,
-                // right or double, only opens the Settings/Quit
-                // quick menu. The tray never opens the overlay;
-                // price check stays on Ctrl+D inside PoE2.
-                let click = matches!(event,
-                    TrayIconEvent::Click { button_state: MouseButtonState::Up, .. }
-                    | TrayIconEvent::DoubleClick { .. });
-                if click {
-                    log(&format!("tray icon event {event:?}: opening quick menu Settings/Quit"));
-                    // A double click arrives as Click then
-                    // DoubleClick; the second event must not
-                    // re-show the menu it just opened.
-                    if now_ms().saturating_sub(last_tray_menu_ms) > 400 {
-                        last_tray_menu_ms = now_ms();
-                        SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                        win32_show("tray menu popup", TRAY_MENU_SIZE, true);
-                        let _ = tx.try_send(AppEvent::TrayMenu); sent = true;
-                    }
-                }
-            }
-            while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-                last_tray_menu_ms = now_ms();
-                log(&format!("tray menu event {}", event.id.as_ref()));
-                let msg = match event.id.as_ref() {
-                    "settings" => Some(AppEvent::TraySettings),
-                    "logfolder" => Some(AppEvent::TrayLogFolder),
-                    "quit" => Some(AppEvent::TrayQuit),
+                use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+                // Leonardo 2026-12-25: tray click opens only the
+                // native Windows menu, Settings/League and Quit,
+                // like Exiled Exchange. Never the overlay and
+                // never a custom popup in the shared window.
+                let click = match event {
+                    TrayIconEvent::Click { position, button, button_state: MouseButtonState::Down, .. }
+                        if button != MouseButton::Middle =>
+                        Some((position.x.round() as i32, position.y.round() as i32)),
                     _ => None,
                 };
-                match &msg {
-                    Some(AppEvent::TraySettings) => {
-                        SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                        log("tray settings dispatch: forcing settings visible");
-                        win32_show("tray menu settings", SETTINGS_SIZE, true);
+                if let Some((x, y)) = click {
+                    // Events queued by a double click while the
+                    // modal native menu was up must not reopen it.
+                    if now_ms().saturating_sub(last_tray_menu_closed_ms) <= 500 {
+                        continue;
                     }
-                    Some(AppEvent::TrayQuit) => {
-                        // Fast quit, under 1s: never wait UI/network/search
-                        // threads (v0.1.5 log: quit 14:15:07, exit 14:15:30).
-                        let t0 = std::time::Instant::now();
-                        log("quit requested from tray, fast exit path");
-                        if let Ok(st) = hook_state().lock() {
-                            if let Some(settings) = &st.settings_shared {
-                                let settings = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                let _ = settings.save();
-                            }
+                    log("tray click: opening native Windows menu Settings/League, Quit");
+                    let command = show_native_tray_menu(&mut tray_menu_owner, x, y);
+                    last_tray_menu_closed_ms = now_ms();
+                    match command {
+                        1001 => {
+                            SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+                            log("native tray menu Settings/League chosen");
+                            win32_show("tray menu settings", SETTINGS_SIZE, true);
+                            let _ = tx.try_send(AppEvent::TraySettings);
+                            sent = true;
                         }
-                        win32_hide("quit");
-                        log(&format!("quit exiting process now elapsed_ms={}", t0.elapsed().as_millis()));
-                        // Dropping tray/hook happens with process teardown;
-                        // exit directly so no thread can delay it.
-                        std::process::exit(0);
+                        1002 => {
+                            // Fast quit, under 1s: never wait UI/network/search
+                            // threads (v0.1.5 log: quit 14:15:07, exit 14:15:30).
+                            let t0 = std::time::Instant::now();
+                            log("quit requested from native tray menu, fast exit path");
+                            if let Ok(st) = hook_state().lock() {
+                                if let Some(settings) = &st.settings_shared {
+                                    let settings = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                    let _ = settings.save();
+                                }
+                            }
+                            win32_hide("quit");
+                            log(&format!("quit exiting process now elapsed_ms={}", t0.elapsed().as_millis()));
+                            std::process::exit(0);
+                        }
+                        _ => log("native tray menu dismissed"),
                     }
-                    _ => {}
                 }
-                if let Some(msg) = msg { let _ = tx.try_send(msg); sent = true; }
             }
             if sent {
                 if let Ok(st) = hook_state().lock() {
@@ -7460,8 +7474,8 @@ fn main() -> eframe::Result {
     overlay.visible = open_settings_first;
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
-    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false,
-        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, tray_menu_opened_ms: 0, tray_menu_had_focus: false, settings_tab: "General".into(),
+    let app = App { settings, state, show_settings: open_settings_first,
+        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, settings_tab: "General".into(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
@@ -7634,10 +7648,15 @@ mod embedded_icon_tests {
 
     #[test] fn tray_click_never_opens_overlay() {
         // Leonardo 2026-12-25: any tray click only opens the
-        // Settings/Quit quick menu, never the overlay window.
+        // native Windows Settings/League and Quit menu, never
+        // the shared egui window (its resize looked like a zoom
+        // fragment before the old custom popup appeared).
         let src = include_str!("main.rs");
         assert!(!src.contains(concat!("Tray", "Open")));
-        assert!(src.contains("opening quick menu Settings/Quit"));
+        assert!(src.contains("TrackPopupMenuEx"));
+        assert!(src.contains("Settings/League"));
+        assert!(!src.contains(concat!("tray_menu", "_ui")));
+        assert!(!src.contains(concat!("TRAY_MENU", "_SIZE")));
     }
 
     #[test] fn unique_chooser_and_chevrons_trend_wired() {

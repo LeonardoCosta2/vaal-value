@@ -143,9 +143,8 @@ impl MouseLeaveTracker {
 /// overlay on every wake. Toast pending counts: it polls for
 /// PoE2 foreground to place the toast.
 pub fn surface_visible(overlay_visible: bool, settings: bool,
-                       tray_menu: bool, toast: bool,
-                       toast_pending: bool) -> bool {
-    overlay_visible || settings || tray_menu || toast || toast_pending
+                       toast: bool, toast_pending: bool) -> bool {
+    overlay_visible || settings || toast || toast_pending
 }
 
 /// Hover-to-activate edge detector for the Search button
@@ -219,12 +218,11 @@ mod tests {
     #[test] fn hidden_tray_surface_renders_nothing() {
         // Closed overlay, nothing else up: no surface, so the
         // hidden window must not paint or poll (CPU 12% closed).
-        assert!(!surface_visible(false, false, false, false, false));
-        assert!(surface_visible(true, false, false, false, false));
-        assert!(surface_visible(false, true, false, false, false));
-        assert!(surface_visible(false, false, true, false, false));
-        assert!(surface_visible(false, false, false, true, false));
-        assert!(surface_visible(false, false, false, false, true));
+        assert!(!surface_visible(false, false, false, false));
+        assert!(surface_visible(true, false, false, false));
+        assert!(surface_visible(false, true, false, false));
+        assert!(surface_visible(false, false, true, false));
+        assert!(surface_visible(false, false, false, true));
     }
     #[test] fn chip_last_wraps_whole_never_clips() {
         // Item Level, Quality, Sockets, Corrupted fit; the long
@@ -474,10 +472,8 @@ pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dp
         // to the work area is what kept it visibly short.
         h = h.max(320);
     } else {
-        // Settings/tray exact logical size: the old 320 floor
-        // forced the 168x92 tray menu to 320x320 physical, huge
-        // empty space under Settings/Quit (Leonardo log v0.1.63:
-        // chosen_rect 320x320). Only clamp to the work area.
+        // Settings exact logical size: no 320 floor forcing a
+        // bigger window than requested. Only clamp to work area.
         w = w.min((work.right - work.left - 12).max(1)).max(1);
         h = h.min((work.bottom - work.top - 12).max(1)).max(1);
     }
@@ -519,7 +515,7 @@ mod responsive_tests {
 /// could not open inventory because overlay took foreground and focus
 /// grace kept it. Only explicit tray/settings/menu activation focuses.
 pub fn show_activates(reason: &str) -> bool {
-    matches!(reason, "tray click" | "tray menu popup" | "tray menu open" | "tray menu settings" | "menu" | "gear settings" | "footer settings" | "settings back")
+    matches!(reason, "tray click" | "tray menu settings" | "menu" | "gear settings" | "footer settings" | "settings back")
 }
 #[cfg(test)]
 mod activation_tests {
@@ -547,9 +543,6 @@ mod tray_size_tests {
         let work=RectI{left:0,top:0,right:2560,bottom:1390};
         let poe=RectI{left:0,top:0,right:2560,bottom:1440};
         assert_eq!(responsive_size_for(Some(poe),work,[760.0,560.0],1.25,false),(950,700));
-        // Tray menu exact: 168x92 logical at 125% = 210x115, no
-        // 320 floor, no empty space under the two buttons.
-        assert_eq!(responsive_size_for(Some(poe),work,[168.0,92.0],1.25,false),(210,115));
         assert_eq!(responsive_size_for(None,work,[520.0,1100.0],1.25,true),(650,1382));
     }
 }
