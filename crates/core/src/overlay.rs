@@ -19,15 +19,16 @@ pub const CTRL_HOLD_PIN_MS: u64 = 2_000;
 /// scroll list felt 10fps, idle CPU ~10%). Scroll, drag, keys
 /// and Ctrl transitions are never paced: the old flat 80ms
 /// active period capped scrolling at about 12fps exactly.
-/// Pointer movement alone caps at 16ms (hover stays smooth,
-/// vsync still bounds it). Input-less wakes (hover tooltip
+/// Pointer movement is unpaced too: the 16ms sleep stacked
+/// on the vsync present and halved hover/click fps on
+/// Leonardo's PC (log 2026-12-25: 13-26fps, frame_ms 0-2
+/// per second, update itself is cheap now). Input-less wakes (hover tooltip
 /// timers, polls, spurious egui repaints) cap at 250ms so an
 /// idle overlay cannot redraw itself into a full core.
 pub fn frame_pacing_ms(scroll_or_drag_or_key: bool,
                        pointer_moved: bool,
                        ctrl_transition: bool) -> u64 {
-    if ctrl_transition || scroll_or_drag_or_key { 0 }
-    else if pointer_moved { 16 }
+    if ctrl_transition || scroll_or_drag_or_key || pointer_moved { 0 }
     else { 250 }
 }
 
@@ -429,8 +430,9 @@ mod tests {
         assert_eq!(frame_pacing_ms(true, false, false), 0);
         assert_eq!(frame_pacing_ms(true, true, false), 0);
         assert_eq!(frame_pacing_ms(false, false, true), 0);
-        // Pointer move only: 16ms hover cap.
-        assert_eq!(frame_pacing_ms(false, true, false), 16);
+        // Pointer move only: unpaced, vsync bounds it. The
+        // old 16ms sleep stacked on present and halved fps.
+        assert_eq!(frame_pacing_ms(false, true, false), 0);
         // No input: 250ms, idle cannot saturate a core.
         assert_eq!(frame_pacing_ms(false, false, false), 250);
     }

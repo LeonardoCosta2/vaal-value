@@ -125,6 +125,24 @@ static COMPARE_PANEL_HOVERED: std::sync::atomic::AtomicBool =
 /// instead of waiting out the 250ms input-less pacing sleep.
 static CTRL_TRANSITION_WAKE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// A filter edit whose visual (checkbox, name color) was
+/// already painted earlier in the same frame: the repaint
+/// that shows it must skip pacing, or it sleeps out the
+/// 250ms input-less period and the click feels laggy
+/// (Leonardo 2026-12-25, clicking the mod name).
+static INTERACTION_WAKE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+fn wake_interaction(ui: &egui::Ui) {
+    INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);
+    ui.ctx().request_repaint();
+}
+/// Toggle on mouse press, not release: clicked() waits for
+/// the button to come back up, which read as a delay on
+/// the mod name (Leonardo 2026-12-25).
+fn pressed_down(ui: &egui::Ui, resp: &egui::Response) -> bool {
+    resp.contains_pointer()
+        && ui.input(|i| i.pointer.primary_pressed())
+}
 /// Frame cost diagnostic: total update() milliseconds in the
 /// current 1s window, logged beside fps so idle CPU claims are
 /// measured, not guessed (Leonardo PC log root cause).
@@ -3865,6 +3883,7 @@ impl App {
         self.waystone_mods_expanded = waystone_expanded;
         self.editing_filter = editing_filter || self.socket_editing;
         if dirty {
+            wake_interaction(ui);
             self.filters_dirty = true;
             let arc = Arc::new(item_edit.clone());
             self.edit_cache = Some((Arc::as_ptr(&arc) as usize, item_edit));
@@ -5127,7 +5146,8 @@ fn settings_check(ui: &mut egui::Ui, enabled: &mut bool, label: &str) -> bool {
 fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(d::CHECK_SIZE, d::CHECK_SIZE), egui::Sense::click()); let resp = pointer(resp);
-    if resp.clicked() { *enabled = !*enabled; }
+    let toggled = pressed_down(ui, &resp);
+    if toggled { *enabled = !*enabled; }
     // Square box, never round (Leonardo).
     ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
     ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.5_f32,
@@ -5139,7 +5159,7 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
         ui.painter().line_segment([p(20.0,6.0), p(9.0,17.0)], stroke);
         ui.painter().line_segment([p(9.0,17.0), p(4.0,12.0)], stroke);
     }
-    resp.clicked()
+    toggled
 }
 /// Rune circle drawn inside the item art at `center`
 /// (Leonardo: runes positioned in the image field by item
@@ -5159,7 +5179,8 @@ fn draw_rune_circle(ui: &mut egui::Ui, center: egui::Pos2,
         if clickable { egui::Sense::click() }
         else { egui::Sense::hover() });
     let resp = if clickable { pointer(resp) } else { resp };
-    if clickable && resp.clicked() { *enabled = !*enabled; }
+    let toggled = clickable && pressed_down(ui, &resp);
+    if toggled { *enabled = !*enabled; wake_interaction(ui); }
     ui.painter().circle_filled(center, diameter / 2.0,
         egui::Color32::from_rgb(0x11,0x18,0x27));
     ui.painter().circle_stroke(center, diameter / 2.0,
@@ -5171,18 +5192,19 @@ fn draw_rune_circle(ui: &mut egui::Ui, center: egui::Pos2,
         draw_image_fit(ui, egui::Rect::from_center_size(center,
             egui::vec2(inner, inner)), tex);
     }
-    clickable && resp.clicked()
+    toggled
 }
 /// Rune socket circle checkbox, PoE2 socket style.
 fn socket_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0,18.0), egui::Sense::click()); let resp = pointer(resp);
-    if resp.clicked() { *enabled = !*enabled; }
+    let toggled = pressed_down(ui, &resp);
+    if toggled { *enabled = !*enabled; }
     let c = rect.center();
     ui.painter().circle_filled(c, 8.0, col(d::MOD_INPUT_BG));
     ui.painter().circle_stroke(c, 8.0, egui::Stroke::new(1.5_f32,
         if *enabled { col(d::CHECK_BG) } else { col(d::MOD_INPUT_BORDER) }));
     if *enabled { ui.painter().circle_filled(c, 4.5, col(d::CHECK_BG)); }
-    resp.clicked()
+    toggled
 }
 /// .tier: margin-left 7 handled by caller, padding 4/7, bg #c9971c,
 /// white 10px 900, square.
@@ -5317,12 +5339,13 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
     // Clicking the stat name toggles its checkbox too.
     let label_clicked = cell(&mut child, label_w, d::WAYSTONE_STAT_CARD_H,
         egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        pointer(ui.add(egui::Label::new(bold(
+        let resp = pointer(ui.add(egui::Label::new(bold(
             &d::waystone_stat_short_label(&st.label), 11.5,
             if st.enabled { col(d::APP_TEXT) } else { col(d::ORIGIN_COLOR) }))
-            .truncate().sense(egui::Sense::click()))).clicked()
+            .truncate().sense(egui::Sense::click())));
+        pressed_down(ui, &resp)
     });
-    if label_clicked { st.enabled = !st.enabled; *dirty = true; }
+    if label_clicked { st.enabled = !st.enabled; *dirty = true; wake_interaction(&child); }
     child.add_space(6.0);
     let mut text = st.min.map(|v| format!("{v:.0}")).unwrap_or_default();
     let edit = egui::TextEdit::singleline(&mut text)
@@ -5564,9 +5587,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 }
             });
             }
-            name_resp.clicked()
+            pressed_down(ui, &name_resp)
         });
-        if name_clicked { m.enabled = !m.enabled; *dirty = true; }
+        if name_clicked { m.enabled = !m.enabled; *dirty = true; wake_interaction(ui); }
         ui.add_space(d::MOD_GRID_GAP);
         if m.value.is_none() {
             // No numeric roll: no Min/Max boxes (Leonardo).
@@ -6271,7 +6294,9 @@ impl eframe::App for App {
                 (hard, moved)
             });
             let ctrl_transition = CTRL_TRANSITION_WAKE
-                .swap(false, std::sync::atomic::Ordering::SeqCst);
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+                || INTERACTION_WAKE
+                    .swap(false, std::sync::atomic::Ordering::SeqCst);
             let min_period_ms = if self.settings_show_pending > 0 || self.clear_frame_pending > 0 { 0 }
                 else { frame_pacing_ms(
                     scroll_or_drag_or_key, pointer_moved, ctrl_transition) };
@@ -8012,6 +8037,7 @@ unsafe extern "system" fn keyboard_hook_proc(
     // Show + start work from here, never wait for hidden UI wake.
     // Spawned so the hook callback itself returns fast (Windows
     // removes slow low level hooks).
+    let mut dispatched = false;
     {
         let (state, settings_shared) = {
             let st = hook_state().lock().unwrap_or_else(|e| e.into_inner());
@@ -8024,6 +8050,7 @@ unsafe extern "system" fn keyboard_hook_proc(
                 DISPATCH_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 log("hotkey dispatch dropped: queue full");
             } else {
+                dispatched = true;
                 let action2 = action.clone();
                 std::thread::spawn(move || {
                     dispatch_action(action2, &state, &settings_shared);
@@ -8034,8 +8061,21 @@ unsafe extern "system" fn keyboard_hook_proc(
             log("dispatch skipped: shared state not wired yet");
         }
     }
-    if let Some(tx) = tx { let _ = tx.try_send(AppEvent::Action(action)); }
-    if let Some(ctx) = ctx { ctx.request_repaint(); }
+    // ChatCommand and Wiki are fully handled by dispatch.
+    // Queueing them for the UI too made F5 fire twice:
+    // Leonardo log 2026-12-25 21:50:56Z F5 macro sent, then
+    // 21:51:10Z the next Ctrl+D woke the hidden UI, it
+    // drained the stale ChatCommand event and sent /hideout
+    // again with no F5 press. The running guard only covers
+    // a drain inside the macro itself, never minutes later.
+    // Only queue when dispatch never ran (state not wired)
+    // or the action needs UI sync.
+    let needs_ui = !dispatched || !matches!(action,
+        Action::ChatCommand(_) | Action::Wiki);
+    if needs_ui {
+        if let Some(tx) = tx { let _ = tx.try_send(AppEvent::Action(action)); }
+        if let Some(ctx) = ctx { ctx.request_repaint(); }
+    }
     1 // swallow: D must not move the character
 }
 
@@ -8691,6 +8731,12 @@ mod embedded_icon_tests {
         let src = include_str!("main.rs");
         assert!(!src.contains(concat!("CHAT_OPEN_", "DELAY_MS")));
         assert!(!src.contains(concat!("CHAT_PASTE_", "DELAY_MS")));
+        // F5 must fire once: dispatch sends the macro, so the
+        // action must not also queue for the hidden UI, whose
+        // stale drain on the next Ctrl+D sent /hideout again
+        // (Leonardo log 2026-12-25 21:50:56Z and 21:51:10Z).
+        assert!(src.contains("let needs_ui = !dispatched || !matches!(action,"));
+        assert!(src.contains("Action::ChatCommand(_) | Action::Wiki);"));
     }
 
     #[test] fn hidden_startup_never_shows_header_fragment() {
@@ -9060,8 +9106,9 @@ mod embedded_icon_tests {
         // Clicking the mod name toggles its checkbox, waystone
         // stat names too (Leonardo 2026-12-25).
         assert!(src.contains("let name_clicked = cell(ui, text_w"));
-        assert!(src.contains("if name_clicked { m.enabled = !m.enabled; *dirty = true; }"));
-        assert!(src.contains("if label_clicked { st.enabled = !st.enabled; *dirty = true; }"));
+        assert!(src.contains("if name_clicked { m.enabled = !m.enabled; *dirty = true; wake_interaction(ui); }"));
+        assert!(src.contains("pressed_down(ui, &name_resp)"));
+        assert!(src.contains("if label_clicked { st.enabled = !st.enabled; *dirty = true; wake_interaction(&child); }"));
     }
 
 }
