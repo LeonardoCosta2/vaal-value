@@ -217,7 +217,7 @@ pub fn cache_path() -> PathBuf {
     let base = std::env::var("APPDATA").map(PathBuf::from)
         .unwrap_or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config"))
             .unwrap_or_else(|_| PathBuf::from(".")));
-    base.join("VaalValue").join("stats-cache.json")
+    base.join("VaalValue").join("stats-cache-v2.json")
 }
 
 static INDEX_CACHE: std::sync::Mutex<Option<StatIndex>> = std::sync::Mutex::new(None);
@@ -242,7 +242,13 @@ fn load_stat_index_uncached() -> Option<StatIndex> {
     // Lazy disk cache: any existing cache is used as-is in the
     // search path. Refreshing data/stats right before the first
     // search spent trade budget and helped 429 the first request.
-    let fresh = path.exists();
+    // Fresh only under 24h: the old exists-forever cache never
+    // learned new league stats, so Explicit Resistance Modifier
+    // magnitudes stayed New/unmapped (Pain Lash, Leonardo).
+    // v2 filename also forces one refetch on upgrade.
+    let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age.as_secs() < 24 * 3600).unwrap_or(false);
     if fresh {
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {

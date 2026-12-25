@@ -149,17 +149,11 @@ pub fn noncomparable_reason(item: &Item, listing: &Listing) -> Option<&'static s
         .any(|l| l.to_lowercase().contains("maximum quality")) {
         return Some("maximum quality essence, user item has none");
     }
-    // Catalyst quality on jewellery boosts every matching roll:
-    // a quality ring is a different item from a no-quality ring.
-    let jewellery = matches!(item.item_class.as_str(),
-        "Rings" | "Amulets" | "Belts" | "Jewels" | "Abyss Jewels");
-    if jewellery && item.quality.is_none() {
-        let listing_quality = li.properties.iter().any(|prop| {
-            let low = prop.to_lowercase();
-            low.starts_with("quality") && mod_numbers(prop).first().copied().unwrap_or(0.0) > 0.0
-        });
-        if listing_quality { return Some("catalyst quality, user item has none"); }
-    }
+    // Catalyst quality alone never excludes: belt listings with
+    // resistance quality are the comparable market for a belt
+    // whose pseudo total they must already meet (Pain Lash, 5
+    // matched, no suggested price, Leonardo v0.1.64). Maximum
+    // quality essence and beyond-range rolls below still exclude.
     // Quality-boosted roll past the natural range top (implicit
     // 14% cast on a 7-10 Pearl Ring, explicit 28% on a 19-20 roll).
     if item.quality.is_none() {
@@ -432,6 +426,22 @@ mod tests {
         let e = estimate_comparable(&item, &sample).expect(&format!("comparable={:?}", comparable_listings(&item,&sample).iter().map(|l|(l.amount,l.currency.clone(),l.price_divine)).collect::<Vec<_>>()));
         assert_eq!(e.currency, "chaos", "{e:?}");
         assert!((30.0..=60.0).contains(&e.suggested_amount), "{e:?}");
+    }
+    #[test] fn pain_lash_belt_quality_listings_still_suggest() {
+        // Pain Lash Ornate Belt: pseudo 106, crafted Explicit
+        // Resistance magnitudes, 5 matched instant, first 8 Divine,
+        // but no suggested price: every listing carried catalyst
+        // quality and the jewellery filter excluded them all.
+        let item = crate::parser::parse_item("Item Class: Belts\nRarity: Rare\nPain Lash\nOrnate Belt\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n10% reduced Charm Charges used\n{ Implicit Modifier }\nHas 2 Charm Slots\n{ Fractured Prefix Modifier (Tier: 4) }\n+113 to maximum Life\n{ Prefix Modifier (Tier: 1) }\n+110 to maximum Mana\n{ Crafted Prefix Modifier (Tier: 1) }\n28% increased Explicit Resistance Modifier magnitudes");
+        let v: Vec<Listing> = [8.0, 9.0, 10.0, 12.0, 15.0].iter().enumerate().map(|(i, p)| {
+            let mut x = l(*p, 4320.0, &format!("s{i}"));
+            x.item.name = format!("Belt {i}"); x.item.base = "Ornate Belt".into();
+            x.item.properties = vec!["Quality: +20%".into()];
+            x.item.explicit_mods = vec!["+110 to maximum Mana".into()];
+            x
+        }).collect();
+        let e = estimate_comparable(&item, &v).expect("5 belt listings must suggest");
+        assert!(e.suggested > 0.0 && e.suggested_amount > 0.0, "{e:?}");
     }
     #[test] fn empty_is_none_never_invented() { assert!(estimate(&[]).is_none()); }
     #[test] fn one_to_three_comparable_listings_still_suggest() {

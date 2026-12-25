@@ -1,3 +1,8 @@
+## 0.1.65
+- Tray quick menu closes on click outside: focus loss after real focus hides it, and mouse leave is no longer exempt, so Settings/Quit never stays up.
+- Pain Lash belt suggested price: catalyst quality alone no longer excludes comparable belt listings (5 matched, all quality, estimate withheld). Maximum quality essence and beyond-range rolls still exclude. Stats cache is v2 and refreshes after 24h, so new league mods like Explicit Resistance Modifier magnitudes map instead of staying New.
+- Quick preview raised beside the overlay, top aligned, height fits all modifier rows, no vertical scrollbar.
+
 ## 0.1.62
 - Suggested price always when comparable listings exist: the fewer-than-4 threshold withheld the recommendation on items with 1 to 3 comparable listings; now they suggest with low confidence. Zero comparable or generic listings still never invent a price.
 - Settings drag lag: vsync off so native-drag move events no longer wait for the next refresh, and overlay-only texture byte cloning/locking is skipped while settings is open.

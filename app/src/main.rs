@@ -129,6 +129,8 @@ struct App {
     state: Arc<Mutex<CheckState>>,
     show_settings: bool,
     show_tray_menu: bool,
+    tray_menu_opened_ms: u64,
+    tray_menu_had_focus: bool,
     settings_tab: String,
     update_release: Option<update::Release>,
     update_slot: Arc<Mutex<Option<update::Release>>>,
@@ -2054,18 +2056,20 @@ impl App {
         let rune_rows = compare.item.modifiers.iter()
             .filter_map(|m| m.socketable.clone()).count()
             .max(compare.listing.item.socketed.len());
+        let outer = ctx.input(|i| i.viewport().outer_rect)
+            .unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(512.0, 700.0)));
+        // Raised beside the overlay, top aligned with it, height
+        // fits all rows: no vertical scrollbar in quick preview
+        // (Leonardo). Old eye-anchored 760 cap forced scrolling.
+        let monitor_h = ctx.input(|i| i.viewport().monitor_size)
+            .map(|m| m.y).unwrap_or(outer.height());
         let height = (d::compare_header_height(rune_rows) + 28.0 + 42.0
             + groups * d::COMPARE_GROUP_H
             + rows_h + d::COMPARE_FOOTER_H + d::COMPARE_PADDING * 2.0 + 8.0)
-            .clamp(250.0, 760.0);
-        let outer = ctx.input(|i| i.viewport().outer_rect)
-            .unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(512.0, 700.0)));
+            .clamp(250.0, outer.height().max(monitor_h).max(760.0));
         let mut x = outer.left() - d::COMPARE_WIDTH - d::COMPARE_GAP_FROM_OVERLAY;
         if x < 0.0 { x = outer.right() + d::COMPARE_GAP_FROM_OVERLAY; }
-        let mut y = (outer.top() + compare.eye_rect.top() - 80.0).max(0.0);
-        if let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) {
-            if monitor.y > height { y = y.min(monitor.y - height); }
-        }
+        let y = outer.top().max(0.0);
         let your_tex = self.item_tex.as_ref().map(|(_, t)| t.clone());
         let listing_tex = self.listing_icons.get(&compare.listing.item.icon).cloned()
             .or_else(|| self.listing_icons.get(&compare.listing.icon).cloned());
@@ -2098,15 +2102,10 @@ impl App {
                 .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
-                egui::ScrollArea::vertical().id_salt("compare-body")
-                    .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        compare_panel(ui, &compare, &rows_implicit, &rows_explicit,
-                                      &tiers, &your_tex, &listing_tex, &currency_tex, &essence_texes, &essence_generic,
-                                      &origin_texes, &socketable_texes);
-                    });
+                // No scrollbar: panel height fits every row.
+                compare_panel(ui, &compare, &rows_implicit, &rows_explicit,
+                              &tiers, &your_tex, &listing_tex, &currency_tex, &essence_texes, &essence_generic,
+                              &origin_texes, &socketable_texes);
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
             });
         });
@@ -3706,6 +3705,8 @@ impl eframe::App for App {
                 AppEvent::TrayMenu => {
                     log("tray menu popup open");
                     self.show_tray_menu = true;
+                    self.tray_menu_opened_ms = now_ms();
+                    self.tray_menu_had_focus = false;
                     self.show_settings = false;
                     self.overlay.settings_open = true;
                     self.overlay.show(now_ms());
@@ -3779,7 +3780,19 @@ impl eframe::App for App {
                 #[cfg(windows)] { now_ms().saturating_sub(LAST_WIN32_SHOW_MS.load(std::sync::atomic::Ordering::SeqCst)) <= vaal_core::overlay::FOCUS_GRACE_MS }
                 #[cfg(not(windows))] { false }
             };
-            if !self.trade_hold.suppresses_hide() && !in_win32_grace && self.overlay.on_focus(focused, now_ms()) {
+            // Tray quick menu: click outside closes it. It is
+            // activated on open, so focus loss after real focus
+            // is the click-away signal (Leonardo: it stayed up).
+            if self.show_tray_menu {
+                if focused { self.tray_menu_had_focus = true; }
+                else if self.tray_menu_had_focus
+                    && now_ms().saturating_sub(self.tray_menu_opened_ms) > 300 {
+                    log("tray menu click outside hide");
+                    self.show_tray_menu = false;
+                    self.hide_overlay_reason(ctx, "tray menu click outside");
+                }
+            }
+            if !self.trade_hold.suppresses_hide() && !in_win32_grace && !self.show_tray_menu && self.overlay.on_focus(focused, now_ms()) {
                 log("focus loss hide"); self.compare = None; self.compare_pinned = false;
                 #[cfg(windows)] win32_hide("focus loss");
                 #[cfg(not(windows))]
@@ -3837,7 +3850,6 @@ impl eframe::App for App {
             let exempt = self.overlay.ctrl_held
                 || self.trade_hold.suppresses_hide()
                 || self.overlay.pinned
-                || self.show_tray_menu
                 || self.show_settings
                 || self.compare_panel_hovered
                 || self.dragging_header
@@ -3846,6 +3858,7 @@ impl eframe::App for App {
             if let Some(inside) = inside {
                 if self.mouse_leave.on_cursor(inside, exempt, now_ms()) {
                     log("mouse leave hide");
+                    self.show_tray_menu = false;
                     self.hide_overlay_reason(ctx, "mouse leave");
                 }
             }
@@ -3854,7 +3867,7 @@ impl eframe::App for App {
             // Poll from the moment it opens, not only after entry
             // was sampled: entering immediately, holding Ctrl and
             // leaving must see entered + exempt on the same clock.
-            if !self.overlay.pinned && !self.show_settings && !self.show_tray_menu {
+            if !self.overlay.pinned && !self.show_settings {
                 ctx.request_repaint_after(std::time::Duration::from_millis(60));
             }
         }
@@ -4711,7 +4724,7 @@ fn main() -> eframe::Result {
     overlay.visible = !start_in_tray;
     overlay.settings_open = open_settings_first;
     overlay.shown_at_ms = now_ms();
-    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false, settings_tab: "General".into(),
+    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false, tray_menu_opened_ms: 0, tray_menu_had_focus: false, settings_tab: "General".into(),
         update_release: None, update_slot, icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
