@@ -13,21 +13,44 @@ Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=..\assets\icon.ico
-UninstallDisplayIcon={app}\vaal-value.exe,0
+UninstallDisplayIcon={app}\vaal-value-icon-{#MyAppVersion}.ico
 UninstallDisplayName=Vaal Value
+
+[InstallDelete]
+; Old versioned icon files go before the new one lands, so the
+; Start menu shortcut never points at a stale cached path.
+Type: files; Name: "{app}\vaal-value-icon-*.ico"
 
 [Files]
 Source: "..\target\release\vaal-value.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
+; Versioned icon filename (Leonardo: icon still small/unfilled
+; after update): Windows caches shortcut icons by path, and the
+; exe path never changes across updates, so Explorer kept
+; serving the old padded icon. A new icon path every version
+; busts that cache for Start menu, desktop and Control Panel.
+Source: "..\assets\icon.ico"; DestDir: "{app}"; DestName: "vaal-value-icon-{#MyAppVersion}.ico"; Flags: ignoreversion
 Source: "..\assets\icon.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\cast-on-critical.png"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\vaal-value.exe"; IconIndex: 0
-Name: "{autodesktop}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\vaal-value.exe"; IconIndex: 0; Tasks: desktopicon
+Name: "{group}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\vaal-value-icon-{#MyAppVersion}.ico"; IconIndex: 0
+Name: "{autodesktop}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\vaal-value-icon-{#MyAppVersion}.ico"; IconIndex: 0; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
 Filename: "{app}\vaal-value.exe"; Description: "Launch Vaal Value"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// Tell Explorer associations/icons changed so it drops cached
+// icons for this app instead of serving the pre-update one.
+procedure SHChangeNotify(wEventId: Integer; uFlags: Cardinal;
+  dwItem1: Integer; dwItem2: Integer);
+  external 'SHChangeNotify@shell32.dll stdcall';
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    SHChangeNotify($08000000, 0, 0, 0); // SHCNE_ASSOCCHANGED
+end;

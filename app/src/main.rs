@@ -68,6 +68,20 @@ const TRAY_MENU_SIZE: [f32; 2] = [168.0, 92.0];
 // Wide enough that the ready line never wraps/clips
 // (Leonardo: toast text looked broken at 304).
 const TOAST_SIZE: [f32; 2] = [344.0, 72.0];
+/// Hidden startup must be off every monitor, never bottom-right:
+/// eframe/winit can present the first frame before the pending
+/// ready toast is placed, and at [1500, 900] that frame was the
+/// overlay header fragment Leonardo saw (v0.2.0 screenshot).
+const HIDDEN_START_POSITION: [f32; 2] = [-10_000.0, -10_000.0];
+fn startup_position(open_settings_first: bool) -> [f32; 2] {
+    if open_settings_first { [280.0, 140.0] } else { HIDDEN_START_POSITION }
+}
+/// While the ready toast waits for PoE2 foreground the shared
+/// window renders blank, never the overlay header, so even a
+/// stray first presentation cannot leak a header fragment.
+fn toast_pending_renders_blank(toast_pending: bool, show_ready_toast: bool) -> bool {
+    toast_pending && !show_ready_toast
+}
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
 /// when opening. Blindly win32_show(SETTINGS) on every Menu press
@@ -5124,6 +5138,7 @@ impl eframe::App for App {
                 }
                 AppEvent::TrayOpen => {
                     log("tray open received in UI, forcing visible");
+                    self.toast_pending = false;
                     self.show_settings = false;
                     self.show_tray_menu = false;
                     self.overlay.settings_open = false;
@@ -5150,7 +5165,7 @@ impl eframe::App for App {
                     self.open_settings(ctx, "tray menu settings");
                 }
                 AppEvent::ReadyToast => {
-                    if !self.show_settings && !self.show_tray_menu && !self.show_ready_toast {
+                    if !self.show_settings && !self.show_tray_menu && !self.show_ready_toast && !self.overlay.visible {
                         // Wait for PoE2 foreground (Leonardo): the
                         // toast shows when he enters the game, on
                         // the game's monitor, not right away on
@@ -5309,11 +5324,15 @@ impl eframe::App for App {
         } else { self.toast_placed = false; }
         // Toast exact fit: no panel margin or border strip
         // leaving dark empty right/bottom (Leonardo).
-        let panel_margin = if self.show_ready_toast { 0.0 } else { d::APP_BORDER_WIDTH };
+        let panel_margin = if self.show_ready_toast
+            || toast_pending_renders_blank(self.toast_pending, self.show_ready_toast)
+            { 0.0 } else { d::APP_BORDER_WIDTH };
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)
             .stroke(egui::Stroke::new(panel_margin, BORDER))
             .inner_margin(egui::Margin::same(panel_margin))).show(ctx, |ui| {
-            if self.show_ready_toast {
+            if toast_pending_renders_blank(self.toast_pending, self.show_ready_toast) {
+                // Blank until PoE2 foreground places the toast.
+            } else if self.show_ready_toast {
                 self.ready_toast_ui(ui);
             } else if self.show_tray_menu {
                 self.tray_menu_ui(ui);
@@ -6381,8 +6400,7 @@ fn main() -> eframe::Result {
         // physical (log rect_after) over the Win32 168x92 rect:
         // huge empty space under Settings/Quit (Leonardo).
         .with_min_inner_size([120.0, 80.0])
-        .with_position(if open_settings_first { [280.0, 140.0] }
-            else if show_toast_first { [1500.0, 900.0] } else { [12.0, 12.0] })
+        .with_position(startup_position(open_settings_first))
         .with_decorations(false)
         .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
         .with_transparent(false)
@@ -6461,6 +6479,14 @@ fn main() -> eframe::Result {
                     Err(e) => log(&format!("HWND capture failed: {e:?}")),
                 }
             }
+            if !open_settings_first {
+                // Belt and braces with the offscreen start position:
+                // a later launch / --tray start is background only
+                // until PoE2 foreground places the ready toast, or
+                // a hotkey/tray action shows a real surface. No
+                // header fragment at the bottom-right before that.
+                win32_hide("startup background");
+            }
             // Give the input thread the egui context so a hotkey or
             // tray click can wake a hidden window immediately, and
             // keep waking periodically so queued events are drained
@@ -6497,6 +6523,19 @@ mod embedded_icon_tests {
             (super::VK_V, true), (super::VK_CONTROL, true),
         ]);
         assert_eq!(super::CHAT_SEND_KEYS, super::CHAT_OPEN_KEYS);
+    }
+
+    #[test] fn hidden_startup_never_shows_header_fragment() {
+        // Leonardo v0.2.0: toast itself landed correctly on PoE2
+        // focus, but before that a header fragment sat at the
+        // bottom-right of the game screen. That was the shared
+        // window's first frame at [1500, 900] rendering the
+        // overlay while the toast was still pending.
+        assert_eq!(super::startup_position(false), [-10_000.0, -10_000.0]);
+        assert_eq!(super::startup_position(true), [280.0, 140.0]);
+        assert!(super::toast_pending_renders_blank(true, false));
+        assert!(!super::toast_pending_renders_blank(true, true));
+        assert!(!super::toast_pending_renders_blank(false, false));
     }
 
     #[test] fn background_window_has_no_taskbar_button() {
@@ -6536,6 +6575,23 @@ mod embedded_icon_tests {
             if w == 0 { 256 } else { w }
         }).collect();
         assert_eq!(sizes, vec![16, 20, 24, 32, 40, 48, 64, 128, 256]);
+    }
+
+    #[test] fn installer_icon_path_is_versioned_against_cache() {
+        // Leonardo: icon still unfilled after the v0.1.96 fill
+        // update. Windows caches shortcut icons by path and the
+        // exe path never changes, so the installer must ship a
+        // versioned icon file, point shortcuts and Control Panel
+        // at it, delete old ones, and notify Explorer.
+        let iss = include_str!("../../installer/vaal-value.iss");
+        assert!(iss.contains("vaal-value-icon-{#MyAppVersion}.ico"));
+        assert!(iss.contains(
+            "UninstallDisplayIcon={app}\\vaal-value-icon-{#MyAppVersion}.ico"));
+        assert_eq!(iss.matches(
+            "IconFilename: \"{app}\\vaal-value-icon-{#MyAppVersion}.ico\"").count(), 2);
+        assert!(iss.contains("vaal-value-icon-*.ico"));
+        assert!(iss.contains("SHChangeNotify"));
+        assert!(!iss.contains("IconFilename: \"{app}\\vaal-value.exe\""));
     }
 
     #[test] fn origin_icons_decode() {

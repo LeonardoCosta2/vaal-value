@@ -1,3 +1,8 @@
+## 0.2.1
+
+- Windows icon cache busted on update (Leonardo: icon still unfilled after updating): Windows caches shortcut icons by path and the exe path never changes, so Explorer kept serving the old padded icon. The installer now ships the filled icon under a versioned filename, points the Start menu and desktop shortcuts and Control Panel at that new path, deletes old versioned icons, and notifies Explorer with SHChangeNotify after install.
+- No header fragment before the ready toast (Leonardo screenshot): the toast landed correctly once PoE2 got focus, but before that the shared window's first frame sat at the bottom-right of the game screen rendering the overlay header while the toast was still pending. Hidden launches now start offscreen on no monitor, the HWND is explicitly hidden in the creation callback, and while the toast waits for PoE2 foreground the window renders blank instead of the overlay. Tray open cancels a pending toast, and a second launch no longer queues one over an already visible overlay.
+
 ## 0.2.0
 
 - Ready toast only over the game (Leonardo): launching the app or launching it again no longer shows the toast on whatever monitor has focus. It waits pending and appears bottom center of the monitor Path of Exile 2 is on, only once PoE2 becomes the foreground window. Opening Settings, the tray menu or a price check cancels the pending toast. Toast text no longer wraps or clips, wider exact-fit card with one-line labels.
