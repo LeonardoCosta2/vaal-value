@@ -1402,6 +1402,16 @@ pub fn base_item_target_rarity(item: &Item) -> Option<&'static str> {
     }
 }
 
+/// Trade type for a base line. "Exceptional " is a quality
+/// variant prefix on the clipboard base (Exceptional Barbed
+/// Bracers), never a trade base type: sending it returned
+/// HTTP 400 Unknown item base type while EE2 searched
+/// Barbed Bracers, Normal, ilvl 81, Sockets 2, matched 272
+/// (Leonardo 2026-12-25; live sockets query matched 271).
+pub fn trade_type_base(base: &str) -> &str {
+    base.strip_prefix("Exceptional ").unwrap_or(base)
+}
+
 /// Search body with per-modifier stat filters when a stat index is
 /// available. Returns the body plus raw texts of enabled modifiers that
 /// could not be mapped (New mods), so the UI reports them instead of
@@ -1452,7 +1462,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         // Brotherhood, Unidentified, 54 matched).
         if item.name.is_empty() || item.name == item.base {
             if !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
-                query["type"] = json!(item.base);
+                query["type"] = json!(trade_type_base(&item.base));
             } else if let Some(cat) = category {
                 query["filters"]["type_filters"]["filters"]["category"] =
                     json!({ "option": cat });
@@ -1461,7 +1471,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             query["name"] = json!(item.name);
             if !item.base.is_empty() && item.base != item.name
                 && !CLASSES.contains(&item.base.as_str()) {
-                query["type"] = json!(item.base);
+                query["type"] = json!(trade_type_base(&item.base));
             }
         }
     } else if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
@@ -1473,7 +1483,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         // generic 1 Exalted listings (Leonardo 2026-12-25).
         if item.unidentified && !item.base.is_empty()
             && !CLASSES.contains(&item.base.as_str()) {
-            query["type"] = json!(item.base);
+            query["type"] = json!(trade_type_base(&item.base));
             // Rarity stays "nonunique" like EE2: exact rare
             // cut Crescent Dagger tier 2 from EE2's 8 to our
             // 2 (live 2026-12-25, see tier min below).
@@ -1486,7 +1496,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             // Flask/charm like EE2: exact base type (Ultimate
             // Mana Flask, 2887 matched), category alone mixes
             // every life/mana flask and charm base.
-            query["type"] = json!(item.base);
+            query["type"] = json!(trade_type_base(&item.base));
             if let Some(cat) = category {
                 query["filters"]["type_filters"]["filters"]["category"] =
                     json!({ "option": cat });
@@ -1501,7 +1511,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         } else if !is_currency_item(item) && !item.base.is_empty()
             && !CLASSES.contains(&item.base.as_str())
             && item.base != "Stackable Currency" {
-            query["type"] = json!(item.base);
+            query["type"] = json!(trade_type_base(&item.base));
         } else if let Some(cat) = category {
             query["filters"]["type_filters"]["filters"]["category"] =
                 json!({ "option": cat });
@@ -1526,7 +1536,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     } else { None };
     let base_mode = base_target.is_some();
     if let Some(target) = base_target {
-        query["type"] = json!(item.base);
+        query["type"] = json!(trade_type_base(&item.base));
         if let Some(o) = query.as_object_mut() { o.remove("name"); }
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": target } } });
@@ -1596,7 +1606,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     if tablet && item.rarity != "Unique"
         && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str())
         && item.base != "Tablet" && item.base != "Tablets" {
-        query["type"] = json!(item.base);
+        query["type"] = json!(trade_type_base(&item.base));
         if let Some(o) = query.as_object_mut() { o.remove("name"); }
         if let Some(f) = query["filters"].as_object_mut() {
             f.remove("type_filters");
@@ -1712,13 +1722,18 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // implicit/state filters, and 2 without the socket
     // filter. Veiled Ghoul Cry proved the same earlier:
     // socket filter matched 0, ilvl alone matched EE2.
+    // Own Normal item: EE2 Sockets chip filters (Barbed
+    // Bracers Sockets 2 matched 272; live total_augment_
+    // sockets>=2 matched 271). Base mode from a rare/magic
+    // item keeps name + ilvl only, and an explicit user
+    // socket edit always wins over the item count.
     let socket_min = match item.socket_filter_min {
         Some(v) => v,
+        None if item.rarity == "Normal" && item.sockets > 0 => Some(item.sockets),
         None => None,
     };
     if let Some(min) = socket_min {
-        // Normal base target is base name + item level only.
-        if base_target != Some("normal")
+        if !(base_target == Some("normal") && item.rarity != "Normal")
             && crate::parser::supports_sockets(&item.item_class) {
             // Sockets count is total sockets on the item,
             // filled or empty: rune_sockets counts only
@@ -2234,8 +2249,8 @@ pub fn parse_item_icon_from_data(v: &Value, item: &Item) -> Option<String> {
             if item.name != item.base && e["name"].as_str() == Some(item.name.as_str()) {
                 return Some(icon.into());
             }
-            if e["type"].as_str() == Some(item.base.as_str())
-                || e["text"].as_str() == Some(item.base.as_str()) {
+            if e["type"].as_str() == Some(trade_type_base(&item.base))
+                || e["text"].as_str() == Some(trade_type_base(&item.base)) {
                 base_icon = Some(icon.to_string());
             }
         }
@@ -2273,7 +2288,7 @@ pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
     if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
         names.push(item.name.clone());
     }
-    names.push(item.base.clone());
+    names.push(trade_type_base(&item.base).to_string());
     for name in names {
         // Race both art pages: serial page+image fetches took
         // over a second and the item box sat blank after the
@@ -3351,6 +3366,19 @@ mod waystone_currency_tests {
             assert!(ids(&body).is_empty(), "{body}");
             assert!(!is_generic_body(&it, &body), "normal base prices");
         }
+        // Exceptional Barbed Bracers (Leonardo 2026-12-25):
+        // EE2 type Barbed Bracers, Normal, ilvl 81, Sockets 2,
+        // matched 272. Ours sent the Exceptional base as type
+        // and GGG answered 400 Unknown item base type.
+        let gloves = parse_item("Item Class: Gloves\nRarity: Normal\nExceptional Barbed Bracers\n--------\nEvasion Rating: 163\n--------\nSockets: S S\n--------\nItem Level: 81");
+        assert_eq!(gloves.sockets, 2);
+        let (body, _) = search_body_with_stats(&gloves, Some(&idx));
+        assert_eq!(body["query"]["type"], "Barbed Bracers", "{body}");
+        assert_eq!(rarity(&body), "normal", "{body}");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 81);
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["total_augment_sockets"]["min"], 2, "{body}");
+        assert_eq!(trade_type_base("Exceptional Vile Robe"), "Vile Robe");
+        assert_eq!(trade_type_base("Vile Robe"), "Vile Robe");
     }
     #[test] fn sapphire_base_tab_exact_magic_empty_suffix() {
         let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
