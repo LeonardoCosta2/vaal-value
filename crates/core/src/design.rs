@@ -36,8 +36,12 @@ pub const LETTER_SPACING_EM: f32 = 0.04;
 pub const BUTTON_RADIUS: f32 = 4.0;
 /// Suggested price: currency image plus number only, no currency
 /// name, number sized proportionally to the image (Leonardo).
-pub const SUGGESTED_ICON_SIZE: f32 = 24.0;
-pub const SUGGESTED_FONT_SIZE: f32 = 24.0;
+pub const SUGGESTED_ICON_SIZE: f32 = 28.0;
+pub const SUGGESTED_FONT_SIZE: f32 = 28.0;
+/// Suggested column is one fixed slot beside the item text
+/// (Leonardo 2026-12-25): big price, Quick/Fair below it on
+/// one line, and the item name/info can never break into it.
+pub const SUGGESTED_WIDTH: f32 = 118.0;
 /// Verisium redesign (Leonardo approved 2026-12-25): official
 /// Expedition/Verisium art beside the centered title, reward
 /// cards, best card with a dark-green BEST PICK pill overlapping
@@ -118,14 +122,19 @@ pub const HEADER_CLOSE_HEIGHT: f32 = 26.0;
 pub const HEADER_CLOSE_GAP: f32 = 8.0;
 
 // .item
-pub const ITEM_PADDING: f32 = 18.0;
+pub const ITEM_PADDING: f32 = 12.0;
 pub const ITEM_BG: Rgb = (0x23, 0x2b, 0x3a);
-pub const ITEM_GRID_GAP: f32 = 16.0;
-/// Smaller item art (Leonardo 2026-12-25): everything fits,
-/// long name wraps in its own column, never into Suggested.
-pub const ITEM_IMG_BOX: f32 = 56.0;
-pub const ITEM_IMG_H: f32 = 84.0;
+pub const ITEM_GRID_GAP: f32 = 10.0;
+/// Compact header art (Leonardo 2026-12-25): smaller area,
+/// art zoomed inside it, long name wraps in its own column
+/// and never into the fixed Suggested slot. Labels sit on
+/// one full-width row under the header, sockets editable.
+pub const ITEM_IMG_BOX: f32 = 48.0;
+pub const ITEM_IMG_H: f32 = 72.0;
 pub const ITEM_IMG_MAX: f32 = 48.0;
+pub const ITEM_IMG_ZOOM: f32 = 1.3;
+pub const HEADER_LABEL_ROW_H: f32 = 26.0;
+pub const SOCKET_INPUT_WIDTH: f32 = 26.0;
 pub const ITEM_IMG_BG: Rgb = (0x23, 0x24, 0x2a);
 pub const ITEM_IMG_BORDER: Rgb = (0x48, 0x4c, 0x58);
 pub const ITEM_NAME_SIZE: f32 = 22.0; // h2, weight 700
@@ -476,7 +485,7 @@ pub fn compare_mod_row_height(_ours: Option<&str>, _theirs: Option<&str>,
 /// .item grid 1fr column: 64px img, auto meta, two 12px gaps,
 /// 12px padding each side.
 pub fn item_text_width(total: f32) -> f32 {
-    (total - ITEM_PADDING * 2.0 - ITEM_IMG_BOX - (META_WIDTH + 40.0) - ITEM_GRID_GAP * 2.0).max(80.0)
+    (total - ITEM_PADDING * 2.0 - ITEM_IMG_BOX - SUGGESTED_WIDTH - ITEM_GRID_GAP * 2.0).max(80.0)
 }
 /// .price grid 1fr column: three auto alt columns, three 22px
 /// gaps, 14px padding each side.
@@ -539,7 +548,10 @@ mod tests {
         assert_eq!(COMPARE_WIDTH, 560.0);
         let w = DESIGN_WIDTH;
         assert_eq!(ITEM_PADDING * 2.0 + ITEM_IMG_BOX + item_text_width(w)
-            + (META_WIDTH + 40.0) + ITEM_GRID_GAP * 2.0, w);
+            + SUGGESTED_WIDTH + ITEM_GRID_GAP * 2.0, w);
+        // Compact header: text column wide enough that name,
+        // grants and info stay on their own lines at 480.
+        assert_eq!(item_text_width(w), 270.0);
         assert_eq!(PRICE_PADDING_X * 2.0 + price_main_width(w)
             + PRICE_ALT_WIDTH * 3.0 + PRICE_GRID_GAP * 3.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + MOD_GRID_CHECK_COL + mod_text_width(w)
@@ -667,7 +679,10 @@ mod tests {
         assert_eq!(META_LINE_HEIGHT, 1.5);
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
         // Smaller header art, standardized mod type scale.
-        assert_eq!(ITEM_IMG_BOX, 56.0); assert_eq!(ITEM_IMG_H, 84.0);
+        assert_eq!(ITEM_IMG_BOX, 48.0); assert_eq!(ITEM_IMG_H, 72.0);
+        assert!(ITEM_IMG_ZOOM > 1.0);
+        assert_eq!(SUGGESTED_WIDTH, 118.0);
+        assert!(SUGGESTED_FONT_SIZE > PRICE_SUB_SIZE * 2.0);
         assert_eq!(MOD_LINE_SIZE, MOD_VAL_SIZE);
         assert_eq!(COMPARE_MOD_SIZE, MOD_FONT_SIZE);
         assert_eq!(ORIGIN_SIZE, TIER_FONT_SIZE);

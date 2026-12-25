@@ -443,6 +443,13 @@ struct App {
     mouse_leave: MouseLeaveTracker,
     dragging_header: bool,
     editing_filter: bool,
+    /// Editable Sockets number in the header label row
+    /// (Leonardo: click the number and type, like EE2).
+    /// Keyed by the item Arc so a new check reseeds it from
+    /// the item socket count; typing sets the min filter.
+    socket_input: String,
+    socket_input_for: usize,
+    socket_editing: bool,
     frame_count: u64,
     frame_window_start_ms: u64,
     last_frame_start_ms: u64,
@@ -1585,6 +1592,21 @@ fn draw_image_fit(ui: &egui::Ui, box_rect: egui::Rect, tex: &egui::TextureHandle
     let size = egui::vec2(tw as f32 * scale, th as f32 * scale);
     let rect = egui::Rect::from_center_size(box_rect.center(), size);
     ui.painter().image(tex.id(), rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE);
+}
+/// Item art zoomed inside its smaller header area, clipped
+/// to the box so the zoom never spills into the text or the
+/// Suggested slot (Leonardo compact header).
+fn draw_image_zoom(ui: &egui::Ui, box_rect: egui::Rect,
+                   tex: &egui::TextureHandle, zoom: f32) {
+    let [tw, th] = tex.size();
+    if tw == 0 || th == 0 { return; }
+    let scale = (box_rect.width() / tw as f32)
+        .min(box_rect.height() / th as f32) * zoom;
+    let size = egui::vec2(tw as f32 * scale, th as f32 * scale);
+    let rect = egui::Rect::from_center_size(box_rect.center(), size);
+    ui.painter().with_clip_rect(box_rect).image(tex.id(), rect,
         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         egui::Color32::WHITE);
 }
@@ -3025,10 +3047,13 @@ impl App {
         // truncated), then existing-design labels: rarity,
         // identified/unidentified tier, corrupted state.
         // Forgemark is not a label (EE2): it stays mod color.
+        // Compact: grants, base/ilvl and category each get
+        // one line in the wider text column when they fit;
+        // labels moved to their own full-width row below.
         let text_h = name_h
             + if item.grants_skill.is_some() {
-                d::GRANTS_MARGIN_TOP + 28.0 } else { 0.0 }
-            + d::ITEM_SUB_MARGIN_TOP + 28.0 + 6.0 + 28.0 + 8.0 + 26.0;
+                d::GRANTS_MARGIN_TOP + d::GRANTS_ICON_SIZE } else { 0.0 }
+            + d::ITEM_SUB_MARGIN_TOP + 16.0 + 4.0 + 16.0;
         let meta_lines = 1.0 + if state.estimate.is_some() { 1.0 } else { 0.0 }
             + if state.checked_at_unix > 0 || state.checking { 1.0 } else { 0.0 };
         // Trend block is fixed height: 18 row + 4 margin +
@@ -3038,17 +3063,32 @@ impl App {
         let trend_h = if state.unique_trend.is_some() { 40.0 } else { 0.0 };
         let meta_h = meta_lines * d::META_FONT_SIZE * d::META_LINE_HEIGHT + trend_h;
         let item_row_h = d::ITEM_IMG_H.max(text_h).max(meta_h);
+        // Seed the editable Sockets number per checked item.
+        let item_ptr_now = Arc::as_ptr(item) as usize;
+        if self.socket_input_for != item_ptr_now {
+            self.socket_input_for = item_ptr_now;
+            self.socket_input = item.socket_filter_min
+                .unwrap_or(item.sockets).to_string();
+        }
+        let mut socket_input = std::mem::take(&mut self.socket_input);
+        let mut socket_editing = false;
+        let mut socket_change: Option<Option<u32>> = None;
+        let supports_sockets =
+            vaal_core::parser::supports_sockets(&item.item_class);
         band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 // .itemimg 64x64, image max 60, centered in the row.
-                let (rect, _) = ui.allocate_exact_size(
+                let (cell_rect, _) = ui.allocate_exact_size(
                     egui::vec2(d::ITEM_IMG_BOX, item_row_h), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
+                // Exact compact art area, never a tall empty
+                // square: 48x72 centered in the row, art
+                // zoomed inside it and clipped.
+                let rect = egui::Rect::from_center_size(cell_rect.center(),
+                    egui::vec2(d::ITEM_IMG_BOX, d::ITEM_IMG_H));
+                ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
                 if let Some((_, tex)) = &self.item_tex {
-                    let img_box = egui::Rect::from_center_size(rect.center(),
-                        egui::vec2(d::ITEM_IMG_MAX, d::ITEM_IMG_H - 12.0));
-                    draw_image_fit(ui, img_box, tex);
+                    draw_image_zoom(ui, rect, tex, d::ITEM_IMG_ZOOM);
                 }
                 // Sockets overlay at bottom: rune images in socket circles.
                 let rune_names: Vec<String> = item.own_runes();
@@ -3061,13 +3101,16 @@ impl App {
                             .or_else(|| self.origin_icons.get("Rune")))
                         .collect();
                     let n = rune_texes.len() as f32;
-                    let start_x = rect.center().x - (n * 24.0 + (n - 1.0) * 4.0) / 2.0;
+                    let step = if n > 1.0 {
+                        ((d::ITEM_IMG_BOX - 20.0) / (n - 1.0)).min(22.0)
+                    } else { 0.0 };
+                    let start_x = rect.center().x - step * (n - 1.0) / 2.0;
                     for (i, tex) in rune_texes.iter().enumerate() {
-                        let c = egui::pos2(start_x + 12.0 + i as f32 * 28.0, rect.bottom() - 18.0);
-                        ui.painter().circle_filled(c, 12.0, egui::Color32::from_rgb(0x11,0x18,0x27));
-                        ui.painter().circle_stroke(c, 12.0, egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0x6f,0x81,0x99)));
+                        let c = egui::pos2(start_x + i as f32 * step, rect.bottom() - 12.0);
+                        ui.painter().circle_filled(c, 10.0, egui::Color32::from_rgb(0x11,0x18,0x27));
+                        ui.painter().circle_stroke(c, 10.0, egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0x6f,0x81,0x99)));
                         if let Some(tex) = tex {
-                            draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(18.0,18.0)), tex);
+                            draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(15.0,15.0)), tex);
                         }
                     }
                 }
@@ -3112,7 +3155,7 @@ impl App {
                     ui.add(egui::Label::new(txt(&sub,
                         d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
                         .wrap_mode(egui::TextWrapMode::Wrap));
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     let cat = trade::category_label(&item.item_class);
                     // Tablet header like EE2: exact base and
                     // corrupted state, never generic Category.
@@ -3127,7 +3170,6 @@ impl App {
                             else if item.corrupted { "Corrupted" }
                             else { "Not Corrupted" })]
                     } else { vec![format!("Category {cat}")] };
-                    if item.sockets > 0 { parts.push(format!("Sockets {}", item.sockets)); }
                     if !is_waystone {
                         if let Some(q) = item.quality {
                             parts.push(format!("Quality +{q}%"));
@@ -3135,41 +3177,10 @@ impl App {
                     }
                     ui.add(egui::Label::new(txt(&parts.join(" · "), 12.0, col(d::TOP_TEXT)))
                         .wrap_mode(egui::TextWrapMode::Wrap));
-                    ui.add_space(8.0);
-                    // Existing chip/label design only.
-                    let mut labels: Vec<(String, egui::Color32)> = Vec::new();
-                    if !item.rarity.is_empty() {
-                        labels.push((item.rarity.clone(), col(d::CHIP_HOT_COLOR)));
-                    }
-                    labels.push(if item.unidentified {
-                        (match item.unidentified_tier {
-                            Some(t) => format!("Unidentified Tier {t}"),
-                            None => "Unidentified".into(),
-                        }, col(d::CHIP_CORRUPT_COLOR))
-                    } else { ("Identified".into(), col(d::CHIP_COLOR)) });
-                    labels.push(if item.twice_corrupted {
-                        ("Twice Corrupted".into(), col(d::CHIP_CORRUPT_COLOR))
-                    } else if item.corrupted {
-                        ("Corrupted".into(), col(d::CHIP_CORRUPT_COLOR))
-                    } else { ("Not Corrupted".into(), col(d::CHIP_COLOR)) });
-                    let label_widths: Vec<f32> = labels.iter()
-                        .map(|(v, c)| chip_width(ui, None, v, *c)).collect();
-                    let label_rows = vaal_core::overlay::pack_chip_rows(
-                        &label_widths, d::item_text_width(total), d::PROPS_GAP);
-                    for (ri, row) in label_rows.iter().enumerate() {
-                        if ri > 0 { ui.add_space(d::PROPS_GAP); }
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing =
-                                egui::vec2(d::PROPS_GAP, 0.0);
-                            for &i in row {
-                                chip(ui, None, &labels[i].0, labels[i].1);
-                            }
-                        });
-                    }
                 });
                 ui.add_space(d::ITEM_GRID_GAP);
                 // Suggested right: currency img+number only, Quick/Fair one line.
-                cell(ui, d::META_WIDTH + 40.0, item_row_h,
+                cell(ui, d::SUGGESTED_WIDTH, item_row_h,
                     egui::Layout::top_down(egui::Align::Max), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     // 7-day trend, approved design 2026-12-25:
@@ -3188,7 +3199,7 @@ impl App {
                         // the price to the bottom. Order is
                         // chevron, number %, simple graph line.
                         let (trend_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(d::META_WIDTH + 40.0, 18.0),
+                            egui::vec2(d::SUGGESTED_WIDTH, 18.0),
                             egui::Sense::hover());
                         let mut row = ui.new_child(egui::UiBuilder::new()
                             .max_rect(trend_rect)
@@ -3199,8 +3210,8 @@ impl App {
                         // row: chevron, percent, a little space,
                         // then Volume X / hour, all one color.
                         let row_w = if trend.volume_per_hour.is_some() {
-                            d::META_WIDTH + 40.0 } else { 112.0 };
-                        row.add_space((d::META_WIDTH + 40.0 - row_w).max(0.0));
+                            d::SUGGESTED_WIDTH } else { 112.0 };
+                        row.add_space((d::SUGGESTED_WIDTH - row_w).max(0.0));
                         let (rect, _) = row.allocate_exact_size(
                             egui::vec2(15.0, 15.0), egui::Sense::hover());
                         lucide_icon_at(&mut row,
@@ -3253,7 +3264,86 @@ impl App {
                     }
                 });
             });
+            // Labels on ONE full-width row (Leonardo): rarity,
+            // identified/unidentified tier, corrupted state and
+            // the editable Sockets number, existing chip design.
+            // Forgemark is not a label (EE2): mod color only.
+            ui.add_space(8.0);
+            let (labels_rect, _) = ui.allocate_exact_size(
+                egui::vec2(total - d::ITEM_PADDING * 2.0,
+                    d::HEADER_LABEL_ROW_H), egui::Sense::hover());
+            let mut labels = ui.new_child(egui::UiBuilder::new()
+                .max_rect(labels_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)));
+            labels.spacing_mut().item_spacing =
+                egui::vec2(d::PROPS_GAP, 0.0);
+            if !item.rarity.is_empty() {
+                chip(&mut labels, None, &item.rarity, col(d::CHIP_HOT_COLOR));
+            }
+            if item.unidentified {
+                let v = match item.unidentified_tier {
+                    Some(t) => format!("Unidentified Tier {t}"),
+                    None => "Unidentified".into(),
+                };
+                chip(&mut labels, None, &v, col(d::CHIP_CORRUPT_COLOR));
+            } else {
+                chip(&mut labels, None, "Identified", col(d::CHIP_COLOR));
+            }
+            if item.twice_corrupted {
+                chip(&mut labels, None, "Twice Corrupted", col(d::CHIP_CORRUPT_COLOR));
+            } else if item.corrupted {
+                chip(&mut labels, None, "Corrupted", col(d::CHIP_CORRUPT_COLOR));
+            } else {
+                chip(&mut labels, None, "Not Corrupted", col(d::CHIP_COLOR));
+            }
+            if supports_sockets {
+                // Click the number and type the minimum, like
+                // EE2 Sockets: 2. Empty means Any.
+                egui::Frame::none().fill(col(d::CHIP_BG))
+                    .rounding(d::CHIP_RADIUS)
+                    .inner_margin(egui::Margin::symmetric(
+                        d::CHIP_PADDING_X, d::CHIP_PADDING_Y))
+                    .show(&mut labels, |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            ui.label(txt("Sockets: ", d::CHIP_FONT_SIZE,
+                                col(d::CHIP_COLOR)));
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut socket_input)
+                                    .font(inter_bold(d::CHIP_FONT_SIZE))
+                                    .text_color(col(d::CHIP_VALUE_COLOR))
+                                    .horizontal_align(egui::Align::Center)
+                                    .margin(egui::Margin::symmetric(2.0, 0.0))
+                                    .desired_width(d::SOCKET_INPUT_WIDTH)
+                                    .frame(false));
+                            socket_editing = resp.has_focus();
+                            if resp.changed() {
+                                socket_input.retain(|c| c.is_ascii_digit());
+                                socket_input.truncate(1);
+                                socket_change = Some(socket_input
+                                    .parse::<u32>().ok()
+                                    .map(|v| v.min(3)));
+                            }
+                        });
+                    });
+            }
         });
+        self.socket_input = socket_input;
+        self.socket_editing = socket_editing;
+        if let Some(min) = socket_change {
+            // Typing the socket number is a filter edit: mark
+            // dirty so Search appears (hover searches), and
+            // keep the edit cache in sync so a later mod edit
+            // never overwrites it with the old value.
+            let mut edited = (**item).clone();
+            edited.socket_filter_min = min;
+            if let Some((ptr, cached)) = &mut self.edit_cache {
+                if *ptr == item_ptr_now { cached.socket_filter_min = min; }
+            }
+            lock_state(&self.state).item = Some(Arc::new(edited));
+            self.filters_dirty = true;
+        }
         // .props chips only for extra properties; category line
         // covers the rest. Chips are measured and packed into
         // rows first: the last chip that would overflow wraps
@@ -3263,30 +3353,15 @@ impl App {
         // sits in the subtitle and the pseudo stats below carry
         // rarity/effectiveness/drop chance, so repeating them
         // as Q20 chips only pushed the prices off screen.
-        if !item.properties.is_empty() || is_waystone { band(ui, col(d::PROPS_BG), d::PROPS_PADDING_X, d::PROPS_PADDING_Y,
+        if !item.properties.is_empty() || item.waystone_tier.is_some()
+            || item.desecrated_item || item.mirrored || item.sanctified {
+            band(ui, col(d::PROPS_BG), d::PROPS_PADDING_X, d::PROPS_PADDING_Y,
              Some(col(d::PROPS_BORDER_TOP)), |ui| {
             let avail = total - d::PROPS_PADDING_X * 2.0;
             ui.set_width(avail);
             let mut chips: Vec<(Option<String>, String, egui::Color32)> = Vec::new();
-            if !is_waystone {
-                if let Some(il) = item.item_level {
-                    chips.push((Some("Item Level: ".into()), il.to_string(), col(d::CHIP_COLOR)));
-                }
-            }
             if let Some(t) = item.waystone_tier {
                 chips.push((Some("Waystone Tier: ".into()), t.to_string(), col(d::CHIP_HOT_COLOR)));
-            }
-            if !is_waystone {
-              if let Some(q) = item.quality {
-                let label = match &item.quality_kind {
-                    Some(kind) => format!("Quality ({kind}): "),
-                    None => "Quality: ".to_string(),
-                };
-                chips.push((Some(label), format!("+{q}%"), col(d::CHIP_HOT_COLOR)));
-              }
-            }
-            if item.sockets > 0 {
-                chips.push((Some("Sockets: ".into()), item.sockets.to_string(), col(d::CHIP_COLOR)));
             }
             // Forgemark/Bloodmark/fractured are not labels
             // (EE2, Leonardo): source shows as mod color/icon.
@@ -3415,36 +3490,9 @@ impl App {
                 });
                 ui.add_space(10.0);
             }
-            // Socket count selector Any/0/1/2/3 for every item
-            // that can carry sockets (Leonardo v0.1.38).
-            if vaal_core::parser::supports_sockets(&item_edit.item_class) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-                    ui.label(txt("Sockets min", 12.0, col(d::TOP_TEXT)));
-                    for (label, val) in [("Any", None), ("0", Some(0)),
-                        ("1", Some(1)), ("2", Some(2)), ("3", Some(3))] {
-                        let selected = item_edit.socket_filter_min == val;
-                        let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(if val.is_none() { 38.0 } else { 26.0 }, 24.0),
-                            egui::Sense::click());
-                        ui.painter().rect_filled(rect, d::BUTTON_RADIUS, if selected {
-                            egui::Color32::from_rgb(0x3a,0x4a,0x63)
-                        } else { col(d::MOD_INPUT_BG) });
-                        ui.painter().rect_stroke(rect, d::BUTTON_RADIUS, egui::Stroke::new(1.0_f32,
-                            if selected { egui::Color32::from_rgb(0xe8,0xc1,0x5a) }
-                            else { col(d::MOD_INPUT_BORDER) }));
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER,
-                            label, inter_bold(11.0),
-                            if selected { egui::Color32::WHITE } else { col(d::TOP_TEXT) });
-                        if resp.clicked() && !selected {
-                            item_edit.socket_filter_min = val; dirty = true;
-                        }
-                    }
-                    ui.label(txt(&format!("item has {}", item_edit.sockets),
-                        11.0, col(d::ORIGIN_COLOR)));
-                });
-                ui.add_space(10.0);
-            }
+            // Sockets minimum is typed in the header label
+            // row now (EE2 style), no selector row pushing
+            // the prices down.
             // Runes: one row side by side, image+name+checkbox,
             // no Min/Max (Leonardo v0.1.25).
             let rune_idx: Vec<usize> = item_edit.modifiers.iter().enumerate()
@@ -3662,7 +3710,7 @@ impl App {
             }
         }); }
         self.waystone_mods_expanded = waystone_expanded;
-        self.editing_filter = editing_filter;
+        self.editing_filter = editing_filter || self.socket_editing;
         if dirty {
             self.filters_dirty = true;
             let arc = Arc::new(item_edit.clone());
@@ -6479,6 +6527,7 @@ impl eframe::App for App {
         let was_pinned = self.overlay.pinned;
         if self.overlay.on_ctrl(ctrl_held(ctx),
             self.trade_hold.suppresses_hide()
+                || self.editing_filter || self.socket_editing
                 || self.show_ready_toast || self.toast_pending,
             now_ms()) {
             log("ctrl release hide");
@@ -8168,7 +8217,7 @@ fn main() -> eframe::Result {
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], edit_cache: None,
         mouse_leave: MouseLeaveTracker::default(),
-        dragging_header: false, editing_filter: false, trade_hold: Default::default(),
+        dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: 0, socket_editing: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(),
         login_rx: None, login_status: String::new(), login_paste: String::new() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
@@ -8417,13 +8466,26 @@ mod embedded_icon_tests {
         assert!(src.contains(r#"{:.0} %"#));
         // Fixed-height trend: exact rect, simple line only,
         // never pushes the price below the band.
-        assert!(src.contains("egui::vec2(d::META_WIDTH + 40.0, 18.0)"));
+        assert!(src.contains("egui::vec2(d::SUGGESTED_WIDTH, 18.0)"));
         assert!(!src.contains(concat!("convex_", "polygon")));
-        assert!(src.contains("110.0_f32.max(text_h).max(meta_h)"));
+        assert!(src.contains("d::ITEM_IMG_H.max(text_h).max(meta_h)"));
         // Currency volume (approved 2026-12-25): chevron,
         // percent, space, Volume X / hour in trend color.
         assert!(src.contains("Volume {} / hour"));
         assert!(src.contains("format_volume_per_hour(volume)"));
+    }
+
+    #[test] fn compact_header_labels_one_line_sockets_editable() {
+        // Leonardo 2026-12-25: labels all on one row, socket
+        // number typed like EE2, Suggested in a fixed slot,
+        // art zoomed in a smaller area, prices higher up.
+        let src = include_str!("main.rs");
+        assert!(src.contains("Labels on ONE full-width row"));
+        assert!(src.contains("draw_image_zoom(ui, rect, tex, d::ITEM_IMG_ZOOM)"));
+        assert!(src.contains("cell(ui, d::SUGGESTED_WIDTH, item_row_h,"));
+        assert!(src.contains("TextEdit::singleline(&mut socket_input)"));
+        assert!(src.contains("edited.socket_filter_min = min;"));
+        assert!(!src.contains(concat!("\"Sockets ", "min\"")));
     }
 
     #[test] fn money_text_centers_visible_glyphs_not_line_box() {
