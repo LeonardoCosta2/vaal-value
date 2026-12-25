@@ -1,3 +1,8 @@
+## 0.1.99
+
+- Verisium buttons pinned to the bottom like the item overlay (Leonardo screenshot): the body now reserves its full height even with only two rewards, so Wiki, PoEDB and Craft of Exile sit at the bottom instead of floating under the rows.
+- No Why this price on the Verisium pillar; Craft of Exile takes its place there, and the item overlay gains Craft of Exile too, Wiki, PoEDB, Craft of Exile, Why this price. The button opens Craft of Exile in PoE2 mode, craftofexile.com/?game=poe2, verified live showing Path of Exile 2, Conquerors of Wraeclast, patch 1.0 data, never PoE1 mode.
+
 ## 0.1.96
 
 - App icon fills its slot like Exiled Exchange (Leonardo screenshot): the Vaal Cultivation Orb art is cropped to its real alpha edge with the transparent padding removed, then regenerated at every Windows size (16, 20, 24, 32, 40, 48, 64, 128 and 256) in icon.ico, with small sizes sharpened. The same filled art feeds the exe resource, tray, window, installer setup icon, Control Panel and shortcuts, and shortcuts now point at the exe icon itself so Windows does not keep serving a cached small icon from the old icon.ico path.

@@ -42,7 +42,7 @@ Holding Ctrl holds the overlay open even when you move the mouse out of it. Rele
 4. Check or uncheck modifiers, adjust Min and Max, then hover Search to search again. You do not need to click, entering the button already searches. Clicking works too.
 5. Hover the eye on a listing to open the quick preview comparing your item with that listing: runes, total defence or DPS, tiers on both sides, and roll differences.
 6. If the listing is instant buyout from another player, the quick preview shows the seller name with Travel to Hideout aligned to the right, so you can go to the seller's hideout and buy it. Your own listing gets a Yours badge and no travel button.
-7. Trade opens the exact search on the official trade site. Wiki and PoEDB open the item pages. Why this price explains the suggestion.
+7. Trade opens the exact search on the official trade site. Wiki and PoEDB open the item pages. Craft of Exile opens the Craft of Exile crafting calculator in PoE2 mode. Why this price explains the suggestion. On the Verisium pillar the bottom buttons are Wiki, PoEDB and Craft of Exile, with no Why this price.
 
 ### How search thinks
 

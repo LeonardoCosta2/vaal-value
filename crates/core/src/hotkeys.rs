@@ -184,9 +184,19 @@ pub fn wiki_url(item_name: &str) -> String {
     format!("https://www.poe2wiki.net/wiki/{slug}")
 }
 
+/// Craft of Exile in PoE2 mode, verified live 2026-12-25:
+/// craftofexile.com/?game=poe2 opens Path of Exile 2,
+/// Conquerors of Wraeclast, patch 1.0 data. Without ?game=poe2
+/// it can land on PoE1.
+pub const CRAFT_OF_EXILE_URL: &str = "https://www.craftofexile.com/?game=poe2";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn craft_of_exile_opens_poe2_site() {
+        assert_eq!(CRAFT_OF_EXILE_URL, "https://www.craftofexile.com/?game=poe2");
+    }
 
     #[test] fn defaults_are_distinct_actions() {
         let s = Settings::default();

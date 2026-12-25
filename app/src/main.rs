@@ -1911,38 +1911,54 @@ impl App {
         // No scrollbar on the overlay itself (Leonardo): header,
         // item, mods and bottom bar stay fixed; only the price
         // list inside overlay_body scrolls.
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), body_h),
-            egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            self.overlay_body(ui);
-        });
+        // Reserve the full body height even when the content is
+        // short (Verisium with two rewards): allocate_ui shrank to
+        // content and pulled the bottom bar up under the rows
+        // instead of pinning it to the bottom like the overlay
+        // (Leonardo screenshot).
+        let (body_rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), body_h), egui::Sense::hover());
+        let mut body_ui = ui.child_ui(body_rect,
+            egui::Layout::top_down(egui::Align::Min), None);
+        body_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        self.overlay_body(&mut body_ui);
         self.bottom_bar(ui);
     }
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
         let total = ui.available_width();
-        let base = {
+        let (base, expedition) = {
             let st = lock_state(&self.state);
-            if st.expedition.is_some() { "Expedition".to_string() }
-            else { st.item.as_ref().map(|i| i.base.clone()).unwrap_or_default() }
+            if st.expedition.is_some() { ("Expedition".to_string(), true) }
+            else { (st.item.as_ref().map(|i| i.base.clone()).unwrap_or_default(), false) }
+        };
+        // Verisium has no Why this price (Leonardo): Wiki, PoEDB
+        // and Craft of Exile. The item overlay keeps Why and gains
+        // Craft of Exile too.
+        let labels: &[&str] = if expedition {
+            &["Wiki", "PoEDB", "Craft of Exile"]
+        } else {
+            &["Wiki", "PoEDB", "Craft of Exile", "Why this price?"]
         };
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 12.0,
              Some(col(d::PANEL_BORDER)), |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
-            let bw = (total - d::PANEL_PADDING_X * 2.0 - 16.0) / 3.0;
+            let bw = (total - d::PANEL_PADDING_X * 2.0
+                - 8.0 * (labels.len() as f32 - 1.0)) / labels.len() as f32;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                for (i, label) in ["Wiki", "PoEDB", "Why this price?"].iter().enumerate() {
+                for (i, label) in labels.iter().enumerate() {
                     if i > 0 { ui.add_space(8.0); }
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click());
                     let resp = pointer(resp);
                     ui.painter().rect_filled(rect, d::BUTTON_RADIUS, egui::Color32::from_rgb(0x3a,0x4a,0x63));
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
-                        inter(13.0), egui::Color32::WHITE);
+                        inter(if labels.len() > 3 { 12.0 } else { 13.0 }),
+                        egui::Color32::WHITE);
                     if resp.clicked() && !base.is_empty() {
                         match *label {
                             "Wiki" => open_url(&hotkeys::wiki_url(&base)),
                             "PoEDB" => open_url(&format!("https://poe2db.tw/us/{}", base.replace(' ', "_"))),
+                            "Craft of Exile" => open_url(hotkeys::CRAFT_OF_EXILE_URL),
                             _ => { let v = !lock_state(&self.state).why_open; lock_state(&self.state).why_open = v; }
                         }
                     }
@@ -1963,10 +1979,6 @@ impl App {
             ui.label(txt("Expedition reward · live prices", 13.0, col(d::ITEM_SUB_COLOR)));
             ui.add_space(6.0);
             ui.label(txt(&exp.status, 12.0, col(d::TOP_TEXT)));
-            if state.why_open {
-                ui.add_space(4.0);
-                ui.label(txt("Prices checked live when you pressed Alt+E. Best is the highest total value, quantity included. Unpriced rows never get an invented price.", 11.0, col(d::TOP_TEXT)));
-            }
         });
         if exp.checking {
             band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
