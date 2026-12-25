@@ -1897,7 +1897,7 @@ impl App {
                 st.max = wm.max;
             }
             // EE2 pseudo row replaces separate resistance rows.
-            let pseudo = vaal_core::stats::pseudo_resistance(&item_edit.modifiers);
+            let pseudo = vaal_core::stats::pseudo_resistance_for(&item_edit.modifiers, &item_edit.item_class);
             if let Some((total_res, default_min)) = pseudo {
                 let mut pm = vaal_core::parser::Modifier {
                     raw: format!("{total_res:.0}% total Elemental Resistance"),

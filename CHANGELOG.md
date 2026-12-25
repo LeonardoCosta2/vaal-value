@@ -1,3 +1,6 @@
+## 0.1.75
+- Body armour search aligned to EE (Apocalypse Suit: 3 stats, ES841 min 789, pseudo 48 min 47, chaos 19 min 17, matched 261). Total defence equipment min is now about 6.2% slack instead of 90% (841 to 789, not 756), pseudo total elemental resistance min is total minus one on body/helmet/boots (48 to 47) while jewellery keeps the EE2 90% min (Fate Nail 58 to 52), chaos min 17 already matched. Overlay pseudo row shows the same min the query sends.
+
 ## 0.1.74
 - Waystone search like EE2 (Dark Route screenshot: EE2 matched 4, our AND of all 8 explicit mods matched 1). Waystones now show the EE2 pseudo rows checked by default with min = value, Monster Pack Size, Waystone Drop Chance, Item Rarity, Monster Rarity, Monster Effectiveness and the pseudo modifier count, searched as official map_filters (map_packsize, map_bonus, map_iir, map_rare_monsters, map_magic_monsters) plus pseudo.pseudo_number_of_affix_mods, exact tier min=max kept. Explicit waystone mods start unchecked, user re-checks any of them. Live official trade proof: the Dark Route query matches exactly 4 instant, same as EE2; corrupted=false zeroed it live, so waystones send no corrupted state.
 - Base item row and mode removed for waystones, tablets, currency, gems and wombgifts, where there is no crafting base to find.

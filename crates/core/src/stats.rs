@@ -55,6 +55,14 @@ fn preferred_kinds(origin: &Origin) -> &'static [&'static str] {
 /// fire): marking resistance searches the total, separate types
 /// only when the user turns pseudo off (Leonardo v0.1.38).
 pub fn pseudo_resistance(mods: &[Modifier]) -> Option<(f64, f64)> {
+    pseudo_resistance_for(mods, "")
+}
+
+/// EE body search (Apocalypse Suit): pseudo 48 min 47, total
+/// minus one on defence-total armour, while jewellery keeps
+/// the EE2 90% min (Fate Nail pseudo 58 min 52).
+pub fn pseudo_resistance_for(mods: &[Modifier], item_class: &str)
+    -> Option<(f64, f64)> {
     let res: Vec<&Modifier> = mods.iter().filter(|m|
         (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
          || m.name.contains("Lightning Resistance"))
@@ -63,7 +71,12 @@ pub fn pseudo_resistance(mods: &[Modifier]) -> Option<(f64, f64)> {
         if m.name.contains("Fire") {"fire"} else if m.name.contains("Cold") {"cold"} else {"lightning"}).collect();
     if types.is_empty() { return None; }
     let total: f64 = res.iter().filter_map(|m| m.value).sum();
-    Some((total, (total * 0.9).round()))
+    let min = if matches!(item_class, "Body Armours" | "Helmets" | "Boots") {
+        (total - 1.0).max(0.0)
+    } else {
+        (total * 0.9).round()
+    };
+    Some((total, min))
 }
 impl StatIndex {
     pub fn from_stats_json(v: &Value) -> Self {
@@ -210,7 +223,9 @@ impl StatIndex {
                 .find(|c| c.kind=="pseudo" && c.id.contains("total_elemental_resistance"))
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "pseudo.pseudo_total_elemental_resistance".into());
-            merged.push((id, Some(pseudo_min.unwrap_or_else(|| (total*0.9).round())), None));
+            let default_min = pseudo_resistance_for(mods, item_class)
+                .map(|(_, m)| m).unwrap_or_else(|| (total * 0.9).round());
+            merged.push((id, Some(pseudo_min.unwrap_or(default_min)), None));
         }
         for m in mods.iter().filter(|m| m.enabled) {
             if use_pseudo && (m.name.contains("Fire Resistance")

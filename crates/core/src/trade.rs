@@ -948,7 +948,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             };
             let q20 = prop.at_quality_20_from(item.quality);
             if q20 > 0.0 {
-                equipment[key] = json!({ "min": (q20 * 0.9).floor() });
+                // EE body search: ES841 min 789 (about 6.2%
+                // slack, not our old 90% = 756).
+                equipment[key] = json!({ "min": (q20 * 0.938).ceil() });
             }
         }
     }
@@ -1873,7 +1875,9 @@ mod waystone_currency_tests {
         // App suggested 15 Divine from 7 exact-shape listings
         // (2,14,15,18,20,20,355). Live official trade audit
         // 2026-12-24: es>=757 + pseudo>=43 + chaos>=17 matched
-        // 292 instant, cheapest 2,2,2,4,4,4,4,4,4,5 Divine;
+        // 292 instant, cheapest 2,2,2,4,4,4,4,4,4,5 Divine.
+        // EE search aligns tighter: ES841 min 789, pseudo 48
+        // min 47, chaos 19 min 17, 3 stats matched 261.
         // without chaos 4638 from 4 Chaos. Default query must
         // be total ES + pseudo + chaos, split components and
         // hybrid rune unchecked (rune already inside 841).
@@ -1900,13 +1904,13 @@ mod waystone_currency_tests {
         let (body, unmapped)=search_body_with_stats(&item,Some(&idx));
         assert!(unmapped.is_empty(), "{unmapped:?}");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"armour.chest");
-        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],756.0,
-            "90% of Q20 841 {body}");
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],789.0,
+            "EE ES841 min 789 {body}");
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         let got: Vec<(&str,f64)>=filters.iter()
             .map(|f|(f["id"].as_str().unwrap(),f["value"]["min"].as_f64().unwrap())).collect();
         assert_eq!(got, vec![
-            ("pseudo.pseudo_total_elemental_resistance",43.0),
+            ("pseudo.pseudo_total_elemental_resistance",47.0),
             ("explicit.stat_2923486259",17.0)], "{body}");
     }
     #[test] fn granted_skill_unchecked_default_check_exact_level() {
