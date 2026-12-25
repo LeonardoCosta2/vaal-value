@@ -1698,21 +1698,22 @@ fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Respo
     resp
 }
 
-/// Chat macro timing (v0.1.81): Leonardo could watch the old
-/// 60ms + 60ms version open the chat. Keep only the smallest
-/// pauses the game needs to focus chat and register the paste,
-/// and send each key group as one Win32 SendInput batch instead
-/// of initializing Enigo and issuing every key separately.
-const CHAT_OPEN_DELAY_MS: u64 = 12;
-const CHAT_PASTE_DELAY_MS: u64 = 4;
+/// Chat macro (Leonardo 2026-12-25): in Exiled Exchange the
+/// chat never visibly opens on F5. Our 12ms + 4ms pauses gave
+/// the game frames to render the open chat between Enter,
+/// paste and Enter. The whole sequence now goes out as ONE
+/// SendInput batch with zero pauses, so the game drains
+/// open, paste and send from its input queue before the next
+/// rendered frame and the chat is never drawn.
 const VK_RETURN: u16 = 0x0D;
 const VK_CONTROL: u16 = 0x11;
 const VK_V: u16 = 0x56;
-const CHAT_OPEN_KEYS: &[(u16, bool)] = &[(VK_RETURN, false), (VK_RETURN, true)];
-const CHAT_PASTE_KEYS: &[(u16, bool)] = &[
-    (VK_CONTROL, false), (VK_V, false), (VK_V, true), (VK_CONTROL, true),
+const CHAT_MACRO_KEYS: &[(u16, bool)] = &[
+    (VK_RETURN, false), (VK_RETURN, true),
+    (VK_CONTROL, false), (VK_V, false),
+    (VK_V, true), (VK_CONTROL, true),
+    (VK_RETURN, false), (VK_RETURN, true),
 ];
-const CHAT_SEND_KEYS: &[(u16, bool)] = &[(VK_RETURN, false), (VK_RETURN, true)];
 
 #[cfg(windows)]
 fn send_key_batch(keys: &[(u16, bool)]) -> u32 {
@@ -1763,8 +1764,10 @@ fn send_key_batch(keys: &[(u16, bool)]) -> u32 {
 }
 
 /// Send a chat command: clipboard first, then Enter, Ctrl+V and
-/// Enter in three immediate SendInput batches. Windows only; the
-/// key press is the user's explicit trigger, nothing sends alone.
+/// Enter as one single SendInput batch with no pauses, so the
+/// chat opens and sends inside one input drain and is never
+/// rendered. Windows only; the key press is the user's explicit
+/// trigger, nothing sends alone.
 fn send_chat_command(text: &str) {
     let started = std::time::Instant::now();
     if let Ok(mut clip) = arboard::Clipboard::new() {
@@ -1772,26 +1775,10 @@ fn send_chat_command(text: &str) {
     }
     #[cfg(windows)]
     {
-        // Precise short wait: Windows thread sleep rounds a few
-        // milliseconds up to the timer tick, which is exactly the
-        // visible pause Leonardo saw. Spinning this dedicated
-        // macro thread for at most 16ms total costs nothing.
-        let wait_ms = |ms: u64| {
-            let until = std::time::Instant::now()
-                + std::time::Duration::from_millis(ms);
-            while std::time::Instant::now() < until {
-                std::hint::spin_loop();
-            }
-        };
-        let opened = send_key_batch(CHAT_OPEN_KEYS);
-        wait_ms(CHAT_OPEN_DELAY_MS);
-        let pasted = send_key_batch(CHAT_PASTE_KEYS);
-        wait_ms(CHAT_PASTE_DELAY_MS);
-        let sent = send_key_batch(CHAT_SEND_KEYS);
+        let sent = send_key_batch(CHAT_MACRO_KEYS);
         log(&format!(
-            "chat command macro sent open={opened}/{} paste={pasted}/{} send={sent}/{} elapsed_ms={}",
-            CHAT_OPEN_KEYS.len(), CHAT_PASTE_KEYS.len(), CHAT_SEND_KEYS.len(),
-            started.elapsed().as_millis()));
+            "chat command macro sent one_batch={sent}/{} elapsed_ms={}",
+            CHAT_MACRO_KEYS.len(), started.elapsed().as_millis()));
     }
     #[cfg(not(windows))]
     let _ = started;
@@ -8689,18 +8676,21 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod embedded_icon_tests {
-    #[test] fn chat_macro_is_batched_and_nearly_instant() {
-        // Regression for Leonardo watching F5 open the chat:
-        // fixed pauses stay far below one visible beat, and the
-        // whole macro is only three batched key groups.
-        assert!(super::CHAT_OPEN_DELAY_MS + super::CHAT_PASTE_DELAY_MS <= 16);
-        assert_eq!(super::CHAT_OPEN_KEYS,
-                   &[(super::VK_RETURN, false), (super::VK_RETURN, true)]);
-        assert_eq!(super::CHAT_PASTE_KEYS, &[
+    #[test] fn chat_macro_is_one_batch_with_no_pauses() {
+        // Regression for Leonardo watching F5 open the chat
+        // while Exiled Exchange never shows it: any pause
+        // between Enter, paste and Enter lets the game render
+        // the open chat. The macro is one key sequence sent in
+        // a single SendInput batch, open, paste, send.
+        assert_eq!(super::CHAT_MACRO_KEYS, &[
+            (super::VK_RETURN, false), (super::VK_RETURN, true),
             (super::VK_CONTROL, false), (super::VK_V, false),
             (super::VK_V, true), (super::VK_CONTROL, true),
+            (super::VK_RETURN, false), (super::VK_RETURN, true),
         ]);
-        assert_eq!(super::CHAT_SEND_KEYS, super::CHAT_OPEN_KEYS);
+        let src = include_str!("main.rs");
+        assert!(!src.contains(concat!("CHAT_OPEN_", "DELAY_MS")));
+        assert!(!src.contains(concat!("CHAT_PASTE_", "DELAY_MS")));
     }
 
     #[test] fn hidden_startup_never_shows_header_fragment() {
