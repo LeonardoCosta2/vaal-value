@@ -3239,8 +3239,12 @@ impl App {
             }
             let mut header_labels: Vec<HeaderLabel> = Vec::new();
             if !item.rarity.is_empty() {
+                // Rarity label wears the same color as the
+                // item name (Leonardo screenshot: Magic name
+                // blue, Magic label still yellow).
                 header_labels.push(HeaderLabel::Chip(
-                    item.rarity.clone(), col(d::CHIP_HOT_COLOR)));
+                    item.rarity.clone(),
+                    col(d::rarity_name_color(&item.rarity))));
             }
             if item.unidentified {
                 let v = match item.unidentified_tier {

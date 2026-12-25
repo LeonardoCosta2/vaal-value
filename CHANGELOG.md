@@ -1,3 +1,6 @@
+## 0.4.34
+- Magic label blue like the item name (Leonardo screenshot: Hoarder's Sapphire Ring name blue, Magic chip still yellow): the header rarity label now uses the same rarity color as the name, Magic blue, Normal gray, Unique orange, Rare gold.
+
 ## 0.4.33
 - Socket quantity typing fixed (Leonardo: typing in the Sockets number behaved strangely): clicking the number selects the old value whole and typing a digit replaces it on either cursor side, instead of appending then truncating back to the old digit. Empty stays Any, values clamp to 3 in the display itself, non-digits never dirty the filter, Enter commits and releases focus, and the input keeps a stable id so header label wrapping never drops focus mid-type.
 - Search button aligned with Trade (Leonardo screenshot): Search no longer floats in its own band above the listings, it sits in the matched/Instant header row beside Trade on the same baseline, same button colors and height, hover-to-search and click unchanged.
