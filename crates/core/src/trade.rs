@@ -1401,10 +1401,9 @@ mod waystone_currency_tests {
         assert!(body["query"].get("type").is_none(), "{body}");
         assert!(body["query"].get("name").is_none());
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"weapon.staff");
-        // Granted skill is a checked differential filter by
-        // default (v0.1.68); without a stat index it cannot
-        // enter the body yet.
-        assert!(item.grants_skill_enabled);
+        // Granted skill always starts unchecked (Leonardo);
+        // without a stat index it cannot enter the body yet.
+        assert!(!item.grants_skill_enabled);
         assert!(!body.to_string().contains("Lightning Bolt"), "{body}");
         let enabled: Vec<(&str, Option<f64>)> = item.modifiers.iter()
             .filter(|m| m.enabled).map(|m| (m.name.as_str(), m.min)).collect();
@@ -1438,8 +1437,10 @@ mod waystone_currency_tests {
             ("explicit.stat_2886964002", 67.0),
             ("explicit.stat_3398787959", 44.0),
             ("explicit.stat_1368271171", 28.0),
-            ("explicit.stat_2891184298", 39.0),
-            ("skill.lightning_bolt", 18.0)], "{body2}");
+            ("explicit.stat_2891184298", 39.0)], "{body2}");
+        // Granted skill unchecked by default: no skill filter
+        // until Leonardo checks the option himself.
+        assert!(!got.iter().any(|(id, _)| id.starts_with("skill.")), "{body2}");
         // Listing parse: Divine instant rows price, Waystone1 row
         // is kept and named but never invalidates Divine pricing.
         let v = json!({"result":[
@@ -1607,13 +1608,14 @@ mod waystone_currency_tests {
         assert!(ids.contains(&"implicit.stat_2891184298"));
         assert!(ids.contains(&"explicit.stat_789117908"));
     }
-    #[test] fn granted_skill_checked_exact_level_uncheck_removes() {
-        // Belt Purity of Ice differential (Leonardo): checked
-        // by default with exact skill+level stat, unchecking
-        // removes it from the query entirely.
+    #[test] fn granted_skill_unchecked_default_check_exact_level() {
+        // Belt Purity of Ice differential (Leonardo): always
+        // starts unchecked, checking searches the exact
+        // skill+level stat, unchecking removes it entirely.
         let t="Item Class: Belts\nRarity: Rare\nVictory Tether\nInvoking Belt\n--------\nGrants Skill: Level 12 Purity of Ice\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\nHas 1 Charm Slot";
         let mut it=parse_item(t);
-        assert!(it.grants_skill_enabled, "checked by default");
+        assert!(!it.grants_skill_enabled, "always starts unchecked");
+        it.grants_skill_enabled=true;
         let v=json!({"result":[
             {"id":"skill","entries":[
                 {"id":"skill.purity_of_ice","text":"Grants Skill: Level # Purity of Ice","type":"skill"}]},

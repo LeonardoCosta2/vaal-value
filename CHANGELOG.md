@@ -1,3 +1,8 @@
+## 0.1.70
+- Honour amulet suggestion still 14 Chaos on v0.1.69, real cause from Leonardo's PC log: v0.1.69 was installed and running, but the comparable filter excluded 5 of the 6 photo listings as "quality-boosted roll beyond range" because their rolls beat his tier ranges (better ES/evasion tiers, catalyst quality), leaving only the stale 15 Chaos 4d listing to price it. A roll above the checked item's tier range is comparable market now, the search mins already gate it; only Maximum Quality essence (Breach rings) still excludes. That amulet suggests near the fresh 4 Divine cluster.
+- Granted skill option always starts unchecked; checking it searches the exact skill and level.
+- Granted skill modifier row: skill icon on the same line as the name, no origin line below, saving a row of height.
+
 ## 0.1.69
 - Suggested price precision (Honour amulet: listings 5 Chaos 1d, 15 Chaos 4d, 1 Divine 6d, 4 Divine 4h, 5 Divine 55m, 35 Divine 7h suggested 14 Chaos; listings were pulled correctly, only the suggestion was wrong). Fresh listings anchor the market: stale over 3 days drop out when two or more fresh exist, fair value is an age-and-instant weighted median, isolated far-under listings are bait and leave the sample entirely (three fresh listings are enough to judge, repeat while the next cheapest is still isolated), a fresh cluster floors the suggestion at 88% of the cheapest fresh comparable, and display currency follows the fresh anchor listing instead of a stale-currency majority. That amulet now suggests 4.1 Divine, Quick 3.7, Fair 4.5.
 

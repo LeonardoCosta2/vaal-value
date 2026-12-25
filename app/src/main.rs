@@ -1804,9 +1804,9 @@ impl App {
                 });
                 ui.add_space(22.0);
             }
-            // Granted skill differential row: checked by
-            // default, exact skill and level in the search.
-            // Uncheck widens, Search appears and hover searches.
+            // Granted skill differential row: always starts
+            // unchecked, checking searches exact skill and level.
+            // Search appears on edit and hover searches.
             if !item_edit.item_class.contains("Gems") {
                 if let Some(skill) = item_edit.grants_skill.clone() {
                     let label = match item_edit.grants_skill_level {
@@ -2947,22 +2947,38 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             else if special { col(d::origin_color(m.origin.label())) }
             else { col(d::MOD_LINE_COLOR) };
         let reserve = if m.tier.is_some() { 42.0 } else { 0.0 };
+        // Granted skill: icon on the SAME line as the name and
+        // no origin line below, saving a full row of height
+        // (Leonardo). Other origins keep icon + label below.
+        let is_grants = m.all_origins().iter()
+            .any(|o| *o == Origin::GrantsSkill);
+        let icon_w = if is_grants && !origin_texes.is_empty() { 24.0 } else { 0.0 };
         let mut job = mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest);
-        job.wrap.max_width = (text_w - reserve).max(40.0);
+        job.wrap.max_width = (text_w - reserve - icon_w).max(40.0);
         let galley = ui.fonts(|f| f.layout_job(job));
         let name_h = galley.size().y.max(18.0);
-        let mod_h = name_h + d::ORIGIN_MARGIN_TOP
-            + d::ORIGIN_SIZE * d::LINE_HEIGHT_NORMAL;
+        let mod_h = if is_grants { name_h } else {
+            name_h + d::ORIGIN_MARGIN_TOP
+                + d::ORIGIN_SIZE * d::LINE_HEIGHT_NORMAL
+        };
         cell(ui, text_w, mod_h.max(d::MOD_INPUT_HEIGHT),
             egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(text_w, name_h), egui::Sense::hover());
-            ui.painter().galley(rect.min, galley.clone(), rest);
+            if icon_w > 0.0 {
+                if let Some(tex) = origin_texes.first() {
+                    draw_image_fit(ui, egui::Rect::from_min_size(
+                        rect.min, egui::vec2(18.0, 18.0)), tex);
+                }
+            }
+            ui.painter().galley(
+                egui::pos2(rect.min.x + icon_w, rect.min.y),
+                galley.clone(), rest);
             if let Some(tier) = m.tier {
                 let last = galley.rows.last();
                 let (end_x, row_y) = match last {
-                    Some(r) => (rect.min.x + r.rect.max.x,
+                    Some(r) => (rect.min.x + icon_w + r.rect.max.x,
                                 rect.min.y + r.rect.min.y),
                     None => (rect.min.x, rect.min.y),
                 };
@@ -2981,6 +2997,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 ui.painter().text(chip.center(), egui::Align2::CENTER_CENTER,
                     label, inter_bold(d::TIER_FONT_SIZE), col(text));
             }
+            if !is_grants {
             ui.add_space(d::ORIGIN_MARGIN_TOP);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -3017,6 +3034,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                         d::ORIGIN_SIZE, col(d::RANGE_COLOR)));
                 }
             });
+            }
         });
         ui.add_space(d::MOD_GRID_GAP);
         if m.value.is_none() {

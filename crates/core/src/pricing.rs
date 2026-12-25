@@ -149,34 +149,16 @@ pub fn noncomparable_reason(item: &Item, listing: &Listing) -> Option<&'static s
         .any(|l| l.to_lowercase().contains("maximum quality")) {
         return Some("maximum quality essence, user item has none");
     }
-    // Catalyst quality alone never excludes: belt listings with
-    // resistance quality are the comparable market for a belt
-    // whose pseudo total they must already meet (Pain Lash, 5
-    // matched, no suggested price, Leonardo v0.1.64). Maximum
-    // quality essence and beyond-range rolls below still exclude.
-    // Quality-boosted roll past the natural range top (implicit
-    // 14% cast on a 7-10 Pearl Ring, explicit 28% on a 19-20 roll).
-    if item.quality.is_none() {
-        for m in &item.modifiers {
-            let Some((_, hi)) = m.range else { continue };
-            let template = mod_template(&m.name);
-            // Implicit and explicit cast speed share a template:
-            // compare within the same group only, or a legit
-            // 20% explicit roll looks boosted vs the 7-10 implicit.
-            let group: Vec<String> = if m.has_origin(&crate::parser::Origin::Implicit) {
-                li.implicit_mods.clone()
-            } else { li.explicit_all() };
-            for line in &group {
-                if mod_template(line) == template {
-                    if let Some(v) = mod_numbers(line).first() {
-                        if *v > hi + 0.001 {
-                            return Some("quality-boosted roll beyond range");
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // Catalyst quality alone never excludes, and neither does a
+    // roll above the checked item's tier range: the search mins
+    // already gate comparability, and a listing with a better
+    // tier (ES 95 vs our T2 71-79) or catalyst-boosted roll is
+    // the comparable market. The old beyond-range exclusion
+    // dropped 5 of 6 Honour amulet listings on Leonardo's PC
+    // (log 2026-12-24 21:31, v0.1.69), leaving only the stale
+    // 15 Chaos 4d listing to suggest 14 Chaos beside fresh
+    // 4/5 Divine listings. Only Maximum Quality essence above
+    // (Breach rings) is a different item class.
     None
 }
 pub fn comparable_listings(item: &Item, listings: &[Listing]) -> Vec<Listing> {
@@ -563,6 +545,42 @@ mod tests {
         let e2 = estimate(&v2).unwrap();
         assert_eq!(e2.currency, "divine", "{e2:?}");
         assert!((3.2..=4.2).contains(&e2.suggested), "{e2:?}");
+    }
+    #[test] fn honour_better_tier_listings_are_comparable() {
+        // Real pipeline from Leonardo's log v0.1.69: the 6 photo
+        // listings carry rolls above his tier ranges (better ES /
+        // evasion tiers, catalyst quality), so beyond-range
+        // exclusion left only stale 15 Chaos and suggested 14.
+        let item = crate::parser::parse_item("Item Class: Amulets\nRarity: Rare\nHonour Medallion\nStellar Amulet\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n+5(5-7) to all Attributes\n{ Prefix Modifier (Tier: 2) }\n42(39-44)% increased Evasion Rating\n{ Prefix Modifier (Tier: 2) }\n+72(71-79) to maximum Energy Shield\n{ Prefix Modifier (Tier: 4) }\n28(27-32)% increased Armour\n{ Suffix Modifier (Tier: 2) }\n+2 to Level of all Projectile Skills");
+        let rate = 24.64;
+        let mk = |amount: f64, cur: &str, age: f64, seller: &str| {
+            let price = if cur == "chaos" { amount / rate } else { amount };
+            let mut x = l(price, age, seller);
+            x.amount = amount; x.currency = cur.into();
+            x.item.name = format!("Amulet {seller}");
+            x.item.base = "Stellar Amulet".into();
+            x.item.implicit_mods = vec!["+7 to all Attributes".into()];
+            x.item.explicit_mods = vec![
+                "55% increased Evasion Rating".into(),
+                "+95 to maximum Energy Shield".into(),
+                "40% increased Armour".into(),
+                "+2 to Level of all Projectile Skills".into()];
+            x
+        };
+        let v = vec![
+            mk(5.0, "chaos", 1440.0, "a"),
+            mk(15.0, "chaos", 5541.0, "b"),
+            mk(1.0, "divine", 8640.0, "c"),
+            mk(4.0, "divine", 240.0, "d"),
+            mk(5.0, "divine", 60.0, "e"),
+            mk(35.0, "divine", 480.0, "f"),
+        ];
+        assert_eq!(comparable_listings(&item, &v).len(), 6,
+            "better-tier listings stay comparable");
+        let e = estimate_comparable(&item, &v).unwrap();
+        assert_eq!(e.currency, "divine", "{e:?}");
+        assert!((3.2..=4.2).contains(&e.suggested),
+            "never 14 Chaos from the lone stale listing: {e:?}");
     }
     #[test] fn stale_cheap_never_drags_below_fresh_cluster() {
         // Two fresh listings at 20/22, stale unsold at 8/9/10:

@@ -90,9 +90,9 @@ pub struct Item {
     pub grants_skill: Option<String>,
     pub grants_skill_level: Option<u32>,
     /// Granted skill is a value differential (belt Purity of
-    /// Ice): checked by default, user can uncheck to widen the
-    /// search to items without that exact skill and level.
-    #[serde(default = "default_true")] pub grants_skill_enabled: bool,
+    /// Ice): always starts unchecked (Leonardo), user checks it
+    /// to narrow the search to that exact skill and level.
+    #[serde(default)] pub grants_skill_enabled: bool,
     #[serde(default)] pub waystone_tier: Option<u32>,
     pub modifiers: Vec<Modifier>,
     #[serde(default)] pub properties: Vec<Property>,
@@ -105,7 +105,7 @@ impl Default for Item {
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None, socket_filter_min: None,
-        grants_skill: None, grants_skill_level: None, grants_skill_enabled: true, waystone_tier: None,
+        grants_skill: None, grants_skill_level: None, grants_skill_enabled: false, waystone_tier: None,
         modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
 }
 impl Item {
