@@ -7,7 +7,7 @@
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use vaal_core::parser::{clipboard_verdict, parse_item, ClipboardVerdict, Item, Origin};
-use vaal_core::pricing::{currency_label, estimate_comparable, format_amount, Estimate, Listing};
+use vaal_core::pricing::{currency_label, estimate_comparable, format_amount, listing_conversion, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action, HotkeyStatus};
@@ -1859,6 +1859,26 @@ impl App {
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
         self.money(ui, l.amount, &l.currency, d::LISTING_ICON_SIZE,
                    d::LISTING_FONT_SIZE, col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
+        // Parenthetical conversion (Leonardo v0.1.91): Divine
+        // reads (Chaos), Chaos reads (Exalted), Mirror/Hinekora
+        // read (Divine). Small space, muted, icon plus amount
+        // plus name for non-Divine.
+        if let Some((amt, cur)) = listing_conversion(l.amount, &l.currency,
+                l.price_divine, self.settings.divine_rate_exalted,
+                self.settings.chaos_per_divine) {
+            ui.add_space(6.0);
+            ui.label(txt("(", d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+            if let Some(tex) = self.currency_tex(cur) {
+                image_fit(ui, 14.0, tex);
+                ui.add_space(4.0);
+            }
+            ui.label(txt(&format_amount(amt), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+            if let Some(name) = currency_label(cur) {
+                ui.add_space(4.0);
+                ui.label(txt(&name, 11.0, col(d::AGE_COLOR)));
+            }
+            ui.label(txt(")", d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+        }
     }
 
     /// Faithful egui rebuild of vaal-value-overlay-original.html at
@@ -2679,8 +2699,8 @@ impl App {
                     ui.label(small_caps("Lvl", 11.0, col(d::TOP_TEXT), 0.0, false));
                 });
                 ui.add_space(d::LISTING_GRID_GAP);
-                cell(ui, d::LISTING_GRID_STATUS_COL, 14.0, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(10.0);
+                cell(ui, d::LISTING_GRID_STATUS_COL, 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_space(d::LISTING_STATUS_SLOT + 6.0);
                     ui.label(small_caps("Listed", 11.0, col(d::TOP_TEXT), 0.0, false));
                 });
             });
@@ -2688,7 +2708,7 @@ impl App {
             // Only the price list scrolls (Leonardo): it takes the
             // height left in the body, minus the Why band reserve.
             let rows_h = (ui.available_height()
-                - if state.why_open { 96.0 } else { 0.0 }).clamp(60.0, 420.0);
+                - if state.why_open { 96.0 } else { 0.0 }).clamp(60.0, 1400.0);
             egui::ScrollArea::vertical().id_salt("price-list")
                 .auto_shrink([false, false])
                 .max_height(rows_h)
@@ -2788,23 +2808,32 @@ impl App {
             });
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_STATUS_COL, d::LISTING_ICON_SIZE,
-                egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                ui.add_space(10.0); // listed time inward, off the edge
-                ui.label(txt(&age_text(l.age_minutes), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+                // Fixed status slot, right-aligned: every dot,
+                // in demand and gone label shares one right edge,
+                // and the age slot starts at the same x on every
+                // row (Leonardo v0.1.91, they were misaligned).
+                cell(ui, d::LISTING_STATUS_SLOT, d::LISTING_ICON_SIZE,
+                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if l.in_demand {
+                        ui.label(bold("in demand", d::STATUS_LABEL_SIZE,
+                            col(d::STATUS_LABEL_COLOR)));
+                    } else if l.gone {
+                        ui.label(bold("gone", d::STATUS_LABEL_SIZE, col(d::AGE_COLOR)));
+                    } else if l.instant_buyout {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(d::STATUS_DOT_SIZE, d::STATUS_DOT_SIZE),
+                            egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(),
+                            d::STATUS_DOT_SIZE / 2.0, col(d::STATUS_DOT_COLOR));
+                    }
+                });
                 ui.add_space(6.0);
-                if l.in_demand {
-                    ui.label(bold("in demand", d::STATUS_LABEL_SIZE,
-                        col(d::STATUS_LABEL_COLOR)));
-                } else if l.gone {
-                    ui.label(bold("gone", d::STATUS_LABEL_SIZE, col(d::AGE_COLOR)));
-                } else if l.instant_buyout {
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(d::STATUS_DOT_SIZE, d::STATUS_DOT_SIZE),
-                        egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(),
-                        d::STATUS_DOT_SIZE / 2.0, col(d::STATUS_DOT_COLOR));
-                }
+                cell(ui, d::LISTING_AGE_SLOT, d::LISTING_ICON_SIZE,
+                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(txt(&age_text(l.age_minutes), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+                });
             });
         }).response.rect;
         // padding 7/0 and border-top, explicit.
@@ -3170,6 +3199,7 @@ impl App {
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
         let mut changed = false;
         let mut finish_welcome = false;
+        let mut close_to_tray = false;
         // Fixed two column layout. A Frame inherits the parent
         // layout, so the sidebar inside horizontal_top flowed its
         // items sideways across the top and pushed the content
@@ -3274,8 +3304,8 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(xbold(&self.settings_tab.clone(), 22.0, TEXT));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if secondary_button(ui, "Back to price check").clicked() {
-                                finish_welcome = true;
+                            if secondary_button(ui, "Close to tray").clicked() {
+                                close_to_tray = true;
                             }
                         });
                     });
@@ -3552,6 +3582,18 @@ impl App {
             let _ = self.settings.save();
             *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
                 = self.settings.clone();
+        }
+        if close_to_tray {
+            // Close to tray (Leonardo v0.1.91): settings hides
+            // into the background tray, no overlay left open.
+            let _ = self.settings.save();
+            *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
+                = self.settings.clone();
+            self.show_settings = false;
+            self.overlay.settings_open = false;
+            SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            let ctx = ui.ctx().clone();
+            self.hide_overlay_reason(&ctx, "settings close to tray");
         }
         if finish_welcome {
             if !self.settings.first_run_done {
@@ -4161,10 +4203,11 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         row_top - d::MOD_PADDING_Y + 0.5,
         egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
 }
+/// Listed age always reads with ago: 20h ago (Leonardo v0.1.91).
 fn age_text(age_minutes: f64) -> String {
-    if age_minutes < 60.0 { format!("{age_minutes:.0}m") }
-    else if age_minutes < 1440.0 { format!("{:.0}h", age_minutes / 60.0) }
-    else { format!("{:.0}d", age_minutes / 1440.0) }
+    if age_minutes < 60.0 { format!("{age_minutes:.0}m ago") }
+    else if age_minutes < 1440.0 { format!("{:.0}h ago", age_minutes / 60.0) }
+    else { format!("{:.0}d ago", age_minutes / 1440.0) }
 }
 /// Icon, amount, non-Divine currency name, exact flex gap.
 fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
@@ -4322,7 +4365,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                     else if listing.instant_buyout { "instant buyout" }
                     else { "online" };
                 Some((listing.amount, listing.currency.clone(),
-                      format!("{} ago · {}", age_text(listing.age_minutes), status),
+                      format!("{} · {}", age_text(listing.age_minutes), status),
                       currency_tex.clone()))
             } else { None };
             Box::new(move |ui: &mut egui::Ui| {

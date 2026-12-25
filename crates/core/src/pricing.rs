@@ -973,6 +973,26 @@ pub fn display_price(divine_value: f64, exalted_per_divine: f64, chaos_per_divin
     }
     DisplayPrice { amount: exalted, currency: "exalted".into() }
 }
+/// Parenthetical conversion shown beside a listing price
+/// (Leonardo v0.1.91): Divine listings also read in Chaos, Chaos
+/// listings in Exalted, and Mirror/Hinekora listings in Divine
+/// (their divine value already comes from live rates at parse
+/// time). No conversion is invented when a rate is unknown.
+pub fn listing_conversion(amount: f64, currency: &str, price_divine: f64,
+                          exalted_per_divine: f64, chaos_per_divine: f64)
+                          -> Option<(f64, &'static str)> {
+    if amount <= 0.0 { return None; }
+    match currency.trim().to_lowercase().as_str() {
+        "divine" | "divine-orb" if chaos_per_divine > 0.0 =>
+            Some((amount * chaos_per_divine, "chaos")),
+        "chaos" | "chaos-orb" if exalted_per_divine > 0.0 && chaos_per_divine > 0.0 =>
+            Some((amount * exalted_per_divine / chaos_per_divine, "exalted")),
+        "mirror" | "mirror-of-kalandra" | "hinekora" | "hinekora's-lock"
+        | "hinekoras-lock" | "hinekora-lock" if price_divine > 0.0 =>
+            Some((price_divine, "divine")),
+        _ => None,
+    }
+}
 pub fn format_amount(amount: f64) -> String {
     if amount >= 100.0 { format!("{amount:.0}") }
     else if amount >= 10.0 { format!("{amount:.1}").trim_end_matches(".0").to_string() }
@@ -987,6 +1007,23 @@ mod currency_tests {
         assert_eq!(cheap.currency,"exalted"); assert!((cheap.amount-146.0).abs()<0.1);
         assert_eq!(display_price(0.002,292.0,23.5).currency,"chaos");
         assert_eq!(display_price(1.5,292.0,23.5).currency,"exalted");
+    }
+    #[test] fn listing_conversion_parentheses() {
+        // 2 Divine at 24.5 chaos/divine reads (49 Chaos Orb).
+        assert_eq!(listing_conversion(2.0, "divine", 2.0, 314.0, 24.5),
+                   Some((49.0, "chaos")));
+        // 10 Chaos reads in Exalted: 10 * 314 / 24.5.
+        let (amt, cur) = listing_conversion(10.0, "chaos", 0.4, 314.0, 24.5).unwrap();
+        assert_eq!(cur, "exalted"); assert!((amt - 128.16).abs() < 0.01);
+        // Mirror and Hinekora read in Divine from live value.
+        assert_eq!(listing_conversion(1.0, "mirror", 812.0, 314.0, 24.5),
+                   Some((812.0, "divine")));
+        assert_eq!(listing_conversion(1.0, "hinekora's-lock", 96.0, 314.0, 24.5),
+                   Some((96.0, "divine")));
+        // Exalted and unknown rates never invent a conversion.
+        assert_eq!(listing_conversion(50.0, "exalted", 0.16, 314.0, 24.5), None);
+        assert_eq!(listing_conversion(2.0, "divine", 2.0, 0.0, 0.0), None);
+        assert_eq!(listing_conversion(1.0, "mirror", 0.0, 314.0, 24.5), None);
     }
     #[test] fn naming_rule() {
         assert_eq!(currency_label("divine"),None);

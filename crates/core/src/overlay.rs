@@ -342,9 +342,9 @@ pub fn overlay_position_beside_panel(anchor: Option<RectI>, work: RectI, width: 
             // always. Leonardo v0.1.10: cursor on stash/vendor must
             // not move it; overlay position is fixed.
             let _ = cursor;
-            (a.right - panel - width - 12, a.top + 12)
+            (a.right - panel - width - 28, a.top + 4)
         }
-        None => (work.right - width - 12, work.top + 12),
+        None => (work.right - width - 28, work.top + 4),
     };
     let max_x = (work.right - width).max(work.left);
     let max_y = (work.bottom - height).max(work.top);
@@ -359,12 +359,12 @@ mod position_tests {
         // tray rect x=-195 in Leonardo's v0.1.4 log.
         let work = RectI { left: -1920, top: 0, right: 0, bottom: 1040 };
         let poe = RectI { left: -1920, top: 0, right: 0, bottom: 1080 };
-        assert_eq!(overlay_position(Some(poe), work, 720, 760), (-720-643-12, 12));
+        assert_eq!(overlay_position(Some(poe), work, 720, 760), (-720-643-28, 4));
     }
     #[test] fn clamped_inside_work_area() {
         let work = RectI { left: 0, top: 0, right: 1920, bottom: 1040 };
         let poe = RectI { left: 1800, top: 900, right: 1920, bottom: 1080 };
-        assert_eq!(overlay_position(Some(poe), work, 720, 760), (1148, 280));
+        assert_eq!(overlay_position(Some(poe), work, 720, 760), (1132, 280));
     }
     #[test] fn no_anchor_uses_work_origin_and_small_work() {
         let work = RectI { left: -1280, top: 0, right: -880, bottom: 600 };
@@ -386,12 +386,13 @@ mod beside_inventory_tests {
     #[test] fn beside_inventory_2560() {
         let work = RectI{left:0,top:0,right:2560,bottom:1390};
         let poe = RectI{left:0,top:0,right:2560,bottom:1440};
-        // inventory starts 2560-round(2560*.335)=1702; 720 wide ends 1690
-        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((2200,500))),(970,12));
+        // inventory starts 2560-round(2560*.335)=1702; 720 wide
+        // ends 1674, a little further left (28 gap, v0.1.91)
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((2200,500))),(954,4));
         // stash cursor left panel: still fixed beside inventory
-        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((300,500))),(970,12));
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((300,500))),(954,4));
         // no cursor defaults beside inventory, never 12,12
-        assert_eq!(overlay_position(Some(poe),work,720,760),(970,12));
+        assert_eq!(overlay_position(Some(poe),work,720,760),(954,4));
     }
 }
 
@@ -412,7 +413,8 @@ pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dp
     // Leonardo 2560x1440 at 125 percent, covering most of the game.
     // Hard caps: width at most 25 percent of the PoE window width and
     // at most 560 logical points. Overlay height: full PoE height
-    // minus 24 (12 top + 12 bottom), capped to the work area.
+    // minus 8 (4 top + 4 bottom, near 100% of screen height,
+    // Leonardo v0.1.91), capped to the work area.
     let scale = dpi_scale.clamp(0.75, 2.5);
     let mut w = ((if full_height { logical[0].min(OVERLAY_WIDTH) } else { logical[0] }) * scale) as i32;
     let mut h = (logical[1] * scale) as i32;
@@ -423,12 +425,12 @@ pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dp
         let beside = poe_w - panel - 24;
         let quarter = (poe_w as f64 * 0.29).round() as i32;
         if full_height { w = w.min(beside.max(320)).min(quarter.max(320)); }
-        h = if full_height { (poe_h - 24).max(320) }
+        h = if full_height { (poe_h - 8).max(320) }
             else { h }; // settings exact size, clamped to work area below
     }
     if full_height {
         w = w.min((work.right - work.left - 12).max(320)).max(320);
-        h = h.min((work.bottom - work.top - 12).max(320)).max(320);
+        h = h.min((work.bottom - work.top - 8).max(320)).max(320);
     } else {
         // Settings/tray exact logical size: the old 320 floor
         // forced the 168x92 tray menu to 320x320 physical, huge
@@ -453,7 +455,7 @@ mod responsive_tests {
         let inventory_x = poe.right - (poe_w as f64*PANEL_FRACTION).round() as i32;
         assert!(x+w <= inventory_x, "covers inventory {x}+{w} > {inventory_x} at {poe_w}x{poe_h} dpi{dpi}");
         assert!((w as f64) <= poe_w as f64 * 0.32, "too wide {w} of poe {poe_w} dpi{dpi}");
-        assert!(h >= poe_h - 74, "overlay must be full height {h} of poe {poe_h}");
+        assert!(h >= poe_h - 58, "overlay must be full height {h} of poe {poe_h}");
     }
     #[test] fn all_resolutions_and_dpi() {
         for (w,h) in [(1280,720),(1920,1080),(2560,1440),(3440,1440),(3840,2160)] {
@@ -466,7 +468,7 @@ mod responsive_tests {
         let work=RectI{left:0,top:0,right:2560,bottom:1390};
         let (w,h)=responsive_size(Some(poe),work,[720.0,760.0],1.25);
         let (x,_)=overlay_position_beside_panel(Some(poe),work,w,h,Some((2200,500)));
-        assert!(w<=750 && h==1378, "his size {w}x{h} full height 1440-24 capped work 1390-12");
+        assert!(w<=750 && h==1382, "his size {w}x{h} near full height 1440-8 capped work 1390-8");
         assert!((900..=1700).contains(&x) && x+w<=1702, "his rect x={x} w={w}");
     }
 }

@@ -1,3 +1,11 @@
+## 0.1.91
+
+- Listing price conversions in parentheses (Leonardo): a Divine listing also reads its Chaos value, a Chaos listing its Exalted value, and a Mirror or Hinekora listing its Divine value, small space after the price, muted icon plus amount plus name for non-Divine, never invented when a rate is unknown.
+- Listed age reads 20h ago instead of a bare 20h, in the price list, bulk table and quick preview.
+- Status column aligned: the green instant dot (smaller, 6px), in demand and gone labels share one fixed right-aligned slot and the age starts at the same x on every row.
+- Overlay near 100% of screen height (4px top and bottom margins, price list uses the height) and moved a little further left, 28px gap to the inventory instead of 12.
+- Settings button renamed Close to tray: clicking it hides the app into the background tray instead of going back to the price check overlay.
+
 ## 0.1.90
 
 - Self-update from GitHub (Leonardo): when a new release is out, the overlay banner and Settings, Updates show the version, what changed, and an Update now button. One click downloads the VaalValue-Setup installer asset from the GitHub release with progress, verifies exact size and SHA-256 digest when GitHub publishes one, saves settings, then a temp copy of the app waits for it to exit, runs the installer silently in place (/VERYSILENT, same folder) and relaunches Vaal Value by itself. Settings, league, hotkeys and login live in AppData and survive untouched. A failed download or installer leaves the old version running and says why, with Update now ready to retry. Check now runs in the background instead of freezing Settings, and the tray-resident app re-checks GitHub every 6 hours. Only installer assets on github.com release download URLs are ever fetched. README logo now sits only inside the gold VV circle in the banner, the separate icon above it is removed. Windows proof pending: Actions build, then Update now on a real newer release downloading, installing and restarting with settings kept. Note: the GitHub repo is still private, so the unauthenticated release check answers 404 until the repo is public or a token exists.
