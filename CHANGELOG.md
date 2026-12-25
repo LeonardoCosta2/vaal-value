@@ -1,3 +1,6 @@
+## 0.4.17
+- Settings no longer flashes the last item search: the previous query is cleared on hide and before Settings opens, the input thread never reveals the shared window early, and Settings renders one hidden frame before the window is shown.
+
 ## 0.4.16
 
 - Scroll lag and idle CPU, measured on Leonardo PC log (2026-12-25): overlay repainted 9-13fps with frame_ms near 1000 per second while scrolling felt like 10fps and idle CPU sat near 10%. Root cause found in the log and code: frame pacing slept a flat 80ms for any input, capping scroll at about 12fps and queueing wheel events behind the sleep, and the frame timer included that sleep so frame_ms masked real update cost. Pacing is now by input kind: scroll, drag, keys and Ctrl transitions are never paced (vsync bounds them), pointer movement caps at 16ms, and only input-less wakes cap at 250ms so an idle overlay cannot redraw itself into a full core. The frame timer starts after pacing, so logged frame_ms is real update cost. Hover tooltips on the close button were removed because egui schedules repaint timers for the tooltip delay, waking an idle overlay (log causes at egui response.rs).

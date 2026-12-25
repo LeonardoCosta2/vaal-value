@@ -311,6 +311,31 @@ fn spawn_chat_command(text: String) {
 }
 
 impl CheckState {
+    /// Drop the last search entirely (Leonardo 2026-12-25:
+    /// opening Settings flashed the previous item, proof it
+    /// was still loaded behind). Generation bumps so an
+    /// in-flight result can never land after the clear.
+    /// League, Divine rate and reusable art caches stay.
+    fn clear_search(&mut self) {
+        self.generation += 1;
+        self.item = None; self.estimate = None;
+        self.listings.clear(); self.listings.shrink_to_fit();
+        self.search_total = 0; self.search_id.clear();
+        self.market = None; self.status.clear();
+        self.why_open = false; self.pinned = false;
+        self.unmapped.clear(); self.unmapped.shrink_to_fit();
+        self.item_image = None; self.skill_image = None;
+        self.skill_image_for.clear(); self.skill_image_pending = false;
+        self.checking = false; self.checked_at_unix = 0;
+        self.last_known = None;
+        self.listing_images.clear(); self.listing_images.shrink_to_fit();
+        self.sample_fetched = 0; self.similar = false;
+        self.currency_price = None; self.expedition = None;
+        self.unique_candidates.clear();
+        self.unique_candidates.shrink_to_fit();
+        self.unique_images.clear(); self.unique_images.shrink_to_fit();
+        self.unique_trend = None;
+    }
     /// Per-frame UI snapshot without image byte caches: cloning
     /// every cached icon Vec each frame churned megabytes and
     /// read as drag lag. Textures live on App, bytes stay here.
@@ -351,6 +376,12 @@ struct App {
     toast_pending: bool,
     toast_until_ms: u64,
     toast_placed: bool,
+    /// Settings show deferred until Settings itself has
+    /// rendered one hidden frame: 1 = render first, 2 = the
+    /// next frame may reveal the window. Revealing earlier
+    /// flashed the previous item search still in the shared
+    /// window framebuffer (Leonardo 2026-12-25).
+    settings_show_pending: u8,
     settings_tab: String,
     update_release: Option<update::Release>,
     update_slot: Arc<Mutex<Option<update::UpdateCheck>>>,
@@ -2087,20 +2118,25 @@ impl App {
     fn hide_overlay(&mut self, ctx: &egui::Context) {
         self.hide_overlay_reason(ctx, "ui");
     }
-    fn hide_overlay_reason(&mut self, ctx: &egui::Context, reason: &str) {
+    /// Nothing from the last search survives a hide or a
+    /// Settings open: item, listings, estimate, expedition,
+    /// chooser, compare, travel and their textures/bytes.
+    fn clear_last_search(&mut self) {
         self.compare = None; self.compare_pinned = false;
-        // Task done, back to tray: release per-check listing
-        // textures/bytes and failure keys. Small bounded reusable
-        // currency/socketable art stays for instant reopen.
         self.listing_icons.clear(); self.listing_icons.shrink_to_fit();
         self.unique_icons.clear(); self.unique_icons.shrink_to_fit();
+        self.item_tex = None; self.skill_icon = None;
         self.texture_failures.retain(|k| !k.starts_with("listing:") && !k.starts_with("item:"));
         self.texture_failures.shrink_to_fit();
-        {
-            let mut s = lock_state(&self.state);
-            s.listing_images.clear(); s.listing_images.shrink_to_fit();
-    s.unique_images.clear(); s.unique_images.shrink_to_fit();
-        }
+        self.filters_dirty = false; self.editing_filter = false;
+        self.waystone_mods_expanded = false; self.waystone_mods_key.clear();
+        self.travel_status.clear(); self.travel_listing_id.clear();
+        self.travel_rx = None;
+        lock_state(&self.state).clear_search();
+    }
+    fn hide_overlay_reason(&mut self, ctx: &egui::Context, reason: &str) {
+        self.settings_show_pending = 0;
+        self.clear_last_search();
         self.compare_panel_hovered = false;
         COMPARE_PANEL_HOVERED.store(false, std::sync::atomic::Ordering::SeqCst);
         self.mouse_leave.reset();
@@ -2121,6 +2157,15 @@ impl App {
     fn open_settings(&mut self, ctx: &egui::Context, reason: &str) {
         log(&format!("settings open via {reason}: was={} visible={}",
             self.show_settings, self.overlay.visible));
+        // Clear first, render Settings hidden, reveal after:
+        // the shared window still holds the last item frame.
+        self.clear_last_search();
+        self.settings_show_pending = 1;
+        #[cfg(windows)]
+        { win32_hide("settings open clear stale frame");
+          OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst); }
+        #[cfg(not(windows))]
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         self.show_settings = true;
         self.show_ready_toast = false;
         self.toast_pending = false;
@@ -2129,14 +2174,8 @@ impl App {
         self.mouse_leave.reset();
         self.compare = None; self.compare_pinned = false;
         SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-        #[cfg(windows)] win32_show(reason, SETTINGS_SIZE, true);
-        #[cfg(not(windows))]
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                egui::vec2(SETTINGS_SIZE[0], SETTINGS_SIZE[1])));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
+        // No show here: update() reveals the window only
+        // after a hidden Settings frame has presented.
         ctx.request_repaint();
         log(&format!("settings open via {reason}: now=true"));
         // Settings picks up a new version by itself (Leonardo
@@ -2152,6 +2191,7 @@ impl App {
     }
     fn close_settings(&mut self, ctx: &egui::Context, reason: &str) {
         log(&format!("settings close via {reason}: was={}", self.show_settings));
+        self.settings_show_pending = 0;
         self.show_settings = false;
         self.overlay.settings_open = false;
         self.mouse_leave.reset();
@@ -5778,8 +5818,9 @@ impl eframe::App for App {
             });
             let ctrl_transition = CTRL_TRANSITION_WAKE
                 .swap(false, std::sync::atomic::Ordering::SeqCst);
-            let min_period_ms = frame_pacing_ms(
-                scroll_or_drag_or_key, pointer_moved, ctrl_transition);
+            let min_period_ms = if self.settings_show_pending > 0 { 0 }
+                else { frame_pacing_ms(
+                    scroll_or_drag_or_key, pointer_moved, ctrl_transition) };
             let now = now_ms();
             if self.last_frame_start_ms > 0 && min_period_ms > 0 {
                 let elapsed = now.saturating_sub(self.last_frame_start_ms);
@@ -5804,6 +5845,7 @@ impl eframe::App for App {
         if OVERLAY_FORCE_HIDE.swap(false, std::sync::atomic::Ordering::SeqCst)
             && (self.compare.is_some() || self.overlay.visible) {
             log("overlay hide closes quick preview");
+            self.settings_show_pending = 0;
             self.compare = None; self.compare_pinned = false;
             self.compare_panel_hovered = false;
             COMPARE_PANEL_HOVERED.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -5811,6 +5853,21 @@ impl eframe::App for App {
             OVERLAY_PINNED.store(false, std::sync::atomic::Ordering::SeqCst);
             lock_state(&self.state).pinned = false;
             self.mouse_leave.reset();
+        }
+        if self.settings_show_pending == 2 && self.show_settings {
+            // Last frame rendered Settings while hidden and
+            // has presented by now: safe to reveal, no stale
+            // item frame can flash.
+            self.settings_show_pending = 0;
+            log("settings reveal after hidden settings frame");
+            #[cfg(windows)] win32_show("settings", SETTINGS_SIZE, true);
+            #[cfg(not(windows))]
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                    egui::vec2(SETTINGS_SIZE[0], SETTINGS_SIZE[1])));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
         }
         let surface = app_surface_visible(self);
         self.poll_login(ctx, surface);
@@ -6400,6 +6457,10 @@ impl eframe::App for App {
                 self.overlay(ui);
             }
         });
+        if self.settings_show_pending == 1 && self.show_settings {
+            self.settings_show_pending = 2;
+            ctx.request_repaint();
+        }
         if !self.show_settings && !self.show_ready_toast && self.overlay.visible {
             self.render_compare(ctx);
         } else {
@@ -6942,10 +7003,11 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
         }
         Action::PinToggle => { win32_show("pin", OVERLAY_SIZE, true); }
         Action::Menu => {
+            // Never reveal here: the shared framebuffer still
+            // holds the last item search. The UI event clears
+            // it, renders Settings hidden, then reveals.
             let open = SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst);
-            log(&format!("dispatch menu: settings_open={open}"));
-            if open { win32_show("menu", OVERLAY_SIZE, true); }
-            else { win32_show("menu", SETTINGS_SIZE, true); }
+            log(&format!("dispatch menu: settings_open={open}, UI reveals after clear"));
         }
         Action::Wiki => {
             let name = lock_state(state).item.as_ref()
@@ -7433,8 +7495,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     match command {
                         1001 => {
                             SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                            log("native tray menu Settings/League chosen");
-                            win32_show("tray menu settings", SETTINGS_SIZE, true);
+                            log("native tray menu Settings/League chosen, UI reveals after clear");
                             let _ = tx.try_send(AppEvent::TraySettings);
                             sent = true;
                         }
@@ -7777,7 +7838,7 @@ fn main() -> eframe::Result {
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
     let app = App { settings, state, show_settings: open_settings_first,
-        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, settings_tab: "General".into(),
+        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, settings_show_pending: 0, settings_tab: "General".into(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
@@ -7934,6 +7995,36 @@ mod embedded_icon_tests {
         // Obsidian Dagger art embedded: instant, no fetch.
         let art = super::embedded_base_art("Obsidian Dagger").unwrap();
         assert_eq!(&art[0..4], b"RIFF");
+    }
+
+    #[test] fn clear_search_drops_last_query() {
+        // Leonardo 2026-12-25: Settings flashed the previous
+        // item search, proof it stayed loaded behind. Clear
+        // must drop item/listings/expedition and bump the
+        // generation so a late result cannot land.
+        let mut st = super::CheckState::default();
+        st.generation = 7; st.checking = true;
+        st.search_total = 27; st.search_id = "abc".into();
+        st.status = "27 matched".into();
+        st.expedition = Some(Default::default());
+        st.currency_price = Some((5.0, "chaos".into()));
+        st.leagues = vec!["Conquerors of Wraeclast".into()];
+        st.divine_rate_exalted = 318.0;
+        st.clear_search();
+        assert_eq!(st.generation, 8);
+        assert!(!st.checking && st.item.is_none()
+            && st.estimate.is_none() && st.listings.is_empty()
+            && st.search_total == 0 && st.search_id.is_empty()
+            && st.status.is_empty() && st.expedition.is_none()
+            && st.currency_price.is_none() && st.last_known.is_none());
+        assert_eq!(st.leagues.len(), 1);
+        assert_eq!(st.divine_rate_exalted, 318.0);
+        // Input thread never reveals Settings before the UI
+        // clears and renders it hidden.
+        let src = include_str!("main.rs");
+        assert!(!src.contains(concat!("win32_show(\"tray menu settings\"")));
+        assert!(!src.contains(concat!("win32_show(\"menu\", SETTINGS_SIZE")));
+        assert!(src.contains("settings reveal after hidden settings frame"));
     }
 
     #[test] fn expedition_spam_coalesces_to_one_scan() {
