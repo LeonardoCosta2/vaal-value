@@ -1804,6 +1804,30 @@ impl App {
                 });
                 ui.add_space(22.0);
             }
+            // Granted skill differential row: checked by
+            // default, exact skill and level in the search.
+            // Uncheck widens, Search appears and hover searches.
+            if !item_edit.item_class.contains("Gems") {
+                if let Some(skill) = item_edit.grants_skill.clone() {
+                    let label = match item_edit.grants_skill_level {
+                        Some(l) => format!("Grants Skill: Level {l} {skill}"),
+                        None => format!("Grants Skill: {skill}"),
+                    };
+                    let mut gm = vaal_core::parser::Modifier {
+                        raw: label.clone(), value: None, name: label,
+                        origin: Origin::GrantsSkill,
+                        origins: vec![Origin::GrantsSkill], tier: None,
+                        enabled: item_edit.grants_skill_enabled,
+                        min: None, max: None, affix: None, range: None,
+                        socketable: None, essence: None };
+                    let texes: Vec<&egui::TextureHandle> = self.skill_icon.as_ref()
+                        .filter(|(for_skill, _)| for_skill == &skill)
+                        .map(|(_, tex)| tex).into_iter().collect();
+                    mod_row(ui, total - 10.0, &mut gm, &mut dirty,
+                        &mut editing_filter, &texes);
+                    item_edit.grants_skill_enabled = gm.enabled;
+                }
+            }
             // EE2 pseudo row replaces separate resistance rows.
             let pseudo = vaal_core::stats::pseudo_resistance(&item_edit.modifiers);
             if let Some((total_res, default_min)) = pseudo {

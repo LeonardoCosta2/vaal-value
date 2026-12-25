@@ -803,8 +803,23 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
     if let Some(idx) = stats {
-        let (filters, missing) = idx.stat_filters_pseudo_for(&item.modifiers, item.pseudo_resistance_enabled, item.pseudo_resistance_min, &item.item_class);
+        let (mut filters, missing) = idx.stat_filters_pseudo_for(&item.modifiers, item.pseudo_resistance_enabled, item.pseudo_resistance_min, &item.item_class);
         unmapped = missing;
+        // Granted skill differential, checked by default:
+        // exact skill and level stat (belt Purity of Ice).
+        // Unchecking removes it and widens the search. Gems
+        // grant themselves and already search by exact type.
+        if item.grants_skill_enabled && !item.item_class.contains("Gems") {
+            if let Some(skill) = &item.grants_skill {
+                match idx.granted_skill_filter(skill, item.grants_skill_level) {
+                    Some(f) => filters.push(f),
+                    None => unmapped.push(match item.grants_skill_level {
+                        Some(l) => format!("Grants Skill: Level {l} {skill}"),
+                        None => format!("Grants Skill: {skill}"),
+                    }),
+                }
+            }
+        }
         query["stats"][0]["filters"] = json!(filters);
     }
     (json!({ "query": query, "sort": { "price": "asc" } }), unmapped)
@@ -839,7 +854,8 @@ pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total:
 
 /// Generic = no stat filters while the item has enabled mods.
 pub fn is_generic_body(item: &Item, body: &Value) -> bool {
-    item.modifiers.iter().any(|m| m.enabled)
+    (item.modifiers.iter().any(|m| m.enabled)
+        || (item.grants_skill_enabled && item.grants_skill.is_some()))
         && body["query"]["stats"][0]["filters"].as_array().map(|a| a.is_empty()).unwrap_or(true)
         && item.rarity != "Unique"
 }
@@ -1385,7 +1401,10 @@ mod waystone_currency_tests {
         assert!(body["query"].get("type").is_none(), "{body}");
         assert!(body["query"].get("name").is_none());
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"weapon.staff");
-        // Granted skill is display only, never a search filter.
+        // Granted skill is a checked differential filter by
+        // default (v0.1.68); without a stat index it cannot
+        // enter the body yet.
+        assert!(item.grants_skill_enabled);
         assert!(!body.to_string().contains("Lightning Bolt"), "{body}");
         let enabled: Vec<(&str, Option<f64>)> = item.modifiers.iter()
             .filter(|m| m.enabled).map(|m| (m.name.as_str(), m.min)).collect();
@@ -1400,6 +1419,8 @@ mod waystone_currency_tests {
         assert!(misc.get("desecrated").is_none(), "{body}");
         // Exact EE2 query JSON with live stat ids.
         let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"skill","entries":[
+                {"id":"skill.lightning_bolt","text":"Grants Skill: Level # Lightning Bolt","type":"skill"}]},
             {"id":"explicit","entries":[
                 {"id":"explicit.stat_4226189338","text":"# to Level of all Chaos Spell Skills","type":"explicit"},
                 {"id":"explicit.stat_2886964002","text":"#% more Spell Damage","type":"explicit"},
@@ -1417,7 +1438,8 @@ mod waystone_currency_tests {
             ("explicit.stat_2886964002", 67.0),
             ("explicit.stat_3398787959", 44.0),
             ("explicit.stat_1368271171", 28.0),
-            ("explicit.stat_2891184298", 39.0)], "{body2}");
+            ("explicit.stat_2891184298", 39.0),
+            ("skill.lightning_bolt", 18.0)], "{body2}");
         // Listing parse: Divine instant rows price, Waystone1 row
         // is kept and named but never invalidates Divine pricing.
         let v = json!({"result":[
@@ -1584,6 +1606,34 @@ mod waystone_currency_tests {
         assert!(ids.contains(&"implicit.stat_1416292992"),"charm implicit searched {ids:?}");
         assert!(ids.contains(&"implicit.stat_2891184298"));
         assert!(ids.contains(&"explicit.stat_789117908"));
+    }
+    #[test] fn granted_skill_checked_exact_level_uncheck_removes() {
+        // Belt Purity of Ice differential (Leonardo): checked
+        // by default with exact skill+level stat, unchecking
+        // removes it from the query entirely.
+        let t="Item Class: Belts\nRarity: Rare\nVictory Tether\nInvoking Belt\n--------\nGrants Skill: Level 12 Purity of Ice\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\nHas 1 Charm Slot";
+        let mut it=parse_item(t);
+        assert!(it.grants_skill_enabled, "checked by default");
+        let v=json!({"result":[
+            {"id":"skill","entries":[
+                {"id":"skill.purity_of_ice","text":"Grants Skill: Level # Purity of Ice","type":"skill"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_2759282717","text":"Grants Skill: Purity of Ice","type":"explicit"}]},
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_1416292992","text":"Has # Charm Slot","type":"implicit"}]}]});
+        let idx=crate::stats::StatIndex::from_stats_json(&v);
+        let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?}");
+        let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
+        let skill=filters.iter().find(|f|f["id"]=="skill.purity_of_ice")
+            .expect("exact skill stat searched");
+        assert_eq!(skill["value"]["min"],12);
+        assert_eq!(skill["value"]["max"],12,"exact level, never another level");
+        it.grants_skill_enabled=false;
+        let (body2,_)=search_body_with_stats(&it,Some(&idx));
+        let filters2=body2["query"]["stats"][0]["filters"].as_array().unwrap();
+        assert!(!filters2.iter().any(|f|f["id"].as_str().unwrap_or("").contains("purity")),
+            "unchecked removes granted skill filter: {filters2:?}");
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");

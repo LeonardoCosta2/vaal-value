@@ -1,3 +1,6 @@
+## 0.1.68
+- Granted skill is an optional search differential: checkbox row in the modifiers panel, checked by default, searching the exact official skill stat with level pinned min=max (belt Level 12 Purity of Ice via skill.purity_of_ice). Unchecking removes it and widens the search; Search appears and hover searches, same as any filter edit.
+
 ## 0.1.67
 - Quick preview height fits all modifier rows: exact panel height (title, header, groups, every row and gaps) instead of the old estimate that clipped the last mods, viewport size synced when hovering a listing with more rows, top aligned beside the overlay, no vertical scrollbar.
 - Quick preview general padding increased to 16 around the whole panel, cards solving exactly inside it with no leftover scrollbar reserve.

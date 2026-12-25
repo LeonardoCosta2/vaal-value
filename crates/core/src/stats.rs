@@ -148,6 +148,34 @@ impl StatIndex {
         candidates.first().map(|c| c.id.clone())
     }
 
+    /// Exact granted-skill filter. Official stats carry a
+    /// dedicated skill family, e.g. skill.purity_of_ice with
+    /// text "Grants Skill: Level # Purity of Ice"; the level is
+    /// pinned min=max so a Level 12 belt never compares against
+    /// another level. Falls back to the plain explicit
+    /// "Grants Skill: <name>" stat when no level is known.
+    pub fn granted_skill_filter(&self, skill: &str, level: Option<u32>) -> Option<Value> {
+        let templates = match level {
+            Some(_) => vec![
+                normalize_template(&format!("Grants Skill: Level # {skill}")),
+                normalize_template(&format!("Grants Skill: {skill}")),
+            ],
+            None => vec![normalize_template(&format!("Grants Skill: {skill}"))],
+        };
+        for template in templates {
+            let Some(candidates) = self.by_template.get(&template) else { continue };
+            let hit = ["skill", "explicit", "implicit"].iter()
+                .find_map(|kind| candidates.iter().find(|c| c.kind == *kind))
+                .or_else(|| candidates.first())?;
+            let value = match level {
+                Some(l) if hit.kind == "skill" => json!({ "min": l, "max": l }),
+                _ => json!({}),
+            };
+            return Some(json!({ "id": hit.id, "value": value, "disabled": false }));
+        }
+        None
+    }
+
     /// Trade stat filters for enabled modifiers only, with Min/Max wired.
     /// Disabled means excluded from the search. Unmapped (New) modifiers
     /// are returned separately so the UI can say they stayed out, never
