@@ -1,3 +1,7 @@
+## 0.4.29
+
+- Header layout Leonardo approved 2026-12-25: item image smaller (56px box, 84px tall), long item name wraps whole in its own column and never occupies the Suggested price column, Grants Skill/base/category info wraps whole below the name with no truncation, and existing chip-design labels show rarity, Identified or Unidentified Tier, and Corrupted/Not Corrupted. Forgemark is not a label like EE2, it stays mod color/icon, and header labels are never duplicated in the props chips below. Modifier font sizes standardized: one 14px size for mod text and value in overlay and quick view, one 11px secondary size for origin, tier, Min/Max inputs and hints.
+
 ## 0.4.28
 
 - Pain Hold ring pricing like EE2 (Leonardo 2026-12-25 screenshots: EE2 matched 1 at 20 Divine with 5 of 9 stats, ours matched 0): pseudo total Elemental Resistance now counts "+12% to all Elemental Resistances" as 12 to each element, so the desecrated all-res suffix joins the single-type roll in one pseudo row (31 + 12x3 = 67) instead of staying a separate checked AND beside pseudo 31. New EE2 pseudo total maximum Mana row: implicit +23 and prefix +149 flat Mana collapse to 172 total, min 154, components hidden while pseudo is on, single flat Mana keeps its exact row. Rarity is a checked core roll on rings/amulets/belts like EE2 (18% rarity min 16), still weak-off on armour. Query is now the EE2 5-stat shape: pseudo resistance, pseudo Mana, chaos damage, rarity, cast speed.

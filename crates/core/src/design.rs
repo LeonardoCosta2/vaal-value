@@ -121,8 +121,11 @@ pub const HEADER_CLOSE_GAP: f32 = 8.0;
 pub const ITEM_PADDING: f32 = 18.0;
 pub const ITEM_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const ITEM_GRID_GAP: f32 = 16.0;
-pub const ITEM_IMG_BOX: f32 = 76.0;
-pub const ITEM_IMG_MAX: f32 = 60.0;
+/// Smaller item art (Leonardo 2026-12-25): everything fits,
+/// long name wraps in its own column, never into Suggested.
+pub const ITEM_IMG_BOX: f32 = 56.0;
+pub const ITEM_IMG_H: f32 = 84.0;
+pub const ITEM_IMG_MAX: f32 = 48.0;
 pub const ITEM_IMG_BG: Rgb = (0x23, 0x24, 0x2a);
 pub const ITEM_IMG_BORDER: Rgb = (0x48, 0x4c, 0x58);
 pub const ITEM_NAME_SIZE: f32 = 22.0; // h2, weight 700
@@ -251,15 +254,20 @@ pub const CHECK_MARGIN_TOP: f32 = 2.0;
 pub const CHECK_BG: Rgb = (0x2c, 0x36, 0x48);
 pub const CHECK_COLOR: Rgb = (0xe8, 0xc1, 0x5a);
 pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
-pub const MOD_LINE_SIZE: f32 = 10.5;
+/// Standardized modifier type scale (Leonardo 2026-12-25):
+/// one size for mod text and its value in overlay and quick
+/// view, one secondary size for origin, tier and inputs.
+pub const MOD_FONT_SIZE: f32 = 14.0;
+pub const MOD_SECONDARY_SIZE: f32 = 11.0;
+pub const MOD_LINE_SIZE: f32 = MOD_FONT_SIZE;
 pub const MOD_LINE_COLOR: Rgb = (0xc7, 0xc3, 0xb7);
-pub const MOD_VAL_SIZE: f32 = 12.0; // weight 800
+pub const MOD_VAL_SIZE: f32 = MOD_FONT_SIZE; // weight 800, same size as text
 pub const MOD_VAL_COLOR: Rgb = (0xff, 0xff, 0xff);
-pub const ORIGIN_SIZE: f32 = 10.0;
+pub const ORIGIN_SIZE: f32 = MOD_SECONDARY_SIZE;
 pub const ORIGIN_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const ORIGIN_MARGIN_TOP: f32 = 2.0;
 pub const TIER_MARGIN_LEFT: f32 = 7.0;
-pub const TIER_FONT_SIZE: f32 = 11.0; // weight 900
+pub const TIER_FONT_SIZE: f32 = MOD_SECONDARY_SIZE; // weight 900
 pub const TIER_PADDING_Y: f32 = 2.0;
 pub const TIER_PADDING_X: f32 = 6.0;
 pub const TIER_BG: Rgb = (0xc9, 0x97, 0x1c);
@@ -300,7 +308,7 @@ pub const MOD_INPUT_BORDER: Rgb = (0x50, 0x52, 0x5e);
 pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const MOD_INPUT_PADDING_Y: f32 = 3.0;
 pub const MOD_INPUT_PADDING_X: f32 = 3.0;
-pub const MOD_INPUT_FONT_SIZE: f32 = 10.5;
+pub const MOD_INPUT_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
 
 // .listing
 pub const LISTING_GRID_AGE_COL: f32 = 36.0; // Lvl column
@@ -353,7 +361,7 @@ pub const COMPARE_CARD_BORDER: Rgb = (0x48, 0x4c, 0x58);
 pub const COMPARE_CARD_PADDING: f32 = 12.0;
 pub const COMPARE_ROW_PADDING_Y: f32 = 12.0;
 pub const COMPARE_ROW_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
-pub const COMPARE_MOD_SIZE: f32 = 11.5;
+pub const COMPARE_MOD_SIZE: f32 = MOD_FONT_SIZE;
 pub const COMPARE_BETTER_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 pub const COMPARE_WORSE_COLOR: Rgb = (0xff, 0x9a, 0x9a);
 pub const COMPARE_HOVER_GRACE_MS: u64 = 300;
@@ -390,7 +398,7 @@ pub const COMPARE_GROUP_H: f32 = 34.0; // Modifiers label margin-bottom, never g
 pub const COMPARE_VALUE_COL: f32 = 52.0;
 pub const COMPARE_TIER_COL: f32 = 30.0;
 pub const COMPARE_TIER_GAP: f32 = 6.0;
-pub const COMPARE_TIER_FONT_SIZE: f32 = 9.5;
+pub const COMPARE_TIER_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
 pub const COMPARE_TIER_PADDING_X: f32 = 4.0;
 pub const COMPARE_FOOTER_H: f32 = 32.0;
 /// Travel to Hideout row in quick preview, only on securable
@@ -658,5 +666,12 @@ mod tests {
         assert_eq!(CHECK_SIZE, 15.0); assert_eq!(TIER_BG, (201, 151, 28));
         assert_eq!(META_LINE_HEIGHT, 1.5);
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
+        // Smaller header art, standardized mod type scale.
+        assert_eq!(ITEM_IMG_BOX, 56.0); assert_eq!(ITEM_IMG_H, 84.0);
+        assert_eq!(MOD_LINE_SIZE, MOD_VAL_SIZE);
+        assert_eq!(COMPARE_MOD_SIZE, MOD_FONT_SIZE);
+        assert_eq!(ORIGIN_SIZE, TIER_FONT_SIZE);
+        assert_eq!(COMPARE_TIER_FONT_SIZE, MOD_SECONDARY_SIZE);
+        assert_eq!(MOD_INPUT_FONT_SIZE, MOD_SECONDARY_SIZE);
     }
 }

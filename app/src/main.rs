@@ -3021,10 +3021,14 @@ impl App {
         };
         let name_h = ui.painter().layout_job(name_job).size().y
             .max(d::ITEM_NAME_SIZE * d::LINE_HEIGHT_NORMAL);
+        // Header info wraps whole below the name (never
+        // truncated), then existing-design labels: rarity,
+        // identified/unidentified tier, corrupted state.
+        // Forgemark is not a label (EE2): it stays mod color.
         let text_h = name_h
             + if item.grants_skill.is_some() {
-                d::GRANTS_MARGIN_TOP + d::GRANTS_ICON_SIZE } else { 0.0 }
-            + d::ITEM_SUB_MARGIN_TOP + d::ITEM_SUB_FONT_SIZE * d::LINE_HEIGHT_NORMAL;
+                d::GRANTS_MARGIN_TOP + 28.0 } else { 0.0 }
+            + d::ITEM_SUB_MARGIN_TOP + 28.0 + 6.0 + 28.0 + 8.0 + 26.0;
         let meta_lines = 1.0 + if state.estimate.is_some() { 1.0 } else { 0.0 }
             + if state.checked_at_unix > 0 || state.checking { 1.0 } else { 0.0 };
         // Trend block is fixed height: 18 row + 4 margin +
@@ -3033,17 +3037,17 @@ impl App {
         // pushed everything below it down).
         let trend_h = if state.unique_trend.is_some() { 40.0 } else { 0.0 };
         let meta_h = meta_lines * d::META_FONT_SIZE * d::META_LINE_HEIGHT + trend_h;
-        let item_row_h = 110.0_f32.max(text_h).max(meta_h);
+        let item_row_h = d::ITEM_IMG_H.max(text_h).max(meta_h);
         band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 // .itemimg 64x64, image max 60, centered in the row.
                 let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(d::ITEM_IMG_BOX, 110.0), egui::Sense::hover());
+                    egui::vec2(d::ITEM_IMG_BOX, item_row_h), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
                 if let Some((_, tex)) = &self.item_tex {
                     let img_box = egui::Rect::from_center_size(rect.center(),
-                        egui::vec2(64.0, 100.0));
+                        egui::vec2(d::ITEM_IMG_MAX, d::ITEM_IMG_H - 12.0));
                     draw_image_fit(ui, img_box, tex);
                 }
                 // Sockets overlay at bottom: rune images in socket circles.
@@ -3088,10 +3092,9 @@ impl App {
                             let label = match item.grants_skill_level {
                                 Some(l) => format!("Grants Skill: Level {l} {skill}"),
                                 None => format!("Grants Skill: {skill}") };
-                            // One line always (Leonardo): never
-                            // wrap "of Ice" under the name.
                             ui.add(egui::Label::new(bold(&label,
-                                d::GRANTS_FONT_SIZE, col(d::APP_TEXT))).truncate());
+                                d::GRANTS_FONT_SIZE, col(d::APP_TEXT)))
+                                .wrap_mode(egui::TextWrapMode::Wrap));
                         });
                     }
                     ui.add_space(d::ITEM_SUB_MARGIN_TOP);
@@ -3103,11 +3106,12 @@ impl App {
                             None => format!("Exact {}", item.name),
                         }
                     } else { match item.item_level {
-                        Some(il) => format!("{} {} · Item Level {}", item.rarity, item.base, il),
-                        None => format!("{} {}", item.rarity, item.base),
+                        Some(il) => format!("{} · Item Level {}", item.base, il),
+                        None => item.base.clone(),
                     } };
                     ui.add(egui::Label::new(txt(&sub,
-                        d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR))).truncate());
+                        d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
+                        .wrap_mode(egui::TextWrapMode::Wrap));
                     ui.add_space(6.0);
                     let cat = trade::category_label(&item.item_class);
                     // Tablet header like EE2: exact base and
@@ -3129,7 +3133,39 @@ impl App {
                             parts.push(format!("Quality +{q}%"));
                         }
                     }
-                    ui.add(egui::Label::new(txt(&parts.join(" · "), 12.0, col(d::TOP_TEXT))).truncate());
+                    ui.add(egui::Label::new(txt(&parts.join(" · "), 12.0, col(d::TOP_TEXT)))
+                        .wrap_mode(egui::TextWrapMode::Wrap));
+                    ui.add_space(8.0);
+                    // Existing chip/label design only.
+                    let mut labels: Vec<(String, egui::Color32)> = Vec::new();
+                    if !item.rarity.is_empty() {
+                        labels.push((item.rarity.clone(), col(d::CHIP_HOT_COLOR)));
+                    }
+                    labels.push(if item.unidentified {
+                        (match item.unidentified_tier {
+                            Some(t) => format!("Unidentified Tier {t}"),
+                            None => "Unidentified".into(),
+                        }, col(d::CHIP_CORRUPT_COLOR))
+                    } else { ("Identified".into(), col(d::CHIP_COLOR)) });
+                    labels.push(if item.twice_corrupted {
+                        ("Twice Corrupted".into(), col(d::CHIP_CORRUPT_COLOR))
+                    } else if item.corrupted {
+                        ("Corrupted".into(), col(d::CHIP_CORRUPT_COLOR))
+                    } else { ("Not Corrupted".into(), col(d::CHIP_COLOR)) });
+                    let label_widths: Vec<f32> = labels.iter()
+                        .map(|(v, c)| chip_width(ui, None, v, *c)).collect();
+                    let label_rows = vaal_core::overlay::pack_chip_rows(
+                        &label_widths, d::item_text_width(total), d::PROPS_GAP);
+                    for (ri, row) in label_rows.iter().enumerate() {
+                        if ri > 0 { ui.add_space(d::PROPS_GAP); }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing =
+                                egui::vec2(d::PROPS_GAP, 0.0);
+                            for &i in row {
+                                chip(ui, None, &labels[i].0, labels[i].1);
+                            }
+                        });
+                    }
                 });
                 ui.add_space(d::ITEM_GRID_GAP);
                 // Suggested right: currency img+number only, Quick/Fair one line.
@@ -3252,34 +3288,13 @@ impl App {
             if item.sockets > 0 {
                 chips.push((Some("Sockets: ".into()), item.sockets.to_string(), col(d::CHIP_COLOR)));
             }
-            let fractured_sources = item.fractured_source_labels();
-            if item.fractured_item || !fractured_sources.is_empty() {
-                let label = if fractured_sources.is_empty() {
-                    "Fractured".to_string()
-                } else { fractured_sources.join(" + ") };
-                let color = if fractured_sources.iter()
-                    .any(|s| matches!(*s, "Forgemark" | "Bloodmark")) {
-                    col(d::origin_color("Forgemark"))
-                } else if let Some(first) = fractured_sources.first() {
-                    col(d::origin_color(first))
-                } else { col(d::CHIP_CORRUPT_COLOR) };
-                chips.push((None, label, color));
-            }
+            // Forgemark/Bloodmark/fractured are not labels
+            // (EE2, Leonardo): source shows as mod color/icon.
             if item.desecrated_item { chips.push((None, "Desecrated".into(), col(d::CHIP_COLOR))); }
             if item.mirrored { chips.push((None, "Mirrored".into(), col(d::CHIP_COLOR))); }
             if item.sanctified { chips.push((None, "Sanctified".into(), col(d::CHIP_COLOR))); }
-            if item.unidentified {
-                let label = match item.unidentified_tier {
-                    Some(t) => format!("Unidentified Tier {t}"),
-                    None => "Unidentified".into(),
-                };
-                chips.push((None, label, col(d::CHIP_COLOR)));
-            }
-            if item.twice_corrupted {
-                chips.push((None, "Twice Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
-            } else if item.corrupted {
-                chips.push((None, "Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
-            }
+            // Rarity, identified/unidentified and corrupted
+            // labels live in the header, never duplicated here.
             for prop in &item.properties {
                 if is_waystone && !prop.name.contains("Revives") { continue; }
                 // Already Q20: the value IS the Q20 value, never
@@ -4930,7 +4945,7 @@ fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
     let reserve = if tier.is_some() { d::COMPARE_TIER_COL + d::COMPARE_TIER_GAP } else { 0.0 };
     let text_w = (width - reserve).max(40.0);
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(width, 18.0), egui::Sense::hover());
+        egui::vec2(width, 20.0), egui::Sense::hover());
     let font = inter(d::COMPARE_MOD_SIZE);
     let full = ui.painter().layout_no_wrap(line.to_string(), font.clone(), color);
     let shown = if full.size().x <= text_w { line.to_string() } else {
@@ -5049,7 +5064,7 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
         .margin(egui::Margin::symmetric(
             d::MOD_INPUT_PADDING_X, d::MOD_INPUT_PADDING_Y))
         .desired_width(d::MOD_INPUT_WIDTH)
-        .hint_text(egui::RichText::new("Min").font(inter(9.5))
+        .hint_text(egui::RichText::new("Min").font(inter(d::MOD_SECONDARY_SIZE))
             .color(col(d::ORIGIN_COLOR)));
     let visuals = child.visuals_mut();
     visuals.extreme_bg_color = col(d::MOD_INPUT_BG);
@@ -5192,7 +5207,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         let mut job = mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest);
         job.wrap.max_width = (text_w - reserve - icon_w).max(40.0);
         let galley = ui.fonts(|f| f.layout_job(job));
-        let name_h = galley.size().y.max(18.0);
+        let name_h = galley.size().y.max(20.0);
         let mod_h = if is_grants { name_h } else {
             name_h + d::ORIGIN_MARGIN_TOP
                 + d::ORIGIN_SIZE * d::LINE_HEIGHT_NORMAL
@@ -5290,7 +5305,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 .margin(egui::Margin::symmetric(
                     d::MOD_INPUT_PADDING_X, d::MOD_INPUT_PADDING_Y))
                 .desired_width(d::MOD_INPUT_WIDTH)
-                .hint_text(egui::RichText::new(hint).font(inter(9.5)).color(col(d::ORIGIN_COLOR)));
+                .hint_text(egui::RichText::new(hint).font(inter(d::MOD_SECONDARY_SIZE)).color(col(d::ORIGIN_COLOR)));
             // Exact input colors, never egui default widget fill.
             let visuals = ui.visuals_mut();
             visuals.extreme_bg_color = col(d::MOD_INPUT_BG);
