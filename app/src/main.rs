@@ -2169,9 +2169,9 @@ impl App {
                         // Divine image, 1, =, 301, Exalted image.
                         if let Some(tex) = &self.divine_icon { image_fit(ui, 26.0, tex); }
                         ui.add_space(d::RATE_GAP);
-                        ui.label(bold("1 =", 13.0, col(d::TOP_TEXT)));
+                        centered_label(ui, "1 =", inter_bold(13.0), col(d::TOP_TEXT), 26.0);
                         ui.add_space(d::RATE_GAP);
-                        ui.label(bold(&format!("{:.0}", self.settings.divine_rate_exalted), 13.0, col(d::RATE_VALUE_COLOR)));
+                        centered_label(ui, &format!("{:.0}", self.settings.divine_rate_exalted), inter_bold(13.0), col(d::RATE_VALUE_COLOR), 26.0);
                         ui.add_space(d::RATE_GAP);
                         if let Some(tex) = &self.exalted_icon { image_fit(ui, 26.0, tex); }
                         });
@@ -2267,8 +2267,7 @@ impl App {
                 egui::vec2(icon, icon)), tex);
             x += icon + d::VERISIUM_PRICE_GAP;
         }
-        ui.painter().galley(egui::pos2(x,
-            rect.center().y - galley.size().y / 2.0), galley,
+        paint_galley_centered_y(ui, x, rect.center().y, galley,
             col(d::PRICE_MAIN_COLOR));
     }
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
@@ -2284,13 +2283,13 @@ impl App {
                 l.price_divine, self.settings.divine_rate_exalted,
                 self.settings.chaos_per_divine) {
             ui.add_space(10.0);
-            ui.label(txt("(", d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+            centered_label(ui, "(", inter(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
             ui.add_space(5.0);
-            ui.label(txt(&format_amount(amt), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+            centered_label(ui, &format_amount(amt), inter(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
             ui.add_space(8.0);
-            ui.label(txt(conversion_name(cur), 11.0, col(d::AGE_COLOR)));
+            centered_label(ui, conversion_name(cur), inter(11.0), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
             ui.add_space(5.0);
-            ui.label(txt(")", d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+            centered_label(ui, ")", inter(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
         }
     }
 
@@ -2391,10 +2390,9 @@ impl App {
                     egui::pos2(x, rect.top()),
                     egui::vec2(d::VERISIUM_TITLE_ICON, d::VERISIUM_TITLE_ICON)), tex);
             }
-            ui.painter().galley(egui::pos2(
+            paint_galley_centered_y(ui,
                 x + d::VERISIUM_TITLE_ICON + d::VERISIUM_TITLE_GAP,
-                rect.center().y - galley.size().y / 2.0), galley,
-                col(d::ITEM_NAME_COLOR));
+                rect.center().y, galley, col(d::ITEM_NAME_COLOR));
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -2468,7 +2466,7 @@ impl App {
                         let label = if reward.quantity > 1 {
                             format!("{} x{}", reward.name, reward.quantity)
                         } else { reward.name.clone() };
-                        ui.add(egui::Label::new(bold(&label, 16.0, col(d::APP_TEXT))).truncate());
+                        centered_label(ui, &label, inter_bold(16.0), col(d::APP_TEXT), d::VERISIUM_ROW_ICON);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             // Denomination follows the market
@@ -2690,15 +2688,15 @@ impl App {
                                 format!("{}/{}", format_amount(l.bulk_have),
                                     format_amount(l.bulk_want))
                             } else { "-".into() };
-                            ui.label(txt(&ratio, 11.0, col(d::TOP_TEXT))); });
+                            centered_label(ui, &ratio, inter(11.0), col(d::TOP_TEXT), 22.0); });
                         cell(ui, cols[2], 22.0,
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(txt(&format!("{:.0}", l.stock),
-                                11.0, col(d::TOP_TEXT))); });
+                            centered_label(ui, &format!("{:.0}", l.stock),
+                                inter(11.0), col(d::TOP_TEXT), 22.0); });
                         cell(ui, cols[3], 22.0,
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(txt(&age_text(l.age_minutes),
-                                11.0, col(d::TOP_TEXT))); });
+                            centered_label(ui, &age_text(l.age_minutes),
+                                inter(11.0), col(d::TOP_TEXT), 22.0); });
                     });
                 }
             });
@@ -3626,15 +3624,15 @@ impl App {
                 // account, so it never reads as a buy target.
                 if l.is_own(&self.settings.poe_account) {
                     ui.add_space(8.0);
-                    ui.label(bold("Yours", d::STATUS_LABEL_SIZE,
-                        col(d::STATUS_LABEL_COLOR)));
+                    centered_label(ui, "Yours", inter_bold(d::STATUS_LABEL_SIZE),
+                        col(d::STATUS_LABEL_COLOR), d::LISTING_ICON_SIZE);
                 }
             });
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_AGE_COL, d::LISTING_ICON_SIZE,
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(txt(&l.item.item_level.map(|v| v.to_string()).unwrap_or_default(),
-                    d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+                centered_label(ui, &l.item.item_level.map(|v| v.to_string()).unwrap_or_default(),
+                    inter(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
             });
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_STATUS_COL, d::LISTING_ICON_SIZE,
@@ -3647,10 +3645,10 @@ impl App {
                 cell(ui, d::LISTING_STATUS_SLOT, d::LISTING_ICON_SIZE,
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if l.in_demand {
-                        ui.label(bold("in demand", d::STATUS_LABEL_SIZE,
-                            col(d::STATUS_LABEL_COLOR)));
+                        centered_label(ui, "in demand", inter_bold(d::STATUS_LABEL_SIZE),
+                            col(d::STATUS_LABEL_COLOR), d::LISTING_ICON_SIZE);
                     } else if l.gone {
-                        ui.label(bold("gone", d::STATUS_LABEL_SIZE, col(d::AGE_COLOR)));
+                        centered_label(ui, "gone", inter_bold(d::STATUS_LABEL_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
                     } else if l.instant_buyout {
                         let (rect, _) = ui.allocate_exact_size(
                             egui::vec2(d::STATUS_DOT_SIZE, d::STATUS_DOT_SIZE),
@@ -5125,6 +5123,31 @@ fn age_text(age_minutes: f64) -> String {
     else if age_minutes < 1440.0 { format!("{:.0}h  ago", age_minutes / 60.0) }
     else { format!("{:.0}d  ago", age_minutes / 1440.0) }
 }
+/// Paint text so the visible glyph box, not the font line box,
+/// is centered on center_y. Alegreya SC line leading made every
+/// price look fallen below its currency image even when the
+/// galley box was centered (Leonardo screenshots 2026-12-25).
+fn paint_galley_centered_y(ui: &egui::Ui, x: f32, center_y: f32,
+                           galley: std::sync::Arc<egui::Galley>,
+                           color: egui::Color32) {
+    let glyph_center = if galley.mesh_bounds.is_finite()
+        && galley.mesh_bounds.height() > 0.0 {
+        galley.mesh_bounds.center().y
+    } else { galley.size().y / 2.0 };
+    ui.painter().galley(egui::pos2(x, center_y - glyph_center),
+        galley, color);
+}
+/// Label whose visible glyphs center in a fixed-height row,
+/// for text sitting beside a currency image.
+fn centered_label(ui: &mut egui::Ui, text: &str, font: egui::FontId,
+                  color: egui::Color32, height: f32) {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let width = galley.size().x;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, height.max(galley.mesh_bounds.height())),
+        egui::Sense::hover());
+    paint_galley_centered_y(ui, rect.left(), rect.center().y, galley, color);
+}
 /// Icon, amount, non-Divine currency name, exact flex gap.
 fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
              amount: f64, currency: &str, icon_size: f32,
@@ -5155,14 +5178,11 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
         x += icon_size + gap;
     }
     let amount_w = amount_galley.size().x;
-    ui.painter().galley(egui::pos2(x,
-        rect.center().y - amount_galley.size().y / 2.0),
-        amount_galley, color);
+    paint_galley_centered_y(ui, x, rect.center().y, amount_galley, color);
     x += amount_w;
     if let Some(g) = name_galley {
         x += gap;
-        ui.painter().galley(egui::pos2(x,
-            rect.center().y - g.size().y / 2.0), g, color);
+        paint_galley_centered_y(ui, x, rect.center().y, g, color);
     }
 }
 /// Compare panel, approved design: two cards side by side with
@@ -5395,16 +5415,17 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                             image_fit(ui, 13.0, tex);
                             ui.add_space(4.0);
                         }
-                        ui.label(xbold(&format_amount(*amount), 11.0,
-                            col(d::TOP_TEXT)));
+                        centered_label(ui, &format_amount(*amount),
+                            inter_xbold(11.0), col(d::TOP_TEXT),
+                            d::COMPARE_SOCKET_LINE_H);
                         if let Some(name) = currency_label(currency) {
                             ui.add_space(4.0);
-                            ui.add(egui::Label::new(bold(&name, 11.0,
-                                col(d::TOP_TEXT))).truncate());
+                            centered_label(ui, &name, inter_bold(11.0),
+                                col(d::TOP_TEXT), d::COMPARE_SOCKET_LINE_H);
                         }
                         ui.add_space(6.0);
-                        ui.add(egui::Label::new(txt(meta, 10.5,
-                            col(d::TOP_TEXT))).truncate());
+                        centered_label(ui, meta, inter(10.5),
+                            col(d::TOP_TEXT), d::COMPARE_SOCKET_LINE_H);
                     });
                 } else {
                     ui.add_space(d::COMPARE_SOCKET_LINE_H);
@@ -7581,6 +7602,18 @@ mod embedded_icon_tests {
         // percent, space, Volume X / hour in trend color.
         assert!(src.contains("Volume {} / hour"));
         assert!(src.contains("format_volume_per_hour(volume)"));
+    }
+
+    #[test] fn money_text_centers_visible_glyphs_not_line_box() {
+        // Leonardo screenshots: 5 Chaos Orb, header 1 = 318,
+        // suggested 19 and listing 18 all fell below the image
+        // when centered by galley line height.
+        let src = include_str!("main.rs");
+        assert!(src.contains("galley.mesh_bounds.center().y"));
+        assert!(src.contains("paint_galley_centered_y(ui, x, rect.center().y, amount_galley"));
+        assert!(src.contains("centered_label(ui, \"1 =\""));
+        assert!(src.contains("d::COMPARE_SOCKET_LINE_H"));
+        assert!(src.contains("paint_galley_centered_y(ui, x, rect.center().y, galley"));
     }
 
     #[test] fn origin_icons_decode() {
