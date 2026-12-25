@@ -58,6 +58,14 @@ pub const VERISIUM_BEST_PICK_BG: Rgb = (0x1f, 0x7a, 0x3a);
 pub const VERISIUM_BEST_PICK_H: f32 = 22.0;
 pub const VERISIUM_BEST_PICK_PAD_X: f32 = 14.0;
 pub const VERISIUM_BEST_PICK_LEFT: f32 = 18.0;
+/// Exact reward-card heights (Leonardo 2026-12-25 screenshot:
+/// one Masterwork Rune card stretched the full overlay height).
+/// A card is one row only, icon plus vertical padding, never
+/// the scroll viewport height.
+pub const VERISIUM_CARD_PAD: f32 = 16.0;
+pub const VERISIUM_BEST_CARD_PAD: f32 = 20.0;
+pub const VERISIUM_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_CARD_PAD * 2.0;
+pub const VERISIUM_BEST_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_BEST_CARD_PAD * 2.0;
 /// Compact waystone pseudo grid: two columns of stat cards,
 /// explicit mods collapsed behind one expandable row, so the
 /// price list stays visible without scrolling the overlay.
@@ -448,12 +456,13 @@ pub fn compare_row_height(ours: Option<&str>, theirs: Option<&str>,
 /// and the panel renderer, reserving origin icon + tier chip width
 /// so wrapped text never outgrows the shared row (v0.1.44 rows
 /// misaligned from two different formulas).
-pub fn compare_mod_row_height(ours: Option<&str>, theirs: Option<&str>,
-                              inner_w: f32) -> f32 {
-    // Reserve origin icons + the fixed tier column (40) + gaps:
-    // text wraps BEFORE the tier, tier never breaks/clips (v0.1.46
-    // screenshot T3 half outside the card).
-    compare_row_height(ours, theirs, (inner_w - 62.0).max(40.0)).max(44.0)
+pub fn compare_mod_row_height(_ours: Option<&str>, _theirs: Option<&str>,
+                              _inner_w: f32) -> f32 {
+    // Leonardo 2026-12-25: a quick-view mod name never wraps to
+    // a second line or pushes the tier/layout down. The renderer
+    // truncates it on one line beside the tier, so every mod row
+    // has this one fixed height on both sides.
+    44.0
 }
 
 /// .item grid 1fr column: 64px img, auto meta, two 12px gaps,
@@ -601,17 +610,17 @@ mod tests {
         assert_eq!(compare_mod_row_height(Some("Gain 49% of Damage as Extra Chaos Damage"), None, inner),
                    compare_mod_row_height(None, Some("Gain 49% of Damage as Extra Chaos Damage"), inner));
         assert!(compare_mod_row_height(Some("+78 to maximum Mana"), Some("+40% to Fire Resistance"), inner) >= 44.0);
-        // Leonardo screenshot mods at quick width 560: two-line
-        // and three-line wrapped mods get full height, tier on
-        // the last line never clipped by the next row.
+        // Leonardo 2026-12-25: long quick-view mod names stay
+        // on one truncated line, never wrap or push the tier to
+        // the line below, so screenshot mods keep fixed height.
         let inner560 = compare_layout(COMPARE_WIDTH - COMPARE_PADDING * 2.0).inner_w;
         assert_eq!(compare_mod_row_height(
             Some("+5 to Level of all Chaos Spell Skills"),
-            Some("+5 to Level of all Chaos Spell Skills"), inner560), 62.0);
+            Some("+5 to Level of all Chaos Spell Skills"), inner560), 44.0);
         assert_eq!(compare_mod_row_height(
             Some("Gain 11% of Elemental Damage as Extra Cold Damage"),
             Some("Gain 16% of Elemental Damage as Extra Cold Damage  (+5)"),
-            inner560), 81.0);
+            inner560), 44.0);
     }
     #[test] fn compare_panel_height_fits_all_rows() {
         // 1 implicit + 6 explicit typical belt/gloves: height
@@ -638,6 +647,9 @@ mod tests {
         assert_eq!(VERISIUM_ROW_ICON, 30.0);
         assert_eq!(VERISIUM_PRICE_ICON, 24.0);
         assert!(VERISIUM_PRICE_FONT <= VERISIUM_PRICE_ICON);
+        // One reward is one compact row, never full height.
+        assert_eq!(VERISIUM_CARD_H, 62.0);
+        assert_eq!(VERISIUM_BEST_CARD_H, 70.0);
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (0x23, 0x2b, 0x3a));

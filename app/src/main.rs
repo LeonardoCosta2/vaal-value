@@ -2540,17 +2540,33 @@ impl App {
                 } else { col(d::PANEL_BORDER) };
                 let radius = if is_best { d::VERISIUM_BEST_CARD_RADIUS }
                     else { d::VERISIUM_CARD_RADIUS };
-                let pad = if is_best { 20.0 } else { 16.0 };
+                let pad = if is_best { d::VERISIUM_BEST_CARD_PAD }
+                    else { d::VERISIUM_CARD_PAD };
+                let card_h = if is_best { d::VERISIUM_BEST_CARD_H }
+                    else { d::VERISIUM_CARD_H };
                 // Room for the BEST PICK pill overlapping the
                 // best card top edge, never clipped by the
                 // previous row.
                 if is_best { ui.add_space(d::VERISIUM_BEST_PICK_H / 2.0); }
-                let frame = egui::Frame::none().fill(fill)
-                    .stroke(egui::Stroke::new(1.0_f32, stroke_color))
-                    .rounding(radius)
-                    .inner_margin(egui::Margin::symmetric(pad, pad))
-                    .show(ui, |ui| {
-                    ui.set_width(total - d::PANEL_PADDING_X * 2.0 - pad * 2.0);
+                // Exact one-row card (Leonardo screenshot: a
+                // single reward stretched the full overlay).
+                // Allocate and paint the card rect ourselves;
+                // a Frame inside the ScrollArea inherited the
+                // viewport height. Content lives in the inset
+                // rect and can never grow the card.
+                let (card_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(total - d::PANEL_PADDING_X * 2.0, card_h),
+                    egui::Sense::hover());
+                ui.painter().rect_filled(card_rect, radius, fill);
+                ui.painter().rect_stroke(card_rect, radius,
+                    egui::Stroke::new(1.0_f32, stroke_color));
+                let inner_rect = card_rect.shrink2(egui::vec2(pad, pad));
+                let mut card_ui = ui.new_child(egui::UiBuilder::new()
+                    .max_rect(inner_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)));
+                card_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let frame_rect = {
+                    let ui = &mut card_ui;
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         if let Some(tex) = self.currency_tex(&reward.id) {
@@ -2560,7 +2576,13 @@ impl App {
                         let label = if reward.quantity > 1 {
                             format!("{} x{}", reward.name, reward.quantity)
                         } else { reward.name.clone() };
-                        centered_label(ui, &label, inter_bold(16.0), col(d::APP_TEXT), d::VERISIUM_ROW_ICON);
+                        // One line only, price room reserved:
+                        // a long reward name truncates, never
+                        // wraps and grows the exact card.
+                        let name_w = (inner_rect.width()
+                            - d::VERISIUM_ROW_ICON - 10.0 - 112.0).max(60.0);
+                        truncated_label(ui, name_w, d::VERISIUM_ROW_ICON,
+                            &label, inter_bold(16.0), col(d::APP_TEXT));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             // Denomination follows the market
@@ -2593,7 +2615,8 @@ impl App {
                             } }
                         });
                     });
-                });
+                    card_rect
+                };
                 if is_best {
                     // Dark-green BEST PICK pill, white text,
                     // overlapping the card top edge (approved).
@@ -2603,8 +2626,8 @@ impl App {
                     let badge_w = galley.size().x
                         + d::VERISIUM_BEST_PICK_PAD_X * 2.0;
                     let badge = egui::Rect::from_min_size(egui::pos2(
-                        frame.response.rect.left() + d::VERISIUM_BEST_PICK_LEFT,
-                        frame.response.rect.top() - d::VERISIUM_BEST_PICK_H / 2.0),
+                        frame_rect.left() + d::VERISIUM_BEST_PICK_LEFT,
+                        frame_rect.top() - d::VERISIUM_BEST_PICK_H / 2.0),
                         egui::vec2(badge_w, d::VERISIUM_BEST_PICK_H));
                     ui.painter().rect_filled(badge,
                         d::VERISIUM_BEST_PICK_H / 2.0,
@@ -4856,25 +4879,40 @@ fn tier_chip(ui: &mut egui::Ui, tier: u8) {
 /// so the chip always fits after the last line, both sides.
 fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
                       color: egui::Color32, tier: Option<u8>) {
+    // Leonardo 2026-12-25: quick-view mod name stays on ONE
+    // line, truncated with ellipsis, tier beside it on the
+    // same line. Wrapping pushed the tier and layout down.
     let reserve = if tier.is_some() { d::COMPARE_TIER_COL + d::COMPARE_TIER_GAP } else { 0.0 };
-    let wrap_w = (width - reserve).max(40.0);
-    let galley = ui.painter().layout(line.to_string(),
-        inter(d::COMPARE_MOD_SIZE), color, wrap_w);
-    let h = galley.size().y.max(18.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
-    ui.painter().galley(rect.min, galley.clone(), color);
+    let text_w = (width - reserve).max(40.0);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, 18.0), egui::Sense::hover());
+    let font = inter(d::COMPARE_MOD_SIZE);
+    let full = ui.painter().layout_no_wrap(line.to_string(), font.clone(), color);
+    let shown = if full.size().x <= text_w { line.to_string() } else {
+        let chars: Vec<char> = line.chars().collect();
+        let (mut lo, mut hi) = (0usize, chars.len());
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2;
+            let cand: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
+            if ui.painter().layout_no_wrap(cand, font.clone(), color).size().x <= text_w {
+                lo = mid;
+            } else { hi = mid - 1; }
+        }
+        chars[..lo].iter().collect::<String>() + "\u{2026}"
+    };
+    let galley = ui.painter().layout_no_wrap(shown, font, color);
+    let pos = egui::pos2(rect.left(),
+        rect.center().y - galley.size().y / 2.0);
+    let end_x = rect.left() + galley.size().x;
+    ui.painter().with_clip_rect(egui::Rect::from_min_size(
+        rect.min, egui::vec2(text_w, rect.height()))).galley(pos, galley, color);
     if let Some(t) = tier {
-        let last = galley.rows.last();
-        let (end_x, row_y) = match last {
-            Some(r) => (rect.min.x + r.rect.max.x, rect.min.y + r.rect.min.y),
-            None => (rect.min.x, rect.min.y),
-        };
         let (fill, text, outline) = d::tier_style(t);
         let label = format!("T{t}");
-        let tw = ui.painter().layout(label.clone(),
-            inter_bold(d::COMPARE_TIER_FONT_SIZE), col(text), 100.0).size().x;
+        let tw = ui.painter().layout_no_wrap(label.clone(),
+            inter_bold(d::COMPARE_TIER_FONT_SIZE), col(text)).size().x;
         let chip = egui::Rect::from_min_size(
-            egui::pos2(end_x + d::COMPARE_TIER_GAP, row_y + 1.0),
+            egui::pos2(end_x + d::COMPARE_TIER_GAP, rect.center().y - 7.5),
             egui::vec2(tw + d::COMPARE_TIER_PADDING_X * 2.0, 15.0));
         if let Some(bg) = fill { ui.painter().rect_filled(chip, 3.0, col(bg)); }
         if let Some(line_c) = outline {
