@@ -1595,21 +1595,6 @@ fn draw_image_fit(ui: &egui::Ui, box_rect: egui::Rect, tex: &egui::TextureHandle
         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         egui::Color32::WHITE);
 }
-/// Item art zoomed inside its smaller header area, clipped
-/// to the box so the zoom never spills into the text or the
-/// Suggested slot (Leonardo compact header).
-fn draw_image_zoom(ui: &egui::Ui, box_rect: egui::Rect,
-                   tex: &egui::TextureHandle, zoom: f32) {
-    let [tw, th] = tex.size();
-    if tw == 0 || th == 0 { return; }
-    let scale = (box_rect.width() / tw as f32)
-        .min(box_rect.height() / th as f32) * zoom;
-    let size = egui::vec2(tw as f32 * scale, th as f32 * scale);
-    let rect = egui::Rect::from_center_size(box_rect.center(), size);
-    ui.painter().with_clip_rect(box_rect).image(tex.id(), rect,
-        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        egui::Color32::WHITE);
-}
 fn image_fit(ui: &mut egui::Ui, box_size: f32, tex: &egui::TextureHandle) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(box_size, box_size), egui::Sense::hover());
     draw_image_fit(ui, rect, tex);
@@ -3073,6 +3058,7 @@ impl App {
         let mut socket_input = std::mem::take(&mut self.socket_input);
         let mut socket_editing = false;
         let mut socket_change: Option<Option<u32>> = None;
+        let mut rune_toggle: Option<usize> = None;
         let supports_sockets =
             vaal_core::parser::supports_sockets(&item.item_class);
         band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
@@ -3082,37 +3068,14 @@ impl App {
                 let (cell_rect, _) = ui.allocate_exact_size(
                     egui::vec2(d::ITEM_IMG_BOX, item_row_h), egui::Sense::hover());
                 // Exact compact art area, never a tall empty
-                // square: 48x72 centered in the row, art
-                // zoomed inside it and clipped.
+                // square: 48x72 centered in the row, whole art
+                // fitted inside it. Zoom cropped the top of
+                // tall art like a staff (Leonardo screenshot).
                 let rect = egui::Rect::from_center_size(cell_rect.center(),
                     egui::vec2(d::ITEM_IMG_BOX, d::ITEM_IMG_H));
                 ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
                 if let Some((_, tex)) = &self.item_tex {
-                    draw_image_zoom(ui, rect, tex, d::ITEM_IMG_ZOOM);
-                }
-                // Sockets overlay at bottom: rune images in socket circles.
-                let rune_names: Vec<String> = item.own_runes();
-                let socket_count = item.sockets.max(rune_names.len() as u32);
-                if socket_count > 0 {
-                    let rune_texes: Vec<Option<&egui::TextureHandle>> = (0..socket_count)
-                        .map(|i| rune_names.get(i as usize)
-                            .and_then(|n| self.socketable_icons.get(
-                                &socketables::canonical_socketable_name(n)))
-                            .or_else(|| self.origin_icons.get("Rune")))
-                        .collect();
-                    let n = rune_texes.len() as f32;
-                    let step = if n > 1.0 {
-                        ((d::ITEM_IMG_BOX - 20.0) / (n - 1.0)).min(22.0)
-                    } else { 0.0 };
-                    let start_x = rect.center().x - step * (n - 1.0) / 2.0;
-                    for (i, tex) in rune_texes.iter().enumerate() {
-                        let c = egui::pos2(start_x + i as f32 * step, rect.bottom() - 12.0);
-                        ui.painter().circle_filled(c, 10.0, egui::Color32::from_rgb(0x11,0x18,0x27));
-                        ui.painter().circle_stroke(c, 10.0, egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0x6f,0x81,0x99)));
-                        if let Some(tex) = tex {
-                            draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(15.0,15.0)), tex);
-                        }
-                    }
+                    draw_image_fit(ui, rect.shrink(2.0), tex);
                 }
                 ui.add_space(d::ITEM_GRID_GAP);
                 cell(ui, d::item_text_width(total), item_row_h,
@@ -3307,14 +3270,14 @@ impl App {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            ui.label(txt("Sockets: ", d::CHIP_FONT_SIZE,
+                            ui.label(txt("Sockets:", d::CHIP_FONT_SIZE,
                                 col(d::CHIP_COLOR)));
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut socket_input)
                                     .font(inter_bold(d::CHIP_FONT_SIZE))
                                     .text_color(col(d::CHIP_VALUE_COLOR))
                                     .horizontal_align(egui::Align::Center)
-                                    .margin(egui::Margin::symmetric(2.0, 0.0))
+                                    .margin(egui::Margin::symmetric(0.0, 0.0))
                                     .desired_width(d::SOCKET_INPUT_WIDTH)
                                     .frame(false));
                             socket_editing = resp.has_focus();
@@ -3327,19 +3290,76 @@ impl App {
                             }
                         });
                     });
+                // Rune circles only, no names, right beside
+                // Sockets (Leonardo approved): click toggles
+                // that rune filter, empty socket is a dim
+                // circle. This replaces the old rune name row
+                // below the tabs, so listings sit higher.
+                let mut shown = 0u32;
+                for (idx, m) in item.modifiers.iter().enumerate()
+                    .filter(|(_, m)| m.socketable.is_some()
+                        || m.has_origin(&Origin::Rune)) {
+                    let inferred = socketables::socketables_for_effect(
+                        &m.name, item.sockets);
+                    let rune_name = m.socketable.clone()
+                        .or_else(|| inferred.first().cloned());
+                    let count = if m.socketable.is_none() && inferred.len() > 1 {
+                        inferred.len() as u32 } else { 1 };
+                    for _ in 0..count {
+                        let tex = rune_name.as_ref().and_then(|n|
+                            self.socketable_icons.get(
+                                &socketables::canonical_socketable_name(n)))
+                            .or_else(|| self.origin_icons.get("Rune"));
+                        let mut enabled = m.enabled;
+                        if socket_rune(&mut labels, &mut enabled, tex) {
+                            rune_toggle = Some(idx);
+                        }
+                        shown += 1;
+                    }
+                }
+                while shown < item.sockets {
+                    let (rect, _) = labels.allocate_exact_size(
+                        egui::vec2(d::RUNE_CIRCLE_SIZE, d::RUNE_CIRCLE_SIZE),
+                        egui::Sense::hover());
+                    labels.painter().circle_filled(rect.center(),
+                        d::RUNE_CIRCLE_SIZE / 2.0,
+                        egui::Color32::from_rgb(0x11,0x18,0x27));
+                    labels.painter().circle_stroke(rect.center(),
+                        d::RUNE_CIRCLE_SIZE / 2.0,
+                        egui::Stroke::new(1.5_f32,
+                            egui::Color32::from_rgb(0x48,0x4c,0x58)));
+                    shown += 1;
+                }
             }
         });
         self.socket_input = socket_input;
         self.socket_editing = socket_editing;
-        if let Some(min) = socket_change {
-            // Typing the socket number is a filter edit: mark
-            // dirty so Search appears (hover searches), and
-            // keep the edit cache in sync so a later mod edit
-            // never overwrites it with the old value.
+        if socket_change.is_some() || rune_toggle.is_some() {
+            // Typing the socket number or clicking a rune
+            // circle is a filter edit: mark dirty so Search
+            // appears (hover searches), and keep the edit
+            // cache in sync so a later mod edit never
+            // overwrites it with the old value.
             let mut edited = (**item).clone();
-            edited.socket_filter_min = min;
+            if let Some(min) = socket_change {
+                edited.socket_filter_min = min;
+            }
+            if let Some(idx) = rune_toggle {
+                if let Some(m) = edited.modifiers.get_mut(idx) {
+                    m.enabled = !m.enabled;
+                }
+            }
             if let Some((ptr, cached)) = &mut self.edit_cache {
-                if *ptr == item_ptr_now { cached.socket_filter_min = min; }
+                if *ptr == item_ptr_now {
+                    cached.socket_filter_min = edited.socket_filter_min;
+                    if let Some(idx) = rune_toggle {
+                        if let (Some(cm), Some(em)) = (
+                            cached.modifiers.get_mut(idx),
+                            edited.modifiers.get(idx)) {
+                            cm.enabled = em.enabled;
+                        }
+                    }
+                }
             }
             lock_state(&self.state).item = Some(Arc::new(edited));
             self.filters_dirty = true;
@@ -3493,53 +3513,9 @@ impl App {
             // Sockets minimum is typed in the header label
             // row now (EE2 style), no selector row pushing
             // the prices down.
-            // Runes: one row side by side, image+name+checkbox,
-            // no Min/Max (Leonardo v0.1.25).
-            let rune_idx: Vec<usize> = item_edit.modifiers.iter().enumerate()
-                .filter(|(_, m)| m.socketable.is_some() || m.has_origin(&Origin::Rune))
-                .map(|(i, _)| i).collect();
-            if !rune_idx.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
-                    for i in &rune_idx {
-                        let m = &mut item_edit.modifiers[*i];
-                        // Fixed 34px cell, center aligned: both runes
-                        // share one baseline, never one lower.
-                        // Single combined rune effect (hybrid
-                        // 40% Armour, Evasion and Energy Shield)
-                        // gets the full row, never truncated.
-                        let cell_w = if rune_idx.len() == 1 {
-                            (total - 10.0).max(232.0)
-                        } else { 232.0 };
-                        ui.allocate_ui_with_layout(egui::vec2(cell_w, 34.0),
-                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            // Combined effect identifies the runes:
-                            // 40% hybrid = Perfect Iron Rune x2,
-                            // icon and name, never effect only.
-                            let inferred = socketables::socketables_for_effect(
-                                &m.name, item_edit.sockets);
-                            let rune_name = m.socketable.clone()
-                                .or_else(|| inferred.first().cloned());
-                            let tex = rune_name.as_ref().and_then(|n|
-                                self.socketable_icons.get(&socketables::canonical_socketable_name(n)))
-                                .or_else(|| self.origin_icons.get("Rune"));
-                            if socket_rune(ui, &mut m.enabled, tex) { dirty = true; }
-                            ui.add_space(6.0);
-                            let label = match (&m.socketable, inferred.len()) {
-                                (Some(n), _) => n.clone(),
-                                (None, n) if n > 1 => format!("{} x{n}",
-                                    inferred[0]),
-                                (None, 1) => inferred[0].clone(),
-                                _ => m.name.clone(),
-                            };
-                            let c = rune_name.as_ref().map(|n| col(socketables::socketable_color(n))).unwrap_or(col(d::MOD_LINE_COLOR));
-                            ui.add(egui::Label::new(txt(&label, d::MOD_LINE_SIZE, c)).truncate());
-                        });
-                    }
-                });
-                ui.add_space(22.0);
-            }
+            // Runes live as circles beside Sockets in the
+            // header label row now, no name row here pushing
+            // the price list down (Leonardo approved).
             // Granted skill differential row: always starts
             // unchecked, checking searches exact skill and level.
             // Search appears on edit and hover searches.
@@ -4944,14 +4920,16 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
 }
 /// Socket circle containing the real rune image; click toggles.
 fn socket_rune(ui: &mut egui::Ui, enabled: &mut bool, tex: Option<&egui::TextureHandle>) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0,30.0), egui::Sense::click()); let resp = pointer(resp);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(d::RUNE_CIRCLE_SIZE, d::RUNE_CIRCLE_SIZE),
+        egui::Sense::click()); let resp = pointer(resp);
     if resp.clicked() { *enabled = !*enabled; }
     let c = rect.center();
-    ui.painter().circle_filled(c, 15.0, egui::Color32::from_rgb(0x11,0x18,0x27));
-    ui.painter().circle_stroke(c, 15.0, egui::Stroke::new(2.0_f32,
+    ui.painter().circle_filled(c, d::RUNE_CIRCLE_SIZE / 2.0, egui::Color32::from_rgb(0x11,0x18,0x27));
+    ui.painter().circle_stroke(c, d::RUNE_CIRCLE_SIZE / 2.0, egui::Stroke::new(2.0_f32,
         if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) } else { egui::Color32::from_rgb(0x6f,0x81,0x99) }));
     if let Some(tex) = tex {
-        draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(22.0,22.0)), tex);
+        draw_image_fit(ui, egui::Rect::from_center_size(c, egui::vec2(17.0,17.0)), tex);
     }
     resp.clicked()
 }
@@ -8481,10 +8459,14 @@ mod embedded_icon_tests {
         // art zoomed in a smaller area, prices higher up.
         let src = include_str!("main.rs");
         assert!(src.contains("Labels on ONE full-width row"));
-        assert!(src.contains("draw_image_zoom(ui, rect, tex, d::ITEM_IMG_ZOOM)"));
+        assert!(src.contains("draw_image_fit(ui, rect.shrink(2.0), tex)"));
         assert!(src.contains("cell(ui, d::SUGGESTED_WIDTH, item_row_h,"));
         assert!(src.contains("TextEdit::singleline(&mut socket_input)"));
         assert!(src.contains("edited.socket_filter_min = min;"));
+        // Rune circles beside Sockets, no name row below.
+        assert!(src.contains("Rune circles only, no names, right beside"));
+        assert!(src.contains("rune_toggle = Some(idx);"));
+        assert!(!src.contains(concat!("Runes: one row ", "side by side")));
         assert!(!src.contains(concat!("\"Sockets ", "min\"")));
     }
 

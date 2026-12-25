@@ -126,15 +126,17 @@ pub const ITEM_PADDING: f32 = 12.0;
 pub const ITEM_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const ITEM_GRID_GAP: f32 = 10.0;
 /// Compact header art (Leonardo 2026-12-25): smaller area,
-/// art zoomed inside it, long name wraps in its own column
-/// and never into the fixed Suggested slot. Labels sit on
-/// one full-width row under the header, sockets editable.
+/// whole art fitted inside it (zoom cropped the staff top),
+/// long name wraps in its own column and never into the
+/// fixed Suggested slot. Labels sit on one full-width row
+/// under the header, sockets editable, rune circles only
+/// (no names) right beside the Sockets chip.
 pub const ITEM_IMG_BOX: f32 = 48.0;
 pub const ITEM_IMG_H: f32 = 72.0;
 pub const ITEM_IMG_MAX: f32 = 48.0;
-pub const ITEM_IMG_ZOOM: f32 = 1.3;
+pub const RUNE_CIRCLE_SIZE: f32 = 24.0;
 pub const HEADER_LABEL_ROW_H: f32 = 26.0;
-pub const SOCKET_INPUT_WIDTH: f32 = 26.0;
+pub const SOCKET_INPUT_WIDTH: f32 = 16.0;
 pub const ITEM_IMG_BG: Rgb = (0x23, 0x24, 0x2a);
 pub const ITEM_IMG_BORDER: Rgb = (0x48, 0x4c, 0x58);
 pub const ITEM_NAME_SIZE: f32 = 22.0; // h2, weight 700
@@ -680,7 +682,8 @@ mod tests {
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
         // Smaller header art, standardized mod type scale.
         assert_eq!(ITEM_IMG_BOX, 48.0); assert_eq!(ITEM_IMG_H, 72.0);
-        assert!(ITEM_IMG_ZOOM > 1.0);
+        assert_eq!(RUNE_CIRCLE_SIZE, 24.0);
+        assert!(SOCKET_INPUT_WIDTH <= 16.0);
         assert_eq!(SUGGESTED_WIDTH, 118.0);
         assert!(SUGGESTED_FONT_SIZE > PRICE_SUB_SIZE * 2.0);
         assert_eq!(MOD_LINE_SIZE, MOD_VAL_SIZE);
