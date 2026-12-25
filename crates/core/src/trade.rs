@@ -1676,10 +1676,11 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                         && m.has_origin(&crate::parser::Origin::Implicit))
                     .cloned().collect();
                 mods.extend(base_checked_explicit(item));
-                idx.stat_filters_pseudo_for(&mods, false, None, &item.item_class)
+                idx.stat_filters_pseudo_for(&mods, false, None, false, None, &item.item_class)
             }
             None => idx.stat_filters_pseudo_for(&item.modifiers,
                 item.pseudo_resistance_enabled, item.pseudo_resistance_min,
+                item.pseudo_mana_enabled, item.pseudo_mana_min,
                 &item.item_class),
         };
         unmapped = missing;

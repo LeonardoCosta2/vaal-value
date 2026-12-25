@@ -62,16 +62,48 @@ pub fn pseudo_resistance(mods: &[Modifier]) -> Option<(f64, f64)> {
 /// EE body search (Apocalypse Suit): pseudo 48 min 47, total
 /// minus one on defence-total armour, while jewellery keeps
 /// the EE2 90% min (Fate Nail pseudo 58 min 52).
+/// One elemental resistance component of the pseudo total.
+/// "+12% to all Elemental Resistances" (Pain Hold desecrated
+/// suffix) contributes 12 to EACH element, 36 to the total;
+/// it used to stay a separate checked AND beside a pseudo row
+/// that only counted the single-type roll (31), while EE2
+/// showed one pseudo row 67 = 31 + 12x3 and matched 1 ring
+/// where our split query matched 0 (Leonardo 2026-12-25).
+pub fn is_elemental_resistance(m: &Modifier) -> bool {
+    (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
+     || m.name.contains("Lightning Resistance")
+     || m.name.contains("all Elemental Resistances"))
+    && !m.all_origins().contains(&Origin::Rune)
+}
+fn elemental_contribution(m: &Modifier) -> f64 {
+    let v = m.value.unwrap_or(0.0);
+    if m.name.contains("all Elemental Resistances") { v * 3.0 } else { v }
+}
+/// EE2 pseudo total maximum Mana row (Pain Hold: implicit +23
+/// and prefix +149 collapse to 172 total, min 154). Searching
+/// implicit and explicit flat Mana as separate ANDs beside
+/// chaos/rarity/cast/resistance starved the ring to 0 matched
+/// while EE2 matched 1 at 20 Divine. Only with 2+ flat Mana
+/// sources; a single roll keeps its exact explicit row.
+pub fn pseudo_mana(mods: &[Modifier]) -> Option<(f64, f64)> {
+    let flat: Vec<&Modifier> = mods.iter().filter(|m|
+        m.name.contains("to maximum Mana")
+        && !m.all_origins().contains(&Origin::Rune)).collect();
+    if flat.len() < 2 { return None; }
+    let total: f64 = flat.iter().filter_map(|m| m.value).sum();
+    if total <= 0.0 { return None; }
+    Some((total, (total * 0.9).floor()))
+}
+pub fn is_flat_mana(m: &Modifier) -> bool {
+    m.name.contains("to maximum Mana")
+        && !m.all_origins().contains(&Origin::Rune)
+}
 pub fn pseudo_resistance_for(mods: &[Modifier], item_class: &str)
     -> Option<(f64, f64)> {
-    let res: Vec<&Modifier> = mods.iter().filter(|m|
-        (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
-         || m.name.contains("Lightning Resistance"))
-        && !m.all_origins().contains(&Origin::Rune)).collect();
-    let types: std::collections::HashSet<&str> = res.iter().map(|m|
-        if m.name.contains("Fire") {"fire"} else if m.name.contains("Cold") {"cold"} else {"lightning"}).collect();
-    if types.is_empty() { return None; }
-    let total: f64 = res.iter().filter_map(|m| m.value).sum();
+    let res: Vec<&Modifier> = mods.iter()
+        .filter(|m| is_elemental_resistance(m)).collect();
+    if res.is_empty() { return None; }
+    let total: f64 = res.iter().map(|m| elemental_contribution(m)).sum();
     let min = if matches!(item_class, "Body Armours" | "Helmets" | "Boots") {
         (total - 1.0).max(0.0)
     } else {
@@ -209,10 +241,12 @@ impl StatIndex {
     }
     pub fn stat_filters_pseudo(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>) -> (Vec<Value>, Vec<String>) {
-        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, "")
+        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, true, None, "")
     }
     pub fn stat_filters_pseudo_for(&self, mods: &[Modifier], pseudo_enabled: bool,
-                               pseudo_min: Option<f64>, item_class: &str) -> (Vec<Value>, Vec<String>) {
+                               pseudo_min: Option<f64>, pseudo_mana_enabled: bool,
+                               pseudo_mana_min: Option<f64>,
+                               item_class: &str) -> (Vec<Value>, Vec<String>) {
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
         // Evasion rolls are one total stat on trade). Two filters with
         // the same id can AND into an impossible query returning 0.
@@ -221,15 +255,11 @@ impl StatIndex {
         // EE2 Fate Nail: cold+lightning collapse into pseudo total
         // elemental resistance (58 -> min 52), separate AND zeroed.
         // Exact types stay displayed; search uses total when 2+ types.
-        let res: Vec<&Modifier> = mods.iter().filter(|m|
-            (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
-             || m.name.contains("Lightning Resistance"))
-            && !m.all_origins().contains(&Origin::Rune)).collect();
-        let res_types: std::collections::HashSet<&str> = res.iter().map(|m|
-            if m.name.contains("Fire") {"fire"} else if m.name.contains("Cold") {"cold"} else {"lightning"}).collect();
-        let use_pseudo = !res_types.is_empty() && pseudo_enabled;
+        let res: Vec<&Modifier> = mods.iter()
+            .filter(|m| is_elemental_resistance(m)).collect();
+        let use_pseudo = !res.is_empty() && pseudo_enabled;
         if use_pseudo {
-            let total: f64 = res.iter().filter_map(|m| m.value).sum();
+            let total: f64 = res.iter().map(|m| elemental_contribution(m)).sum();
             let id = self.by_template.values().flatten()
                 .find(|c| c.kind=="pseudo" && c.id.contains("total_elemental_resistance"))
                 .map(|c| c.id.clone())
@@ -238,10 +268,17 @@ impl StatIndex {
                 .map(|(_, m)| m).unwrap_or_else(|| (total * 0.9).round());
             merged.push((id, Some(pseudo_min.unwrap_or(default_min)), None));
         }
+        let mana_pseudo = if pseudo_mana_enabled { pseudo_mana(mods) } else { None };
+        if let Some((_, default_min)) = mana_pseudo {
+            let id = self.by_template.values().flatten()
+                .find(|c| c.kind=="pseudo" && c.id=="pseudo.pseudo_total_mana")
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| "pseudo.pseudo_total_mana".into());
+            merged.push((id, Some(pseudo_mana_min.unwrap_or(default_min)), None));
+        }
         for m in mods.iter().filter(|m| m.enabled) {
-            if use_pseudo && (m.name.contains("Fire Resistance")
-                || m.name.contains("Cold Resistance")
-                || m.name.contains("Lightning Resistance")) { continue; }
+            if use_pseudo && is_elemental_resistance(m) { continue; }
+            if mana_pseudo.is_some() && is_flat_mana(m) { continue; }
             match self.map_modifier_for(m, item_class) {
                 Some(id) => {
                     // Merge only the SAME full stat id (hybrid
@@ -517,7 +554,7 @@ mod tests {
         assert!(off.iter().any(|n| n.contains("Withered")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("Leech")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("per Enemy Killed")), "{off:?}");
-        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, &item.item_class);
+        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, &item.item_class);
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let ids: Vec<(&str, f64)> = filters.iter().map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 36.0)), "{ids:?}");
@@ -526,5 +563,45 @@ mod tests {
         assert!(!ids.iter().any(|(i,_)| *i=="explicit.stat_3489782002"), "never global ES {ids:?}");
         assert!(ids.contains(&("explicit.stat_4015621042", 64.0)), "inc ES {ids:?}");
         assert_eq!(ids.len(), 4, "only strong comparable set {ids:?}");
+    }
+    #[test] fn pain_hold_pseudo_mana_and_all_res_ee2() {
+        // Leonardo 2026-12-25: EE2 matched 1 ring at 20 Divine
+        // with 5 of 9 stats (pseudo ele 67, pseudo mana 172
+        // min 154, chaos 35, rarity 16, cast 19); ours matched
+        // 0 splitting pseudo 31 + desecrated all-res 12 and
+        // implicit mana 23 + prefix mana 149 as separate ANDs.
+        let v = json!({"result":[
+            {"id":"pseudo","entries":[
+                {"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"},
+                {"id":"pseudo.pseudo_total_mana","text":"+# total maximum Mana","type":"pseudo"}]},
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_1050105434","text":"# to maximum Mana","type":"implicit"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_1050105434","text":"# to maximum Mana","type":"explicit"},
+                {"id":"explicit.stat_736967255","text":"#% increased Chaos Damage","type":"explicit"},
+                {"id":"explicit.stat_3917489142","text":"#% increased Rarity of Items found","type":"explicit"},
+                {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"},
+                {"id":"explicit.stat_1671376347","text":"#% to Lightning Resistance","type":"explicit"},
+                {"id":"explicit.stat_2901986750","text":"#% to all Elemental Resistances","type":"explicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Rings\nRarity: Rare\nPain Hold\nLazuli Ring\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n+23(20-30) to maximum Mana\n{ Prefix Modifier \"Chaotic\" (Tier: 1) }\n37(35-40)% increased Chaos Damage\n{ Prefix Modifier \"Mazarine\" (Tier: 3) }\n+149(125-149) to maximum Mana\n{ Suffix Modifier \"Hoarder's\" (Tier: 1) }\n18(16-19)% increased Rarity of Items found\n{ Suffix Modifier \"of Legerdemain\" (Tier: 1) }\n20(19-20)% increased Cast Speed\n{ Suffix Modifier \"of the Storm\" (Tier: 2) }\n+31% to Lightning Resistance\n{ Desecrated Suffix Modifier \"of Variegation\" (Tier: 2) }\n+12% to all Elemental Resistances (desecrated)";
+        let item = parse_item(t);
+        assert_eq!(pseudo_resistance_for(&item.modifiers, "Rings").map(|(t,_)| t), Some(67.0), "31 + 12x3");
+        assert_eq!(pseudo_mana(&item.modifiers), Some((172.0, 154.0)));
+        let rarity = item.modifiers.iter().find(|m| m.name.contains("Rarity")).unwrap();
+        assert!(rarity.enabled, "ring rarity core roll checked like EE2");
+        let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let ids: Vec<(&str, f64)> = filters.iter().map(|f| (
+            f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
+        assert_eq!(ids.len(), 5, "EE2 5 of 9 stats: {ids:?}");
+        assert!(ids.iter().any(|(i,m)| *i=="pseudo.pseudo_total_elemental_resistance" && *m==60.0), "{ids:?}");
+        assert!(ids.contains(&("pseudo.pseudo_total_mana", 154.0)), "{ids:?}");
+        assert!(ids.contains(&("explicit.stat_736967255", 35.0)), "{ids:?}");
+        assert!(ids.contains(&("explicit.stat_3917489142", 16.0)), "{ids:?}");
+        assert!(ids.contains(&("explicit.stat_2891184298", 19.0)), "{ids:?}");
+        assert!(!ids.iter().any(|(i,_)| i.contains("1050105434")
+            || i.contains("1671376347") || i.contains("2901986750")),
+            "no split mana/resistance ANDs: {ids:?}");
     }
 }

@@ -3546,6 +3546,25 @@ impl App {
                 item_edit.pseudo_resistance_enabled = pm.enabled;
                 item_edit.pseudo_resistance_min = pm.min;
             }
+            // EE2 pseudo total maximum Mana row (Pain Hold:
+            // implicit +23 and prefix +149 = 172, min 154).
+            let pseudo_mana = vaal_core::stats::pseudo_mana(&item_edit.modifiers);
+            if let Some((total_mana, default_min)) = pseudo_mana {
+                let mut pm = vaal_core::parser::Modifier {
+                    raw: format!("{total_mana:.0} total Maximum Mana"),
+                    value: Some(total_mana),
+                    name: format!("{total_mana:.0} total Maximum Mana"),
+                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    enabled: item_edit.pseudo_mana_enabled,
+                    min: Some(item_edit.pseudo_mana_min.unwrap_or(default_min)),
+                    max: None, affix: Some("Pseudo".into()), range: None,
+                    socketable: None, essence: None };
+                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[]);
+                item_edit.pseudo_mana_enabled = pm.enabled;
+                item_edit.pseudo_mana_min = pm.min;
+            }
+            let pseudo_arg = pseudo.filter(|_| item_edit.pseudo_resistance_enabled);
+            let pseudo_mana_arg = pseudo_mana.filter(|_| item_edit.pseudo_mana_enabled);
             if is_waystone {
                 // Explicit mods collapsed behind one row; opened,
                 // only this mods area scrolls (capped height),
@@ -3571,14 +3590,16 @@ impl App {
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 explicit_mod_rows(ui, total, &mut item_edit,
-                                    pseudo, &mut dirty, &mut editing_filter,
+                                    pseudo_arg, pseudo_mana_arg,
+                                    &mut dirty, &mut editing_filter,
                                     &self.socketable_icons, &self.essence_icons,
                                     &self.origin_icons);
                             });
                     }
                 }
             } else {
-                explicit_mod_rows(ui, total, &mut item_edit, pseudo,
+                explicit_mod_rows(ui, total, &mut item_edit,
+                    pseudo_arg, pseudo_mana_arg,
                     &mut dirty, &mut editing_filter,
                     &self.socketable_icons, &self.essence_icons,
                     &self.origin_icons);
@@ -5080,7 +5101,8 @@ fn waystone_mods_header(ui: &mut egui::Ui, width: f32, count: usize,
 /// expanded waystone mods scroll area, one renderer both ways.
 #[allow(clippy::too_many_arguments)]
 fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
-                     pseudo: Option<(f64, f64)>, dirty: &mut bool,
+                     pseudo: Option<(f64, f64)>,
+                     pseudo_mana: Option<(f64, f64)>, dirty: &mut bool,
                      editing_filter: &mut bool,
                      socketable_icons: &std::collections::HashMap<String, egui::TextureHandle>,
                      essence_icons: &std::collections::HashMap<String, egui::TextureHandle>,
@@ -5092,9 +5114,10 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
         .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune))
         .filter(|m| !(hide_tablet_implicit
             && m.has_origin(&Origin::Implicit)))
-        .filter(|m| pseudo.is_none() || !(m.name.contains("Fire Resistance")
-            || m.name.contains("Cold Resistance")
-            || m.name.contains("Lightning Resistance"))) {
+        .filter(|m| pseudo.is_none()
+            || !vaal_core::stats::is_elemental_resistance(m))
+        .filter(|m| pseudo_mana.is_none()
+            || !vaal_core::stats::is_flat_mana(m)) {
         // Named socketable: its own icon only. Generic rune art
         // is only for unnamed rune mods. Every origin icon side
         // by side: desecrated bone + Fracturing Orb when a mod

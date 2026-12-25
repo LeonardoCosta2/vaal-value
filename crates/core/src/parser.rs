@@ -113,6 +113,10 @@ pub struct Item {
     /// 58 total, min 52 replaces separate cold/lightning AND).
     #[serde(default = "default_true")] pub pseudo_resistance_enabled: bool,
     #[serde(default)] pub pseudo_resistance_min: Option<f64>,
+    /// EE2 pseudo total maximum Mana row (Pain Hold implicit
+    /// +23 and prefix +149 = 172 total, min 154).
+    #[serde(default = "default_true")] pub pseudo_mana_enabled: bool,
+    #[serde(default)] pub pseudo_mana_min: Option<f64>,
     /// User-chosen minimum rune sockets (Any=None, else 0..=3),
     /// EE2 equipment_filters.rune_sockets. Any item that can
     /// carry sockets exposes the selector (Leonardo v0.1.38).
@@ -154,7 +158,8 @@ impl Default for Item {
         item_level: None, quality: None, quality_kind: None, sockets: 0,
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false,
-        pseudo_resistance_enabled: true, pseudo_resistance_min: None, socket_filter_min: None,
+        pseudo_resistance_enabled: true, pseudo_resistance_min: None,
+        pseudo_mana_enabled: true, pseudo_mana_min: None, socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_origin: None, grants_skill_enabled: false,
         base_item_enabled: false, base_empty_side: None, waystone_tier: None, waystone_stats: Vec::new(),
         modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
@@ -889,6 +894,14 @@ pub fn parse_item(text: &str) -> Item {
                 && !(origin == Origin::Unique && value.is_none())
                 && !special_off && !weak_off && !defence_component
                 && (is_resistance
+                // Rarity is a core value roll on jewellery
+                // (Pain Hold ring EE2 checks 18% rarity min 16
+                // among its 5 stats); on armour it stays a
+                // weak suffix that starves the comparable.
+                || (clean.contains("Rarity of Items")
+                    && matches!(item.item_class.as_str(),
+                        "Rings" | "Amulets" | "Belts")
+                    && tier.map(|t| t <= 2).unwrap_or(true))
                 || (!clean.contains("Rarity of Items")
                 && match origin {
                     // EE2 staff checks 74% spell damage T3 too:
