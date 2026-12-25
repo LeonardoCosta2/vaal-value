@@ -1376,7 +1376,12 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // one checked prefix searches magic bases with that prefix;
     // with nothing explicit checked it searches normal bases.
     // The old own-rarity query matched 10000 rare Vile Robes.
-    let base_target = if item.base_item_enabled
+    // A Normal item's value IS its base (people sell normal
+    // Utility/Heavy Belts to chance Mageblood/Headhunter), so
+    // normal rarity defaults to the exact-base search without
+    // needing the Base item checkbox; category pool priced
+    // generic belts instead (Leonardo 2026-12-25).
+    let base_target = if (item.base_item_enabled || item.rarity == "Normal")
         && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
         base_item_target_rarity(item)
     } else { None };
@@ -1646,7 +1651,7 @@ pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total:
 
 /// Generic = no stat filters while the item has enabled mods.
 pub fn is_generic_body(item: &Item, body: &Value) -> bool {
-    !item.base_item_enabled
+    !item.base_item_enabled && item.rarity != "Normal"
         && (item.modifiers.iter().any(|m| m.enabled)
         || item.waystone_stats.iter().any(|st| st.enabled)
         || (item.grants_skill_enabled && item.grants_skill.is_some()))
@@ -3022,6 +3027,20 @@ mod waystone_currency_tests {
         assert_eq!(rarity(&body),"normal","{body}");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],80);
         assert!(ids(&body).is_empty(),"normal is name + ilvl only {body}");
+        // Normal chancing bases price themselves by default,
+        // checkbox untouched: Utility Belt (Mageblood) and
+        // Heavy Belt (Headhunter) sell as normal bases.
+        for belt in ["Utility Belt", "Heavy Belt"] {
+            let it = parse_item(&format!(
+                "Item Class: Belts\nRarity: Normal\n{belt}\n--------\nItem Level: 80"));
+            assert!(!it.base_item_enabled);
+            let (body, _) = search_body_with_stats(&it, Some(&idx));
+            assert_eq!(body["query"]["type"], belt, "{body}");
+            assert_eq!(rarity(&body), "normal", "{body}");
+            assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 80);
+            assert!(ids(&body).is_empty(), "{body}");
+            assert!(!is_generic_body(&it, &body), "normal base prices");
+        }
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");
