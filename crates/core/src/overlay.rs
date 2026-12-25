@@ -290,6 +290,20 @@ pub fn surface_visible(overlay_visible: bool, settings: bool,
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HoverTrigger { prev: Option<bool> }
 
+/// Search button visibility (Leonardo 2026-12-25): visible
+/// before the first search and after a filter edit, hidden
+/// while checking and after any attempted search, success
+/// or failure, until an edit. Failure leaves checked_at at
+/// 0; keying visibility on that alone resurfaced Search and
+/// hover re-fired the identical failed query every second
+/// into a GGG 429 (PC log 23:40Z, 400 x4 then 429 x8).
+pub fn search_button_visible(checking: bool, filters_dirty: bool,
+                             checked_at_unix: i64,
+                             search_attempted: bool) -> bool {
+    !checking && (filters_dirty
+        || (checked_at_unix == 0 && !search_attempted))
+}
+
 impl HoverTrigger {
     pub fn reset(&mut self) { self.prev = None; }
     /// Feed the button hover state every frame it is visible.
@@ -424,6 +438,22 @@ mod tests {
         assert!(!h.on_hover(true));
         assert!(!h.on_hover(false));
         assert!(h.on_hover(true));
+    }
+    #[test] fn search_button_never_loops_after_failed_search() {
+        // Entry, waiting for filters: visible.
+        assert!(search_button_visible(false, false, 0, false));
+        // Checking: hidden, even after an edit mid-search, so
+        // no second search queues behind the first.
+        assert!(!search_button_visible(true, false, 0, true));
+        assert!(!search_button_visible(true, true, 0, true));
+        // Success: hidden until an edit.
+        assert!(!search_button_visible(false, false, 123, true));
+        assert!(search_button_visible(false, true, 123, true));
+        // Failure (checked_at stays 0): hidden until an edit.
+        // This is the 23:40Z loop: identical hover re-search
+        // every second until GGG answered 429.
+        assert!(!search_button_visible(false, false, 0, true));
+        assert!(search_button_visible(false, true, 0, true));
     }
     #[test] fn scroll_never_paced_idle_capped() {
         // Scroll/drag/keys/Ctrl: zero pacing, vsync bounds it.

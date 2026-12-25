@@ -1,6 +1,11 @@
 //! No Vaal Value rate limit (Leonardo, repeated): no spacing, no
-//! cooldown, no banner, no persisted unlock. Headers are logged
-//! only. A real GGG 429 gets one brief retry in trade.rs.
+//! invented cooldown, no banner, no persisted unlock. The one
+//! gate is a real GGG 429 restriction: while Retry-After is
+//! still running, no new trade request leaves the app, because
+//! sending inside the restriction only burns the IP counters
+//! (PC log 2026-12-25 23:40Z: hover re-search sent 7 more
+//! searches inside a 60s restriction). A real 429 also gets
+//! one brief retry in trade.rs when the wait is short.
 
 use std::sync::Mutex;
 
@@ -162,7 +167,36 @@ pub fn note_response(status: u16, raw_headers: &[(String, String)],
                      retry_after_secs: Option<u64>) {
     if status == 429 {
         crate::log::log(&format!("trade real GGG 429 retry_after={retry_after_secs:?} headers={raw_headers:?}"));
+        note_real_429(retry_after_secs, now_ms());
+    } else if (200..300).contains(&status) {
+        // A short-wait retry that lands proves the restriction
+        // is over; never keep blocking on its stale deadline.
+        REAL_429_UNTIL_MS.store(0, std::sync::atomic::Ordering::SeqCst);
     }
+}
+
+/// Real GGG restriction end, unix ms. 0 = no restriction.
+/// This is GGG's own Retry-After, never an invented spacing:
+/// outside a restriction every request sends immediately.
+static REAL_429_UNTIL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+pub fn note_real_429(retry_after_secs: Option<u64>, now_ms: u64) {
+    if let Some(secs) = retry_after_secs.filter(|s| *s > 0) {
+        REAL_429_UNTIL_MS.store(
+            now_ms.saturating_add(secs.saturating_mul(1000)),
+            std::sync::atomic::Ordering::SeqCst);
+    }
+}
+/// Seconds of real GGG restriction left at `now_ms`, ceiling
+/// so the UI never promises a retry inside the restriction.
+pub fn real_429_remaining_secs_at(until_ms: u64, now_ms: u64) -> u64 {
+    until_ms.saturating_sub(now_ms).div_ceil(1000)
+}
+pub fn real_429_remaining_secs() -> u64 {
+    real_429_remaining_secs_at(
+        REAL_429_UNTIL_MS.load(std::sync::atomic::Ordering::SeqCst),
+        now_ms())
 }
 
 #[cfg(test)]
@@ -190,6 +224,17 @@ mod tests {
         // 2026-12-24 16:11:00 GMT = unix 1798128660
         assert_eq!(parse_retry_after("Thu, 24 Dec 2026 16:11:00 GMT", 1798128660 - 300), Some(300));
         assert_eq!(parse_retry_after("junk", 0), None);
+    }
+    #[test] fn real_429_gate_blocks_only_inside_restriction() {
+        // No restriction: zero wait, send immediately.
+        assert_eq!(real_429_remaining_secs_at(0, 100_000), 0);
+        // 60s restriction noted at t: full wait, then counts
+        // down, then zero again. Nothing invented beyond it.
+        let until = 100_000 + 60_000;
+        assert_eq!(real_429_remaining_secs_at(until, 100_000), 60);
+        assert_eq!(real_429_remaining_secs_at(until, 130_500), 30);
+        assert_eq!(real_429_remaining_secs_at(until, 160_000), 0);
+        assert_eq!(real_429_remaining_secs_at(until, 200_000), 0);
     }
     #[test] fn no_our_rate_limit_ever() {
         let mut b = RateBudget::default();

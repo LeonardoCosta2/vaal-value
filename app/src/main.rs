@@ -16,7 +16,7 @@ use vaal_core::socketables;
 use vaal_core::uniques::{self, UniqueCandidate, UniqueTrend};
 use vaal_core::update;
 use vaal_core::log::log;
-use vaal_core::overlay::{frame_pacing_ms, HoverTrigger, MouseLeaveTracker, OverlayState};
+use vaal_core::overlay::{frame_pacing_ms, search_button_visible, HoverTrigger, MouseLeaveTracker, OverlayState};
 use vaal_core::design as d;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
@@ -208,6 +208,14 @@ struct CheckState {
     generation: u64,
     checking: bool,
     checked_at_unix: i64,
+    /// True once a trade search was attempted for this item,
+    /// success or failure. Search must not reappear after a
+    /// failed attempt until a filter edit: checked_at stays 0
+    /// on failure, so the old visibility rule resurfaced the
+    /// button and hover re-fired the identical query every
+    /// second into a GGG 429 (PC log 2026-12-25 23:40Z,
+    /// Exceptional Barbed Bracers 400 x4 then 429 x8).
+    search_attempted: bool,
     last_known: Option<(Estimate, String, i64)>,
     currency_images: std::collections::HashMap<String, Vec<u8>>,
     /// Listing item icon bytes by URL for the compare panel, capped.
@@ -358,6 +366,7 @@ impl CheckState {
         self.item_image = None; self.skill_image = None;
         self.skill_image_for.clear(); self.skill_image_pending = false;
         self.checking = false; self.checked_at_unix = 0;
+        self.search_attempted = false;
         self.last_known = None;
         self.listing_images.clear(); self.listing_images.shrink_to_fit();
         self.sample_fetched = 0; self.similar = false;
@@ -382,6 +391,7 @@ impl CheckState {
             skill_image_pending: self.skill_image_pending,
             leagues: self.leagues.clone(), generation: self.generation,
             checking: self.checking, checked_at_unix: self.checked_at_unix,
+            search_attempted: self.search_attempted,
             last_known: self.last_known.clone(),
             sample_fetched: self.sample_fetched, similar: self.similar,
             currency_price: self.currency_price.clone(),
@@ -584,6 +594,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.generation += 1;
     s.checking = true;
     s.checked_at_unix = 0;
+    s.search_attempted = false;
     s.item = None; s.estimate = None; s.listings = Arc::new(Vec::new()); 
     s.search_total = 0;
     s.listing_images.clear(); s.listing_images.shrink_to_fit();
@@ -1194,6 +1205,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
     let generation = {
         let mut s = lock_state(&state);
         s.generation += 1; s.checking = true; s.checked_at_unix = 0;
+        s.search_attempted = true;
         s.estimate = None; s.listings = Arc::new(Vec::new()); 
         s.listing_images.clear(); s.listing_images.shrink_to_fit();
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
@@ -1426,6 +1438,14 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             }
             log(&format!("overlay waiting for user filters item={}", item.name));
             return;
+        }
+        if !is_current(&state, generation) {
+            log(&format!("stale check discarded before trade search generation={generation}"));
+            return;
+        }
+        {
+            let mut s = lock_state(&state);
+            if s.generation == generation { s.search_attempted = true; }
         }
         let mut settings = settings;
         let mut ninja_down = false;
@@ -3907,12 +3927,18 @@ impl App {
         let mut search_trigger: Option<&str> = None;
         // Search shows before the first search (overlay opens
         // with only pseudo resistance/Life checked, user marks
-        // the rest, hover Search searches), hides
-        // once a search runs, and returns on any filter edit
-        // (Leonardo 2026-12-25). A failed search leaves
-        // checked_at at 0, so Search returns for a retry.
-        let search_visible = self.filters_dirty
-            || (!state.checking && state.checked_at_unix == 0);
+        // the rest, hover Search searches), hides once a
+        // search runs, and returns only on a filter edit
+        // (Leonardo 2026-12-25). A failed search also hides
+        // it: checked_at stays 0 on failure, and resurfacing
+        // there let hover re-fire the identical failed query
+        // every second into a GGG 429 (PC log 23:40Z). Retry
+        // is a filter edit or a fresh Ctrl+D, never a loop.
+        // While checking it stays hidden even after an edit,
+        // so a second search can never queue behind the first.
+        let search_visible = search_button_visible(
+            state.checking, self.filters_dirty,
+            state.checked_at_unix, state.search_attempted);
         if !search_visible { self.search_hover.reset(); }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
         let mut hovered_eye: Option<(Listing, egui::Rect, bool)> = None;
@@ -9186,7 +9212,7 @@ mod embedded_icon_tests {
         let src = include_str!("main.rs");
         assert!(src.contains("apply_entry_filter_defaults(&mut item)"));
         assert!(src.contains("Check what you want, then hover Search."));
-        assert!(src.contains("let search_visible = self.filters_dirty"));
+        assert!(src.contains("let search_visible = search_button_visible("));
         assert!(src.contains("if search_visible {"));
         assert!(src.contains("if !search_visible { self.search_hover.reset(); }"));
         // Clicking the mod name toggles its checkbox, waystone

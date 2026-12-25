@@ -136,6 +136,19 @@ fn trade_send_json_retry(label: &str,
                              -> reqwest::blocking::RequestBuilder,
                          allow_retry: bool)
     -> Result<TradeResponse, TradeError> {
+    // Real GGG restriction gate: while Retry-After from an
+    // actual 429 is still running, send nothing. The 23:40Z
+    // hover loop sent 7 searches inside a 60s restriction,
+    // each one burning IP counters for a guaranteed 429.
+    // Outside a restriction this is always zero: no spacing,
+    // no invented cooldown (Leonardo, repeated).
+    let restricted = crate::ratelimit::real_429_remaining_secs();
+    if restricted > 0 {
+        crate::log::log(&format!(
+            "trade request blocked locally label={label} real GGG cooldown={restricted}s, no network request sent"));
+        return Err(TradeError::RateLimited {
+            retry_after_secs: restricted });
+    }
     let _queue = TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 0..2 {
         let client = agent();
@@ -179,6 +192,10 @@ fn trade_send_json_retry(label: &str,
             text.chars().take(200).collect::<String>()));
         // Body wait text is a fallback only when no header came.
         let effective_retry = retry_after.or_else(|| body_wait_secs(&v));
+        if status == 429 && retry_after.is_none() {
+            crate::ratelimit::note_real_429(
+                effective_retry, crate::ratelimit::now_ms());
+        }
         if allow_retry {
           if let Some(wait) = retry_delay_secs(status, effective_retry, attempt) {
             crate::log::log(&format!("trade real GGG 429, one retry in {wait}s"));
