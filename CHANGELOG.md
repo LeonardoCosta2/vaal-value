@@ -1,3 +1,8 @@
+## 0.4.11
+
+- CPU still ~10% idle (Leonardo, v0.4.10): inspected the log on his PC. After the v0.4.10 startup the toast repainted 11fps with causes at the mouse-leave/toast poll lines, and the overlay only repainted from those polls plus hover. Root cause: the UI itself repainted the full overlay just to poll the cursor. Mouse-leave now runs on a background Win32 watcher thread polling GetCursorPos every 100ms; it wakes the UI once only when it actually hides. Ctrl-held no longer schedules repaint polls either (the hook wakes on Ctrl down/up). Idle overlay now schedules zero periodic repaints. Frame cost is logged as frame_ms beside fps so the next reading is measured.
+- First Ctrl+D weird drawings (Leonardo): the first frame now reads a clean Waiting for trade response... state, both before the item parses and beside the item while the search is in flight, instead of partial checking drawings.
+
 ## 0.4.10
 
 - Narrower surfaces (Leonardo: overlay, currency, quick view and Verisium still too wide): overlay/currency/Verisium logical width 520 to 480, quick view compare width 604 to 560, grids re-solved at the new design width.

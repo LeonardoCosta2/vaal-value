@@ -93,6 +93,23 @@ static SETTINGS_OPEN: std::sync::atomic::AtomicBool =
 /// (Leonardo). Cleared by win32_show so a fast reopen wins.
 static OVERLAY_FORCE_HIDE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Mouse-leave watcher state, written by the UI frame and read
+/// by a background Win32 thread. The UI must never repaint just
+/// to poll the cursor: Leonardo still saw ~10% CPU idle on
+/// v0.4.10, and the PC log showed repaint causes at the poll
+/// lines. The watcher polls GetCursorPos itself and wakes the
+/// UI once, only when it actually hides the overlay.
+static OVERLAY_WATCH_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static OVERLAY_WATCH_EXEMPT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static OVERLAY_WATCH_RESET: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+/// Frame cost diagnostic: total update() milliseconds in the
+/// current 1s window, logged beside fps so idle CPU claims are
+/// measured, not guessed (Leonardo PC log root cause).
+static FRAME_MS_ACCUM: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 226, 214);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(179, 175, 163);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(158, 230, 174);
@@ -480,7 +497,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.unique_candidates.clear(); s.unique_candidates.shrink_to_fit();
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
     s.unique_trend = None;
-    s.status = "Checking...".into();
+    s.status = "Waiting for trade response...".into();
     s.generation
 }
 fn is_current(state: &Arc<Mutex<CheckState>>, generation: u64) -> bool {
@@ -2775,7 +2792,7 @@ impl App {
                     // animates and repaints every frame (flicker).
                     ui.label(xbold("...", 14.0, col(d::LEAGUE_COLOR)));
                     ui.add_space(8.0);
-                    ui.label(txt("Checking live trade...", 14.0, col(d::APP_TEXT)));
+                    ui.label(txt("Waiting for trade response...", 14.0, col(d::APP_TEXT)));
                 });
                 ui.add_space(4.0);
                 ui.label(txt("Previous price cleared. Every Ctrl+D searches live again.",
@@ -3058,7 +3075,7 @@ impl App {
                         ui.add_space(4.0);
                         ui.label(txt(&format!("Quick {} · Fair {}", format_amount(e.quick_amount), format_amount(e.fair_amount)), 12.0, col(d::TOP_TEXT)));
                     } else if state.checking {
-                        ui.label(txt("checking live...", 12.0, col(d::LEAGUE_COLOR)));
+                        ui.label(txt("Waiting for trade response...", 12.0, col(d::LEAGUE_COLOR)));
                     } else {
                         ui.label(txt(&state.status, 12.0, col(d::TOP_TEXT)));
                     }
@@ -5655,6 +5672,16 @@ fn open_url(url: &str) { open_path(url); }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let frame_t0 = std::time::Instant::now();
+        struct FrameTimer(std::time::Instant);
+        impl Drop for FrameTimer {
+            fn drop(&mut self) {
+                FRAME_MS_ACCUM.fetch_add(
+                    self.0.elapsed().as_millis() as u64,
+                    std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _frame_timer = FrameTimer(frame_t0);
         // Frame pacing (Leonardo CPU 12% idle, log fps=23 overlay /
         // 80 settings / 65 toast): something wakes egui far faster
         // than our 250-500ms polls, and each full redraw costs
@@ -5764,10 +5791,14 @@ impl eframe::App for App {
         if frame_now.saturating_sub(self.frame_window_start_ms) >= 1000 {
             let fps = self.frame_count;
             if cfg!(debug_assertions) || fps > 8 {
-                log(&format!("repaint fps={fps} checking={} settings={} visible={} causes={:?}",
+                log(&format!("repaint fps={fps} frame_ms={} checking={} settings={} visible={} causes={:?}",
+                    FRAME_MS_ACCUM.swap(0, std::sync::atomic::Ordering::SeqCst),
                     lock_state(&self.state).checking, self.show_settings,
                     app_surface_visible(self),
                     ctx.repaint_causes()));
+            }
+            if fps <= 8 {
+                FRAME_MS_ACCUM.store(0, std::sync::atomic::Ordering::SeqCst);
             }
             self.frame_count = 0;
             self.frame_window_start_ms = frame_now;
@@ -6073,6 +6104,8 @@ impl eframe::App for App {
         // checking or skill polls and schedules no repaint.
         // Whatever wakes egui while hidden now costs ~nothing.
         if !app_surface_visible(self) {
+            OVERLAY_WATCH_ACTIVE.store(false,
+                std::sync::atomic::Ordering::SeqCst);
             self.compare = None; self.compare_pinned = false;
             self.compare_panel_hovered = false;
             return;
@@ -6113,9 +6146,9 @@ impl eframe::App for App {
         // Ctrl held holds overlay open through focus loss and
         // mouse leave; closing resumes only after release.
         self.overlay.ctrl_held = ctrl_held(ctx); // fresh GetAsyncKeyState
-        if self.overlay.ctrl_held && self.overlay.visible && !self.show_settings {
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        }
+        // No repaint poll while Ctrl is held: the keyboard hook
+        // wakes the UI on Ctrl down/up, and the mouse-leave
+        // watcher reads CTRL_HELD_HOOK directly.
         if let Some(focused) = ctx.input(|i| i.viewport().focused) {
             let in_win32_grace = {
                 #[cfg(windows)] { now_ms().saturating_sub(LAST_WIN32_SHOW_MS.load(std::sync::atomic::Ordering::SeqCst)) <= vaal_core::overlay::FOCUS_GRACE_MS }
@@ -6255,16 +6288,23 @@ impl eframe::App for App {
                     self.hide_overlay_reason(ctx, "mouse leave");
                 }
             }
-            // Poll while it can hide: once entered, mouse moves
-            // over the game produce no egui events here.
-            // Poll from the moment it opens, not only after entry
-            // was sampled: entering immediately, holding Ctrl and
-            // leaving must see entered + exempt on the same clock.
+            // Windows: the background watcher thread polls the
+            // cursor and hides; the UI schedules NO repaint for
+            // mouse-leave (v0.4.10 still ~10% CPU idle, log
+            // repaint causes were these poll lines). Publish
+            // active/exempt for the watcher instead. Non-Windows
+            // dev keeps the frame poll.
+            #[cfg(windows)]
+            {
+                use std::sync::atomic::Ordering;
+                OVERLAY_WATCH_ACTIVE.store(
+                    !self.overlay.pinned && !self.show_settings
+                        && !self.show_ready_toast,
+                    Ordering::SeqCst);
+                OVERLAY_WATCH_EXEMPT.store(exempt, Ordering::SeqCst);
+            }
+            #[cfg(not(windows))]
             if !self.overlay.pinned && !self.show_settings {
-                // CPU (Leonardo 10-12%, log 18-22fps visible):
-                // poll at 2fps while
-                // inside/not yet entered; 10fps only during the
-                // short outside grace window before hiding.
                 let poll_ms = if inside == Some(false) && self.mouse_leave.entered { 100 } else { 500 };
                 ctx.request_repaint_after(std::time::Duration::from_millis(poll_ms));
             }
@@ -6433,6 +6473,10 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         }
     }
     OVERLAY_FORCE_HIDE.store(false, Ordering::SeqCst);
+    // Fresh show: mouse-leave watcher starts un-entered, so the
+    // cursor sitting on the item outside the overlay can never
+    // hide the price check it just opened.
+    OVERLAY_WATCH_RESET.fetch_add(1, Ordering::SeqCst);
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
     if hwnd.is_null() {
         log(&format!("win32 show ({reason}) FAILED: HWND not captured yet"));
@@ -6608,10 +6652,74 @@ fn cursor_inside_overlay(_ctx: &egui::Context) -> Option<bool> {
             && pt[1] >= rect.top && pt[1] < rect.bottom)
     }
 }
+#[cfg(windows)]
+fn cursor_inside_overlay_detached() -> Option<bool> {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(pt: *mut [i32; 2]) -> i32;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+    }
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() { return None; }
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 { return None; }
+        let mut pt = [0i32; 2];
+        if GetCursorPos(&mut pt) == 0 { return None; }
+        let mut rect = WinRect::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 { return None; }
+        Some(pt[0] >= rect.left && pt[0] < rect.right
+            && pt[1] >= rect.top && pt[1] < rect.bottom)
+    }
+}
 #[cfg(not(windows))]
 fn cursor_inside_overlay(ctx: &egui::Context) -> Option<bool> {
     Some(ctx.input(|i| i.pointer.hover_pos().is_some()))
 }
+
+/// Background mouse-leave watcher (Windows). Polls the cursor
+/// against the overlay rect every 100ms on its own thread and
+/// hides once, waking the UI a single time. This replaces the
+/// UI repaint poll that kept the full overlay redrawing while
+/// idle (Leonardo ~10% CPU doing nothing, v0.4.10 log repaint
+/// causes at the poll lines). Exemptions arrive via atomics
+/// from the UI frame; Ctrl is read live from the hook state.
+#[cfg(windows)]
+fn spawn_mouse_leave_watcher() {
+    use std::sync::atomic::Ordering;
+    std::thread::spawn(move || {
+        let mut tracker = MouseLeaveTracker::default();
+        let mut seen_reset = OVERLAY_WATCH_RESET.load(Ordering::SeqCst);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let reset = OVERLAY_WATCH_RESET.load(Ordering::SeqCst);
+            if reset != seen_reset { seen_reset = reset; tracker.reset(); }
+            if !OVERLAY_WATCH_ACTIVE.load(Ordering::SeqCst) {
+                tracker.reset();
+                continue;
+            }
+            let Some(inside) = cursor_inside_overlay_detached() else {
+                tracker.reset();
+                continue;
+            };
+            let exempt = OVERLAY_WATCH_EXEMPT.load(Ordering::SeqCst)
+                || CTRL_HELD_HOOK.load(Ordering::SeqCst)
+                || SETTINGS_OPEN.load(Ordering::SeqCst);
+            if tracker.on_cursor(inside, exempt, now_ms()) {
+                log("mouse leave hide (watcher thread)");
+                OVERLAY_WATCH_ACTIVE.store(false, Ordering::SeqCst);
+                win32_hide("mouse leave");
+                if let Ok(st) = hook_state().lock() {
+                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+                }
+            }
+        }
+    });
+}
+#[cfg(not(windows))]
+fn spawn_mouse_leave_watcher() {}
 
 #[cfg(windows)]
 fn win32_hide(reason: &str) -> bool {
@@ -7050,6 +7158,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             st.bindings.iter().map(|(b, a)| format!("{}={a:?}", b.label()))
                 .collect::<Vec<_>>().join(", ")));
     }
+    spawn_mouse_leave_watcher();
     std::thread::spawn(move || {
         use std::ffi::c_void;
         #[repr(C)]
