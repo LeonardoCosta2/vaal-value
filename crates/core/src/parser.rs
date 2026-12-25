@@ -131,6 +131,9 @@ pub struct Item {
     /// (a rare item with one checked prefix searches magic
     /// bases with that prefix). Starts unchecked.
     #[serde(default)] pub base_item_enabled: bool,
+    /// Empty side chosen in Base item: "prefix", "suffix" or
+    /// "any". Preselected to the side actually missing.
+    #[serde(default)] pub base_empty_side: Option<String>,
     #[serde(default)] pub waystone_tier: Option<u32>,
     /// EE2 waystone pseudo rows, checked by default with
     /// min = value; explicit waystone mods start unchecked.
@@ -147,7 +150,7 @@ impl Default for Item {
         mirrored: false, sanctified: false, desecrated_item: false,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None, socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_enabled: false,
-        base_item_enabled: false, waystone_tier: None, waystone_stats: Vec::new(),
+        base_item_enabled: false, base_empty_side: None, waystone_tier: None, waystone_stats: Vec::new(),
         modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
 }
 impl Item {

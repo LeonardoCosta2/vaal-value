@@ -2499,7 +2499,8 @@ impl App {
                         open_url(&release.url);
                     }
                 });
-                if !self.update_status.is_empty() && self.update_rx.is_none() {
+                if !self.update_status.is_empty() && self.update_rx.is_none()
+                    && !self.update_status.starts_with("Update ") {
                     ui.add_space(4.0);
                     ui.label(txt(&self.update_status, 11.0,
                         egui::Color32::from_rgb(240, 190, 150)));
@@ -3012,6 +3013,30 @@ impl App {
                             .unwrap_or_default()),
                         11.0, col(d::ORIGIN_COLOR)));
                 });
+                if item_edit.base_item_enabled
+                    && trade::base_empty_modifier(&item_edit).is_some() {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                        ui.label(txt("Empty modifier", 12.0, col(d::TOP_TEXT)));
+                        for (label, side) in [("Any", "any"), ("Prefix", "prefix"), ("Suffix", "suffix")] {
+                            let selected = item_edit.base_empty_side.as_deref() == Some(side);
+                            let (rect, resp) = ui.allocate_exact_size(egui::vec2(62.0, 24.0), egui::Sense::click());
+                            let resp = pointer(resp);
+                            ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
+                                if selected { SOFT_GOLD } else if resp.hovered() {
+                                    egui::Color32::from_rgb(0x2a,0x35,0x48)
+                                } else { egui::Color32::from_rgb(0x1b,0x22,0x30) });
+                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label,
+                                inter_bold(11.0),
+                                if selected { egui::Color32::from_rgb(0x11,0x18,0x27) } else { col(d::TOP_TEXT) });
+                            if resp.clicked() && !selected {
+                                item_edit.base_empty_side = Some(side.into());
+                                dirty = true;
+                            }
+                        }
+                    });
+                }
                 ui.add_space(10.0);
             }
             // Socket count selector Any/0/1/2/3 for every item
@@ -3979,11 +4004,9 @@ impl App {
                                 finish_welcome = true;
                             }
                         } else {
-                            changed |= ui.add(egui::Slider::new(&mut self.settings.font_size, 11.0..=18.0).text("Font size")).changed();
-                            changed |= ui.add(egui::Slider::new(&mut self.settings.overlay_opacity, 0.6..=1.0).text("Overlay opacity")).changed();
-                            changed |= ui.checkbox(&mut self.settings.close_on_game_focus, "Close overlay when game gains focus").changed();
+                            changed |= settings_check(ui, &mut self.settings.close_on_game_focus, "Close overlay when game gains focus");
                             let mut start = self.settings.start_with_windows;
-                            if ui.checkbox(&mut start, "Start with Windows").changed() {
+                            if settings_check(ui, &mut start, "Start with Windows") {
                                 match set_autostart(start) {
                                     Ok(()) => { self.settings.start_with_windows = start; changed = true; }
                                     Err(e) => { log(&format!("autostart failed: {e}")); lock_state(&self.state).status = "Start with Windows could not be changed.".into(); }
@@ -3993,7 +4016,7 @@ impl App {
                         }
                     }
                     "Price check" => {
-                        changed |= ui.checkbox(&mut self.settings.instant_buyout_only, "Instant buyout listings only for the estimate").changed();
+                        changed |= settings_check(ui, &mut self.settings.instant_buyout_only, "Instant buyout listings only for the estimate");
                         ui.label(txt("Exact resistances by type, never only the total. Unknown modifiers stay visible as New.", 11.0, MUTED));
                     }
                     "Hotkeys" => {
@@ -4135,7 +4158,7 @@ impl App {
                     }
                     "Updates" => {
                         ui.horizontal(|ui| { ui.label("GitHub repo"); changed |= ui.text_edit_singleline(&mut self.settings.github_repo).changed(); });
-                        changed |= ui.checkbox(&mut self.settings.check_updates_on_open, "Check for updates on open").changed();
+                        changed |= settings_check(ui, &mut self.settings.check_updates_on_open, "Check for updates on open");
                         ui.label(txt("When a new version is on GitHub, Update now downloads it, installs it in place and restarts Vaal Value by itself. Your league, hotkeys and login stay saved.", 10.5, MUTED));
                         ui.label(txt(&format!("Installed version: v{VERSION}"), 11.0, MUTED));
                         if let Some(release) = self.update_release.clone() {
@@ -4394,6 +4417,18 @@ fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
 }
 /// .check exactly: 15x15, bg #d8b96a, dark check, margin-top 2
 /// handled by caller cell. Disabled: dark box, no check.
+/// Settings checkbox identical to overlay mod_check.
+fn settings_check(ui: &mut egui::Ui, enabled: &mut bool, label: &str) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+        clicked |= mod_check(ui, enabled);
+        if ui.add(egui::Label::new(txt(label, 12.0, TEXT)).sense(egui::Sense::click())).clicked() {
+            *enabled = !*enabled; clicked = true;
+        }
+    });
+    clicked
+}
 fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(d::CHECK_SIZE, d::CHECK_SIZE), egui::Sense::click()); let resp = pointer(resp);

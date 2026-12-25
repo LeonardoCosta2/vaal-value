@@ -1267,6 +1267,12 @@ pub fn base_empty_modifier(item: &Item) -> Option<(&'static str, u32, &'static s
     if explicit.is_empty() || explicit.len() >= 2 { return None; }
     let has_prefix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Prefix));
     let has_suffix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Suffix));
+    match item.base_empty_side.as_deref() {
+        Some("prefix") => return Some(("pseudo.pseudo_number_of_empty_prefix_mods", 1, "Empty Prefix")),
+        Some("suffix") => return Some(("pseudo.pseudo_number_of_empty_suffix_mods", 1, "Empty Suffix")),
+        Some("any") => return Some(("pseudo.pseudo_number_of_empty_affix_mods", 1, "Empty Modifier")),
+        _ => {}
+    }
     match (has_prefix, has_suffix) {
         (false, true) => Some(("pseudo.pseudo_number_of_empty_prefix_mods", 1, "Empty Prefix")),
         (true, false) => Some(("pseudo.pseudo_number_of_empty_suffix_mods", 1, "Empty Suffix")),
@@ -1281,6 +1287,15 @@ pub fn base_empty_modifier(item: &Item) -> Option<(&'static str, u32, &'static s
 /// the 10000 generic magic pool from implicit alone.
 pub fn activate_base_item(item: &mut Item) {
     item.base_item_enabled = true;
+    // Preselect missing side; user can switch Prefix/Suffix/Any.
+    if item.base_empty_side.is_none() {
+        let explicit = base_checked_explicit(item);
+        let hp = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Prefix));
+        let hs = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Suffix));
+        item.base_empty_side = Some(match (hp, hs) {
+            (false, true) => "prefix", (true, false) => "suffix", _ => "any",
+        }.into());
+    }
     if item.rarity == "Magic" {
         for m in &mut item.modifiers {
             if m.socketable.is_none()
@@ -1289,6 +1304,12 @@ pub fn activate_base_item(item: &mut Item) {
                     || m.has_origin(&crate::parser::Origin::Suffix)) {
                 m.enabled = true;
             }
+        }
+        let explicit = base_checked_explicit(item);
+        let hp = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Prefix));
+        let hs = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Suffix));
+        if hp != hs {
+            item.base_empty_side = Some(if hp { "suffix" } else { "prefix" }.into());
         }
     }
 }
@@ -3088,6 +3109,11 @@ mod waystone_currency_tests {
         let ids:Vec<&str>=filters.iter().map(|f|f["id"].as_str().unwrap()).collect();
         assert_eq!(ids,vec!["implicit.cold","explicit.rarity","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
         assert_eq!(filters[2]["value"]["min"],1); assert!(filters[2]["value"]["option"].is_null());
+        assert_eq!(it.base_empty_side.as_deref(),Some("suffix"),"preselected missing side");
+        it.base_empty_side=Some("prefix".into());
+        assert_eq!(base_empty_modifier(&it).unwrap().2,"Empty Prefix");
+        it.base_empty_side=Some("any".into());
+        assert_eq!(base_empty_modifier(&it).unwrap().0,"pseudo.pseudo_number_of_empty_affix_mods");
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");
