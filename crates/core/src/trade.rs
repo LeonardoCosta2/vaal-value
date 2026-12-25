@@ -1413,6 +1413,18 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // Exact resistances stay separate stat ids, never pseudo total
     // (Leonardo rule, EE2 pseudo total deliberately not used).
     let category = category_trade_id(&item.item_class);
+    // Plain unidentified jewel (Leonardo Ruby ilvl80): EE2
+    // header is just RUBY / NOT CORRUPTED / UNIDENTIFIED and
+    // matched 10000+. Live official trade 2026-12-25: category
+    // jewel + identified=false matched 9996, while our exact
+    // Ruby + rare + ilvl>=80 matched 345. EE2 sends neither
+    // exact base, rarity, corrupted=false nor an ilvl floor
+    // for this shape. Tiered unidentified bases keep the
+    // exact-base search below (Obsidian Dagger tier 5).
+    let plain_unidentified_jewel = item.unidentified
+        && item.unidentified_tier.is_none()
+        && item.rarity != "Unique"
+        && matches!(item.item_class.trim(), "Jewels" | "Abyss Jewels");
     if item.rarity == "Unique" {
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": "unique" } } });
@@ -1572,6 +1584,21 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             f.remove("type_filters");
         }
     }
+    if plain_unidentified_jewel {
+        if let Some(o) = query.as_object_mut() {
+            o.remove("type");
+            o.remove("name");
+        }
+        if let Some(cat) = category {
+            query["filters"]["type_filters"] = json!({ "filters": {
+                "category": { "option": cat } } });
+        }
+        // A Normal unidentified jewel would otherwise take the
+        // crafting-base ilvl floor above; EE2 has no ilvl chip.
+        if let Some(misc) = query["filters"]["misc_filters"]["filters"].as_object_mut() {
+            misc.remove("ilvl");
+        }
+    }
     // EE2 misc: corrupted item only excludes twice-corrupted unless
     // twice; clean item excludes corrupted. Mirrored/sanctified
     // excluded for normal/magic/rare. Sending corrupted=true (old
@@ -1581,7 +1608,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // live (4 matched without it, 0 with it; an 8-mod waystone
     // counts corrupted trade-side). Wombgifts search exact
     // name + ilvl only. Neither sends corrupted state.
-    if is_waystone || is_wombgift {
+    if is_waystone || is_wombgift
+        || (plain_unidentified_jewel && !item.corrupted && !item.twice_corrupted) {
         // no corrupted filter
     } else if item.twice_corrupted {
         misc["twice_corrupted"] = json!({ "option": "true" });
@@ -1592,9 +1620,12 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     }
     // Tablet misc is corrupted state only, like the EE2
     // "Not Corrupted" header; mirrored/sanctified never send.
-    if !tablet {
+    if !tablet && !plain_unidentified_jewel {
         misc["mirrored"] = json!({ "option": if item.mirrored { "true" } else { "false" } });
         misc["sanctified"] = json!({ "option": if item.sanctified { "true" } else { "false" } });
+    } else if plain_unidentified_jewel {
+        if item.mirrored { misc["mirrored"] = json!({ "option": "true" }); }
+        if item.sanctified { misc["sanctified"] = json!({ "option": "true" }); }
     }
     // Fractured is chip only: trade misc_filters has no
     // fractured key, sending fractured=true returned HTTP 400
@@ -1624,8 +1655,10 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         if let Some(tier) = item.unidentified_tier {
             misc["unidentified_tier"] = json!({ "min": tier, "max": tier });
         }
-        if let Some(il) = item.item_level {
-            misc["ilvl"] = json!({ "min": il });
+        if !plain_unidentified_jewel {
+            if let Some(il) = item.item_level {
+                misc["ilvl"] = json!({ "min": il });
+            }
         }
     }
     // Equipment filters: user-chosen minimum rune sockets
@@ -3042,6 +3075,28 @@ mod waystone_currency_tests {
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         assert_eq!(filters.len(),1,"implicit only {body}");
         assert_eq!(filters[0]["id"],"implicit.stat_ambush");
+    }
+    #[test] fn plain_unidentified_ruby_jewel_searches_category_like_ee2() {
+        // Leonardo Ruby ilvl80: EE2 matched 10000+, ours 345.
+        // Live trade: category jewel + identified=false was
+        // 9996; exact Ruby + rare + ilvl>=80 was 345.
+        let t="Item Class: Jewels\nRarity: Rare\nRuby\n--------\nItem Level: 80\n--------\nUnidentified";
+        let it=parse_item(t);
+        assert!(it.unidentified); assert_eq!(it.unidentified_tier,None);
+        let (body,unmapped)=search_body_with_stats(&it,None);
+        assert!(unmapped.is_empty(),"{unmapped:?}");
+        assert!(body["query"].get("type").is_none(),"{body}");
+        assert!(body["query"].get("name").is_none(),"{body}");
+        let tf=&body["query"]["filters"]["type_filters"]["filters"];
+        assert_eq!(tf["category"]["option"],"jewel","{body}");
+        assert!(tf.get("rarity").is_none(),"{body}");
+        let misc=&body["query"]["filters"]["misc_filters"]["filters"];
+        assert_eq!(misc["identified"]["option"],"false","{body}");
+        assert!(misc.get("ilvl").is_none(),"no ilvl floor {body}");
+        assert!(misc.get("corrupted").is_none(),"{body}");
+        assert!(misc.get("mirrored").is_none(),"{body}");
+        assert!(misc.get("sanctified").is_none(),"{body}");
+        assert!(body["query"]["stats"][0]["filters"].as_array().unwrap().is_empty(),"{body}");
     }
     #[test] fn veiled_desecrated_prefix_chip_and_search_like_ee2() {
         // Leonardo Ghoul Cry, desecrated but not revealed:
