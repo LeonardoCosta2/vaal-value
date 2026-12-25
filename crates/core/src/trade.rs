@@ -1457,8 +1457,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         if item.unidentified && !item.base.is_empty()
             && !CLASSES.contains(&item.base.as_str()) {
             query["type"] = json!(item.base);
-            query["filters"]["type_filters"] = json!({ "filters": {
-                "rarity": { "option": item.rarity.to_lowercase() } } });
+            // Rarity stays "nonunique" like EE2: exact rare
+            // cut Crescent Dagger tier 2 from EE2's 8 to our
+            // 2 (live 2026-12-25, see tier min below).
         }
         // ALL rare/magic by EE2 category (Leonardo 16:20): ring
         // exact Pearl Ring base zeroed Fate Nail, category
@@ -1652,12 +1653,15 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     }
     if item.unidentified {
         misc["identified"] = json!({ "option": "false" });
-        // EE2 Unidentified: 5 chip = misc unidentified_tier.
-        // Exact tier, exact base and item level floor together
-        // replace the generic category pool (Obsidian Dagger
-        // ilvl80 tier5 matched 0 in EE2, 10000 for us).
+        // EE2 Unidentified: 2 chip = misc unidentified_tier
+        // MIN only, never exact. Live official trade
+        // 2026-12-25, Crescent Dagger ilvl82 implicit:
+        // exact rare + tier min/max matched 2 (ours),
+        // dropping tier matched 5, rarity nonunique with
+        // exact tier matched 5, rare + tier min matched 3,
+        // and nonunique + tier min matched exactly EE2's 8.
         if let Some(tier) = item.unidentified_tier {
-            misc["unidentified_tier"] = json!({ "min": tier, "max": tier });
+            misc["unidentified_tier"] = json!({ "min": tier });
         }
         if !plain_unidentified_jewel {
             if let Some(il) = item.item_level {
@@ -3075,12 +3079,12 @@ mod waystone_currency_tests {
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Obsidian Dagger","{body}");
         let tf=&body["query"]["filters"]["type_filters"]["filters"];
-        assert_eq!(tf["rarity"]["option"],"magic","{body}");
+        assert_eq!(tf["rarity"]["option"],"nonunique","{body}");
         assert!(tf["category"].is_null(),"never generic dagger pool {body}");
         let misc=&body["query"]["filters"]["misc_filters"]["filters"];
         assert_eq!(misc["identified"]["option"],"false");
         assert_eq!(misc["unidentified_tier"]["min"],5);
-        assert_eq!(misc["unidentified_tier"]["max"],5);
+        assert!(misc["unidentified_tier"].get("max").is_none(),"{body}");
         assert_eq!(misc["ilvl"]["min"],80);
         assert!(!body.to_string().contains("augment_sockets"),
             "sockets chip is information, filter zeroed Crescent Dagger: {body}");
@@ -3093,8 +3097,11 @@ mod waystone_currency_tests {
         // label marked matched 8 on Crescent Dagger ilvl82
         // Sockets 1 implicit checked; ours matched 0. Our
         // unidentified filter was right, the default socket
-        // filter was the zero (live proof above). Keep exact
-        // base, rare, identified=false, tier 2, ilvl and the
+        // filter was the zero. Then ours matched 2 vs EE2 8:
+        // live variants proved EE2 sends rarity nonunique
+        // and unidentified_tier min only (that pair matched
+        // exactly 8, exact rare + exact tier matched 2).
+        // Keep exact base, identified=false, ilvl and the
         // checked implicit; send no socket filter.
         let dag=parse_item("Item Class: Daggers\nRarity: Rare\nCrescent Dagger\n--------\nPhysical Damage: 22\nCritical Hit Chance: 15.00%\nAttacks per Second: 2.00\n--------\nSockets: S \nItem Level: 82\n--------\n{ Implicit Modifier }\nAmbushing Strikes are Lunaris Boosted\n--------\nUnidentified (Tier 2)");
         assert!(dag.unidentified); assert_eq!(dag.unidentified_tier,Some(2));
@@ -3106,11 +3113,11 @@ mod waystone_currency_tests {
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Crescent Dagger","{body}");
         let tf=&body["query"]["filters"]["type_filters"]["filters"];
-        assert_eq!(tf["rarity"]["option"],"rare","{body}");
+        assert_eq!(tf["rarity"]["option"],"nonunique","{body}");
         let misc=&body["query"]["filters"]["misc_filters"]["filters"];
         assert_eq!(misc["identified"]["option"],"false","{body}");
         assert_eq!(misc["unidentified_tier"]["min"],2,"{body}");
-        assert_eq!(misc["unidentified_tier"]["max"],2,"{body}");
+        assert!(misc["unidentified_tier"].get("max").is_none(),"{body}");
         assert_eq!(misc["ilvl"]["min"],82,"{body}");
         assert!(!body.to_string().contains("augment_sockets"),
             "no default socket filter: {body}");
