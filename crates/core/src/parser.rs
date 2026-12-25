@@ -1168,6 +1168,27 @@ pub fn parse_item(text: &str) -> Item {
     item
 }
 
+/// Overlay entry state (Leonardo 2026-12-25): NO checkbox
+/// starts checked. The user marks what they want, then hovers
+/// Search. Parser defaults stay as the EE2 recommended set for
+/// query building/tests; the app clears them on Ctrl+D entry.
+pub fn uncheck_all_filters(item: &mut Item) {
+    for m in &mut item.modifiers { m.enabled = false; }
+    for w in &mut item.waystone_stats { w.enabled = false; }
+    item.pseudo_resistance_enabled = false;
+    item.pseudo_mana_enabled = false;
+    item.pseudo_es_enabled = false;
+    item.grants_skill_enabled = false;
+}
+
+/// True when the overlay shows filter checkboxes for this item,
+/// so entry waits for the user to mark and hover Search.
+/// Currency and other checkbox-less items search at once.
+pub fn has_filter_checkboxes(item: &Item) -> bool {
+    !item.modifiers.is_empty() || !item.waystone_stats.is_empty()
+        || item.grants_skill.is_some()
+}
+
 /// True only for real PoE item clipboard text. A stray number like
 /// 681730 (Leonardo log, mouse off item) must never parse as an item.
 pub fn is_poe_item_text(text: &str) -> bool {
@@ -1578,6 +1599,22 @@ mod fresh_validation_tests {
             Some("Total DPS: 69 (Phys 25-40 \u{b7} Ele 10-20 \u{b7} 1.45 APS \u{b7} Crit 5.00%)"));
         let staff = parse_item("Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nSpirit: 100\n--------\nItem Level: 82");
         assert_eq!(staff.total_info_line().as_deref(), Some("Spirit: 100"));
+    }
+
+    #[test] fn uncheck_all_filters_clears_every_checkbox() {
+        // Leonardo 2026-12-25: overlay opens with nothing
+        // checked, user marks, hover Search searches.
+        let mut it = parse_item("Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n+40% to Fire Resistance (suffix)\n+207 to maximum Mana (prefix)");
+        assert!(has_filter_checkboxes(&it));
+        uncheck_all_filters(&mut it);
+        assert!(it.modifiers.iter().all(|m| !m.enabled));
+        assert!(!it.pseudo_resistance_enabled);
+        assert!(!it.pseudo_mana_enabled);
+        assert!(!it.pseudo_es_enabled);
+        assert!(!it.grants_skill_enabled);
+        assert!(it.waystone_stats.iter().all(|w| !w.enabled));
+        let bare = Item::default();
+        assert!(!has_filter_checkboxes(&bare));
     }
 
 }

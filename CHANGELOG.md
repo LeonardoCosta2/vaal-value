@@ -1,3 +1,8 @@
+## 0.4.53
+
+- Listing ages floor like EE2, never round (Leonardo 2026-12-25, Woe Beads: EE2 showed 25 Divine há 1h, 65 há 6h, 170 há 4h while ours read 2h, 7h, 5h). The indexed timestamp is UTC and now is unix time, so there was no timezone shift: age_text rounded 1h36m up to 2h. Minutes, hours and days now floor.
+- No checkbox starts checked in the overlay (Leonardo 2026-12-25): Ctrl+D opens the item with every modifier, pseudo, waystone and granted-skill checkbox unchecked and the Search button always visible beside Trade, so the user marks what they want and hovers Search to search. Items with checkboxes wait for that hover instead of auto-searching a broad pool; currency and other checkbox-less items still search at once, and the unidentified unique chooser still opens.
+
 ## 0.4.52
 
 - Woe Beads amulet search matches EE2 (Leonardo screenshots 2026-12-25: EE2 matched 10, ours 0; PC log query was pseudo resistance>=55, implicit rarity>=17, desecrated body-armour ES>=41, spell skills>=4). The Breach Maximum Quality was unchecked on both sides and was not the cause. EE2 checks the pseudo total increased maximum Energy Shield row (prefix 29% tier 4, min 27) and leaves the conditional desecrated 46% increased Energy Shield from Equipped Body Armour unchecked; ours left the tier 4 prefix unchecked and checked the desecrated roll. Global increased maximum Energy Shield now collapses into the official pseudo.pseudo_increased_energy_shield row like pseudo Mana, conditional from-Equipped mods start unchecked, and the pseudo resistance min keeps the summed tier floors (lightning 37 + cold 25 = 62 total, EE2 min 57, ours 55).

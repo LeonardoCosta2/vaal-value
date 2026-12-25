@@ -670,7 +670,10 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 return;
             };
             if !is_current(&state, generation) { log("stale check discarded after clipboard"); return; }
-            let item = parse_item(&text);
+            let mut item = parse_item(&text);
+            // Leonardo 2026-12-25: no checkbox starts checked.
+            // User marks what they want, hovers Search.
+            vaal_core::parser::uncheck_all_filters(&mut item);
             // Fractured source proof: log the raw clipboard lines
             // that carry the source, so a yellow-instead-of-red
             // report is measured from his PC, never guessed.
@@ -686,7 +689,10 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 item.modifiers.iter().map(|m| format!("{}:{}{}", m.all_origins().iter().map(|o| o.label()).collect::<Vec<_>>().join("+"), m.name,
                     if m.enabled { "" } else { " (off)" }))
                     .collect::<Vec<_>>().join(" | ")));
-            search_item(state, settings, item, generation);
+            let auto_search = !vaal_core::parser::has_filter_checkboxes(&item)
+                || trade::is_currency_item(&item)
+                || uniques::needs_unique_choice(&item);
+            search_item(state, settings, item, generation, auto_search);
         }));
         if result.is_err() {
             log("price check thread panicked, recovered");
@@ -1161,7 +1167,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
         let _permit = permit;
         let state2 = state.clone();
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            search_item(state, settings, item, generation)
+            search_item(state, settings, item, generation, true)
         })).is_err() {
             log("re-search thread panicked, recovered");
             let mut s = lock_state(&state2); s.checking = false;
@@ -1193,7 +1199,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
     if candidates.len() == 1 {
         item.name = candidates[0].name.clone();
         log(&format!("unique chooser single candidate auto base={} name={}", item.base, item.name));
-        search_item(state, settings, item, generation);
+        search_item(state, settings, item, generation, true);
         return true;
     }
     if candidates.is_empty() { return false; }
@@ -1234,7 +1240,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
     true
 }
 
-fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, generation: u64) {
+fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, generation: u64, auto_search: bool) {
         if run_unique_chooser(state.clone(), settings.clone(), item.clone(), generation) {
             return;
         }
@@ -1255,7 +1261,11 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         }
         {
             let mut s = lock_state(&state);
-            s.status = format!("Checking {} live in {}...", item.name, settings.league);
+            s.status = if auto_search {
+                format!("Checking {} live in {}...", item.name, settings.league)
+            } else {
+                "Check what you want, then hover Search.".into()
+            };
             s.item = Some(Arc::new(item.clone()));
             // Keep the known correct art for this base/name while
             // searching and if the icon fallback later fails.
@@ -1364,6 +1374,18 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 }
                 log(&format!("timing phase=icons_parallel ms={}", t.elapsed().as_millis()));
             });
+        }
+        if !auto_search {
+            // Item + mods + art show, nothing searched yet:
+            // every checkbox is unchecked and Search is always
+            // visible for the hover (Leonardo 2026-12-25).
+            let mut s = lock_state(&state);
+            if s.generation == generation {
+                s.checking = false;
+                s.status = "Check what you want, then hover Search.".into();
+            }
+            log(&format!("overlay waiting for user filters item={}", item.name));
+            return;
         }
         let mut settings = settings;
         let mut ninja_down = false;
@@ -3828,7 +3850,10 @@ impl App {
         // own band above). Entering Search with the mouse
         // searches at once, edge only, click still works.
         let mut search_trigger: Option<&str> = None;
-        if !self.filters_dirty { self.search_hover.reset(); }
+        // Search is always there (Leonardo 2026-12-25): overlay
+        // opens unchecked, user marks, hover Search searches.
+        // Never reset hover while visible, or a parked cursor
+        // would re-enter and search in a loop.
         // .panel Similar listings BELOW modifiers (Leonardo rule).
         let mut hovered_eye: Option<(Listing, egui::Rect, bool)> = None;
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y,
@@ -3837,8 +3862,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let buttons_w = trade_link_width("Trade")
-                    + if self.filters_dirty {
-                        8.0 + trade_link_width("Search") } else { 0.0 };
+                    + 8.0 + trade_link_width("Search");
                 cell(ui, total - d::PANEL_PADDING_X * 2.0 - buttons_w,
                     d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -3854,13 +3878,11 @@ impl App {
                         log("open in trade: overlay held until PoE foreground");
                         open_url(&trade::open_in_trade_url(&self.settings.league, &state.search_id));
                     }
-                    if self.filters_dirty {
-                        ui.add_space(8.0);
-                        let resp = trade_link_enabled(ui, "Search", true);
-                        let entered = self.search_hover.on_hover(resp.hovered());
-                        if resp.clicked() { search_trigger = Some("click"); }
-                        else if entered { search_trigger = Some("hover"); }
-                    }
+                    ui.add_space(8.0);
+                    let resp = trade_link_enabled(ui, "Search", true);
+                    let entered = self.search_hover.on_hover(resp.hovered());
+                    if resp.clicked() { search_trigger = Some("click"); }
+                    else if entered { search_trigger = Some("hover"); }
                 });
             });
             ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
@@ -3925,7 +3947,9 @@ impl App {
             if let Some(it) = item {
                 log(&format!("search triggered by {how}"));
                 self.filters_dirty = false;
-                self.search_hover.reset();
+                // No hover reset: Search stays visible and the
+                // cursor is still on it, resetting would fire
+                // a fresh entry next frame and loop searches.
                 run_research(self.state.clone(), self.settings.clone(), (*it).clone());
             }
         }
@@ -5575,10 +5599,15 @@ fn format_mb(bytes: u64) -> String {
 }
 /// Listed age always reads with ago and breathing room before
 /// it: 20h  ago (Leonardo v0.1.91, spacing v0.1.92).
+/// Floor, never round (Leonardo 2026-12-25, Woe Beads): EE2
+/// shows 1h for a 1h36m listing and 6h for 6h40m; rounding
+/// read 2h and 7h, looking like a timezone shift. The indexed
+/// timestamp is UTC and now is unix time, no timezone math.
 fn age_text(age_minutes: f64) -> String {
-    if age_minutes < 60.0 { format!("{age_minutes:.0}m  ago") }
-    else if age_minutes < 1440.0 { format!("{:.0}h  ago", age_minutes / 60.0) }
-    else { format!("{:.0}d  ago", age_minutes / 1440.0) }
+    let age = age_minutes.max(0.0);
+    if age < 60.0 { format!("{:.0}m  ago", age.floor()) }
+    else if age < 1440.0 { format!("{:.0}h  ago", (age / 60.0).floor()) }
+    else { format!("{:.0}d  ago", (age / 1440.0).floor()) }
 }
 /// Paint text so the visible glyph box, not the font line box,
 /// is centered on center_y. Alegreya SC line leading made every
@@ -8834,4 +8863,19 @@ mod embedded_icon_tests {
             assert!(img.pixels().any(|p| p[3] > 16), "{name} fully transparent");
         }
     }
+    #[test] fn listing_age_floors_like_exchange() {
+        // Woe Beads 2026-12-25: EE2 1h / 6h / 4h, ours read
+        // 2h / 7h / 5h from rounding, not timezone.
+        assert_eq!(super::age_text(36.0), "36m  ago");
+        assert_eq!(super::age_text(96.0), "1h  ago");
+        assert_eq!(super::age_text(400.0), "6h  ago");
+        assert_eq!(super::age_text(59.9), "59m  ago");
+        assert_eq!(super::age_text(47.0 * 60.0), "1d  ago");
+        // Search always visible, unchecked entry.
+        let src = include_str!("main.rs");
+        assert!(src.contains("uncheck_all_filters(&mut item)"));
+        assert!(src.contains("Check what you want, then hover Search."));
+        assert!(!src.contains(concat!("if self.filters_dirty {\n                        ui.add_space(8.0);")));
+    }
+
 }
