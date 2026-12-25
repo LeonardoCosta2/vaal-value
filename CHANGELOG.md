@@ -1,3 +1,6 @@
+## 0.1.76
+- PoE-like small caps typography with Alegreya SC under OFL, since Fontin SmallCaps redistribution licence is unclear. Buttons use EE2-like 4px border radius.
+
 ## 0.1.75
 - Body armour search aligned to EE (Apocalypse Suit: 3 stats, ES841 min 789, pseudo 48 min 47, chaos 19 min 17, matched 261). Total defence equipment min is now about 6.2% slack instead of 90% (841 to 789, not 756), pseudo total elemental resistance min is total minus one on body/helmet/boots (48 to 47) while jewellery keeps the EE2 90% min (Fate Nail 58 to 52), chaos min 17 already matched. Overlay pseudo row shows the same min the query sends.
 

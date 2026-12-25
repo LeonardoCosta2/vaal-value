@@ -1106,7 +1106,7 @@ fn pointer(resp: egui::Response) -> egui::Response {
 fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     pointer(ui.add_sized([ui.available_width(), 44.0],
         egui::Button::new(bold(label, 14.0, INPUT_BG))
-            .fill(SOFT_GOLD).stroke(egui::Stroke::NONE).rounding(0.0)))
+            .fill(SOFT_GOLD).stroke(egui::Stroke::NONE).rounding(d::BUTTON_RADIUS)))
 }
 /// Dark secondary button, settings border, white text, no icon.
 /// Min width so Log in never squeezes (Leonardo screenshot).
@@ -1115,7 +1115,7 @@ fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     pointer(ui.add_sized([width, 40.0],
         egui::Button::new(bold(label, 13.0, TEXT))
             .fill(INPUT_BG).stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
-            .rounding(0.0)))
+            .rounding(d::BUTTON_RADIUS)))
 }
 
 /// Custom dropdown in our style, never the OS default and never
@@ -1136,8 +1136,8 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
         ui.ctx().request_repaint();
     }
     let open = ui.memory(|mem| mem.is_popup_open(popup_id));
-    ui.painter().rect_filled(rect, 0.0, INPUT_BG);
-    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32,
+    ui.painter().rect_filled(rect, d::BUTTON_RADIUS, INPUT_BG);
+    ui.painter().rect_stroke(rect, d::BUTTON_RADIUS, egui::Stroke::new(1.0_f32,
         if open { SOFT_GOLD } else { SETTINGS_BORDER }));
     ui.painter().text(egui::pos2(rect.min.x + 14.0, rect.center().y),
         egui::Align2::LEFT_CENTER, selected, inter(14.0), TEXT);
@@ -1439,7 +1439,7 @@ impl App {
                     if i > 0 { ui.add_space(8.0); }
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click());
                     let resp = pointer(resp);
-                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x3a,0x4a,0x63));
+                    ui.painter().rect_filled(rect, d::BUTTON_RADIUS, egui::Color32::from_rgb(0x3a,0x4a,0x63));
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
                         inter(13.0), egui::Color32::WHITE);
                     if resp.clicked() && !base.is_empty() {
@@ -1788,10 +1788,10 @@ impl App {
                         let (rect, resp) = ui.allocate_exact_size(
                             egui::vec2(if val.is_none() { 38.0 } else { 26.0 }, 24.0),
                             egui::Sense::click());
-                        ui.painter().rect_filled(rect, 0.0, if selected {
+                        ui.painter().rect_filled(rect, d::BUTTON_RADIUS, if selected {
                             egui::Color32::from_rgb(0x3a,0x4a,0x63)
                         } else { col(d::MOD_INPUT_BG) });
-                        ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32,
+                        ui.painter().rect_stroke(rect, d::BUTTON_RADIUS, egui::Stroke::new(1.0_f32,
                             if selected { egui::Color32::from_rgb(0xe8,0xc1,0x5a) }
                             else { col(d::MOD_INPUT_BORDER) }));
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER,
@@ -2304,7 +2304,7 @@ impl App {
                     egui::Button::new(bold(label, 13.0, TEXT))
                         .fill(INPUT_BG)
                         .stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
-                        .rounding(0.0)));
+                        .rounding(d::BUTTON_RADIUS)));
                 if resp.clicked() {
                     if label == "Settings" {
                         self.show_tray_menu = false;
@@ -2696,7 +2696,7 @@ fn inter_bold(size: f32) -> egui::FontId {
 fn inter_xbold(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name(d::FONT_XBOLD.into()))
 }
-/// Inter Regular with explicit CSS normal line height.
+/// Alegreya SC Regular with explicit line height.
 fn txt(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(inter(size)).color(color)
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
@@ -2706,7 +2706,7 @@ fn bold(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(inter_bold(size)).color(color)
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
 }
-/// CSS weight 800/900, Inter ExtraBold.
+/// CSS weight 800/900, Alegreya SC ExtraBold.
 fn xbold(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(inter_xbold(size)).color(color)
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
@@ -2767,8 +2767,8 @@ fn trade_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let height = d::TRADE_LINK_FONT_SIZE * d::LINE_HEIGHT_NORMAL
         + d::TRADE_LINK_PADDING_Y * 2.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click()); let resp = pointer(resp);
-    ui.painter().rect_filled(rect, 0.0, col(d::TRADE_LINK_BG));
-    ui.painter().rect_stroke(rect, 0.0,
+    ui.painter().rect_filled(rect, d::BUTTON_RADIUS, col(d::TRADE_LINK_BG));
+    ui.painter().rect_stroke(rect, d::BUTTON_RADIUS,
         egui::Stroke::new(1.0_f32, col(d::TRADE_LINK_BORDER)));
     if text == "Trade" {
         // Lucide ArrowUpRight: M7 17 17 7, M8 7h9v9.
@@ -2793,8 +2793,8 @@ fn trade_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
     let height = d::TRADE_LINK_FONT_SIZE * d::LINE_HEIGHT_NORMAL
         + d::TRADE_LINK_PADDING_Y * 2.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, col(d::MOD_INPUT_BG));
-    ui.painter().rect_stroke(rect, 0.0,
+    ui.painter().rect_filled(rect, d::BUTTON_RADIUS, col(d::MOD_INPUT_BG));
+    ui.painter().rect_stroke(rect, d::BUTTON_RADIUS,
         egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER)));
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text,
         inter_bold(d::TRADE_LINK_FONT_SIZE), col(d::ORIGIN_COLOR));
@@ -3130,9 +3130,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
             visuals.widgets.active.bg_stroke =
                 egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
-            visuals.widgets.inactive.rounding = egui::Rounding::ZERO;
-            visuals.widgets.hovered.rounding = egui::Rounding::ZERO;
-            visuals.widgets.active.rounding = egui::Rounding::ZERO;
+            visuals.widgets.inactive.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
+            visuals.widgets.hovered.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
+            visuals.widgets.active.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
             let response = ui.add_sized([d::MOD_INPUT_WIDTH, d::MOD_INPUT_HEIGHT], edit);
             if response.has_focus() { *editing = true; }
             if response.changed() {
@@ -3552,15 +3552,20 @@ fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.clear();
     fonts.families.clear();
+    // PoE uses Fontin SmallCaps, but its redistribution licence
+    // is not clear, so embed Alegreya SC (OFL 1.1, licence in
+    // assets/fonts/AlegreyaSC-OFL.txt), the closest free small
+    // caps. Inter stays as glyph fallback for symbols.
     for (name, bytes) in [
-        (d::FONT_FAMILY, include_bytes!("../../assets/fonts/Inter-Regular.ttf").as_slice()),
-        (d::FONT_BOLD, include_bytes!("../../assets/fonts/Inter-Bold.ttf").as_slice()),
-        (d::FONT_XBOLD, include_bytes!("../../assets/fonts/Inter-ExtraBold.ttf").as_slice()),
+        (d::FONT_FAMILY, include_bytes!("../../assets/fonts/AlegreyaSC-Regular.ttf").as_slice()),
+        (d::FONT_BOLD, include_bytes!("../../assets/fonts/AlegreyaSC-Bold.ttf").as_slice()),
+        (d::FONT_XBOLD, include_bytes!("../../assets/fonts/AlegreyaSC-ExtraBold.ttf").as_slice()),
+        ("InterFallback", include_bytes!("../../assets/fonts/Inter-Regular.ttf").as_slice()),
     ] {
         fonts.font_data.insert(name.to_string(),
             egui::FontData::from_static(bytes));
         fonts.families.insert(egui::FontFamily::Name(name.into()),
-            vec![name.to_string()]);
+            vec![name.to_string(), "InterFallback".to_string()]);
     }
     fonts.families.insert(egui::FontFamily::Proportional,
         vec![d::FONT_FAMILY.to_string()]);

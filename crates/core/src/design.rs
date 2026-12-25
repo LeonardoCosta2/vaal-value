@@ -22,13 +22,15 @@ pub const APP_TEXT: Rgb = (0xe6, 0xed, 0xf7);
 pub const APP_BORDER: Rgb = (0x55, 0x51, 0x45);
 pub const APP_BORDER_WIDTH: f32 = 1.0;
 pub const APP_RADIUS: f32 = 0.0; // square corners
-pub const FONT_FAMILY: &str = "Inter";
+pub const FONT_FAMILY: &str = "AlegreyaSC";
 /// CSS font-weight 700.
-pub const FONT_BOLD: &str = "InterBold";
+pub const FONT_BOLD: &str = "AlegreyaSCBold";
 /// CSS font-weight 800 and 900 (ExtraBold file is the heaviest cut).
-pub const FONT_XBOLD: &str = "InterExtraBold";
-/// Browser `line-height: normal` for Inter from its font metrics
-/// (ascender 1984, descender -494, units per em 2048 = 1.21).
+pub const FONT_XBOLD: &str = "AlegreyaSCExtraBold";
+/// EE2-like button corner radius (Leonardo v0.1.76).
+pub const BUTTON_RADIUS: f32 = 4.0;
+/// Alegreya SC line height, closest OFL small-caps to PoE Fontin
+/// SmallCaps, whose redistribution licence is not clear.
 /// Every text run sets this explicitly except .meta (1.5).
 pub const LINE_HEIGHT_NORMAL: f32 = 1.21;
 /// Reference overlay logical width the fixed grids are solved at.
@@ -419,6 +421,10 @@ pub fn header_league_width(total: f32, rate_width: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn poe_like_font_and_button_radius() {
+        assert_eq!(FONT_FAMILY, "AlegreyaSC");
+        assert_eq!(BUTTON_RADIUS, 4.0);
+    }
     #[test] fn grids_solve_exactly_at_design_width() {
         let w = DESIGN_WIDTH;
         assert_eq!(ITEM_PADDING * 2.0 + ITEM_IMG_BOX + item_text_width(w)
