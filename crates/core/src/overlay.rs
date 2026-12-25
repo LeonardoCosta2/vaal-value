@@ -8,6 +8,12 @@
 //! actually had focus at least once since it was shown.
 
 pub const FOCUS_GRACE_MS: u64 = 4_000;
+/// Holding Ctrl this long pins the overlay (Leonardo
+/// 2026-12-25): release before it and the overlay closes,
+/// reach it and the overlay stays pinned until the X button
+/// or a click outside it. Two seconds is long enough that a
+/// normal Ctrl+D glance never pins by accident.
+pub const CTRL_HOLD_PIN_MS: u64 = 2_000;
 
 /// Header layout budget inside the 440px overlay. The close button is
 /// a fixed slot at the top right that league name and Divine rate can
@@ -39,6 +45,10 @@ pub struct OverlayState {
     /// closed by a Ctrl that was never held; pressing and
     /// holding Ctrl over it arms the same release-to-close.
     pub ctrl_hold_armed: bool,
+    /// When the current observed Ctrl hold began, for the
+    /// hold-to-pin threshold. None when Ctrl is up or the
+    /// hold was never observed over a visible overlay.
+    pub ctrl_hold_since_ms: Option<u64>,
     pub shown_at_ms: u64,
     pub had_focus: bool,
 }
@@ -47,6 +57,7 @@ impl Default for OverlayState {
     fn default() -> Self {
         Self { visible: true, pinned: false, settings_open: false,
                ctrl_held: false, ctrl_hold_armed: false,
+               ctrl_hold_since_ms: None,
                shown_at_ms: 0, had_focus: false }
     }
 }
@@ -59,12 +70,18 @@ impl OverlayState {
         // A fresh show starts unarmed: the next observed Ctrl
         // hold arms release-to-close for this showing only.
         self.ctrl_hold_armed = false;
+        self.ctrl_hold_since_ms = None;
     }
     pub fn hide(&mut self) {
         self.visible = false;
         self.had_focus = false;
         self.ctrl_held = false;
         self.ctrl_hold_armed = false;
+        self.ctrl_hold_since_ms = None;
+        // Closing by X or click outside ends the pin: the
+        // next showing starts unpinned and hold-to-keep
+        // applies again instead of a stale pin lingering.
+        self.pinned = false;
     }
     /// Feed the physical Ctrl state. Returns true when the
     /// overlay should hide now: Ctrl was held while the
@@ -75,18 +92,78 @@ impl OverlayState {
     /// stale arm never closes a later showing. Unpinning
     /// while Ctrl is held re-arms, so releasing after unpin
     /// closes again.
-    pub fn on_ctrl(&mut self, held: bool, exempt: bool) -> bool {
+    pub fn on_ctrl(&mut self, held: bool, exempt: bool, now_ms: u64) -> bool {
         self.ctrl_held = held;
         if held {
             if self.visible && !self.settings_open && !exempt {
                 self.ctrl_hold_armed = true;
+                if self.ctrl_hold_since_ms.is_none() {
+                    self.ctrl_hold_since_ms = Some(now_ms);
+                }
+                self.check_ctrl_hold_pin(now_ms, exempt);
+            } else {
+                self.ctrl_hold_since_ms = None;
             }
             return false;
         }
+        // Released after the threshold but before any frame
+        // ran the pin check: the hold still earned the pin,
+        // never close on that release.
+        if self.visible && !self.settings_open && !exempt
+            && self.ctrl_hold_since_ms
+                .map(|since| now_ms.saturating_sub(since)
+                    >= CTRL_HOLD_PIN_MS)
+                .unwrap_or(false) {
+            self.pinned = true;
+        }
         let armed = self.ctrl_hold_armed;
         self.ctrl_hold_armed = false;
+        self.ctrl_hold_since_ms = None;
         if armed && self.visible && !self.pinned
             && !self.settings_open && !exempt {
+            self.hide();
+            return true;
+        }
+        false
+    }
+    /// Pin once Ctrl has been held for CTRL_HOLD_PIN_MS over
+    /// the visible overlay. Returns true only on the frame
+    /// the pin engages, so the caller can log it and sync
+    /// window level and watcher state once. After pinning,
+    /// releasing Ctrl no longer closes; only the X button
+    /// or a click outside closes (on_click_outside).
+    pub fn check_ctrl_hold_pin(&mut self, now_ms: u64, exempt: bool) -> bool {
+        if self.pinned || !self.visible || self.settings_open || exempt
+            || !self.ctrl_held {
+            return false;
+        }
+        let Some(since) = self.ctrl_hold_since_ms else { return false };
+        if now_ms.saturating_sub(since) >= CTRL_HOLD_PIN_MS {
+            self.pinned = true;
+            self.ctrl_hold_armed = false;
+            return true;
+        }
+        false
+    }
+    /// Milliseconds until the current Ctrl hold pins, for
+    /// scheduling exactly one wake at the threshold instead
+    /// of repaint polling (idle CPU rule). None when no
+    /// hold is counting toward a pin.
+    pub fn ctrl_hold_pin_remaining_ms(&self, now_ms: u64) -> Option<u64> {
+        if self.pinned || !self.visible || !self.ctrl_held {
+            return None;
+        }
+        let since = self.ctrl_hold_since_ms?;
+        Some(CTRL_HOLD_PIN_MS.saturating_sub(
+            now_ms.saturating_sub(since)))
+    }
+    /// Click outside a pinned overlay closes it (Leonardo:
+    /// pinned by holding Ctrl, only the X or clicking
+    /// outside exits). Unpinned overlays keep their normal
+    /// mouse-leave and Ctrl-release rules, so a stray click
+    /// outside never closes a hold-to-keep showing early.
+    pub fn on_click_outside(&mut self) -> bool {
+        if self.visible && self.pinned && !self.settings_open {
             self.hide();
             return true;
         }
@@ -304,34 +381,34 @@ mod tests {
     #[test] fn ctrl_held_never_focus_hides_until_release() {
         let mut s = OverlayState::default();
         s.show(0); s.on_focus(true, 100);
-        assert!(!s.on_ctrl(true, false));
+        assert!(!s.on_ctrl(true, false, 0));
         assert!(!s.on_focus(false, 999_999));
         assert!(s.visible);
         // Release itself now closes (Leonardo hold-to-keep).
-        assert!(s.on_ctrl(false, false));
+        assert!(s.on_ctrl(false, false, 0));
         assert!(!s.visible);
     }
     #[test] fn ctrl_release_closes_unless_pinned() {
         // Ctrl+D flow: overlay up while Ctrl held, release closes.
         let mut s = OverlayState::default();
         s.show(0);
-        assert!(!s.on_ctrl(true, false));
+        assert!(!s.on_ctrl(true, false, 0));
         assert!(s.visible);
-        assert!(s.on_ctrl(false, false));
+        assert!(s.on_ctrl(false, false, 0));
         assert!(!s.visible);
         // Pin exception: Ctrl+Alt+D while holding, release stays.
         let mut s = OverlayState::default();
         s.show(0);
-        assert!(!s.on_ctrl(true, false));
+        assert!(!s.on_ctrl(true, false, 0));
         assert!(s.toggle_pin(10));
-        assert!(!s.on_ctrl(true, false));
-        assert!(!s.on_ctrl(false, false));
+        assert!(!s.on_ctrl(true, false, 0));
+        assert!(!s.on_ctrl(false, false, 0));
         assert!(s.visible && s.pinned);
         // Unpin while holding Ctrl re-arms: release closes.
-        assert!(!s.on_ctrl(true, false));
+        assert!(!s.on_ctrl(true, false, 0));
         assert!(!s.toggle_pin(20));
-        assert!(!s.on_ctrl(true, false));
-        assert!(s.on_ctrl(false, false));
+        assert!(!s.on_ctrl(true, false, 0));
+        assert!(s.on_ctrl(false, false, 0));
         assert!(!s.visible);
     }
     #[test] fn ctrl_never_held_never_release_closes() {
@@ -339,35 +416,90 @@ mod tests {
         // under the normal mouse-leave/focus rules.
         let mut s = OverlayState::default();
         s.show(0);
-        assert!(!s.on_ctrl(false, false));
+        assert!(!s.on_ctrl(false, false, 0));
         assert!(s.visible);
         // Pressing and holding Ctrl over it arms release-close.
-        assert!(!s.on_ctrl(true, false));
-        assert!(s.on_ctrl(false, false));
+        assert!(!s.on_ctrl(true, false, 0));
+        assert!(s.on_ctrl(false, false, 0));
         assert!(!s.visible);
         // A fresh showing starts unarmed again.
         s.show(1_000);
-        assert!(!s.on_ctrl(false, false));
+        assert!(!s.on_ctrl(false, false, 0));
         assert!(s.visible);
     }
     #[test] fn ctrl_release_exemptions_disarm() {
         // Settings open: release never closes, arm cleared.
         let mut s = OverlayState::default();
         s.show(0); s.settings_open = true;
-        assert!(!s.on_ctrl(true, false));
-        assert!(!s.on_ctrl(false, false));
+        assert!(!s.on_ctrl(true, false, 0));
+        assert!(!s.on_ctrl(false, false, 0));
         assert!(s.visible);
         s.settings_open = false;
-        assert!(!s.on_ctrl(false, false));
+        assert!(!s.on_ctrl(false, false, 0));
         assert!(s.visible);
         // Caller exemption (toast / Open in Trade hold): same.
         let mut s = OverlayState::default();
         s.show(0);
-        assert!(!s.on_ctrl(true, false));
-        assert!(!s.on_ctrl(false, true));
+        assert!(!s.on_ctrl(true, false, 0));
+        assert!(!s.on_ctrl(false, true, 0));
         assert!(s.visible);
-        assert!(!s.on_ctrl(false, false));
+        assert!(!s.on_ctrl(false, false, 0));
         assert!(s.visible);
+    }
+    #[test] fn hold_ctrl_two_seconds_pins_until_x_or_click_outside() {
+        let mut s = OverlayState::default();
+        s.show(0);
+        assert!(!s.on_ctrl(true, false, 1_000));
+        assert_eq!(s.ctrl_hold_pin_remaining_ms(1_000), Some(CTRL_HOLD_PIN_MS));
+        // Just before the threshold: not pinned, release closes.
+        assert!(!s.check_ctrl_hold_pin(1_000 + CTRL_HOLD_PIN_MS - 1, false));
+        assert!(!s.pinned);
+        // Threshold reached while still holding: pins once.
+        assert!(s.check_ctrl_hold_pin(1_000 + CTRL_HOLD_PIN_MS, false));
+        assert!(s.pinned && s.visible);
+        assert!(!s.check_ctrl_hold_pin(9_999, false)); // once only
+        assert_eq!(s.ctrl_hold_pin_remaining_ms(9_999), None);
+        // Releasing Ctrl after pinning keeps it up.
+        assert!(!s.on_ctrl(false, false, 10_000));
+        assert!(s.visible && s.pinned);
+        // Focus loss and Escape do not close a pinned overlay.
+        s.on_focus(true, 10_100);
+        assert!(!s.on_focus(false, 999_999));
+        assert!(!s.on_escape());
+        assert!(s.visible);
+        // Click outside closes and clears the pin.
+        assert!(s.on_click_outside());
+        assert!(!s.visible && !s.pinned);
+        // Next showing starts unpinned: release closes again.
+        s.show(20_000);
+        assert!(!s.on_ctrl(true, false, 20_000));
+        assert!(s.on_ctrl(false, false, 20_500));
+        assert!(!s.visible);
+    }
+    #[test] fn release_after_threshold_without_frame_still_pins() {
+        let mut s = OverlayState::default();
+        s.show(0);
+        assert!(!s.on_ctrl(true, false, 0));
+        // No frame at the threshold; release just after it.
+        assert!(!s.on_ctrl(false, false, CTRL_HOLD_PIN_MS + 50));
+        assert!(s.visible && s.pinned);
+        assert!(s.on_click_outside());
+        assert!(!s.visible && !s.pinned);
+    }
+    #[test] fn short_ctrl_hold_never_pins_and_click_outside_unpinned_keeps() {
+        let mut s = OverlayState::default();
+        s.show(0);
+        assert!(!s.on_ctrl(true, false, 0));
+        assert!(!s.on_click_outside()); // unpinned: no early close
+        assert!(s.visible);
+        assert!(s.on_ctrl(false, false, CTRL_HOLD_PIN_MS - 1));
+        assert!(!s.visible && !s.pinned);
+        // Exempt hold (settings/toast/trade) never counts.
+        s.show(10_000);
+        assert!(!s.on_ctrl(true, true, 10_000));
+        assert_eq!(s.ctrl_hold_pin_remaining_ms(99_999), None);
+        assert!(!s.check_ctrl_hold_pin(99_999, true));
+        assert!(!s.pinned && s.visible);
     }
     #[test] fn escape_hides_unless_pinned_and_reshow_resets() {
         let mut s = OverlayState::default();

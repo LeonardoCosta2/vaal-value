@@ -105,6 +105,17 @@ static OVERLAY_WATCH_EXEMPT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static OVERLAY_WATCH_RESET: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+/// Pinned overlay (Ctrl held 2s, or Ctrl+Alt+D): the watcher
+/// thread closes it on a click outside, the only exit besides
+/// the X button (Leonardo 2026-12-25). Published by the UI
+/// frame, read by the watcher; mouse-leave stays exempt.
+static OVERLAY_PINNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Cursor over the quick view compare panel: clicking there
+/// is not clicking outside the overlay, so the pinned
+/// click-outside close must not fire from the compare panel.
+static COMPARE_PANEL_HOVERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// Ctrl down/up while a surface is up (Leonardo hold Ctrl to
 /// keep the overlay, release closes it): the hook sets this
 /// and wakes the UI, and that frame skips frame pacing so
@@ -2091,9 +2102,12 @@ impl App {
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
         }
         self.compare_panel_hovered = false;
+        COMPARE_PANEL_HOVERED.store(false, std::sync::atomic::Ordering::SeqCst);
         self.mouse_leave.reset();
         self.dragging_header = false;
-        self.overlay.hide();
+        self.overlay.hide(); // also clears the pin
+        OVERLAY_PINNED.store(false, std::sync::atomic::Ordering::SeqCst);
+        lock_state(&self.state).pinned = false;
         log(&format!("{reason} hide overlay to tray"));
         #[cfg(windows)] win32_hide(reason);
         #[cfg(not(windows))]
@@ -5777,7 +5791,10 @@ impl eframe::App for App {
             log("overlay hide closes quick preview");
             self.compare = None; self.compare_pinned = false;
             self.compare_panel_hovered = false;
-            self.overlay.hide();
+            COMPARE_PANEL_HOVERED.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.overlay.hide(); // also clears the pin
+            OVERLAY_PINNED.store(false, std::sync::atomic::Ordering::SeqCst);
+            lock_state(&self.state).pinned = false;
             self.mouse_leave.reset();
         }
         let surface = app_surface_visible(self);
@@ -6113,6 +6130,7 @@ impl eframe::App for App {
                     log("hotkey pin toggle");
                     let pinned = self.overlay.toggle_pin(now_ms());
                     lock_state(&self.state).pinned = pinned;
+                    OVERLAY_PINNED.store(pinned, std::sync::atomic::Ordering::SeqCst);
                     ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                         if pinned { egui::WindowLevel::AlwaysOnTop }
                         else { egui::WindowLevel::Normal }));
@@ -6200,11 +6218,43 @@ impl eframe::App for App {
         // in the same wake wins over the release. No repaint
         // poll: the keyboard hook wakes this frame on Ctrl
         // down/up and it skips frame pacing.
+        let was_pinned = self.overlay.pinned;
         if self.overlay.on_ctrl(ctrl_held(ctx),
             self.trade_hold.suppresses_hide()
-                || self.show_ready_toast || self.toast_pending) {
+                || self.show_ready_toast || self.toast_pending,
+            now_ms()) {
             log("ctrl release hide");
             self.hide_overlay_reason(ctx, "ctrl release");
+            return;
+        }
+        // Hold Ctrl 2s pins (Leonardo): pin engages inside
+        // on_ctrl above; sync once on the transition. While
+        // the hold is counting, schedule exactly one wake at
+        // the threshold, never a repaint poll (idle CPU).
+        if self.overlay.pinned && !was_pinned {
+            log("ctrl held 2s: overlay pinned, X or click outside closes");
+            lock_state(&self.state).pinned = true;
+            OVERLAY_PINNED.store(true, std::sync::atomic::Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::AlwaysOnTop));
+            self.mouse_leave.reset();
+        } else if let Some(remaining) =
+            self.overlay.ctrl_hold_pin_remaining_ms(now_ms()) {
+            if remaining > 0 {
+                ctx.request_repaint_after(
+                    std::time::Duration::from_millis(remaining));
+            }
+        }
+        // Non-Windows dev click-outside for a pinned overlay;
+        // Windows uses the watcher thread (no-activate window
+        // never sees game clicks as egui events).
+        #[cfg(not(windows))]
+        if self.overlay.pinned && !self.compare_panel_hovered
+            && ctx.input(|i| i.pointer.primary_clicked()
+                && i.pointer.hover_pos().is_none())
+            && self.overlay.on_click_outside() {
+            log("click outside pinned overlay hide");
+            self.hide_overlay_reason(ctx, "click outside");
             return;
         }
         // Focus loss hides only if the overlay really had focus since
@@ -6381,11 +6431,15 @@ impl eframe::App for App {
             #[cfg(windows)]
             {
                 use std::sync::atomic::Ordering;
+                // Pinned stays watched for click-outside; the
+                // exempt flag keeps mouse-leave from closing it.
                 OVERLAY_WATCH_ACTIVE.store(
-                    !self.overlay.pinned && !self.show_settings
-                        && !self.show_ready_toast,
+                    !self.show_settings && !self.show_ready_toast,
                     Ordering::SeqCst);
                 OVERLAY_WATCH_EXEMPT.store(exempt, Ordering::SeqCst);
+                OVERLAY_PINNED.store(self.overlay.pinned, Ordering::SeqCst);
+                COMPARE_PANEL_HOVERED.store(
+                    self.compare_panel_hovered, Ordering::SeqCst);
             }
             #[cfg(not(windows))]
             if !self.overlay.pinned && !self.show_settings {
@@ -6763,6 +6817,13 @@ fn cursor_inside_overlay(ctx: &egui::Context) -> Option<bool> {
     Some(ctx.input(|i| i.pointer.hover_pos().is_some()))
 }
 
+#[cfg(windows)]
+fn left_button_down_detached() -> bool {
+    #[link(name = "user32")]
+    extern "system" { fn GetAsyncKeyState(vk: i32) -> i16; }
+    unsafe { GetAsyncKeyState(0x01) < 0 } // VK_LBUTTON
+}
+
 /// Background mouse-leave watcher (Windows). Polls the cursor
 /// against the overlay rect every 100ms on its own thread and
 /// hides once, waking the UI a single time. This replaces the
@@ -6776,8 +6837,15 @@ fn spawn_mouse_leave_watcher() {
     std::thread::spawn(move || {
         let mut tracker = MouseLeaveTracker::default();
         let mut seen_reset = OVERLAY_WATCH_RESET.load(Ordering::SeqCst);
+        let mut prev_left_down = false;
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            // 50ms so a short click outside a pinned overlay
+            // is not missed between polls; background thread
+            // only, the UI still never repaints to poll.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let left_down = left_button_down_detached();
+            let click_edge = left_down && !prev_left_down;
+            prev_left_down = left_down;
             let reset = OVERLAY_WATCH_RESET.load(Ordering::SeqCst);
             if reset != seen_reset { seen_reset = reset; tracker.reset(); }
             if !OVERLAY_WATCH_ACTIVE.load(Ordering::SeqCst) {
@@ -6788,6 +6856,24 @@ fn spawn_mouse_leave_watcher() {
                 tracker.reset();
                 continue;
             };
+            // Pinned overlay: only X or click outside closes.
+            // A fresh left-click while the cursor is outside
+            // the overlay (and not over the quick view panel)
+            // hides it; the UI wake syncs pin and compare.
+            if click_edge && OVERLAY_PINNED.load(Ordering::SeqCst)
+                && !inside
+                && !COMPARE_PANEL_HOVERED.load(Ordering::SeqCst)
+                && !SETTINGS_OPEN.load(Ordering::SeqCst) {
+                log("click outside pinned overlay hide (watcher thread)");
+                OVERLAY_PINNED.store(false, Ordering::SeqCst);
+                OVERLAY_WATCH_ACTIVE.store(false, Ordering::SeqCst);
+                tracker.reset();
+                win32_hide("click outside");
+                if let Ok(st) = hook_state().lock() {
+                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+                }
+                continue;
+            }
             let exempt = OVERLAY_WATCH_EXEMPT.load(Ordering::SeqCst)
                 || CTRL_HELD_HOOK.load(Ordering::SeqCst)
                 || SETTINGS_OPEN.load(Ordering::SeqCst);

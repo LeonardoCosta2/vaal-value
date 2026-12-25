@@ -1,3 +1,7 @@
+## 0.4.15
+
+- Hold Ctrl for 2 seconds to pin the overlay (Leonardo 2026-12-25): releasing Ctrl before 2 seconds still closes the overlay as in v0.4.14, but reaching 2 seconds while holding pins it, so releasing Ctrl keeps it on screen. A pinned overlay then only closes from the X button or a click outside it (clicking the quick view compare panel does not count as outside); focus loss, Escape and mouse-leave no longer close it. Closing by X or click outside clears the pin, so the next showing starts unpinned. The pin threshold schedules exactly one wake instead of repaint polling, and click-outside runs on the existing background watcher thread, so idle CPU stays near zero. Ctrl+Alt+D pin keeps working and follows the same X or click-outside exit.
+
 ## 0.4.14
 
 - Hold Ctrl to keep the overlay, release closes it (Leonardo 2026-12-25, easier than mouse-leave guessing): a Ctrl hold observed while the overlay is up arms release-to-close, so Ctrl+D stays while Ctrl is held and goes away the moment it is released, mouse inside or not. Pin with Ctrl+Alt+D is the exception and stays after release; unpinning while holding Ctrl re-arms, so the next release closes again. Settings, the ready toast and the Open in Trade hold survive a release, and an Alt+E pillar opened without Ctrl is not closed by a Ctrl that was never held. The keyboard hook wakes the UI on Ctrl down/up and that frame skips frame pacing, so arming and closing feel immediate with no repaint polling and no hidden-window wake.
