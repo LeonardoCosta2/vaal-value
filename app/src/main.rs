@@ -2172,8 +2172,12 @@ impl App {
         #[cfg(windows)]
         { win32_hide("settings open clear stale frame");
           OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst); }
-        #[cfg(not(windows))]
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // Viewport must be visible to eframe or the pending
+        // reveal frame never runs (v0.4.20 tray Settings dead:
+        // Visible(false) on hide stopped update() entirely).
+        // HWND stays Win32-hidden above until reveal, and this
+        // same update renders Settings, so no stale item frame.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         self.show_settings = true;
         self.show_ready_toast = false;
         self.toast_pending = false;
@@ -6178,11 +6182,27 @@ impl eframe::App for App {
         // Hotkey and tray events arrive from the background pump
         // thread, which wakes us with request_repaint even while the
         // window is hidden in the tray.
-        while let Ok(event) = self.events.try_recv() {
+        // Coalesce one wake batch: a TraySettings queued while
+        // the viewport was invisible must never land after a
+        // fresh Ctrl+D and clear its in-flight check, which
+        // read as "press Ctrl+D again" (Leonardo 2026-12-25).
+        let mut batch: Vec<AppEvent> = Vec::new();
+        while let Ok(event) = self.events.try_recv() { batch.push(event); }
+        let batch_has_check = batch.iter().any(|e| matches!(e,
+            AppEvent::Action(Action::PriceCheck)
+            | AppEvent::Action(Action::Expedition)));
+        for event in batch {
+            if batch_has_check && matches!(event,
+                AppEvent::TraySettings
+                | AppEvent::Action(Action::Menu)) {
+                log("stale settings event dropped, fresh check in same wake");
+                continue;
+            }
             log("ui received event from input thread");
             match event {
                 AppEvent::Action(Action::PriceCheck) => {
                     log("hotkey price check");
+                    self.settings_show_pending = 0;
                     self.show_settings = false;
                     self.show_ready_toast = false;
                     self.toast_pending = false;
@@ -6202,6 +6222,7 @@ impl eframe::App for App {
                 }
                 AppEvent::Action(Action::Expedition) => {
                     log("hotkey expedition pillar scan");
+                    self.settings_show_pending = 0;
                     self.show_settings = false;
                     self.show_ready_toast = false;
                     self.toast_pending = false;
@@ -7050,6 +7071,7 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
             // it, renders Settings hidden, then reveals.
             let open = SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst);
             log(&format!("dispatch menu: settings_open={open}, UI reveals after clear"));
+            sync_viewport_visible(true);
         }
         Action::Wiki => {
             let name = lock_state(state).item.as_ref()
@@ -7616,9 +7638,11 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                 }
             }
             if sent {
-                if let Ok(st) = hook_state().lock() {
-                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
-                }
+                // Invisible viewport never runs update(), so
+                // request_repaint alone left TraySettings queued
+                // forever. Wake eframe visibility first; UI
+                // clears and renders Settings before reveal.
+                sync_viewport_visible(true);
             }
         }
     });
@@ -8121,6 +8145,13 @@ mod embedded_icon_tests {
         assert!(!src.contains(concat!("win32_show(\"tray menu settings\"")));
         assert!(!src.contains(concat!("win32_show(\"menu\", SETTINGS_SIZE")));
         assert!(src.contains("settings reveal after hidden settings frame"));
+    }
+
+    #[test] fn tray_settings_wakes_invisible_viewport_and_stale_event_dropped() {
+        let src = include_str!("main.rs");
+        assert!(src.contains("sync_viewport_visible(true);\n            }"));
+        assert!(src.contains("stale settings event dropped, fresh check in same wake"));
+        assert!(src.contains("batch_has_check"));
     }
 
     #[test] fn scroll_snapshot_is_pointer_clone_and_list_virtualized() {

@@ -1,3 +1,7 @@
+## 0.4.21
+
+- Tray Settings opens again and Ctrl+D never asks for a second press (Leonardo 2026-12-25): v0.4.20 Visible(false) on hide stopped eframe update() entirely, so TraySettings sat queued and the pending Settings reveal frame never ran. Tray/menu now wake viewport visibility before the UI event, Settings renders in that same update while the HWND stays Win32-hidden until reveal, and one wake batch coalesces events so a stale queued Settings open is dropped when a fresh Ctrl+D or Alt+E is in the same batch instead of clearing its in-flight check.
+
 ## 0.4.20
 
 - CPU closed fix: sync eframe/winit visibility with Win32 hide/show so hidden GL surface stops presenting at 10% CPU.
