@@ -167,6 +167,40 @@ struct CheckState {
     expedition: Option<ExpeditionState>,
 }
 
+/// Bounded insert for icon byte caches: disk cache reloads
+/// evicted art, RAM never grows without limit in a tray app
+/// that runs for days (memory minimum, Leonardo 2026-12-25).
+fn insert_bounded(map: &mut std::collections::HashMap<String, Vec<u8>>,
+                  key: String, bytes: Vec<u8>) {
+    if map.len() >= 192 && !map.contains_key(&key) { map.clear(); }
+    map.insert(key, bytes);
+}
+impl CheckState {
+    /// Per-frame UI snapshot without image byte caches: cloning
+    /// every cached icon Vec each frame churned megabytes and
+    /// read as drag lag. Textures live on App, bytes stay here.
+    fn ui_snapshot(&self) -> CheckState {
+        CheckState {
+            item: self.item.clone(), estimate: self.estimate.clone(),
+            listings: self.listings.clone(),
+            search_total: self.search_total,
+            search_id: self.search_id.clone(), market: self.market.clone(),
+            status: self.status.clone(), why_open: self.why_open,
+            pinned: self.pinned, unmapped: self.unmapped.clone(),
+            skill_image_for: self.skill_image_for.clone(),
+            skill_image_pending: self.skill_image_pending,
+            leagues: self.leagues.clone(), generation: self.generation,
+            checking: self.checking, checked_at_unix: self.checked_at_unix,
+            last_known: self.last_known.clone(),
+            sample_fetched: self.sample_fetched, similar: self.similar,
+            currency_price: self.currency_price.clone(),
+            divine_rate_exalted: self.divine_rate_exalted,
+            expedition: self.expedition.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 struct App {
     settings: Settings,
     state: Arc<Mutex<CheckState>>,
@@ -541,6 +575,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                     .map(|r| (r.id.clone(), r.name.clone()))
                     .chain(std::iter::once(("divine".to_string(), "Divine Orb".to_string())))
                     .chain(std::iter::once(("exalted".to_string(), "Exalted Orb".to_string())))
+                    .chain(std::iter::once(("chaos".to_string(), "Chaos Orb".to_string())))
                     .map(|(id, name)| {
                         let st = state.clone();
                         std::thread::spawn(move || {
@@ -550,7 +585,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                                 .or_else(|| trade::fetch_currency_icon(&id))
                                 .or_else(|| socketables::fetch_socketable_icon(&name));
                             if let Some(bytes) = bytes {
-                                lock_state(&st).currency_images.insert(id, bytes);
+                                insert_bounded(&mut lock_state(&st).currency_images, id, bytes);
                             }
                         })
                     }).collect();
@@ -999,7 +1034,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                                 icon_cache_save(&key, &b); Some(b)
                             });
                             match bytes {
-                                Some(bytes) => { lock_state(&st).currency_images.insert(cur, bytes); }
+                                Some(bytes) => { insert_bounded(&mut lock_state(&st).currency_images, cur, bytes); }
                                 None => log(&format!("currency icon fetch failed currency={cur}, showing name text")),
                             }
                         })
@@ -2037,7 +2072,14 @@ impl App {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            match reward.total_divine() {
+                            // Denomination follows the market
+                            // cluster (Divine reads Divine, Chaos
+                            // reads Chaos), magnitude only as
+                            // poe.ninja fallback.
+                            if let Some((amount, currency)) = &reward.unit_display {
+                                self.money_suggested(ui,
+                                    amount * reward.quantity as f64, currency);
+                            } else { match reward.total_divine() {
                                 Some(total_divine) if total_divine >= 0.5 => {
                                     self.money_suggested(ui, total_divine, "divine");
                                 }
@@ -2054,7 +2096,7 @@ impl App {
                                 None => {
                                     ui.label(txt("price unavailable", 12.0, col(d::TOP_TEXT)));
                                 }
-                            }
+                            } }
                         });
                     });
                 });
@@ -2073,7 +2115,7 @@ impl App {
                     egui::Color32::from_rgb(240, 190, 150)));
             });
         }
-        let state = lock_state(&self.state).clone();
+        let state = lock_state(&self.state).ui_snapshot();
         if let Some(market) = &state.market {
             if let Some(banner) = market.banner() {
                 band(ui, egui::Color32::from_rgb(58, 38, 38),
@@ -6427,7 +6469,7 @@ fn main() -> eframe::Result {
                     icon_cache_save(&key, &b); Some(b)
                 });
                 if let Some(bytes) = bytes {
-                    lock_state(&st).currency_images.insert(id.into(), bytes);
+                    insert_bounded(&mut lock_state(&st).currency_images, id.into(), bytes);
                 }
             }
             log("currency icons preloaded cache");

@@ -1,5 +1,6 @@
 use crate::parser::Item;
 use crate::pricing::{Listing, ListingItem};
+use crate::expedition::MarketPrice;
 use crate::stats::{load_stat_index, StatIndex};
 use serde_json::{json, Value};
 
@@ -466,14 +467,47 @@ pub fn pick_cluster_price(mut offers: Vec<(f64, f64)>,
     prices.get(2).or_else(|| prices.first()).copied()
 }
 
+/// Cluster pick keeping the market denomination: offers are
+/// (divine per unit, stock units, amount, currency). Display
+/// follows the denomination the cluster trades in (Leonardo
+/// 2026-12-25: Divine-priced reads Divine, Chaos reads Chaos).
+pub fn pick_cluster_offer(mut offers: Vec<(f64, f64, f64, String)>,
+    reference: Option<f64>) -> Option<MarketPrice> {
+    offers.retain(|(price, stock, amt, _)| *price > 0.0 && *stock >= 1.0 && *amt > 0.0);
+    if let Some(base) = reference.filter(|b| *b > 0.0) {
+        offers.retain(|(price, ..)| *price >= 0.5 * base && *price <= 2.0 * base);
+    }
+    offers.sort_by(|a, b| a.0.partial_cmp(&b.0)
+        .unwrap_or(std::cmp::Ordering::Equal));
+    let mut i = 0;
+    while i < offers.len() {
+        let start = offers[i].0;
+        let mut j = i;
+        while j < offers.len() && offers[j].0 <= start * 1.03 { j += 1; }
+        if j - i >= 5 {
+            let o = &offers[i];
+            return Some(MarketPrice { divine: o.0, amount: o.2,
+                currency: canonical_currency_id(&o.3) });
+        }
+        i = j;
+    }
+    if reference.is_some() { return None; }
+    while offers.len() >= 3 && offers[0].0 < 0.35 * offers[2].0 {
+        offers.remove(0);
+    }
+    offers.get(2).or_else(|| offers.first()).map(|o| MarketPrice {
+        divine: o.0, amount: o.2, currency: canonical_currency_id(&o.3) })
+}
+
 /// Live unit prices from a multi-want exchange response:
 /// item id -> Divine per unit. Same bait rule as currency
 /// fallback, isolated cheap offers drop, third cheapest exact
 /// per-unit offer prices the row, never the single cheapest.
 pub fn parse_exchange_unit_prices(v: &Value, divine_in_exalted: f64,
     chaos_per_divine: f64, rates: &CurrencyRates)
-    -> std::collections::HashMap<String, f64> {
-    parse_exchange_unit_prices_multi(&[v.clone()],
+    -> std::collections::HashMap<String, MarketPrice> {
+    // No Value clone: the multi parse borrows rows.
+    parse_exchange_unit_prices_multi(std::slice::from_ref(v),
         divine_in_exalted, chaos_per_divine, rates)
 }
 
@@ -482,8 +516,8 @@ pub fn parse_exchange_unit_prices(v: &Value, divine_in_exalted: f64,
 /// compete in one sample.
 pub fn parse_exchange_unit_prices_multi(vs: &[Value],
     divine_in_exalted: f64, chaos_per_divine: f64,
-    rates: &CurrencyRates) -> std::collections::HashMap<String, f64> {
-    let mut by_id: std::collections::HashMap<String, Vec<(f64, f64)>> =
+    rates: &CurrencyRates) -> std::collections::HashMap<String, MarketPrice> {
+    let mut by_id: std::collections::HashMap<String, Vec<(f64, f64, f64, String)>> =
         std::collections::HashMap::new();
     let rows: Vec<&Value> = vs.iter().flat_map(|v| match &v["result"] {
         Value::Object(map) => map.values().collect::<Vec<_>>(),
@@ -504,51 +538,89 @@ pub fn parse_exchange_unit_prices_multi(vs: &[Value],
             if let Some(per) = currency_price_divine(ex_cur, ex_amt / item_amt,
                 divine_in_exalted, chaos_per_divine, rates)
                 .filter(|p| *p > 0.0) {
-                by_id.entry(item_id.to_string()).or_default().push((per, stock / item_amt));
+                by_id.entry(item_id.to_string()).or_default()
+                    .push((per, stock / item_amt, ex_amt / item_amt, ex_cur.to_string()));
             }
         }
     }
     let mut out = std::collections::HashMap::new();
     for (id, offers) in by_id {
-        if let Some(pick) = pick_cluster_price(offers, rates.get(&id).copied()) {
+        if let Some(pick) = pick_cluster_offer(offers, rates.get(&id).copied()) {
             out.insert(id, pick);
         }
     }
     out
 }
 
-/// Fetch live exchange unit prices for unpriced pillar rows.
-/// One POST, no retry loop of our own; a 429 or empty answer
-/// leaves rows honestly unpriced.
+/// Fetch live exchange unit prices for pillar rows. Multi-want
+/// split-denomination queries first (fast common case, 2 POSTs
+/// total). Master Workrune 2026-12-25: app read poe.ninja 152
+/// Exalted while the game exchange read 133, because the
+/// multi-want 100-row page shared with the other pillar rows
+/// crowded out its real 10-Chaos x25 cluster and stale ninja
+/// stayed. Ids still unpriced after the multi page get their
+/// own split queries, sequential, stopping on 429, so speed
+/// only pays for rows the shared page actually starved.
 pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
     divine_in_exalted: f64, rates: &CurrencyRates)
-    -> std::collections::HashMap<String, f64> {
+    -> std::collections::HashMap<String, MarketPrice> {
     if ids.is_empty() { return std::collections::HashMap::new(); }
     let chaos_per_divine = rates.get("chaos").copied()
         .filter(|r| *r > 0.0).map(|r| 1.0 / r).unwrap_or(0.0);
+    let started = std::time::Instant::now();
     crate::log::log(&format!(
         "expedition exchange fallback ids={ids:?} league={league}"));
-    let mut bodies = Vec::new();
-    for body in exchange_bodies(ids) {
-        match trade_post_json(&exchange_url(league), &body) {
-            Ok(TradeResponse { status, body: v, .. })
-                if (200..300).contains(&status) => bodies.push(v),
-            Ok(TradeResponse { status, body: v, .. }) => {
-                crate::log::log(&format!(
-                    "expedition exchange fallback http={status} body={}",
-                    snippet(&v)));
-                // Rate limited: stop, never hammer the second query.
-                if status == 429 { break; }
+    // Denomination queries in parallel: Verisium scan speed is
+    // the slowest POST, never the sum (fluid, Leonardo).
+    let fetch_bodies = |want: &[String]| -> (Vec<Value>, bool) {
+        let url = exchange_url(league);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            exchange_bodies(want).into_iter().map(|body| {
+                let url = &url;
+                scope.spawn(move || trade_post_json(url, &body))
+            }).collect::<Vec<_>>().into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err(TradeError::Network("exchange thread".into()))))
+                .collect()
+        });
+        let mut bodies = Vec::new();
+        let mut limited = false;
+        for result in results {
+            match result {
+                Ok(TradeResponse { status, body: v, .. })
+                    if (200..300).contains(&status) => bodies.push(v),
+                Ok(TradeResponse { status, body: v, .. }) => {
+                    crate::log::log(&format!(
+                        "expedition exchange fallback http={status} body={}",
+                        snippet(&v)));
+                    if status == 429 { limited = true; }
+                }
+                Err(e) => crate::log::log(&format!(
+                    "expedition exchange fallback failed {e:?}")),
             }
-            Err(e) => crate::log::log(&format!(
-                "expedition exchange fallback failed {e:?}")),
+        }
+        (bodies, limited)
+    };
+    let (bodies, mut rate_limited) = fetch_bodies(ids);
+    let mut prices = parse_exchange_unit_prices_multi(&bodies,
+        divine_in_exalted, chaos_per_divine, rates);
+    drop(bodies);
+    if !rate_limited {
+        let missing: Vec<String> = ids.iter()
+            .filter(|id| !prices.contains_key(*id)).cloned().collect();
+        for id in &missing {
+            let (single, limited) = fetch_bodies(std::slice::from_ref(id));
+            rate_limited = limited;
+            let got = parse_exchange_unit_prices_multi(&single,
+                divine_in_exalted, chaos_per_divine, rates);
+            if let Some(price) = got.get(id) {
+                prices.insert(id.clone(), price.clone());
+            }
+            if rate_limited { break; }
         }
     }
-    let prices = parse_exchange_unit_prices_multi(&bodies,
-        divine_in_exalted, chaos_per_divine, rates);
     crate::log::log(&format!(
-        "expedition exchange fallback responses={} priced={prices:?}",
-        bodies.len()));
+        "expedition exchange fallback priced={prices:?} ms={}",
+        started.elapsed().as_millis()));
     prices
 }
 
@@ -573,8 +645,8 @@ pub fn gem_search_body(name: &str, category: &str) -> Value {
 /// Unit price from instant gem listings: exact level only when
 /// the pillar showed one, isolated bait dropped, third cheapest
 /// prices the row like the exchange fallback. Pure, tested.
-pub fn pick_gem_price(listings: &[Listing], level: Option<u32>) -> Option<f64> {
-    let mut prices: Vec<f64> = listings.iter()
+pub fn pick_gem_price(listings: &[Listing], level: Option<u32>) -> Option<MarketPrice> {
+    let mut prices: Vec<&Listing> = listings.iter()
         .filter(|l| l.price_divine > 0.0 && l.instant_buyout)
         .filter(|l| match level {
             None => true,
@@ -585,13 +657,15 @@ pub fn pick_gem_price(listings: &[Listing], level: Option<u32>) -> Option<f64> {
                     || p.ends_with(&format!("level {want}"))
             }),
         })
-        .map(|l| l.price_divine).collect();
-    prices.sort_by(|a, b| a.partial_cmp(b)
+        .collect();
+    prices.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine)
         .unwrap_or(std::cmp::Ordering::Equal));
-    while prices.len() >= 3 && prices[0] < 0.35 * prices[2] {
+    while prices.len() >= 3 && prices[0].price_divine < 0.35 * prices[2].price_divine {
         prices.remove(0);
     }
-    prices.get(2).or_else(|| prices.first()).copied()
+    prices.get(2).or_else(|| prices.first()).map(|l| MarketPrice {
+        divine: l.price_divine, amount: l.amount,
+        currency: canonical_currency_id(&l.currency) })
 }
 
 /// Live instant prices for unpriced Verisium gem rows: one
@@ -599,7 +673,7 @@ pub fn pick_gem_price(listings: &[Listing], level: Option<u32>) -> Option<f64> {
 pub fn fetch_gem_unit_prices(league: &str,
     gems: &[(String, String, String, Option<u32>)],
     divine_in_exalted: f64, rates: &CurrencyRates)
-    -> std::collections::HashMap<String, f64> {
+    -> std::collections::HashMap<String, MarketPrice> {
     let chaos_per_divine = rates.get("chaos").copied()
         .filter(|r| *r > 0.0).map(|r| 1.0 / r).unwrap_or(0.0);
     let mut out = std::collections::HashMap::new();
@@ -1652,11 +1726,13 @@ pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>,
         // Official cluster wins inside the sanity band
         // (Medved's Saga 5 Chaos x20 = 65 Exalted, in-game 66,
         // poe.ninja stale at 85). No cluster, poe.ninja stays.
-        let offers: Vec<(f64, f64)> = listings.iter()
+        let offers: Vec<(f64, f64, f64, String)> = listings.iter()
             .filter(|l| l.price_divine > 0.0 && l.stock >= l.bulk_want.max(1.0))
-            .map(|l| (l.price_divine, l.stock)).collect();
-        if let Some(cluster) = pick_cluster_price(offers, Some(per)) {
-            return currency_display_price(cluster, divine_in_exalted);
+            .map(|l| (l.price_divine, l.stock,
+                      l.amount / l.bulk_want.max(1.0), l.currency.clone()))
+            .collect();
+        if let Some(cluster) = pick_cluster_offer(offers, Some(per)) {
+            return Some((cluster.amount, cluster.currency));
         }
         return currency_display_price(per, divine_in_exalted);
     }
@@ -1665,10 +1741,9 @@ pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>,
     let mut sorted = listings.to_vec();
     sort_bulk_offers(&mut sorted);
     let pick = sorted.get(2).or_else(|| sorted.first())?;
-    if pick.price_divine >= 0.5 { Some((pick.price_divine, "divine".into())) }
-    else if divine_in_exalted > 0.0 {
-        Some((pick.price_divine * divine_in_exalted, "exalted".into()))
-    } else { Some((pick.amount, pick.currency.clone())) }
+    // Denomination follows the market offer itself.
+    Some((pick.amount / pick.bulk_want.max(1.0),
+          canonical_currency_id(&pick.currency)))
 }
 
 /// Bulk exchange path for currency/stackables, by currency id.
@@ -1722,9 +1797,9 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
                 // real 5-Chaos Medved's Saga cluster entirely.
                 let cluster = parse_exchange_unit_prices_multi(
                     &exchange_bodies_ok, divine_in_exalted,
-                    chaos_per_divine, &rates).get(&id).copied();
+                    chaos_per_divine, &rates).get(&id).cloned();
                 let price = cluster
-                    .and_then(|per| currency_display_price(per, divine_in_exalted))
+                    .map(|per| (per.amount, per.currency))
                     .or_else(|| currency_unit_price(&listings, ninja, divine_in_exalted));
                 // No data/static fetch here: it blocked currency
                 // checks for seconds. Icon thread resolves art.
@@ -2349,8 +2424,9 @@ mod waystone_currency_tests {
         }});
         let prices = parse_exchange_unit_prices(&v, 312.0, 24.0,
             &CurrencyRates::new());
-        assert!((prices["cyclonic-alloy"] - 2.0 / 24.0).abs() < 1e-9, "{prices:?}");
-        assert_eq!(prices["expansive-alloy"], 2.0);
+        assert!((prices["cyclonic-alloy"].divine - 2.0 / 24.0).abs() < 1e-9, "{prices:?}");
+        assert_eq!(prices["expansive-alloy"].divine, 2.0);
+        assert_eq!(prices["expansive-alloy"].currency, "divine");
     }
     #[test] fn prismatic_alloy_exchange_ratio_matches_in_game() {
         // Live 2026-12-25: poe.ninja 9 Exalted, in-game 13.
@@ -2370,7 +2446,7 @@ mod waystone_currency_tests {
         }});
         let prices = parse_exchange_unit_prices(&v, 312.0, 24.51,
             &CurrencyRates::new());
-        let exalted = prices["prismatic-alloy"] * 312.0;
+        let exalted = prices["prismatic-alloy"].divine * 312.0;
         assert!((exalted - 12.73).abs() < 0.05, "{exalted}");
     }
 
@@ -2393,8 +2469,30 @@ mod waystone_currency_tests {
         let v = json!({"result": result});
         let rates = CurrencyRates::from([("medveds-saga".to_string(), 0.2702)]);
         let prices = parse_exchange_unit_prices(&v, 314.6, 24.26, &rates);
-        let exalted = prices["medveds-saga"] * 314.6;
+        let exalted = prices["medveds-saga"].divine * 314.6;
+        assert_eq!((prices["medveds-saga"].amount, prices["medveds-saga"].currency.as_str()), (5.0, "chaos"));
         assert!((exalted - 64.8).abs() < 0.5, "{exalted}");
+    }
+    #[test] fn master_workrune_cluster_beats_stale_ninja() {
+        // Live 2026-12-25: game exchange 133 Exalted, app 152
+        // from poe.ninja 0.4843 Divine x 314.6. Official offers:
+        // 5-Chaos x17 bait cluster below the sanity floor,
+        // 10-Chaos x25 real cluster, 1-Divine x58 denomination
+        // noise. 10 Chaos = 10/24.26 Divine = 129.7 Exalted,
+        // reads in Chaos, the market denomination.
+        let offer = |amt: f64, cur: &str| json!({"listing":{"offers":[
+            {"exchange":{"currency":cur,"amount":amt},
+             "item":{"currency":"masterwork-rune","amount":1,"stock":2}}]}});
+        let mut result = serde_json::Map::new();
+        for i in 0..17 { result.insert(format!("bait{i}"), offer(5.0, "chaos")); }
+        for i in 0..25 { result.insert(format!("real{i}"), offer(10.0, "chaos")); }
+        for i in 0..58 { result.insert(format!("div{i}"), offer(1.0, "divine")); }
+        let v = json!({"result": result});
+        let rates = CurrencyRates::from([("masterwork-rune".to_string(), 0.4843)]);
+        let prices = parse_exchange_unit_prices(&v, 314.6, 24.26, &rates);
+        let p = &prices["masterwork-rune"];
+        assert_eq!((p.amount, p.currency.as_str()), (10.0, "chaos"));
+        assert!((p.divine * 314.6 - 129.7).abs() < 1.0, "{p:?}");
     }
     #[test] fn exchange_queries_split_divine_from_chaos_exalted() {
         // Live 2026-12-25: mixed have query page was 88 Medved
@@ -2416,7 +2514,7 @@ mod waystone_currency_tests {
         let prices = parse_exchange_unit_prices_multi(
             &[json!({"result": chaos_page}), json!({"result": divine_page})],
             314.6, 24.26, &rates);
-        assert!((prices["medveds-saga"] * 314.6 - 64.8).abs() < 0.5, "{prices:?}");
+        assert!((prices["medveds-saga"].divine * 314.6 - 64.8).abs() < 0.5, "{prices:?}");
     }
     #[test] fn uncut_gems_route_exchange_by_level() {
         for (name, level, id) in [
@@ -2451,8 +2549,8 @@ mod waystone_currency_tests {
             {"id":"e","listing":{"price":{"amount":2,"currency":"divine"},"indexed":"2026-12-24T00:00:00Z","account":{"name":"x"},"fee":1,"hideout_token":"t"},"item":{"typeLine":"Triskelion Cascade","properties":[{"name":"Level","values":[["20",0]]}]}}
         ]});
         let (listings, _) = parse_fetch_listings(&v, 312.0, 24.0, 1766606400);
-        assert_eq!(pick_gem_price(&listings, Some(19)), Some(12.0));
-        assert_eq!(pick_gem_price(&listings, Some(20)), Some(2.0));
+        assert_eq!(pick_gem_price(&listings, Some(19)).map(|p| p.divine), Some(12.0));
+        assert_eq!(pick_gem_price(&listings, Some(20)).map(|p| p.divine), Some(2.0));
     }
     #[test] fn windscream_and_hands_unique_flavour_excluded_search_name_base() {
         // Leonardo v0.1.38: flavour lines became New checked mods

@@ -15,6 +15,17 @@ pub struct NamedRate {
     pub divine: f64,
 }
 
+/// Market price in the denomination the market actually
+/// trades in (Leonardo 2026-12-25): a Divine-priced row reads
+/// Divine, a Chaos cluster reads Chaos, never converted to
+/// Exalted just by magnitude.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarketPrice {
+    pub divine: f64,
+    pub amount: f64,
+    pub currency: String,
+}
+
 /// One recognized pillar choice with its live unit price.
 /// `unit_divine` is None when no live rate exists: the row still
 /// shows, honestly unpriced, never with an invented number.
@@ -29,6 +40,10 @@ pub struct PillarReward {
     /// trade listings, never the bulk currency exchange.
     pub gem_category: Option<String>,
     pub gem_level: Option<u32>,
+    /// Unit price in market denomination when the official
+    /// exchange cluster priced the row; None falls back to
+    /// magnitude display from unit_divine.
+    pub unit_display: Option<(f64, String)>,
 }
 impl PillarReward {
     pub fn total_divine(&self) -> Option<f64> {
@@ -213,7 +228,7 @@ pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
     let unit_divine = rates.iter()
         .find(|r| r.id == id || r.name == name)
         .map(|r| r.divine).filter(|v| *v > 0.0);
-    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None })
+    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None })
 }
 
 /// Thaumaturgic Flux prices by level like uncut gems:
@@ -249,7 +264,7 @@ pub fn parse_flux_reward(line: &str, rates: &[NamedRate])
     let unit_divine = rates.iter()
         .find(|r| r.id == id || r.name == name)
         .map(|r| r.divine).filter(|v| *v > 0.0);
-    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None })
+    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None })
 }
 
 /// Kalguuran / lineage gem choice: exact gem name in the OCR
@@ -290,7 +305,8 @@ pub fn parse_gem_reward(line: &str, rates: &[NamedRate])
             .map(|r| r.divine).filter(|v| *v > 0.0)
     } else { None };
     Some(PillarReward { name, id, quantity, unit_divine,
-        gem_category: Some(category.to_string()), gem_level: level })
+        gem_category: Some(category.to_string()), gem_level: level,
+        unit_display: None })
 }
 
 /// Quantity written beside a reward name: "10x Divine Orb",
@@ -402,7 +418,7 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
             found.push(PillarReward {
                 name: cand.0.clone(), id: cand.1.clone(),
                 quantity: qty, unit_divine: cand.2,
-                gem_category: None, gem_level: None,
+                gem_category: None, gem_level: None, unit_display: None,
             });
         }
     };
@@ -524,17 +540,24 @@ pub fn sort_rewards(rewards: &mut [PillarReward]) {
 /// ninja does not price (alloys) take the exchange price as
 /// before. Boons stay unpriced.
 pub fn apply_exchange_prices(rewards: &mut Vec<PillarReward>,
-                             prices: &std::collections::HashMap<String, f64>) {
+                             prices: &std::collections::HashMap<String, MarketPrice>) {
     for reward in rewards.iter_mut() {
         if !reward.is_boon() {
             if let Some(price) = prices.get(&reward.id)
-                .copied().filter(|v| *v > 0.0) {
+                .filter(|v| v.divine > 0.0) {
                 let sane = match reward.unit_divine {
                     Some(base) if base > 0.0 =>
-                        price >= 0.5 * base && price <= 2.0 * base,
+                        price.divine >= 0.5 * base && price.divine <= 2.0 * base,
                     _ => true,
                 };
-                if sane { reward.unit_divine = Some(price); }
+                if sane {
+                    reward.unit_divine = Some(price.divine);
+                    // Denomination follows the market cluster:
+                    // Divine-priced reads Divine, Chaos reads
+                    // Chaos (Leonardo 2026-12-25).
+                    reward.unit_display =
+                        Some((price.amount, price.currency.clone()));
+                }
             }
         }
     }
@@ -572,11 +595,11 @@ mod tests {
         let ocr = "Greater Chaos Orb x3\nGreater Exalted Orb x3\nGreater Regal Orb x3\nGreater Orb of Augmentation x3\nPrismatic Alloy";
         let mut rewards = match_rewards(ocr, &rates);
         let prices = std::collections::HashMap::from([
-            ("greater-chaos-orb".to_string(), 0.36666),
-            ("greater-exalted-orb".to_string(), 0.28518),
-            ("greater-regal-orb".to_string(), 0.04074),
-            ("greater-orb-of-augmentation".to_string(), 0.04074),
-            ("prismatic-alloy".to_string(), 12.73 / 312.0),
+            ("greater-chaos-orb".to_string(), MarketPrice{divine:0.36666,amount:0.36666,currency:"divine".into()}),
+            ("greater-exalted-orb".to_string(), MarketPrice{divine:0.28518,amount:0.28518,currency:"divine".into()}),
+            ("greater-regal-orb".to_string(), MarketPrice{divine:0.04074,amount:0.04074,currency:"divine".into()}),
+            ("greater-orb-of-augmentation".to_string(), MarketPrice{divine:0.04074,amount:0.04074,currency:"divine".into()}),
+            ("prismatic-alloy".to_string(), MarketPrice{divine:12.73/312.0,amount:1.0,currency:"chaos".into()}),
         ]);
         apply_exchange_prices(&mut rewards, &prices);
         let total = |n: &str| rewards.iter().find(|r| r.name == n)
@@ -654,8 +677,8 @@ mod tests {
         assert!(rewards.iter().filter(|r| r.name.contains("Alloy"))
             .all(|r| r.unit_divine.is_none()));
         let prices = std::collections::HashMap::from([
-            ("cyclonic-alloy".to_string(), 0.04),
-            ("expansive-alloy".to_string(), 2.0),
+            ("cyclonic-alloy".to_string(), MarketPrice{divine:0.04,amount:1.0,currency:"chaos".into()}),
+            ("expansive-alloy".to_string(), MarketPrice{divine:2.0,amount:2.0,currency:"divine".into()}),
         ]);
         apply_exchange_prices(&mut rewards, &prices);
         assert_eq!(rewards[0].name, "Expansive Alloy");
@@ -673,7 +696,7 @@ mod tests {
             id: "prismatic-alloy".into(), divine: 9.0 / 312.0 });
         let mut rewards = match_rewards("Prismatic Alloy\nExalted Orb", &all);
         let prices = std::collections::HashMap::from([
-            ("prismatic-alloy".to_string(), 13.0 / 312.0),
+            ("prismatic-alloy".to_string(), MarketPrice{divine:13.0/312.0,amount:1.0,currency:"chaos".into()}),
         ]);
         apply_exchange_prices(&mut rewards, &prices);
         assert_eq!(rewards[0].name, "Prismatic Alloy");
