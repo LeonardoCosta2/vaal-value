@@ -230,6 +230,11 @@ mod tests {
         assert_eq!(match_pressed(&b, false, true, false, "E"), Some(Action::Expedition));
         assert_eq!(match_pressed(&b, false, false, false, "E"), None); // movement key
         assert_eq!(match_pressed(&b, false, false, true, "Space"), Some(Action::Menu));
+        // Plain Space is the dodge roll: never ours, with or
+        // without Ctrl/Alt. Only Shift+Space opens the menu.
+        assert_eq!(match_pressed(&b, false, false, false, "Space"), None);
+        assert_eq!(match_pressed(&b, true, false, false, "Space"), None);
+        assert_eq!(match_pressed(&b, false, true, false, "Space"), None);
         assert_eq!(match_pressed(&b, true, false, true, "D"), None);
     }
 

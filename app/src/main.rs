@@ -7117,15 +7117,44 @@ struct HookState {
     status: Option<Arc<Mutex<HotkeyStatus>>>,
     state: Option<Arc<Mutex<CheckState>>>,
     settings_shared: Option<Arc<Mutex<Settings>>>,
-    down: std::collections::HashSet<u32>,
 }
+/// Repeat tracking without a mutex: every keyup in game used to
+/// lock HOOK_STATE just to remove the key from a HashSet, and
+/// every named keydown locked it to insert. Two atomic words
+/// cover every vk the hook names (letters, Space, F1-F12).
+#[cfg(windows)]
+static HOOK_DOWN: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+#[cfg(windows)]
+fn hook_mark_down(vk: u32) -> bool {
+    if vk >= 128 { return false; }
+    let bit = 1u64 << (vk % 64);
+    HOOK_DOWN[(vk / 64) as usize]
+        .fetch_or(bit, std::sync::atomic::Ordering::SeqCst) & bit != 0
+}
+#[cfg(windows)]
+fn hook_clear_down(vk: u32) {
+    if vk >= 128 { return; }
+    let bit = 1u64 << (vk % 64);
+    HOOK_DOWN[(vk / 64) as usize]
+        .fetch_and(!bit, std::sync::atomic::Ordering::SeqCst);
+}
+/// True when no binding uses Space without Shift, so a plain
+/// Space press (dodge roll in game) can pass straight through
+/// the hook without locking state or matching bindings. Set
+/// once from the real bindings before the hook is installed;
+/// a custom plain/Ctrl/Alt+Space binding turns it off.
+#[cfg(windows)]
+static SPACE_WITHOUT_SHIFT_PASSES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
 static HOOK_STATE: std::sync::OnceLock<Mutex<HookState>> = std::sync::OnceLock::new();
 #[cfg(windows)]
 fn hook_state() -> &'static Mutex<HookState> {
     HOOK_STATE.get_or_init(|| Mutex::new(HookState {
         bindings: Vec::new(), tx: None, ctx: None, status: None, state: None, settings_shared: None,
-        down: Default::default(),
     }))
 }
 
@@ -7191,7 +7220,7 @@ unsafe extern "system" fn keyboard_hook_proc(
                 }
             }
         }
-        if let Ok(mut st) = hook_state().lock() { st.down.remove(&vk); }
+        hook_clear_down(vk);
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     if !matches!(wparam, WM_KEYDOWN | WM_SYSKEYDOWN) {
@@ -7247,13 +7276,21 @@ unsafe extern "system" fn keyboard_hook_proc(
     let ctrl = GetAsyncKeyState(0x11) < 0;
     let alt = GetAsyncKeyState(0x12) < 0;
     let shift = GetAsyncKeyState(0x10) < 0;
-    let (action, tx, ctx, status, repeat) = {
-        let Ok(mut st) = hook_state().lock() else {
+    // Plain Space is the dodge roll: never held, never matched,
+    // never locked. Only Shift+Space (menu) is ours, and only
+    // while no custom binding claims Space without Shift.
+    if vk == 0x20 && !shift
+        && SPACE_WITHOUT_SHIFT_PASSES.load(std::sync::atomic::Ordering::SeqCst) {
+        hook_mark_down(vk);
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    let repeat = hook_mark_down(vk);
+    let (action, tx, ctx, status) = {
+        let Ok(st) = hook_state().lock() else {
             return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
         };
         let action = hotkeys::match_pressed(&st.bindings, ctrl, alt, shift, key);
-        let repeat = !st.down.insert(vk);
-        (action, st.tx.clone(), st.ctx.clone(), st.status.clone(), repeat)
+        (action, st.tx.clone(), st.ctx.clone(), st.status.clone())
     };
     let Some(action) = action else {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
@@ -7424,6 +7461,10 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
     {
         let mut st = hook_state().lock().unwrap_or_else(|e| e.into_inner());
         st.bindings = hotkeys::all_bindings(&settings);
+        SPACE_WITHOUT_SHIFT_PASSES.store(
+            !st.bindings.iter().any(|(b, _)| !b.shift
+                && b.key.eq_ignore_ascii_case("Space")),
+            std::sync::atomic::Ordering::SeqCst);
         st.tx = Some(tx.clone());
         st.status = Some(status.clone());
         st.state = Some(state);
@@ -7443,6 +7484,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             fn SetWindowsHookExW(id: i32, proc: unsafe extern "system" fn(i32, usize, isize) -> isize,
                                  module: *mut c_void, thread_id: u32) -> *mut c_void;
             fn PeekMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32, remove: u32) -> i32;
+            fn GetMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
             fn TranslateMessage(msg: *const Msg) -> i32;
             fn DispatchMessageW(msg: *const Msg) -> isize;
         }
@@ -7481,9 +7523,22 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
         let mut tray_menu_owner: isize = 0;
         let mut last_tray_menu_closed_ms: u64 = 0;
         loop {
+            // Blocking pump, never a sleep: WH_KEYBOARD_LL is
+            // delivered through this thread message queue, so
+            // the old PeekMessage + sleep(50ms) loop delayed
+            // every key (plain Space dodge roll included) by
+            // up to 50ms before the hook even saw it. GetMessage
+            // wakes the instant a key or tray message arrives
+            // and costs zero CPU while idle. Tray events are
+            // produced by the tray window proc during dispatch,
+            // so draining the channel after each batch is exact.
             unsafe {
                 let mut msg = Msg { hwnd: std::ptr::null_mut(), message: 0,
                     wparam: 0, lparam: 0, time: 0, pt: [0, 0], private: 0 };
+                let got = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+                if got <= 0 { break; } // WM_QUIT or error
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
                 while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1) != 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -7542,7 +7597,6 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(50)); // tray pump only; keyboard hook is callback-driven
         }
     });
 }
