@@ -297,8 +297,10 @@ pub const COMPARE_HEADER_H: f32 = 96.0;
 pub const COMPARE_SOCKET_LINE_H: f32 = 18.0;
 pub const COMPARE_RUNE_ROW_H: f32 = 28.0;
 pub const COMPARE_RUNE_ICON: f32 = 24.0;
+/// Total defence / weapon DPS line in each quick view card.
+pub const COMPARE_TOTAL_LINE_H: f32 = 18.0;
 pub fn compare_header_height(rune_rows: usize) -> f32 {
-    COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H
+    COMPARE_HEADER_H + COMPARE_TOTAL_LINE_H + COMPARE_SOCKET_LINE_H
         + rune_rows as f32 * COMPARE_RUNE_ROW_H
 }
 /// Exact quick-preview viewport height: general padding top and
@@ -471,8 +473,8 @@ mod tests {
         assert!(l.name_w >= 120.0, "name column usable: {}", l.name_w);
     }
     #[test] fn compare_header_socket_rune_rows_aligned() {
-        assert_eq!(compare_header_height(0), COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H);
-        assert_eq!(compare_header_height(3), COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H + 3.0 * COMPARE_RUNE_ROW_H);
+        assert_eq!(compare_header_height(0), COMPARE_HEADER_H + COMPARE_TOTAL_LINE_H + COMPARE_SOCKET_LINE_H);
+        assert_eq!(compare_header_height(3), COMPARE_HEADER_H + COMPARE_TOTAL_LINE_H + COMPARE_SOCKET_LINE_H + 3.0 * COMPARE_RUNE_ROW_H);
         assert!(COMPARE_RUNE_ROW_H >= COMPARE_RUNE_ICON);
         // Aligned mod rows: same height whichever side is longer,
         // never below the 42px floor both renderers share.

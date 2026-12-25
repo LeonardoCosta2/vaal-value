@@ -53,6 +53,48 @@ pub fn socketable_name_for_effect(line: &str) -> Option<&'static str> {
         Some("Hedgewitch Assandra's Rune of Wisdom")
     } else { None }
 }
+
+/// Rune identity AND count from a combined effect line: the game
+/// copy merges identical runes into one line (Apocalypse Suit:
+/// 2 sockets, one line "40% increased Armour, Evasion and Energy
+/// Shield" = 2x Perfect Iron Rune at 20% each; the listing side
+/// named both runes, ours showed none, Leonardo). Tier values
+/// Lesser / plain / Greater / Perfect per family, count bounded
+/// by the socket count, count closest to full sockets preferred.
+/// Unknown effect: empty, caller falls back to the effect label,
+/// never a blank rune row.
+pub fn socketables_for_effect(line: &str, sockets: u32) -> Vec<String> {
+    let l = line.to_lowercase();
+    // (effect needle, family, [Lesser, plain, Greater, Perfect])
+    const FAMILIES: &[(&str, &str, [f64; 4])] = &[
+        ("increased armour, evasion and energy shield", "Iron Rune",
+         [14.0, 16.0, 18.0, 20.0]),
+        ("increased physical damage", "Iron Rune",
+         [14.0, 16.0, 18.0, 20.0]),
+    ];
+    let value = line.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find(|t| !t.is_empty()).and_then(|t| t.parse::<f64>().ok());
+    let Some(value) = value else { return Vec::new() };
+    for (needle, family, tiers) in FAMILIES {
+        if !l.contains(needle) { continue; }
+        let max_count = sockets.max(1);
+        // Prefer the count closest to full sockets that divides
+        // the combined value into a real tier value.
+        for count in (1..=max_count).rev() {
+            let per = value / count as f64;
+            if let Some(tier) = tiers.iter().position(|t| (*t - per).abs() < 0.01) {
+                let name = match tier {
+                    0 => format!("Lesser {family}"),
+                    1 => family.to_string(),
+                    2 => format!("Greater {family}"),
+                    _ => format!("Perfect {family}"),
+                };
+                return vec![name; count as usize];
+            }
+        }
+    }
+    Vec::new()
+}
 pub fn normalize_socketable_name(name: &str) -> String {
     canonical_socketable_name(name).to_lowercase().chars()
         .filter(|c| c.is_ascii_alphanumeric()).collect()
@@ -234,6 +276,19 @@ mod tests {
         assert_eq!(socketable_name_from_line("Betrayal of Aldur (rune)").as_deref(),
                    Some("Betrayal of Aldur"));
         assert_eq!(canonical_socketable_name("Ire of Aldur (added rune)"), "Ire of Aldur");
+    }
+    #[test] fn combined_iron_rune_effect_names_both_runes() {
+        // Apocalypse Suit: 2 sockets, combined 40% line.
+        assert_eq!(socketables_for_effect(
+            "40% increased Armour, Evasion and Energy Shield", 2),
+            vec!["Perfect Iron Rune", "Perfect Iron Rune"]);
+        assert_eq!(socketables_for_effect(
+            "36% increased Armour, Evasion and Energy Shield", 2),
+            vec!["Greater Iron Rune", "Greater Iron Rune"]);
+        assert_eq!(socketables_for_effect(
+            "18% increased Armour, Evasion and Energy Shield", 1),
+            vec!["Greater Iron Rune"]);
+        assert!(socketables_for_effect("+27% to Fire Resistance", 2).is_empty());
     }
     #[test] fn aldur_runes_have_verified_icons_and_own_colors() {
         for name in ["Betrayal of Aldur", "Breath of Aldur",

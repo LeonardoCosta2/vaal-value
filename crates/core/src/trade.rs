@@ -752,6 +752,24 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 json!({ "option": cat });
         }
     }
+    // Base item mode (Leonardo): exact base type at the item's
+    // own rarity, white base with nothing or at most a rare
+    // base. Category search would price the mods, not the base;
+    // a rare base can be worth 20 Divine for its skill level.
+    let base_mode = item.base_item_enabled
+        && matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare")
+        && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str());
+    if base_mode {
+        query["type"] = json!(item.base);
+        if let Some(o) = query.as_object_mut() { o.remove("name"); }
+        query["filters"]["type_filters"] = json!({ "filters": {
+            "rarity": { "option": item.rarity.to_lowercase() } } });
+        // Crafting base value rides on item level.
+        if let Some(il) = item.item_level {
+            query["filters"]["misc_filters"]["filters"]["ilvl"] =
+                json!({ "min": il });
+        }
+    }
     if item.rarity == "Gem" || item.item_class.contains("Gems") {
         // Gems search by exact gem type + category, securable.
         if !item.name.is_empty() { query["type"] = json!(item.name); }
@@ -810,7 +828,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             equipment["rune_sockets"] = json!({ "min": min });
         }
     }
-    if matches!(item.item_class.as_str(), "Body Armours" | "Helmets" | "Boots")
+    if !base_mode
+        && matches!(item.item_class.as_str(), "Body Armours" | "Helmets" | "Boots")
         && item.rarity != "Unique" {
         for prop in &item.properties {
             let key = match prop.name.as_str() {
@@ -830,13 +849,25 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
     if let Some(idx) = stats {
-        let (mut filters, missing) = idx.stat_filters_pseudo_for(&item.modifiers, item.pseudo_resistance_enabled, item.pseudo_resistance_min, &item.item_class);
+        // Base mode: explicit mods are not the base. Only the
+        // implicit (skill level on the base is the differential)
+        // enters, forced on; pseudo resistance stays out.
+        let (mut filters, missing) = if base_mode {
+            let mut mods: Vec<crate::parser::Modifier> = item.modifiers.iter()
+                .filter(|m| m.has_origin(&crate::parser::Origin::Implicit))
+                .cloned().collect();
+            for m in &mut mods { m.enabled = true; }
+            idx.stat_filters_pseudo_for(&mods, false, None, &item.item_class)
+        } else {
+            idx.stat_filters_pseudo_for(&item.modifiers, item.pseudo_resistance_enabled, item.pseudo_resistance_min, &item.item_class)
+        };
         unmapped = missing;
         // Granted skill differential, checked by default:
         // exact skill and level stat (belt Purity of Ice).
         // Unchecking removes it and widens the search. Gems
         // grant themselves and already search by exact type.
-        if item.grants_skill_enabled && !item.item_class.contains("Gems") {
+        if (item.grants_skill_enabled || base_mode)
+            && !item.item_class.contains("Gems") {
             if let Some(skill) = &item.grants_skill {
                 match idx.granted_skill_filter(skill, item.grants_skill_level) {
                     Some(f) => filters.push(f),
@@ -881,7 +912,8 @@ pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total:
 
 /// Generic = no stat filters while the item has enabled mods.
 pub fn is_generic_body(item: &Item, body: &Value) -> bool {
-    (item.modifiers.iter().any(|m| m.enabled)
+    !item.base_item_enabled
+        && (item.modifiers.iter().any(|m| m.enabled)
         || (item.grants_skill_enabled && item.grants_skill.is_some()))
         && body["query"]["stats"][0]["filters"].as_array().map(|a| a.is_empty()).unwrap_or(true)
         && item.rarity != "Unique"
@@ -1706,6 +1738,41 @@ mod waystone_currency_tests {
         let filters2=body2["query"]["stats"][0]["filters"].as_array().unwrap();
         assert!(!filters2.iter().any(|f|f["id"].as_str().unwrap_or("").contains("purity")),
             "unchecked removes granted skill filter: {filters2:?}");
+    }
+    #[test] fn base_item_mode_exact_base_rarity_implicit_skill_only() {
+        // Rare base worth 20 Divine for its skill level
+        // (Leonardo): Base item checked searches the exact base
+        // at rare rarity, ilvl floor, implicit + granted skill
+        // only, explicit mods and category out.
+        let t="Item Class: Staves\nRarity: Rare\nGrim Branch\nVoltaic Staff\n--------\nGrants Skill: Level 18 Lightning Bolt\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n+2 to Level of all Spell Skills\n{ Prefix Modifier (Tier: 1) }\n74% more Spell Damage";
+        let mut it=parse_item(t);
+        assert!(!it.base_item_enabled, "starts unchecked");
+        it.base_item_enabled=true;
+        let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"skill","entries":[
+                {"id":"skill.lightning_bolt","text":"Grants Skill: Level # Lightning Bolt","type":"skill"}]},
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_1","text":"+# to Level of all Spell Skills","type":"implicit"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_2","text":"#% more Spell Damage","type":"explicit"}]}]}));
+        let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Voltaic Staff");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"rare");
+        assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(),"{body}");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],82);
+        let ids: Vec<&str>=body["query"]["stats"][0]["filters"].as_array().unwrap()
+            .iter().map(|f|f["id"].as_str().unwrap()).collect();
+        assert_eq!(ids,vec!["implicit.stat_1","skill.lightning_bolt"],"{body}");
+        assert!(!is_generic_body(&it,&body), "base search prices the base");
+        // White base: normal rarity, no mods at all.
+        let mut white=parse_item("Item Class: Body Armours\nRarity: Normal\nVile Robe\n--------\nEnergy Shield: 200\n--------\nItem Level: 80");
+        white.base_item_enabled=true;
+        let (body2,_)=search_body_with_stats(&white,Some(&idx));
+        assert_eq!(body2["query"]["type"],"Vile Robe");
+        assert_eq!(body2["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"normal");
+        assert!(body2["query"]["filters"]["equipment_filters"].is_null(),
+            "no defence total in base mode {body2}");
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");

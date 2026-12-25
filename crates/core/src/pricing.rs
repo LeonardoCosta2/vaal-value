@@ -77,6 +77,15 @@ impl ListingItem {
                     && mod_numbers(l) == mod_numbers(&clean))
                 .map(|(_, t)| *t))
     }
+    /// Total defence / weapon DPS line, same builder as our
+    /// item so both quick view cards match (Leonardo).
+    pub fn total_info_line(&self, item_class: &str) -> Option<String> {
+        let props: Vec<(String, String)> = self.properties.iter()
+            .filter_map(|p| p.split_once(':')
+                .map(|(n, v)| (n.trim().to_string(), v.trim().to_string())))
+            .collect();
+        crate::parser::total_info_from_properties(&props, item_class)
+    }
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.base.is_empty()
             && self.implicit_mods.is_empty() && self.explicit_all().is_empty()

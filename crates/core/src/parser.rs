@@ -49,7 +49,10 @@ pub struct Modifier {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Property { pub name: String, pub value: f64, pub augmented: bool }
+pub struct Property { pub name: String, pub value: f64, pub augmented: bool,
+    /// Raw value text, ranges kept: "841", "25-40", "1.45".
+    /// Weapon DPS needs both ends of the damage range.
+    #[serde(default)] pub text: String }
 impl Property {
     /// Value at 20% quality, the way Exiled Exchange 2 shows defences.
     pub fn at_quality_20(&self) -> f64 { self.at_quality_20_from(None) }
@@ -101,6 +104,13 @@ pub struct Item {
     /// Ice): always starts unchecked (Leonardo), user checks it
     /// to narrow the search to that exact skill and level.
     #[serde(default)] pub grants_skill_enabled: bool,
+    /// Base item search (Leonardo): user marks the item as a
+    /// base, white with nothing or at most a rare base, and the
+    /// search narrows to the exact base type at the item rarity
+    /// with only implicit / granted-skill level differentials,
+    /// because rare bases alone can be worth 20 Divine for a
+    /// skill level on the base. Starts unchecked.
+    #[serde(default)] pub base_item_enabled: bool,
     #[serde(default)] pub waystone_tier: Option<u32>,
     pub modifiers: Vec<Modifier>,
     #[serde(default)] pub properties: Vec<Property>,
@@ -113,7 +123,8 @@ impl Default for Item {
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None, socket_filter_min: None,
-        grants_skill: None, grants_skill_level: None, grants_skill_enabled: false, waystone_tier: None,
+        grants_skill: None, grants_skill_level: None, grants_skill_enabled: false,
+        base_item_enabled: false, waystone_tier: None,
         modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
 }
 impl Item {
@@ -127,6 +138,99 @@ impl Item {
         [("Fire", self.resistance("Fire")), ("Cold", self.resistance("Cold")),
          ("Lightning", self.resistance("Lightning")), ("Chaos", self.resistance("Chaos"))]
     }
+    /// Socketed runes of OUR item for quick view / overlay
+    /// circles, duplicates kept (2x Perfect Iron Rune). Exact
+    /// provenance names win; otherwise the combined effect line
+    /// identifies family, tier and count; unknown effect falls
+    /// back to its label so the rune never vanishes (Apocalypse
+    /// Suit showed Sockets: 2 with no runes, Leonardo).
+    pub fn own_runes(&self) -> Vec<String> {
+        let named: Vec<String> = self.modifiers.iter()
+            .filter(|m| m.value.is_none())
+            .filter_map(|m| m.socketable.clone()).collect();
+        if !named.is_empty() { return named; }
+        let mut out = Vec::new();
+        for m in self.modifiers.iter().filter(|m| m.has_origin(&Origin::Rune)) {
+            let inferred = crate::socketables::socketables_for_effect(
+                &m.name, self.sockets);
+            if !inferred.is_empty() { out.extend(inferred); }
+            else if let Some(name) = &m.socketable { out.push(name.clone()); }
+            else { out.push(m.name.clone()); }
+        }
+        out
+    }
+    /// Total info line: total Armour / Evasion / Energy Shield
+    /// (mixed defences all shown), or weapon total DPS with its
+    /// damage range and attack speed. Spell weapons (staff,
+    /// wand, sceptre) never get a DPS line.
+    pub fn total_info_line(&self) -> Option<String> {
+        let props: Vec<(String, String)> = self.properties.iter()
+            .map(|p| (p.name.clone(),
+                if p.text.is_empty() { format!("{:.0}", p.value) }
+                else { p.text.clone() })).collect();
+        total_info_from_properties(&props, &self.item_class)
+    }
+}
+
+/// Total defence / weapon DPS from "Name: value" properties,
+/// shared by our item and the listing side of quick view so
+/// both cards show the same total the same way (Leonardo).
+pub fn total_info_from_properties(props: &[(String, String)],
+                                  item_class: &str) -> Option<String> {
+    let get = |name: &str| props.iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim().trim_end_matches("(augmented)").trim().to_string());
+    let mut defence: Vec<String> = Vec::new();
+    for (prop, label) in [("Armour", "Armour"), ("Evasion Rating", "Evasion"),
+                          ("Energy Shield", "Energy Shield"),
+                          ("Runic Ward", "Runic Ward"), ("Ward", "Ward"),
+                          ("Block", "Block")] {
+        if let Some(v) = get(prop) {
+            let v = v.trim_end_matches('%').trim();
+            if !v.is_empty() && v != "0" {
+                defence.push(format!("{label}: {v}"));
+            }
+        }
+    }
+    if !defence.is_empty() { return Some(defence.join(" \u{b7} ")); }
+    let spell_weapon = matches!(item_class.trim(),
+        "Staves" | "Wands" | "Sceptres" | "Talismans");
+    if !spell_weapon {
+        let range_avg = |text: &str| -> Option<f64> {
+            let mut it = text.split('-');
+            let lo: f64 = it.next()?.trim().parse().ok()?;
+            let hi: f64 = it.next().and_then(|t| t.trim().parse().ok())
+                .unwrap_or(lo);
+            Some((lo + hi) / 2.0)
+        };
+        let mut avg = 0.0; let mut parts: Vec<String> = Vec::new();
+        for (prop, label) in [("Physical Damage", "Phys"),
+                              ("Elemental Damage", "Ele"),
+                              ("Fire Damage", "Fire"), ("Cold Damage", "Cold"),
+                              ("Lightning Damage", "Lightning"),
+                              ("Chaos Damage", "Chaos")] {
+            if let Some(v) = get(prop) {
+                if let Some(a) = range_avg(&v) {
+                    avg += a;
+                    parts.push(format!("{label} {v}"));
+                }
+            }
+        }
+        let aps = get("Attacks per Second")
+            .and_then(|v| v.parse::<f64>().ok());
+        if avg > 0.0 {
+            if let Some(aps) = aps.filter(|a| *a > 0.0) {
+                let mut line = format!("Total DPS: {:.0}", avg * aps);
+                parts.push(format!("{aps:.2} APS"));
+                if let Some(crit) = get("Critical Hit Chance") {
+                    parts.push(format!("Crit {crit}"));
+                }
+                line.push_str(&format!(" ({})", parts.join(" \u{b7} ")));
+                return Some(line);
+            }
+        }
+    }
+    get("Spirit").map(|v| format!("Spirit: {v}"))
 }
 
 /// Item classes that can carry rune sockets in PoE2.
@@ -463,6 +567,9 @@ pub fn parse_item(text: &str) -> Item {
                                 item.properties.push(Property {
                                     name: name.into(), value,
                                     augmented: rest.contains("(augmented)"),
+                                    text: rest.trim()
+                                        .trim_end_matches("(augmented)").trim()
+                                        .to_string(),
                                 });
                             }
                         }
@@ -1052,4 +1159,26 @@ mod fresh_validation_tests {
         assert!(!forged.enabled, "provenance line never enters search");
         assert_eq!(forged.name, "Forged by the Betrayal of Aldur");
     }
+    #[test] fn own_runes_and_total_defence_apocalypse_suit() {
+        // Quick view screenshot: Sockets: 2, our runes missing,
+        // listing named 2x Greater Iron Rune. Combined 40%
+        // line is 2x Perfect Iron Rune; total ES shows.
+        let t = "Item Class: Body Armours\nRarity: Rare\nApocalypse Suit\nVile Robe\n--------\nQuality: +20% (augmented)\nEnergy Shield: 841 (augmented)\n--------\nSockets: S S\n--------\nItem Level: 79\n--------\n{ Rune Modifier }\n40% increased Armour, Evasion and Energy Shield (rune)\n{ Prefix Modifier (Tier: 2) }\n+90 to maximum Energy Shield";
+        let it = parse_item(t);
+        assert_eq!(it.own_runes(),
+            vec!["Perfect Iron Rune", "Perfect Iron Rune"]);
+        assert_eq!(it.total_info_line().as_deref(),
+            Some("Energy Shield: 841"));
+        // Mixed defence shows every total.
+        let mixed = parse_item("Item Class: Helmets\nRarity: Rare\nDire Crown\nCryptic Helm\n--------\nArmour: 400 (augmented)\nEvasion Rating: 364 (augmented)\nEnergy Shield: 90 (augmented)\n--------\nItem Level: 79");
+        assert_eq!(mixed.total_info_line().as_deref(),
+            Some("Armour: 400 \u{b7} Evasion: 364 \u{b7} Energy Shield: 90"));
+        // Weapon DPS from ranges and APS; spell staff never.
+        let bow = parse_item("Item Class: Bows\nRarity: Rare\nDoom Song\nGemini Bow\n--------\nPhysical Damage: 25-40 (augmented)\nElemental Damage: 10-20 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.45 (augmented)\n--------\nItem Level: 80");
+        assert_eq!(bow.total_info_line().as_deref(),
+            Some("Total DPS: 69 (Phys 25-40 \u{b7} Ele 10-20 \u{b7} 1.45 APS \u{b7} Crit 5.00%)"));
+        let staff = parse_item("Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nSpirit: 100\n--------\nItem Level: 82");
+        assert_eq!(staff.total_info_line().as_deref(), Some("Spirit: 100"));
+    }
+
 }

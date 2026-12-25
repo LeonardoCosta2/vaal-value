@@ -479,11 +479,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     }
                 }
                 let mut names: Vec<String> = Vec::new();
-                for m in &item_icons.modifiers {
-                    if let Some(name) = &m.socketable {
-                        let name = socketables::canonical_socketable_name(name);
-                        if !names.contains(&name) { names.push(name); }
-                    }
+                for name in item_icons.own_runes() {
+                    let name = socketables::canonical_socketable_name(&name);
+                    if !names.contains(&name) { names.push(name); }
                 }
                 for name in names {
                     if lock_state(&state_icons).socketable_images.contains_key(&name) { continue; }
@@ -1543,8 +1541,7 @@ impl App {
                     draw_image_fit(ui, img_box, tex);
                 }
                 // Sockets overlay at bottom: rune images in socket circles.
-                let rune_names: Vec<String> = item.modifiers.iter()
-                    .filter_map(|m| m.socketable.clone()).collect();
+                let rune_names: Vec<String> = item.own_runes();
                 let socket_count = item.sockets.max(rune_names.len() as u32);
                 if socket_count > 0 {
                     let rune_texes: Vec<Option<&egui::TextureHandle>> = (0..socket_count)
@@ -1753,6 +1750,27 @@ impl App {
             }
             let mut item_edit = item.clone();
             let mut dirty = false;
+            // Base item marking (Leonardo): exact base at its
+            // rarity, implicit / skill level differential only.
+            // White base or at most a rare base; uniques and
+            // currency already search their exact identity.
+            if matches!(item_edit.rarity.as_str(), "Normal" | "Magic" | "Rare")
+                && !trade::is_currency_item(&item_edit) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    if mod_check(ui, &mut item_edit.base_item_enabled) {
+                        dirty = true;
+                    }
+                    ui.add_space(8.0);
+                    ui.label(bold("Base item", d::MOD_LINE_SIZE,
+                        col(d::APP_TEXT)));
+                    ui.add_space(8.0);
+                    ui.label(txt(&format!("exact {} \u{b7} {}",
+                        item_edit.base, item_edit.rarity.to_lowercase()),
+                        11.0, col(d::ORIGIN_COLOR)));
+                });
+                ui.add_space(10.0);
+            }
             // Socket count selector Any/0/1/2/3 for every item
             // that can carry sockets (Leonardo v0.1.38).
             if vaal_core::parser::supports_sockets(&item_edit.item_class) {
@@ -1804,13 +1822,26 @@ impl App {
                         ui.allocate_ui_with_layout(egui::vec2(cell_w, 34.0),
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            let tex = m.socketable.as_ref().and_then(|n|
+                            // Combined effect identifies the runes:
+                            // 40% hybrid = Perfect Iron Rune x2,
+                            // icon and name, never effect only.
+                            let inferred = socketables::socketables_for_effect(
+                                &m.name, item_edit.sockets);
+                            let rune_name = m.socketable.clone()
+                                .or_else(|| inferred.first().cloned());
+                            let tex = rune_name.as_ref().and_then(|n|
                                 self.socketable_icons.get(&socketables::canonical_socketable_name(n)))
                                 .or_else(|| self.origin_icons.get("Rune"));
                             if socket_rune(ui, &mut m.enabled, tex) { dirty = true; }
                             ui.add_space(6.0);
-                            let label = m.socketable.clone().unwrap_or_else(|| m.name.clone());
-                            let c = m.socketable.as_ref().map(|n| col(socketables::socketable_color(n))).unwrap_or(col(d::MOD_LINE_COLOR));
+                            let label = match (&m.socketable, inferred.len()) {
+                                (Some(n), _) => n.clone(),
+                                (None, n) if n > 1 => format!("{} x{n}",
+                                    inferred[0]),
+                                (None, 1) => inferred[0].clone(),
+                                _ => m.name.clone(),
+                            };
+                            let c = rune_name.as_ref().map(|n| col(socketables::socketable_color(n))).unwrap_or(col(d::MOD_LINE_COLOR));
                             ui.add(egui::Label::new(txt(&label, d::MOD_LINE_SIZE, c)).truncate());
                         });
                     }
@@ -2116,8 +2147,7 @@ impl App {
             d::compare_mod_row_height(row.ours.as_deref(), row.theirs.as_deref(), layout.inner_w)
         ).sum();
         let groups = (!rows_implicit.is_empty() as usize + !rows_explicit.is_empty() as usize);
-        let rune_rows = compare.item.modifiers.iter()
-            .filter_map(|m| m.socketable.clone()).count()
+        let rune_rows = compare.item.own_runes().len()
             .max(compare.listing.item.socketed.len());
         let outer = ctx.input(|i| i.viewport().outer_rect)
             .unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(512.0, 700.0)));
@@ -3162,16 +3192,19 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         else { compare.item.name.clone() };
     let listing_base = if li.base.is_empty() { compare.item.base.clone() }
         else { li.base.clone() };
+    // No ilvl in quick view (Leonardo): base line only, total
+    // defence / DPS line carries the item total both sides.
+    // Own runes from own_runes, duplicates kept: the combined
+    // 40% hybrid line is 2x Perfect Iron Rune, never blank.
     let headers = [
         ("Your item", your_tex, compare.item.name.clone(),
-         format!("{} {}", compare.item.rarity, compare.item.base),
-         compare.item.item_level,
+         compare.item.base.clone(),
+         compare.item.total_info_line(),
          compare.item.grants_skill.clone().map(|s| format!("Grants Skill: {s}")),
          compare.item.corrupted, compare.item.sockets,
-         { let mut v: Vec<String> = Vec::new();
-           for n in compare.item.modifiers.iter().filter_map(|m| m.socketable.clone()) {
-               if !v.contains(&n) { v.push(n); } } v }),
-        ("Listing", listing_tex, listing_name, listing_base, li.item_level,
+         compare.item.own_runes()),
+        ("Listing", listing_tex, listing_name, listing_base,
+         li.total_info_line(&compare.item.item_class),
          li.grants.first().cloned(), li.corrupted, li.sockets, li.socketed.clone()),
     ];
     // Equal side-by-side rows: fixed col width, shared row height
@@ -3202,9 +3235,9 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
     };
     {
         let header_rune_rows = headers.iter().map(|h| h.8.len()).max().unwrap_or(0);
-        let mut cells: Vec<Box<dyn FnMut(&mut egui::Ui)>> = headers.iter().map(|(title, tex, name, base, ilvl, grants, corrupted, sockets, runes)| {
-            let (title, tex, name, base, ilvl, grants, corrupted, sockets, runes) =
-                (title.to_string(), (*tex).clone(), name.clone(), base.clone(), *ilvl, grants.clone(), *corrupted, *sockets, runes.clone());
+        let mut cells: Vec<Box<dyn FnMut(&mut egui::Ui)>> = headers.iter().map(|(title, tex, name, base, total_line, grants, corrupted, sockets, runes)| {
+            let (title, tex, name, base, total_line, grants, corrupted, sockets, runes) =
+                (title.to_string(), (*tex).clone(), name.clone(), base.clone(), total_line.clone(), grants.clone(), *corrupted, *sockets, runes.clone());
             let origin_texes_h = origin_texes.clone();
             let socketable_texes_h = socketable_texes.clone();
             let is_listing = title == "Listing";
@@ -3240,13 +3273,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.add(egui::Label::new(bold(&name, 18.0,
                             col(d::ITEM_NAME_COLOR))).truncate());
-                        // Compact ilvl: "Item Level 81" truncated
-                        // mid-word beside a long base (Leonardo).
-                        let sub = match ilvl {
-                            Some(il) => format!("{base} · ilvl {il}"),
-                            None => base.clone(),
-                        };
-                        ui.add(egui::Label::new(txt(&sub,
+                        ui.add(egui::Label::new(txt(&base,
                             d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR))).truncate());
                         if let Some(g) = &grants {
                             ui.horizontal(|ui| {
@@ -3266,6 +3293,19 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                 col(d::CHIP_CORRUPT_COLOR)));
                         }
                     });
+                });
+                // Total defence / weapon DPS, both cards, same
+                // builder: Armour, Evasion, Energy Shield mixed
+                // totals, or Total DPS for martial weapons.
+                ui.add_space(2.0);
+                cell(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
+                    d::COMPARE_TOTAL_LINE_H,
+                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    if let Some(total_line) = &total_line {
+                        ui.add(egui::Label::new(bold(total_line, 11.5,
+                            col(d::APP_TEXT))).truncate());
+                    }
                 });
                 // Price on its OWN line below all the name
                 // content (name, base, grants, corrupted), never
