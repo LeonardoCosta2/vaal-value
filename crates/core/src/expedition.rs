@@ -104,7 +104,62 @@ pub const PILLAR_NAMES: &[&str] = &[
     "Prismatic Alloy", "Mystic Alloy", "Celestial Alloy",
     "Transcendent Alloy", "The Runebinder's Alloy",
     "The Runefather's Alloy", "Sovereign Alloy",
+    // Uncut gems: generic names recognize the row, the level
+    // in the OCR line picks the priced variant below.
+    "Uncut Skill Gem", "Uncut Spirit Gem", "Uncut Support Gem",
 ];
+
+/// Uncut gem choice with its level: "Uncut Spirit Gem
+/// (Level 19)", "Level 19 Uncut Spirit Gem" and "19 Uncut
+/// Support Gem" all price the level variant poe.ninja lists
+/// as uncut-spirit-gem-19. The level is never the quantity:
+/// "(Level 19)" must not read as a stack of 19.
+pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
+    -> Option<PillarReward> {
+    let norm = normalize_ocr(line);
+    let kind = ["spirit", "skill", "support"].iter()
+        .find(|k| norm.contains(&format!("uncut{k}gem")))?;
+    let lower = line.to_lowercase();
+    // Explicit level first, then a bare number that is not a
+    // stack count (no x beside it) inside the gem level range.
+    let mut level: Option<u32> = None;
+    if let Some(pos) = lower.find("level") {
+        let digits: String = lower[pos + 5..].chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit()).collect();
+        level = digits.parse().ok();
+    }
+    if level.is_none() {
+        for token in lower.split(|c: char| !c.is_ascii_digit() && c != 'x') {
+            if token.contains('x') || token.is_empty() { continue; }
+            if let Ok(n) = token.parse::<u32>() {
+                if (1..=20).contains(&n) { level = Some(n); break; }
+            }
+        }
+    }
+    // Quantity from the line with the level phrase removed.
+    let mut qty_line = lower.clone();
+    if let Some(pos) = qty_line.find("level") {
+        let tail: String = qty_line[pos..].chars()
+            .take_while(|c| c.is_ascii_alphabetic() || c.is_whitespace()
+                || c.is_ascii_digit()).collect();
+        qty_line = qty_line.replacen(&tail, " ", 1);
+    }
+    let quantity = parse_quantity(&qty_line);
+    let kind_label = match *kind {
+        "spirit" => "Spirit", "skill" => "Skill", _ => "Support",
+    };
+    let (name, id) = match level {
+        Some(l) => (format!("Uncut {kind_label} Gem (Level {l})"),
+                    format!("uncut-{kind}-gem-{l}")),
+        None => (format!("Uncut {kind_label} Gem"),
+                 format!("uncut-{kind}-gem")),
+    };
+    let unit_divine = rates.iter()
+        .find(|r| r.id == id || r.name == name)
+        .map(|r| r.divine).filter(|v| *v > 0.0);
+    Some(PillarReward { name, id, quantity, unit_divine })
+}
 
 /// Quantity written beside a reward name: "10x Divine Orb",
 /// "Divine Orb x10", "Divine Orb (10)", "10 Divine Orb".
@@ -230,6 +285,18 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
         if is_chrome(line) { continue; }
         let norm_line = normalize_ocr(line);
         if norm_line.len() < 4 { continue; }
+        // Uncut gems price by level, never as a generic row
+        // and never with the level counted as quantity.
+        if let Some(reward) = parse_uncut_reward(line, rates) {
+            if let Some(existing) = found.iter_mut()
+                .find(|r| r.id == reward.id) {
+                existing.quantity = existing.quantity.max(reward.quantity);
+                if existing.unit_divine.is_none() {
+                    existing.unit_divine = reward.unit_divine;
+                }
+            } else { found.push(reward); }
+            continue;
+        }
         let qty = parse_quantity(line);
         if let Some(cand) = candidates.iter()
             .find(|c| norm_line.contains(&normalize_ocr(&c.0))) {
@@ -269,7 +336,15 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
         }
     }
 
-    found.sort_by(|a, b| {
+    sort_rewards(&mut found);
+    found
+}
+
+/// Best total first, unpriced last. Shared by the first match
+/// and the trade-exchange fallback that prices rows poe.ninja
+/// does not carry (alloys, Leonardo v0.1.85 screenshot).
+pub fn sort_rewards(rewards: &mut [PillarReward]) {
+    rewards.sort_by(|a, b| {
         match (a.total_divine(), b.total_divine()) {
             (Some(x), Some(y)) => y.partial_cmp(&x)
                 .unwrap_or(std::cmp::Ordering::Equal),
@@ -278,7 +353,20 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
             (None, None) => a.name.cmp(&b.name),
         }
     });
-    found
+}
+
+/// Fill unpriced rows from live trade-exchange unit prices
+/// (id -> Divine per unit) and re-rank, so an alloy poe.ninja
+/// never lists can still win Best. Boons stay unpriced.
+pub fn apply_exchange_prices(rewards: &mut Vec<PillarReward>,
+                             prices: &std::collections::HashMap<String, f64>) {
+    for reward in rewards.iter_mut() {
+        if reward.unit_divine.is_none() && !reward.is_boon() {
+            reward.unit_divine = prices.get(&reward.id)
+                .copied().filter(|v| *v > 0.0);
+        }
+    }
+    sort_rewards(rewards);
 }
 
 #[cfg(test)]
@@ -350,6 +438,44 @@ mod tests {
         let rewards = match_rewards(ocr, &rates());
         assert_eq!(rewards.len(), 1);
         assert_eq!(rewards[0].name, "Exalted Orb");
+    }
+
+    #[test] fn alloy_priced_by_exchange_fallback_and_reranked() {
+        // Leonardo pillar: Cyclonic and Expansive Alloy have no
+        // poe.ninja row, so they showed price unavailable.
+        let ocr = "Glassblower's Bauble x3\nCyclonic Alloy\nExpansive Alloy";
+        let mut rewards = match_rewards(ocr, &rates());
+        assert!(rewards.iter().filter(|r| r.name.contains("Alloy"))
+            .all(|r| r.unit_divine.is_none()));
+        let prices = std::collections::HashMap::from([
+            ("cyclonic-alloy".to_string(), 0.04),
+            ("expansive-alloy".to_string(), 2.0),
+        ]);
+        apply_exchange_prices(&mut rewards, &prices);
+        assert_eq!(rewards[0].name, "Expansive Alloy");
+        assert_eq!(rewards[0].total_divine(), Some(2.0));
+        assert!(rewards.iter().filter(|r| r.name.contains("Alloy"))
+            .all(|r| r.unit_divine.is_some()));
+    }
+
+    #[test] fn uncut_gems_price_by_level_not_quantity() {
+        let mut all = rates();
+        all.push(NamedRate { name: "Uncut Spirit Gem (Level 19)".into(),
+            id: "uncut-spirit-gem-19".into(), divine: 3.0 });
+        all.push(NamedRate { name: "Uncut Skill Gem (Level 20)".into(),
+            id: "uncut-skill-gem-20".into(), divine: 1.5 });
+        all.push(NamedRate { name: "Uncut Support Gem (Level 5)".into(),
+            id: "uncut-support-gem-5".into(), divine: 0.5 });
+        let ocr = "Uncut Spirit Gem (Level 19)\n                   Level 20 Uncut Skill Gem\n                   2x Uncut Support Gem (Level 5)";
+        let rewards = match_rewards(ocr, &all);
+        assert_eq!(rewards.len(), 3, "{rewards:?}");
+        assert_eq!(rewards[0].name, "Uncut Spirit Gem (Level 19)");
+        assert_eq!(rewards[0].quantity, 1);
+        assert_eq!(rewards[0].total_divine(), Some(3.0));
+        assert_eq!(rewards[1].name, "Uncut Skill Gem (Level 20)");
+        assert_eq!(rewards[2].name, "Uncut Support Gem (Level 5)");
+        assert_eq!(rewards[2].quantity, 2);
+        assert_eq!(rewards[2].total_divine(), Some(1.0));
     }
 
     #[test] fn unrelated_screen_recognizes_nothing() {

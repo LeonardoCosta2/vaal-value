@@ -448,7 +448,26 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                     lock_state(&state).divine_rate_exalted = 1.0 / exalted.divine;
                 }
             }
-            let rewards = vaal_core::expedition::match_rewards(&text, &rates);
+            let mut rewards = vaal_core::expedition::match_rewards(&text, &rates);
+            // Alloys and other stackables poe.ninja does not
+            // carry showed price unavailable (Leonardo pillar
+            // screenshot). One live trade-exchange query prices
+            // every unpriced non-Boon row, then re-ranks Best.
+            let unpriced: Vec<String> = rewards.iter()
+                .filter(|r| r.unit_divine.is_none() && !r.is_boon())
+                .map(|r| r.id.clone()).collect();
+            if !unpriced.is_empty() {
+                let rate_map: std::collections::HashMap<String, f64> =
+                    rates.iter().map(|r| (r.id.clone(), r.divine)).collect();
+                let divine_in_exalted = rates.iter()
+                    .find(|r| r.id == "exalted" && r.divine > 0.0)
+                    .map(|r| 1.0 / r.divine)
+                    .unwrap_or(settings.divine_rate_exalted);
+                let prices = trade::fetch_exchange_unit_prices(
+                    &settings.league, &unpriced, divine_in_exalted, &rate_map);
+                vaal_core::expedition::apply_exchange_prices(
+                    &mut rewards, &prices);
+            }
             log(&format!("expedition rewards recognized={} [{}]", rewards.len(),
                 rewards.iter().map(|r| format!("{} x{} total={:?}",
                     r.name, r.quantity, r.total_divine()))
@@ -765,7 +784,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 // image arrived late (Leonardo).
                 if trade::is_currency_item(&item_icons)
                     && lock_state(&state_icons).item_image.is_none() {
-                    if let Some(id) = trade::currency_id_for_name(&item_icons.name) {
+                    if let Some(id) = trade::currency_id_for_item(&item_icons) {
                         if let Some(bytes) = trade::fetch_currency_icon(&id) {
                             icon_cache_save(&vaal_core::waystones::item_icon_key(&item_icons), &bytes);
                             lock_state(&state_icons).item_image = Some(bytes);
@@ -1903,6 +1922,11 @@ impl App {
         } else { self.settings.divine_rate_exalted };
         let best_total = exp.rewards.iter()
             .filter_map(|r| r.total_divine()).fold(0.0f64, f64::max);
+        // Left and right breathing room like every panel:
+        // reward rows were glued to the overlay edge
+        // (Leonardo pillar screenshot).
+        band(ui, col(d::APP_BG), d::PANEL_PADDING_X, 0.0, None, |ui| {
+        ui.set_width(total - d::PANEL_PADDING_X * 2.0);
         egui::ScrollArea::vertical().id_salt("expedition-rewards")
             .max_height((ui.available_height() - 8.0).max(120.0))
             .show(ui, |ui| {
@@ -1968,6 +1992,7 @@ impl App {
                 });
                 ui.add_space(8.0);
             }
+        });
         });
     }
     fn overlay_body(&mut self, ui: &mut egui::Ui) {

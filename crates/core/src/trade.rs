@@ -355,7 +355,41 @@ pub fn is_wombgift(item: &Item) -> bool {
         || item.name.trim().ends_with("Wombgift")
         || item.base.trim().ends_with("Wombgift")
 }
+/// Uncut gem exchange id with level: uncut-spirit-gem-19,
+/// uncut-skill-gem-20, uncut-support-gem-5. Price rides on
+/// the level, so a level-less generic id never prices it.
+/// Level comes from the Gem Level property/line, never from
+/// Requires Level or item level.
+pub fn uncut_gem_id(item: &Item) -> Option<String> {
+    let label = format!("{} {}", item.name, item.base).to_lowercase();
+    let kind = ["spirit", "skill", "support"].iter()
+        .find(|k| label.contains(&format!("uncut {k} gem")))?;
+    let level = item.properties.iter()
+        .find(|p| p.name.eq_ignore_ascii_case("Gem Level"))
+        .map(|p| p.value as u32)
+        .or_else(|| item.raw_text.lines().find_map(|l| {
+            let rest = l.trim().strip_prefix("Gem Level:")?;
+            rest.trim().parse::<u32>().ok()
+        }))
+        .or_else(|| {
+            let pos = label.find("level")?;
+            label[pos + 5..].chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>().parse::<u32>().ok()
+        })?;
+    if !(1..=20).contains(&level) { return None; }
+    Some(format!("uncut-{kind}-gem-{level}"))
+}
+/// Exchange id for any stackable item, uncut level included.
+pub fn currency_id_for_item(item: &Item) -> Option<String> {
+    uncut_gem_id(item).or_else(|| currency_id_for_name(&item.name))
+}
 pub fn is_currency_item(item: &Item) -> bool {
+    // Uncut spirit/skill/support gems price by level through
+    // exchange + poe.ninja UncutGems, never a level-mixed
+    // category search.
+    if uncut_gem_id(item).is_some() { return true; }
     // Wombgift clipboard rarity is Currency, but EE2 prices it
     // as an item: exact name + ilvl instant listings, never bulk
     // exchange (Leonardo Lavish ilvl80: 8845+, 2 Chaos listings).
@@ -376,6 +410,92 @@ pub fn exchange_body(currency_id: &str) -> Value {
     json!({ "query": { "status": { "option": "online" },
             "have": ["divine", "exalted", "chaos"], "want": [currency_id] },
         "sort": { "have": "asc" }, "engine": "new" })
+}
+
+/// One exchange query for several stackables at once. The
+/// Expedition pillar fallback prices every unpriced reward
+/// (alloys poe.ninja does not carry) in a single POST instead
+/// of one request per row, which would invite a 429.
+pub fn exchange_body_multi(currency_ids: &[String]) -> Value {
+    json!({ "query": { "status": { "option": "online" },
+            "have": ["divine", "exalted", "chaos"], "want": currency_ids },
+        "sort": { "have": "asc" }, "engine": "new" })
+}
+
+/// Live unit prices from a multi-want exchange response:
+/// item id -> Divine per unit. Same bait rule as currency
+/// fallback, isolated cheap offers drop, third cheapest exact
+/// per-unit offer prices the row, never the single cheapest.
+pub fn parse_exchange_unit_prices(v: &Value, divine_in_exalted: f64,
+    chaos_per_divine: f64, rates: &CurrencyRates)
+    -> std::collections::HashMap<String, f64> {
+    let mut by_id: std::collections::HashMap<String, Vec<f64>> =
+        std::collections::HashMap::new();
+    let rows: Vec<&Value> = match &v["result"] {
+        Value::Object(map) => map.values().collect(),
+        Value::Array(a) => a.iter().collect(),
+        _ => vec![],
+    };
+    for r in rows {
+        for offer in r["listing"]["offers"].as_array()
+            .map(|a| a.as_slice()).unwrap_or(&[]) {
+            let item_id = offer["item"]["currency"].as_str().unwrap_or("");
+            let ex_amt = offer["exchange"]["amount"].as_f64().unwrap_or(0.0);
+            let ex_cur = offer["exchange"]["currency"].as_str().unwrap_or("");
+            let item_amt = offer["item"]["amount"].as_f64().unwrap_or(1.0).max(1.0);
+            if item_id.is_empty() || ex_amt <= 0.0 { continue; }
+            if let Some(per) = currency_price_divine(ex_cur, ex_amt / item_amt,
+                divine_in_exalted, chaos_per_divine, rates)
+                .filter(|p| *p > 0.0) {
+                by_id.entry(item_id.to_string()).or_default().push(per);
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for (id, mut prices) in by_id {
+        prices.sort_by(|a, b| a.partial_cmp(b)
+            .unwrap_or(std::cmp::Ordering::Equal));
+        while prices.len() >= 3 && prices[0] < 0.35 * prices[2] {
+            prices.remove(0);
+        }
+        if let Some(pick) = prices.get(2).or_else(|| prices.first()) {
+            out.insert(id, *pick);
+        }
+    }
+    out
+}
+
+/// Fetch live exchange unit prices for unpriced pillar rows.
+/// One POST, no retry loop of our own; a 429 or empty answer
+/// leaves rows honestly unpriced.
+pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
+    divine_in_exalted: f64, rates: &CurrencyRates)
+    -> std::collections::HashMap<String, f64> {
+    if ids.is_empty() { return std::collections::HashMap::new(); }
+    let chaos_per_divine = rates.get("chaos").copied()
+        .filter(|r| *r > 0.0).map(|r| 1.0 / r).unwrap_or(0.0);
+    crate::log::log(&format!(
+        "expedition exchange fallback ids={ids:?} league={league}"));
+    match trade_post_json(&exchange_url(league), &exchange_body_multi(ids)) {
+        Ok(TradeResponse { status, body: v, .. })
+            if (200..300).contains(&status) => {
+            let prices = parse_exchange_unit_prices(&v,
+                divine_in_exalted, chaos_per_divine, rates);
+            crate::log::log(&format!(
+                "expedition exchange fallback http={status} priced={prices:?}"));
+            prices
+        }
+        Ok(TradeResponse { status, body: v, .. }) => {
+            crate::log::log(&format!(
+                "expedition exchange fallback http={status} body={}",
+                snippet(&v)));
+            std::collections::HashMap::new()
+        }
+        Err(e) => {
+            crate::log::log(&format!("expedition exchange fallback failed {e:?}"));
+            std::collections::HashMap::new()
+        }
+    }
 }
 
 fn snippet(v: &Value) -> String {
@@ -1361,7 +1481,7 @@ pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>,
 /// Bulk exchange path for currency/stackables, by currency id.
 fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
     -> Result<SearchResult, TradeError> {
-    let id = currency_id_for_name(&item.name)
+    let id = currency_id_for_item(item)
         .ok_or_else(|| TradeError::Network(format!("unknown currency {}", item.name)))?;
     // Trade exchange live offers primary (Leonardo): poe.ninja
     // missed Sevira/Bloodvial entirely, empty Live only.
@@ -1977,6 +2097,46 @@ mod waystone_currency_tests {
         assert!(is_currency_item(&cur));
         assert_eq!(exchange_body("divine")["query"]["want"][0],"divine");
     }
+    #[test] fn exchange_multi_prices_alloys_ninja_misses() {
+        // Leonardo pillar v0.1.84: Cyclonic and Expansive Alloy
+        // showed price unavailable, poe.ninja has no alloy rows.
+        // One multi-want exchange query prices both, bait first
+        // offer dropped, third cheapest per unit wins.
+        let ids = vec!["cyclonic-alloy".to_string(), "expansive-alloy".to_string()];
+        let body = exchange_body_multi(&ids);
+        assert_eq!(body["query"]["want"][0], "cyclonic-alloy");
+        assert_eq!(body["query"]["want"][1], "expansive-alloy");
+        let offer = |item: &str, amt: f64, cur: &str| json!({"listing":{"offers":[
+            {"exchange":{"currency":cur,"amount":amt},
+             "item":{"currency":item,"amount":1,"stock":1}}]}});
+        let v = json!({"result":{
+            "a": offer("cyclonic-alloy", 1.0, "exalted"),
+            "b": offer("cyclonic-alloy", 1.0, "chaos"),
+            "c": offer("cyclonic-alloy", 1.0, "chaos"),
+            "d": offer("cyclonic-alloy", 2.0, "chaos"),
+            "e": offer("expansive-alloy", 1.0, "divine"),
+            "f": offer("expansive-alloy", 1.0, "divine"),
+            "g": offer("expansive-alloy", 2.0, "divine"),
+        }});
+        let prices = parse_exchange_unit_prices(&v, 312.0, 24.0,
+            &CurrencyRates::new());
+        assert!((prices["cyclonic-alloy"] - 2.0 / 24.0).abs() < 1e-9, "{prices:?}");
+        assert_eq!(prices["expansive-alloy"], 2.0);
+    }
+    #[test] fn uncut_gems_route_exchange_by_level() {
+        for (name, level, id) in [
+            ("Uncut Spirit Gem", 19, "uncut-spirit-gem-19"),
+            ("Uncut Skill Gem", 20, "uncut-skill-gem-20"),
+            ("Uncut Support Gem", 5, "uncut-support-gem-5"),
+        ] {
+            let text = format!("Item Class: Uncut Gems\nRarity: Gem\n{name}\n--------\nGem Level: {level}\n--------\nRequires: Level 70\n--------\nItem Level: 82");
+            let it = parse_item(&text);
+            assert_eq!(uncut_gem_id(&it).as_deref(), Some(id), "{text}");
+            assert!(is_currency_item(&it), "{name} prices by level");
+            assert_eq!(currency_id_for_item(&it).as_deref(), Some(id));
+        }
+        assert!(NINJA_TYPES.contains(&"UncutGems"));
+    }
     #[test] fn windscream_and_hands_unique_flavour_excluded_search_name_base() {
         // Leonardo v0.1.38: flavour lines became New checked mods
         // and Windscream / Hands of Wisdom and Action found 0.
@@ -2579,7 +2739,7 @@ pub fn parse_currency_rates_map(v: &Value) -> CurrencyRates {
 /// carry the Aldur pillar rewards.
 pub const NINJA_TYPES: &[&str] = &["Currency", "Forgemarks", "Runes",
     "Essences", "Fragments", "Ritual", "Breach", "Abyss",
-    "Expedition", "Delirium"];
+    "Expedition", "Delirium", "UncutGems"];
 
 /// Named live rates from one poe.ninja overview: display name,
 /// id and Divine per unit, for OCR name matching on the
