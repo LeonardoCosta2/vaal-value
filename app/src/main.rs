@@ -86,6 +86,14 @@ struct CompareData {
     listing: Listing,
 }
 
+/// Expedition pillar scan state, isolated from item price check.
+#[derive(Clone, Default)]
+struct ExpeditionState {
+    rewards: Vec<vaal_core::expedition::PillarReward>,
+    status: String,
+    checking: bool,
+}
+
 #[derive(Clone, Default)]
 struct CheckState {
     item: Option<Item>,
@@ -129,6 +137,9 @@ struct CheckState {
     similar: bool,
     currency_price: Option<(f64, String)>,
     divine_rate_exalted: f64,
+    /// Some while the overlay shows the Expedition pillar scan
+    /// instead of an item price check.
+    expedition: Option<ExpeditionState>,
 }
 
 struct App {
@@ -284,6 +295,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.search_id.clear(); s.market = None; s.unmapped.clear();
     s.skill_image = None; s.skill_image_for.clear(); s.sample_fetched = 0;
     s.similar = false; s.currency_price = None; s.item_image = None;
+    s.expedition = None;
     s.status = "Checking...".into();
     s.generation
 }
@@ -368,6 +380,298 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
     });
 }
 
+
+/// Expedition Verisium pillar scan (Alt+E, Leonardo differential):
+/// screenshot the game BEFORE our overlay shows, OCR the reward
+/// names with the built-in Windows OCR engine, price them live,
+/// highlight the best total. Fully isolated from Ctrl+D: a fresh
+/// price check clears this state and this clears the item state,
+/// so neither flow can break the other.
+fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
+    let generation = {
+        let mut s = lock_state(&state);
+        s.generation += 1;
+        s.checking = true;
+        s.item = None; s.estimate = None; s.listings.clear();
+        s.search_total = 0; s.search_id.clear(); s.currency_price = None;
+        s.similar = false; s.unmapped.clear(); s.why_open = false;
+        s.expedition = Some(ExpeditionState {
+            rewards: Vec::new(), checking: true,
+            status: "Reading the pillar choices...".into(),
+        });
+        s.status = "Reading the pillar choices...".into();
+        s.generation
+    };
+    std::thread::spawn(move || {
+        let state2 = state.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            // Capture first, while only the game is on screen.
+            let shot = capture_foreground_bmp();
+            #[cfg(windows)] win32_show("expedition after capture", OVERLAY_SIZE, true);
+            let finish = |state: &Arc<Mutex<CheckState>>, rewards: Vec<vaal_core::expedition::PillarReward>, status: String| {
+                if !is_current(state, generation) { return; }
+                let mut s = lock_state(state);
+                s.checking = false;
+                s.checked_at_unix = now_unix();
+                s.expedition = Some(ExpeditionState {
+                    rewards, checking: false, status: status.clone(),
+                });
+                s.status = status;
+            };
+            let path = match shot {
+                Ok(p) => p,
+                Err(e) => {
+                    log(&format!("expedition screenshot failed: {e}"));
+                    finish(&state, Vec::new(),
+                        "Could not capture the game screen. Open the pillar and press Alt+E again.".into());
+                    return;
+                }
+            };
+            let ocr = ocr_image_text(&path);
+            let _ = std::fs::remove_file(&path);
+            let text = match ocr {
+                Ok(t) => t,
+                Err(e) => {
+                    log(&format!("expedition OCR failed: {e}"));
+                    finish(&state, Vec::new(),
+                        "Windows OCR could not read the screen. Open the pillar choices and press Alt+E again.".into());
+                    return;
+                }
+            };
+            log(&format!("expedition OCR lines={} text={}",
+                text.lines().count(),
+                text.replace('\n', " | ").chars().take(2000).collect::<String>()));
+            // Live prices at press time, never the cached map.
+            let rates = trade::fetch_named_currency_rates(&settings.league);
+            if let Some(exalted) = rates.iter().find(|r| r.id == "exalted") {
+                if exalted.divine > 0.0 {
+                    lock_state(&state).divine_rate_exalted = 1.0 / exalted.divine;
+                }
+            }
+            let rewards = vaal_core::expedition::match_rewards(&text, &rates);
+            log(&format!("expedition rewards recognized={} [{}]", rewards.len(),
+                rewards.iter().map(|r| format!("{} x{} total={:?}",
+                    r.name, r.quantity, r.total_divine()))
+                    .collect::<Vec<_>>().join(", ")));
+            // Reward icons in parallel, text-only fallback per row.
+            {
+                let handles: Vec<_> = rewards.iter()
+                    .map(|r| (r.id.clone(), r.name.clone()))
+                    .chain(std::iter::once(("divine".to_string(), "Divine Orb".to_string())))
+                    .chain(std::iter::once(("exalted".to_string(), "Exalted Orb".to_string())))
+                    .map(|(id, name)| {
+                        let st = state.clone();
+                        std::thread::spawn(move || {
+                            if lock_state(&st).currency_images.contains_key(&id) { return; }
+                            let bytes = embedded_currency_art(&name).map(|b| b.to_vec())
+                                .or_else(|| icon_cache_load(&format!("currency-{id}")))
+                                .or_else(|| trade::fetch_currency_icon(&id))
+                                .or_else(|| socketables::fetch_socketable_icon(&name));
+                            if let Some(bytes) = bytes {
+                                lock_state(&st).currency_images.insert(id, bytes);
+                            }
+                        })
+                    }).collect();
+                for h in handles { let _ = h.join(); }
+            }
+            let status = if rewards.len() >= 2 {
+                "Live prices, best total highlighted.".to_string()
+            } else if rewards.len() == 1 {
+                "Only one reward recognized. Open the pillar choices fully and press Alt+E again.".to_string()
+            } else {
+                "No Verisium rewards recognized. Open the pillar choices and press Alt+E again.".to_string()
+            };
+            finish(&state, rewards, status);
+        }));
+        if result.is_err() {
+            log("expedition thread panicked, recovered");
+            let mut s = lock_state(&state2);
+            s.checking = false;
+            s.expedition = Some(ExpeditionState {
+                rewards: Vec::new(), checking: false,
+                status: "Expedition scan failed internally, see log. Press Alt+E again.".into(),
+            });
+        }
+    });
+}
+
+/// Screenshot the foreground (game) window to a temp BMP via GDI.
+/// Direct Win32 FFI like the rest of the app, no new dependency.
+#[cfg(windows)]
+fn capture_foreground_bmp() -> Result<std::path::PathBuf, String> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct BitmapInfoHeader {
+        size: u32, width: i32, height: i32, planes: u16, bit_count: u16,
+        compression: u32, size_image: u32, x_pels: i32, y_pels: i32,
+        clr_used: u32, clr_important: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, dc: *mut c_void) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(dc: *mut c_void) -> *mut c_void;
+        fn CreateCompatibleBitmap(dc: *mut c_void, w: i32, h: i32) -> *mut c_void;
+        fn SelectObject(dc: *mut c_void, obj: *mut c_void) -> *mut c_void;
+        fn BitBlt(dst: *mut c_void, x: i32, y: i32, w: i32, h: i32,
+                  src: *mut c_void, sx: i32, sy: i32, rop: u32) -> i32;
+        fn GetDIBits(dc: *mut c_void, bmp: *mut c_void, start: u32, lines: u32,
+                     bits: *mut u8, info: *mut BitmapInfoHeader, usage: u32) -> i32;
+        fn DeleteObject(obj: *mut c_void) -> i32;
+        fn DeleteDC(dc: *mut c_void) -> i32;
+    }
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() { return Err("no foreground window".into()); }
+        let mut rect = Rect::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return Err("GetWindowRect failed".into());
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if !(100..=10000).contains(&width) || !(100..=10000).contains(&height) {
+            return Err(format!("foreground rect {width}x{height} unusable"));
+        }
+        let screen_dc = GetDC(std::ptr::null_mut());
+        if screen_dc.is_null() { return Err("GetDC failed".into()); }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let bitmap = CreateCompatibleBitmap(screen_dc, width, height);
+        if mem_dc.is_null() || bitmap.is_null() {
+            if !bitmap.is_null() { DeleteObject(bitmap); }
+            if !mem_dc.is_null() { DeleteDC(mem_dc); }
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+            return Err("compatible DC/bitmap failed".into());
+        }
+        let old = SelectObject(mem_dc, bitmap);
+        // SRCCOPY | CAPTUREBLT: include layered game content.
+        let blit = BitBlt(mem_dc, 0, 0, width, height,
+                          screen_dc, rect.left, rect.top, 0x00CC_0020 | 0x4000_0000);
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let mut info = BitmapInfoHeader {
+            size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+            width, height: -height, // top-down rows
+            planes: 1, bit_count: 32, ..Default::default()
+        };
+        // GetDIBits requires the bitmap NOT selected into a DC.
+        SelectObject(mem_dc, old);
+        let lines = if blit != 0 {
+            GetDIBits(mem_dc, bitmap, 0, height as u32,
+                      pixels.as_mut_ptr(), &mut info, 0)
+        } else { 0 };
+        DeleteObject(bitmap);
+        DeleteDC(mem_dc);
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
+        if lines == 0 { return Err("BitBlt/GetDIBits failed".into()); }
+        // 32bpp BMP, bottom-up rows for the Windows bitmap decoder.
+        let row = (width * 4) as usize;
+        let mut bmp = Vec::with_capacity(54 + pixels.len());
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
+        bmp.extend_from_slice(&[0u8; 4]);
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&width.to_le_bytes());
+        bmp.extend_from_slice(&height.to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&32u16.to_le_bytes());
+        bmp.extend_from_slice(&[0u8; 24]);
+        for y in (0..height as usize).rev() {
+            bmp.extend_from_slice(&pixels[y * row..(y + 1) * row]);
+        }
+        let dir = std::env::var_os("TEMP").map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let path = dir.join(format!("vaal-expedition-{}-{}.bmp",
+            std::process::id(), now_ms()));
+        std::fs::write(&path, &bmp).map_err(|e| e.to_string())?;
+        log(&format!("expedition screenshot {width}x{height} bytes={}", bmp.len()));
+        Ok(path)
+    }
+}
+#[cfg(not(windows))]
+fn capture_foreground_bmp() -> Result<std::path::PathBuf, String> {
+    Err("Expedition scan is Windows only".into())
+}
+
+/// OCR one image with the built-in Windows.Media.Ocr engine via
+/// PowerShell WinRT projection: no bundled OCR model, no new
+/// dependency, works with the language packs already on the PC.
+/// English first (item names are English), user profile fallback.
+#[cfg(windows)]
+fn ocr_image_text(path: &std::path::Path) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let escaped = path.to_string_lossy().replace('\'', "''");
+    let script = format!(r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Foundation, ContentType = WindowsRuntime]
+function Await($Task, $ResultType) {{
+    $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() |
+        Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+            $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }} |
+        Select-Object -First 1
+    $netTask = $asTask.MakeGenericMethod($ResultType).Invoke($null, @($Task))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{escaped}')) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage(
+    [Windows.Globalization.Language]::new('en-US'))
+if (-not $engine) {{
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+}}
+if (-not $engine) {{ throw 'no OCR language available' }}
+$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$result.Lines | ForEach-Object {{ $_.Text }}
+"#);
+    let mut child = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+               "-Command", &script])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn().map_err(|e| format!("powershell spawn: {e}"))?;
+    // Bounded wait: a hung OCR must never wedge the scan thread.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                return Err("OCR timed out after 20s".into());
+            }
+            Err(e) => return Err(format!("OCR wait: {e}")),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("OCR exit {}: {}", out.status,
+            String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+#[cfg(not(windows))]
+fn ocr_image_text(_path: &std::path::Path) -> Result<String, String> {
+    Err("Expedition scan is Windows only".into())
+}
+
 /// Search with the current modifier enabled/Min/Max state. Used by Ctrl+D
 /// and by the re-search button after editing modifier filters.
 fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
@@ -377,6 +681,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
         let mut s = lock_state(&state);
         s.generation += 1; s.checking = true; s.checked_at_unix = 0;
         s.estimate = None; s.listings.clear(); s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0;
+        s.expedition = None;
         s.status = "Checking live trade...".into(); s.generation
     };
     std::thread::spawn(move || {
@@ -1527,8 +1832,11 @@ impl App {
     }
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
         let total = ui.available_width();
-        let base = lock_state(&self.state).item.as_ref()
-            .map(|i| i.base.clone()).unwrap_or_default();
+        let base = {
+            let st = lock_state(&self.state);
+            if st.expedition.is_some() { "Expedition".to_string() }
+            else { st.item.as_ref().map(|i| i.base.clone()).unwrap_or_default() }
+        };
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 12.0,
              Some(col(d::PANEL_BORDER)), |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
@@ -1551,6 +1859,115 @@ impl App {
                     }
                 }
             });
+        });
+    }
+    /// Expedition pillar view, faithful to the approved preview:
+    /// league header and bottom bar stay, title, live reward rows
+    /// sorted best first, best row green with a Best tag, price as
+    /// currency image plus number only.
+    fn expedition_ui(&mut self, ui: &mut egui::Ui, state: &CheckState, total: f32) {
+        let Some(exp) = &state.expedition else { return };
+        band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
+            ui.set_width(total - d::ITEM_PADDING * 2.0);
+            ui.label(bold("Verisium Pillar", 30.0, col(d::ITEM_NAME_COLOR)));
+            ui.add_space(4.0);
+            ui.label(txt("Expedition reward · live prices", 13.0, col(d::ITEM_SUB_COLOR)));
+            ui.add_space(6.0);
+            ui.label(txt(&exp.status, 12.0, col(d::TOP_TEXT)));
+            if state.why_open {
+                ui.add_space(4.0);
+                ui.label(txt("Prices checked live when you pressed Alt+E. Best is the highest total value, quantity included. Unpriced rows never get an invented price.", 11.0, col(d::TOP_TEXT)));
+            }
+        });
+        if exp.checking {
+            band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
+                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.label(xbold("...", 14.0, col(d::LEAGUE_COLOR)));
+                    ui.add_space(8.0);
+                    ui.label(txt("Reading names and checking live prices...", 14.0, col(d::APP_TEXT)));
+                });
+            });
+            return;
+        }
+        if exp.rewards.is_empty() {
+            band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
+                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+                ui.label(txt("Open the pillar choices in game, then press Alt+E.", 13.0, col(d::APP_TEXT)));
+            });
+            return;
+        }
+        let rate = if state.divine_rate_exalted > 0.0 {
+            state.divine_rate_exalted
+        } else { self.settings.divine_rate_exalted };
+        let best_total = exp.rewards.iter()
+            .filter_map(|r| r.total_divine()).fold(0.0f64, f64::max);
+        egui::ScrollArea::vertical().id_salt("expedition-rewards")
+            .max_height((ui.available_height() - 8.0).max(120.0))
+            .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for reward in &exp.rewards {
+                let is_best = reward.total_divine()
+                    .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
+                    .unwrap_or(false);
+                let fill = if is_best {
+                    egui::Color32::from_rgb(0x2d, 0x3a, 0x2d)
+                } else { col(d::PANEL_BG) };
+                let stroke_color = if is_best {
+                    egui::Color32::from_rgb(0x7f, 0xae, 0x6d)
+                } else { col(d::PANEL_BORDER) };
+                egui::Frame::none().fill(fill)
+                    .stroke(egui::Stroke::new(1.0_f32, stroke_color))
+                    .rounding(d::BUTTON_RADIUS)
+                    .inner_margin(egui::Margin::symmetric(12.0, 12.0))
+                    .show(ui, |ui| {
+                    ui.set_width(total - d::PANEL_PADDING_X * 2.0 - 24.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        if let Some(tex) = self.currency_tex(&reward.id) {
+                            image_fit(ui, 26.0, tex);
+                            ui.add_space(10.0);
+                        }
+                        let label = if reward.quantity > 1 {
+                            format!("{} x{}", reward.name, reward.quantity)
+                        } else { reward.name.clone() };
+                        ui.add(egui::Label::new(bold(&label, 16.0, col(d::APP_TEXT))).truncate());
+                        if is_best {
+                            ui.add_space(8.0);
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(42.0, 20.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 4.0,
+                                egui::Color32::from_rgb(0x7f, 0xae, 0x6d));
+                            ui.painter().text(rect.center(),
+                                egui::Align2::CENTER_CENTER, "Best",
+                                inter(12.0), egui::Color32::WHITE);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            match reward.total_divine() {
+                                Some(total_divine) if total_divine >= 0.5 => {
+                                    self.money_suggested(ui, total_divine, "divine");
+                                }
+                                Some(total_divine) if rate > 0.0 => {
+                                    self.money_suggested(ui, total_divine * rate, "exalted");
+                                }
+                                Some(total_divine) => {
+                                    ui.label(xbold(&format_amount(total_divine),
+                                        d::SUGGESTED_FONT_SIZE, col(d::PRICE_MAIN_COLOR)));
+                                }
+                                None if reward.is_boon() => {
+                                    ui.label(txt("permanent, take it", 12.0, GREEN));
+                                }
+                                None => {
+                                    ui.label(txt("price unavailable", 12.0, col(d::TOP_TEXT)));
+                                }
+                            }
+                        });
+                    });
+                });
+                ui.add_space(8.0);
+            }
         });
     }
     fn overlay_body(&mut self, ui: &mut egui::Ui) {
@@ -1590,6 +2007,10 @@ impl App {
                     if trade_link(ui, "See what changed").clicked() { open_url(&release.url); }
                 });
             });
+        }
+        if state.expedition.is_some() {
+            self.expedition_ui(ui, &state, total);
+            return;
         }
         if state.checking && state.item.is_none() {
             self.filters_dirty = false;
@@ -2758,10 +3179,11 @@ impl App {
                         for (label, value) in [("Price check", &mut self.settings.hotkey_price_check),
                                                ("Pin window", &mut self.settings.hotkey_pin),
                                                ("Wiki", &mut self.settings.hotkey_wiki),
+                                               ("Expedition pillar", &mut self.settings.hotkey_expedition),
                                                ("Menu", &mut self.settings.hotkey_menu)] {
                             ui.horizontal(|ui| { ui.label(label); changed |= ui.text_edit_singleline(value).changed(); });
                         }
-                        ui.label(txt("Defaults match Exiled Exchange 2. Restart applies changed hotkeys. Hotkeys only act inside Path of Exile 2.", 10.5, MUTED));
+                        ui.label(txt("Defaults match Exiled Exchange 2, plus Alt+E Expedition pillar scan. Restart applies changed hotkeys. Hotkeys only act inside Path of Exile 2.", 10.5, MUTED));
                         ui.separator();
                         ui.label(bold("Hotkey self test", 13.0, TEXT));
                         let status = self.hotkey_status.lock()
@@ -4261,6 +4683,22 @@ impl eframe::App for App {
                       run_check(self.state.clone(), self.settings.clone()); }
                     ctx.request_repaint();
                 }
+                AppEvent::Action(Action::Expedition) => {
+                    log("hotkey expedition pillar scan");
+                    self.show_settings = false;
+                    self.show_tray_menu = false;
+                    self.overlay.settings_open = false;
+                    SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+                    self.overlay.show(now_ms());
+                    self.mouse_leave.reset();
+                    self.compare = None; self.compare_pinned = false;
+                    // Windows: dispatch thread captures first, then
+                    // Win32-shows. UI sync only, never reposition.
+                    #[cfg(not(windows))]
+                    { self.show_overlay(ctx);
+                      run_expedition(self.state.clone(), self.settings.clone()); }
+                    ctx.request_repaint();
+                }
                 AppEvent::Action(Action::PinToggle) => {
                     log("hotkey pin toggle");
                     let pinned = self.overlay.toggle_pin(now_ms());
@@ -4832,6 +5270,10 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
         }
         Action::ChatCommand(text) => {
             std::thread::spawn(move || send_chat_command(&text));
+        }
+        Action::Expedition => {
+            log("dispatch expedition: capturing pillar before overlay shows");
+            run_expedition(state.clone(), settings);
         }
     }
 }

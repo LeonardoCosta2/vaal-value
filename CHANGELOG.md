@@ -1,3 +1,7 @@
+## 0.1.84
+
+- Expedition Verisium pillar scan on Alt+E (Leonardo differential): with the pillar choices open in game, Alt+E screenshots the game window before our overlay shows, reads the reward names with the built-in Windows OCR engine, matches them against live poe.ninja rates fetched at press time (Currency, Runes, Expedition and the other stackable types, never the 31 minute cache), and shows the approved preview: Verisium Pillar, Expedition reward live prices, one row per choice with its icon, quantity counted into the total, best total highlighted green with a Best tag, price as currency image plus number. Expensive Aldur runes (Aldur's Legacy and the Kalguuran runes), alloys, fluxes, sagas, crests and every orb tier are recognized by name, with OCR noise tolerated (dropped apostrophe, 0 read for O, a misread letter, a name wrapped across lines) and panel chrome never counted as a reward. Unpriced rows show price unavailable, Boons show permanent, take it, nothing is invented. Isolated from Ctrl+D: a price check clears the pillar view and the pillar scan clears the item view, neither flow touches the other. Hotkey is editable in Settings, Hotkeys, Expedition pillar, and only acts with PoE2 in the foreground like every other hotkey. Windows proof pending: Actions build, then Alt+E on a real pillar recognizing the choices and highlighting the best.
+
 ## 0.1.79
 
 - Travel to Hideout hidden on own listings, official HTTP 400 explained.

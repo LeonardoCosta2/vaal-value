@@ -1,5 +1,6 @@
 //! Hotkey bindings and actions. Defaults match Exiled Exchange 2:
-//! Ctrl+D price check, Ctrl+Alt+D pin, Alt+W wiki, Shift+Space menu.
+//! Ctrl+D price check, Ctrl+Alt+D pin, Alt+W wiki, Alt+E
+//! Expedition pillar scan, Shift+Space menu.
 //! Chat commands bind a key to a chat text that is sent only on that key.
 use crate::settings::Settings;
 
@@ -8,6 +9,7 @@ pub enum Action {
     PriceCheck,
     PinToggle,
     Wiki,
+    Expedition,
     Menu,
     ChatCommand(String),
 }
@@ -59,6 +61,7 @@ pub fn all_bindings(settings: &Settings) -> Vec<(Binding, Action)> {
     push(&settings.hotkey_price_check, Action::PriceCheck);
     push(&settings.hotkey_pin, Action::PinToggle);
     push(&settings.hotkey_wiki, Action::Wiki);
+    push(&settings.hotkey_expedition, Action::Expedition);
     push(&settings.hotkey_menu, Action::Menu);
     for (key, text) in &settings.chat_commands {
         if !text.trim().is_empty() {
@@ -190,6 +193,7 @@ mod tests {
         assert_eq!(action_for(&s, &parse_binding("Ctrl+D").unwrap()), Some(Action::PriceCheck));
         assert_eq!(action_for(&s, &parse_binding("Ctrl+Alt+D").unwrap()), Some(Action::PinToggle));
         assert_eq!(action_for(&s, &parse_binding("Alt+W").unwrap()), Some(Action::Wiki));
+        assert_eq!(action_for(&s, &parse_binding("Alt+E").unwrap()), Some(Action::Expedition));
         assert_eq!(action_for(&s, &parse_binding("Shift+Space").unwrap()), Some(Action::Menu));
         assert_eq!(action_for(&s, &parse_binding("Ctrl+W").unwrap()), None);
     }
@@ -213,6 +217,8 @@ mod tests {
         assert_eq!(match_pressed(&b, true, true, false, "D"), Some(Action::PinToggle));
         assert_eq!(match_pressed(&b, false, false, false, "D"), None); // movement key
         assert_eq!(match_pressed(&b, false, true, false, "W"), Some(Action::Wiki));
+        assert_eq!(match_pressed(&b, false, true, false, "E"), Some(Action::Expedition));
+        assert_eq!(match_pressed(&b, false, false, false, "E"), None); // movement key
         assert_eq!(match_pressed(&b, false, false, true, "Space"), Some(Action::Menu));
         assert_eq!(match_pressed(&b, true, false, true, "D"), None);
     }
@@ -253,7 +259,8 @@ mod tests {
                              ("explorer.exe", ""),
                              ("Code.exe", "main.rs")] {
             for action in [Action::PriceCheck, Action::PinToggle, Action::Wiki,
-                           Action::Menu, Action::ChatCommand("/hideout".into())] {
+                           Action::Expedition, Action::Menu,
+                           Action::ChatCommand("/hideout".into())] {
                 assert!(!is_allowed_foreground(&action, Some(exe),
                     Some(title), Some(200), own), "{exe} {action:?}");
             }
@@ -268,6 +275,12 @@ mod tests {
             Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
         assert!(!is_allowed_foreground(&Action::PriceCheck,
             Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+        // Expedition screenshots the game: PoE2 foreground only.
+        assert!(!is_allowed_foreground(&Action::Expedition,
+            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+        assert!(is_allowed_foreground(&Action::Expedition,
+            Some("PathOfExile_x64Steam.exe"), Some("Path of Exile 2"),
+            Some(100), own));
         assert!(!is_allowed_foreground(&Action::ChatCommand("/hideout".into()),
             Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
         // Process query failed but exact game title present: allowed.

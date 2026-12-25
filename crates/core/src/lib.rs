@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod design;
 pub mod essences;
+pub mod expedition;
 pub mod hotkeys;
 pub mod log;
 pub mod overlay;

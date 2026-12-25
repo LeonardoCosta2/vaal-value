@@ -2573,6 +2573,76 @@ pub fn parse_currency_rates_map(v: &Value) -> CurrencyRates {
     }
     out
 }
+/// poe.ninja economy types that carry stackable prices. Live
+/// type names only: "Omens"/"Catalysts" return empty, omens live
+/// under Ritual and catalysts under Breach. Expedition and Runes
+/// carry the Aldur pillar rewards.
+pub const NINJA_TYPES: &[&str] = &["Currency", "Forgemarks", "Runes",
+    "Essences", "Fragments", "Ritual", "Breach", "Abyss",
+    "Expedition", "Delirium"];
+
+/// Named live rates from one poe.ninja overview: display name,
+/// id and Divine per unit, for OCR name matching on the
+/// Expedition pillar. Pure, fixture tested.
+pub fn parse_named_currency_rates(v: &Value)
+    -> Vec<crate::expedition::NamedRate> {
+    let map = parse_currency_rates_map(v);
+    let mut out = Vec::new();
+    if let Some(items) = v["items"].as_array() {
+        for it in items {
+            if let (Some(id), Some(name)) =
+                (it["id"].as_str(), it["name"].as_str()) {
+                if let Some(val) = map.get(id).copied().filter(|x| *x > 0.0) {
+                    out.push(crate::expedition::NamedRate {
+                        name: name.to_string(), id: id.to_string(),
+                        divine: val,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Fresh named rates for an Expedition pillar scan: fetched at
+/// Alt+E press time, never the 31 minute cache, because the
+/// whole point is not walking past an expensive Aldur rune on a
+/// stale price (Leonardo). Parallel, 3s timeout each, and the
+/// merged map refreshes the shared cache for price checks.
+pub fn fetch_named_currency_rates(league: &str)
+    -> Vec<crate::expedition::NamedRate> {
+    let handles: Vec<_> = NINJA_TYPES.iter().map(|typ| {
+        let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}", urlencode(league));
+        std::thread::spawn(move || {
+            agent().get(&url).timeout(std::time::Duration::from_secs(3))
+                .send().and_then(|r| r.json::<Value>()).ok()
+        })
+    }).collect();
+    let mut named: Vec<crate::expedition::NamedRate> = Vec::new();
+    let mut merged = CurrencyRates::new();
+    for h in handles {
+        if let Ok(Some(v)) = h.join() {
+            for (k, val) in parse_currency_rates_map(&v) {
+                merged.entry(k).or_insert(val);
+            }
+            for rate in parse_named_currency_rates(&v) {
+                if !named.iter().any(|r| r.id == rate.id) {
+                    named.push(rate);
+                }
+            }
+        }
+    }
+    if !merged.is_empty() {
+        if let Ok(mut cache) = RATES_MAP_CACHE.lock() {
+            *cache = Some((league.to_string(),
+                crate::ratelimit::now_ms(), merged));
+        }
+    }
+    crate::log::log(&format!(
+        "expedition live named rates entries={} league={league}", named.len()));
+    named
+}
+
 static RATES_MAP_CACHE: std::sync::Mutex<Option<(String, u64, CurrencyRates)>> =
     std::sync::Mutex::new(None);
 pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
@@ -2591,11 +2661,6 @@ pub fn fetch_currency_rates_map(league: &str) -> CurrencyRates {
     // Currency; Runes/Essences/etc cover other stackables.
     // Parallel with 3s timeout each: sequential 10s timeouts
     // left Sanguine Iron stuck on checking live (v0.1.37).
-    // Live type names only: "Omens"/"Catalysts" return empty,
-    // omens live under Ritual and catalysts under Breach.
-    const NINJA_TYPES: &[&str] = &["Currency", "Forgemarks", "Runes",
-        "Essences", "Fragments", "Ritual", "Breach", "Abyss",
-        "Expedition", "Delirium"];
     let mut merged = CurrencyRates::new();
     let handles: Vec<_> = NINJA_TYPES.iter().map(|typ| {
         let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}", urlencode(league));
@@ -2689,4 +2754,29 @@ pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
     fetch_image_bytes(&url)
 
 
+}
+
+#[cfg(test)]
+mod named_rates_tests {
+    use super::*;
+    #[test] fn named_rates_carry_display_name_and_divine() {
+        let v = json!({
+            "lines": [
+                {"id": "aldurs-legacy", "primaryValue": 18.0},
+                {"id": "exalted", "primaryValue": 0.0032},
+                {"id": "worthless", "primaryValue": 0.0}
+            ],
+            "items": [
+                {"id": "aldurs-legacy", "name": "Aldur's Legacy"},
+                {"id": "exalted", "name": "Exalted Orb"},
+                {"id": "worthless", "name": "Worthless Thing"}
+            ]
+        });
+        let named = parse_named_currency_rates(&v);
+        assert_eq!(named.len(), 2);
+        assert_eq!(named[0].name, "Aldur's Legacy");
+        assert_eq!(named[0].divine, 18.0);
+        assert!(NINJA_TYPES.contains(&"Expedition"));
+        assert!(NINJA_TYPES.contains(&"Runes"));
+    }
 }

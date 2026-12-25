@@ -8,7 +8,7 @@ GUI in egui/eframe, tray icon and global hotkeys in Rust, core logic in `crates/
 Icon: Vaal Cultivation Orb, program and tray.
 
 ## What it does
-- Resident in the tray. Ctrl+D price checks the hovered item (simulates Ctrl+C, reads clipboard), Ctrl+Alt+D pin, Alt+W wiki, Shift+Space menu/settings. Defaults match Exiled Exchange 2.
+- Resident in the tray. Ctrl+D price checks the hovered item (simulates Ctrl+C, reads clipboard), Ctrl+Alt+D pin, Alt+W wiki, Alt+E Expedition Verisium pillar scan (screenshot + Windows OCR of the reward names, live prices, best total highlighted), Shift+Space menu/settings. Defaults match Exiled Exchange 2 plus the pillar scan.
 - Parses name, base, rarity, item level, quality, sockets, corrupted and twice corrupted, grants skill with skill icon, modifiers with origin (implicit, prefix, suffix, fractured, desecrated, essence, crafted, corrupted, rune, new unknown kept as raw text). Exact elemental resistances by type, never only the total.
 - Live market from the official trade search and fetch endpoints. Per-modifier stat filters mapped from `api/trade2/data/stats` (cached 24h on disk), honoring origin family (fractured, desecrated, rune, implicit), enabled checkbox and Min/Max, exact resistances separate, never pseudo totals. Unmapped new modifiers are reported in the overlay, never silently dropped. Listing age parsed from the indexed timestamp.
 - League dropdown from the live official league list, cached in settings with a built-in fallback offline. Divine rate from poe.ninja cached about 31 minutes.

@@ -14,6 +14,9 @@ pub struct Settings {
     pub hotkey_price_check: String,
     pub hotkey_pin: String,
     pub hotkey_wiki: String,
+    /// Expedition Verisium pillar scan (Alt+E, Leonardo).
+    /// Missing in old settings files: container default fills it.
+    pub hotkey_expedition: String,
     pub hotkey_menu: String,
     pub chat_commands: Vec<(String, String)>,
     pub github_repo: String,       // "owner/repo", filled when Leonardo creates it
@@ -37,7 +40,7 @@ impl Default for Settings {
             font_size: 13.0, overlay_opacity: 0.97, close_on_game_focus: true,
             start_with_windows: false,
             hotkey_price_check: "Ctrl+D".into(), hotkey_pin: "Ctrl+Alt+D".into(),
-            hotkey_wiki: "Alt+W".into(), hotkey_menu: "Shift+Space".into(),
+            hotkey_wiki: "Alt+W".into(), hotkey_expedition: "Alt+E".into(), hotkey_menu: "Shift+Space".into(),
             chat_commands: vec![("F5".into(), "/hideout".into())], github_repo: String::new(),
             check_updates_on_open: true, instant_buyout_only: false,
             divine_rate_exalted: 0.0, divine_rate_updated_unix: 0, chaos_per_divine: 0.0,
@@ -104,6 +107,14 @@ impl Settings {
 mod tests {
     use super::*;
     #[test] fn start_with_windows_off_by_default() { assert!(!Settings::default().start_with_windows); }
+    #[test] fn expedition_alt_e_default_and_old_settings_fill_it() {
+        assert_eq!(Settings::default().hotkey_expedition, "Alt+E");
+        // Settings saved before v0.1.84 have no expedition field.
+        let old: Settings = serde_json::from_str(
+            r#"{"league":"Standard","hotkey_wiki":"Alt+W"}"#).unwrap();
+        assert_eq!(old.hotkey_expedition, "Alt+E");
+        assert_eq!(old.league, "Standard");
+    }
     #[test] fn f5_hideout_is_default_chat_command() {
         assert_eq!(Settings::default().chat_commands,
             vec![("F5".to_string(), "/hideout".to_string())]);
