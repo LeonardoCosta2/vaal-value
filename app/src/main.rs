@@ -1758,7 +1758,7 @@ impl App {
             // rare item reads normal/magic base, never rare.
             // Uniques and currency search exact identity already.
             if matches!(item_edit.rarity.as_str(), "Normal" | "Magic" | "Rare")
-                && !trade::is_currency_item(&item_edit) {
+                && trade::base_item_applies(&item_edit) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     if mod_check(ui, &mut item_edit.base_item_enabled) {
@@ -1876,6 +1876,25 @@ impl App {
                         &mut editing_filter, &texes);
                     item_edit.grants_skill_enabled = gm.enabled;
                 }
+            }
+            // EE2 waystone pseudo rows (pack size, drop chance,
+            // item/monster rarity, effectiveness, modifier
+            // count): checked by default, explicit mods below
+            // start unchecked. Editing shows Search, hover
+            // searches, same as any filter row.
+            for st in item_edit.waystone_stats.iter_mut() {
+                let mut wm = vaal_core::parser::Modifier {
+                    raw: st.label.clone(), value: Some(st.value),
+                    name: st.label.clone(),
+                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    enabled: st.enabled, min: st.min, max: st.max,
+                    affix: Some("Pseudo".into()), range: None,
+                    socketable: None, essence: None };
+                mod_row(ui, total - 10.0, &mut wm, &mut dirty,
+                    &mut editing_filter, &[]);
+                st.enabled = wm.enabled;
+                st.min = wm.min;
+                st.max = wm.max;
             }
             // EE2 pseudo row replaces separate resistance rows.
             let pseudo = vaal_core::stats::pseudo_resistance(&item_edit.modifiers);

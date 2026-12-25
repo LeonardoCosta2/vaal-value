@@ -66,6 +66,22 @@ impl Property {
     }
 }
 
+/// EE2 waystone pseudo row (Dark Route screenshot): the map
+/// properties EE2 searches by default instead of the explicit
+/// mods, Monster Pack Size, Waystone Drop Chance, Item Rarity,
+/// Monster Rarity, Monster Effectiveness and the pseudo
+/// modifier count. `key` is the official trade map_filters key,
+/// or the pseudo stat id for the modifier count.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaystoneStat {
+    pub key: String,
+    pub label: String,
+    pub value: f64,
+    pub enabled: bool,
+    #[serde(default)] pub min: Option<f64>,
+    #[serde(default)] pub max: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub name: String,
@@ -113,6 +129,9 @@ pub struct Item {
     /// bases with that prefix). Starts unchecked.
     #[serde(default)] pub base_item_enabled: bool,
     #[serde(default)] pub waystone_tier: Option<u32>,
+    /// EE2 waystone pseudo rows, checked by default with
+    /// min = value; explicit waystone mods start unchecked.
+    #[serde(default)] pub waystone_stats: Vec<WaystoneStat>,
     pub modifiers: Vec<Modifier>,
     #[serde(default)] pub properties: Vec<Property>,
     pub raw_text: String,
@@ -125,7 +144,7 @@ impl Default for Item {
         mirrored: false, sanctified: false, desecrated_item: false,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None, socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_enabled: false,
-        base_item_enabled: false, waystone_tier: None,
+        base_item_enabled: false, waystone_tier: None, waystone_stats: Vec::new(),
         modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
 }
 impl Item {
@@ -277,6 +296,8 @@ const KNOWN: &[&str] = &["Resistance","Cast Speed","Spell Damage","Chaos Damage"
 
 /// Item properties/defences shown as chips, never as suffix modifiers.
 const PROPERTIES: &[&str] = &["Armour", "Evasion Rating", "Energy Shield", "Ward", "Block",
+    "Item Rarity", "Monster Pack Size", "Waystone Drop Chance", "Monster Rarity",
+    "Monster Effectiveness", "Revives Available",
     "Physical Damage", "Elemental Damage", "Chaos Damage", "Fire Damage", "Cold Damage",
     "Lightning Damage", "Critical Hit Chance", "Attacks per Second", "Spirit"];
 
@@ -722,7 +743,12 @@ pub fn parse_item(text: &str) -> Item {
                 || (clean.contains("increased") && (clean.contains("Energy Shield")
                     || clean.contains("Armour") || clean.contains("Evasion"))
                     && !clean.contains("Recharge")));
-            let enabled = !(origin == Origin::Unique && value.is_none())
+            // Waystone explicit mods start unchecked (EE2 Dark
+            // Route: ANDing all 8 explicit mods matched 1 listing
+            // while EE2 matched 4 by the pseudo map stats).
+            let waystone_mod = item.item_class == "Waystones";
+            let enabled = !waystone_mod
+                && !(origin == Origin::Unique && value.is_none())
                 && !special_off && !weak_off && !defence_component
                 && (is_resistance
                 || (!clean.contains("Rarity of Items")
@@ -811,6 +837,41 @@ pub fn parse_item(text: &str) -> Item {
         }
     }
     if item.base.contains("Waystone") { item.base = "Waystone".into(); }
+    if item.item_class == "Waystones" || item.waystone_tier.is_some() {
+        // EE2 order and labels, official map_filters keys from
+        // /api/trade2/data/filters (map_packsize, map_bonus,
+        // map_iir, map_rare_monsters, map_magic_monsters).
+        let rows: [(&str, &str, &str); 5] = [
+            ("Monster Pack Size", "map_packsize", "Monster Pack Size"),
+            ("Waystone Drop Chance", "map_bonus", "Waystone Drop Chance"),
+            ("Item Rarity", "map_iir", "Item Rarity"),
+            ("Monster Rarity", "map_rare_monsters", "Monster Rarity"),
+            ("Monster Effectiveness", "map_magic_monsters", "Monster Effectiveness"),
+        ];
+        for (prop, key, label) in rows {
+            if let Some(p) = item.properties.iter().find(|p| p.name == prop) {
+                item.waystone_stats.push(WaystoneStat {
+                    key: key.into(),
+                    label: format!("{label}: {:.0}%", p.value),
+                    value: p.value, enabled: true,
+                    min: Some(p.value), max: None,
+                });
+            }
+        }
+        // Affix count includes no-number mods (Ignited Ground,
+        // Enfeeble): Dark Route is 4 prefix + 4 suffix = 8.
+        let affixes = item.modifiers.iter().filter(|m|
+            m.has_origin(&Origin::Prefix) || m.has_origin(&Origin::Suffix))
+            .count();
+        if affixes > 0 {
+            item.waystone_stats.push(WaystoneStat {
+                key: "pseudo.pseudo_number_of_affix_mods".into(),
+                label: format!("{affixes} Modifiers"),
+                value: affixes as f64, enabled: true,
+                min: Some(affixes as f64), max: None,
+            });
+        }
+    }
     item
 }
 

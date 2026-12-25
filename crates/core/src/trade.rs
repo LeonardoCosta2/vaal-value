@@ -728,7 +728,19 @@ fn base_checked_explicit(item: &Item) -> Vec<crate::parser::Modifier> {
 /// magic bases when the user checked an explicit affix (one
 /// prefix and/or one suffix) or plain normal bases when nothing
 /// explicit is checked.
+/// Base item only makes sense for crafting-base gear. Waystones,
+/// tablets, currency and gems have no crafting base to find
+/// (Leonardo: waystone showed Base item), so the row and the
+/// mode disappear for them.
+pub fn base_item_applies(item: &Item) -> bool {
+    !matches!(item.item_class.trim(), "Waystones" | "Tablets" | "Wombgifts")
+        && !item.item_class.contains("Gems")
+        && item.waystone_tier.is_none()
+        && !is_currency_item(item)
+}
+
 pub fn base_item_target_rarity(item: &Item) -> Option<&'static str> {
+    if !base_item_applies(item) { return None; }
     match item.rarity.as_str() {
         "Normal" => Some("normal"),
         "Magic" => Some("magic"),
@@ -843,9 +855,41 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         if let Some(o) = query.as_object_mut() { o.remove("type"); }
         query["filters"]["type_filters"] = json!({ "filters": {
             "category": { "option": "map.waystone" } } });
+        // EE2 waystone search: exact tier plus the checked pseudo
+        // map stats (pack size, drop chance, item/monster rarity,
+        // effectiveness) as map_filters mins, explicit mods
+        // unchecked by default. ANDing the 8 explicit mods
+        // matched 1 listing; EE2 matched 4 (Dark Route).
+        let mut map_filters = json!({});
         if let Some(tier) = item.waystone_tier {
-            query["filters"]["map_filters"] = json!({ "filters": {
-                "map_tier": { "min": tier, "max": tier } } });
+            map_filters["map_tier"] = json!({ "min": tier, "max": tier });
+        }
+        for st in item.waystone_stats.iter().filter(|st| st.enabled
+            && !st.key.starts_with("pseudo.")) {
+            let mut value = json!({});
+            if let Some(min) = st.min { value["min"] = json!(min); }
+            if let Some(max) = st.max { value["max"] = json!(max); }
+            map_filters[&st.key] = value;
+        }
+        if map_filters.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+            query["filters"]["map_filters"] = json!({ "filters": map_filters });
+        }
+    }
+    // Wombgift like EE2: exact name (Lavish Wombgift) plus item
+    // level floor, nothing else. Live trade: type + ilvl>=79
+    // matched 9584 instant; name= is HTTP 400. No Base item.
+    let is_wombgift = item.item_class.trim() == "Wombgifts"
+        || item.name.ends_with("Wombgift") || item.base.ends_with("Wombgift");
+    if is_wombgift {
+        let exact = if !item.name.is_empty() { &item.name } else { &item.base };
+        if !exact.is_empty() { query["type"] = json!(exact); }
+        if let Some(o) = query.as_object_mut() { o.remove("name"); }
+        if let Some(f) = query["filters"].as_object_mut() {
+            f.remove("type_filters");
+        }
+        if let Some(il) = item.item_level {
+            query["filters"]["misc_filters"]["filters"]["ilvl"] =
+                json!({ "min": il });
         }
     }
     // EE2 misc: corrupted item only excludes twice-corrupted unless
@@ -853,7 +897,13 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // excluded for normal/magic/rare. Sending corrupted=true (old
     // code) over-narrowed every corrupted search.
     let misc = &mut query["filters"]["misc_filters"]["filters"];
-    if item.twice_corrupted {
+    // Waystones: corrupted=false zeroes the EE2 pseudo query
+    // live (4 matched without it, 0 with it; an 8-mod waystone
+    // counts corrupted trade-side). Wombgifts search exact
+    // name + ilvl only. Neither sends corrupted state.
+    if is_waystone || is_wombgift {
+        // no corrupted filter
+    } else if item.twice_corrupted {
         misc["twice_corrupted"] = json!({ "option": "true" });
     } else if item.corrupted {
         misc["twice_corrupted"] = json!({ "option": "false" });
@@ -908,6 +958,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // Item level is shown as a chip, not a hard filter: an exact ilvl
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
+    let mut stat_filters: Vec<Value> = Vec::new();
     if let Some(idx) = stats {
         // Base mode: normal target carries no stat filters at
         // all (base name + item level only). Magic target
@@ -947,7 +998,21 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 }
             }
         }
-        query["stats"][0]["filters"] = json!(filters);
+        stat_filters = filters;
+    }
+    // Pseudo modifier count (EE2 "8 Modifiers" PSEUDO row) is a
+    // stat filter, not a map filter; it applies with or without
+    // a stat index since the id is fixed official data.
+    for st in item.waystone_stats.iter().filter(|st| st.enabled
+        && st.key.starts_with("pseudo.")) {
+        let mut value = json!({});
+        if let Some(min) = st.min { value["min"] = json!(min); }
+        if let Some(max) = st.max { value["max"] = json!(max); }
+        stat_filters.push(json!({ "id": st.key, "value": value,
+            "disabled": false }));
+    }
+    if !stat_filters.is_empty() {
+        query["stats"][0]["filters"] = json!(stat_filters);
     }
     (json!({ "query": query, "sort": { "price": "asc" } }), unmapped)
 }
@@ -983,6 +1048,7 @@ pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total:
 pub fn is_generic_body(item: &Item, body: &Value) -> bool {
     !item.base_item_enabled
         && (item.modifiers.iter().any(|m| m.enabled)
+        || item.waystone_stats.iter().any(|st| st.enabled)
         || (item.grants_skill_enabled && item.grants_skill.is_some()))
         && body["query"]["stats"][0]["filters"].as_array().map(|a| a.is_empty()).unwrap_or(true)
         && item.rarity != "Unique"
@@ -1473,6 +1539,70 @@ mod waystone_currency_tests {
             assert_eq!(b3["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"map.waystone");
             assert_eq!(b3["query"]["filters"]["map_filters"]["filters"]["map_tier"]["min"],tier);
         }
+    }
+
+    #[test] fn dark_route_waystone_pseudo_stats_like_ee2() {
+        // Leonardo screenshot: EE2 matched 4 by pseudo map stats
+        // (pack size 9, drop chance 135, item rarity 44, monster
+        // rarity 18, effectiveness 47, 8 modifiers, tier 15);
+        // our AND of all 8 explicit mods matched 1.
+        let t = "Item Class: Waystones\nRarity: Rare\nDark Route\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\nRevives Available: 0\nItem Rarity: +44% (augmented)\nMonster Pack Size: +9% (augmented)\nWaystone Drop Chance: +135% (augmented)\nMonster Rarity: +18% (augmented)\nMonster Effectiveness: +47% (augmented)\n--------\nItem Level: 83\n--------\n{ Prefix Modifier \"Penetrating\" (Tier: 1) }\nMonster Damage Penetrates 14(12-14)% Elemental Resistances\n{ Prefix Modifier \"Profane\" (Tier: 1) }\nMonsters deal 18(15-19)% of Damage as Extra Chaos\n{ Prefix Modifier \"Infernal\" (Tier: 1) }\nMonsters deal 18(15-19)% of Damage as Extra Fire\n{ Prefix Modifier \"Fleeting\" (Tier: 1) }\nMonsters have 12(10-15)% increased Attack, Cast and Movement Speed\n{ Suffix Modifier \"of Flames\" (Tier: 1) }\nArea has patches of Ignited Ground\n{ Suffix Modifier \"of Buffering\" (Tier: 1) }\nMonsters gain 21(12-25)% of maximum Life as Extra maximum Energy Shield\n{ Suffix Modifier \"of Obstruction\" (Tier: 1) }\nMonsters take 28(26-30)% reduced Extra Damage from Critical Hits\n{ Suffix Modifier \"of Enfeebling\" (Tier: 1) }\nPlayers are periodically Cursed with Enfeeble";
+        let it = parse_item(t);
+        assert_eq!(it.waystone_tier, Some(15));
+        assert!(it.modifiers.iter().all(|m| !m.enabled),
+            "explicit waystone mods start unchecked");
+        let labels: Vec<&str> = it.waystone_stats.iter()
+            .map(|st| st.label.as_str()).collect();
+        assert_eq!(labels, ["Monster Pack Size: 9%",
+            "Waystone Drop Chance: 135%", "Item Rarity: 44%",
+            "Monster Rarity: 18%", "Monster Effectiveness: 47%",
+            "8 Modifiers"]);
+        assert!(it.waystone_stats.iter().all(|st| st.enabled
+            && st.min == Some(st.value)));
+        let body = search_body(&it);
+        let mf = &body["query"]["filters"]["map_filters"]["filters"];
+        assert_eq!(mf["map_tier"], json!({"min":15,"max":15}));
+        assert_eq!(mf["map_packsize"]["min"], 9.0);
+        assert_eq!(mf["map_bonus"]["min"], 135.0);
+        assert_eq!(mf["map_iir"]["min"], 44.0);
+        assert_eq!(mf["map_rare_monsters"]["min"], 18.0);
+        assert_eq!(mf["map_magic_monsters"]["min"], 47.0);
+        let stats = body["query"]["stats"][0]["filters"].as_array().unwrap();
+        assert_eq!(stats.len(), 1, "only pseudo count: {body}");
+        assert_eq!(stats[0]["id"], "pseudo.pseudo_number_of_affix_mods");
+        assert_eq!(stats[0]["value"]["min"], 8.0);
+        assert!(!base_item_applies(&it), "no Base item on waystone");
+        assert!(body["query"]["filters"]["misc_filters"]["filters"]
+            .get("corrupted").is_none(),
+            "corrupted=false zeroes waystones live: {body}");
+        // Unchecking a pseudo row removes it from the query.
+        let mut it2 = it.clone();
+        it2.waystone_stats[0].enabled = false;
+        let body2 = search_body(&it2);
+        assert!(body2["query"]["filters"]["map_filters"]["filters"]
+            .get("map_packsize").is_none());
+        // Tablet, currency and gems also have no Base item.
+        for class in ["Tablets", "Stackable Currency", "Skill Gems", "Wombgifts"] {
+            let mut x = it.clone();
+            x.item_class = class.into(); x.waystone_tier = None;
+            assert!(!base_item_applies(&x), "{class}");
+            assert_eq!(base_item_target_rarity(&x), None, "{class}");
+        }
+    }
+    #[test] fn wombgift_exact_name_ilvl_like_ee2() {
+        // EE2: exact wombgift name + item level floor only.
+        // Live: type="Lavish Wombgift" ilvl>=79 matched 9584
+        // instant, name= is HTTP 400. No Base item.
+        let it = parse_item("Item Class: Wombgifts\nRarity: Normal\nLavish Wombgift\n--------\nItem Level: 79\n--------\nCan grow into a Currency Item on the Genesis Tree");
+        let body = search_body(&it);
+        assert_eq!(body["query"]["type"], "Lavish Wombgift");
+        assert!(body["query"].get("name").is_none());
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 79);
+        assert!(body["query"]["filters"].get("type_filters").is_none(), "{body}");
+        assert!(body["query"]["filters"]["misc_filters"]["filters"]
+            .get("corrupted").is_none());
+        assert!(!base_item_applies(&it));
+        assert_eq!(base_item_target_rarity(&it), None);
     }
     #[test] fn marchioness_lunar_amulet_body_exact_base() {
         let t="Item Class: Amulets\nRarity: Rare\nMarchioness\nLunar Amulet\n--------\nItem Level: 82\n--------\n+38 to Spirit (implicit)\n+44 to Intelligence (suffix)\n+31% to Lightning Resistance (suffix)\n27% increased Cast Speed (suffix)\n+96 to maximum Life (prefix)\n+58 to maximum Mana (prefix)\n35% increased Spell Damage (prefix)";
