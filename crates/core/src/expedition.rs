@@ -24,6 +24,11 @@ pub struct PillarReward {
     pub id: String,
     pub quantity: u32,
     pub unit_divine: Option<f64>,
+    /// Kalguuran skill/support and lineage gems are items, not
+    /// currency (Leonardo): they price by exact-name instant
+    /// trade listings, never the bulk currency exchange.
+    pub gem_category: Option<String>,
+    pub gem_level: Option<u32>,
 }
 impl PillarReward {
     pub fn total_divine(&self) -> Option<f64> {
@@ -35,6 +40,7 @@ impl PillarReward {
     pub fn is_boon(&self) -> bool {
         self.name.ends_with("'s Boon")
     }
+    pub fn is_gem_item(&self) -> bool { self.gem_category.is_some() }
 }
 
 /// Slug used by trade/poe.ninja ids for a display name.
@@ -59,6 +65,36 @@ pub fn normalize_ocr(text: &str) -> String {
 /// does not price (Boons, Sagas, Crests) and names whose ninja
 /// row may be missing, so recognition never depends on the
 /// price source being complete.
+/// Kalguuran gems from Verisium Remnants plus the Expedition
+/// lineage supports: specific skill/support ITEMS, not currency
+/// (Leonardo). Category is the official trade gem category.
+pub const PILLAR_GEMS: &[(&str, &str)] = &[
+    // Kalguuran skills.
+    ("Animus Exchange", "gem.activegem"), ("Animus Splinters", "gem.metagem"),
+    ("Bitter Dead", "gem.activegem"), ("Conductive Runes", "gem.activegem"),
+    ("Detonate Living", "gem.activegem"), ("Eternal March", "gem.activegem"),
+    ("Fragments of the Past", "gem.activegem"), ("Frostflame Nova", "gem.activegem"),
+    ("Grim Pillars", "gem.activegem"), ("Hollow Shell", "gem.activegem"),
+    ("Powered by Verisium", "gem.activegem"), ("Rain of Blades", "gem.activegem"),
+    ("Repulsion", "gem.activegem"), ("Runic Reprieve", "gem.activegem"),
+    ("Skyfall", "gem.activegem"), ("Triskelion Cascade", "gem.activegem"),
+    ("Voltaic Barrier", "gem.activegem"), ("Wardbound Minions", "gem.activegem"),
+    // Kalguuran persistent buffs (spirit gems).
+    ("Explosive Transmutation", "gem.activegem"), ("Leylines", "gem.activegem"),
+    ("Remnants of Kalguur", "gem.activegem"),
+    ("Verisium Manifestations", "gem.activegem"),
+    // Kalguuran supports.
+    ("Concussive Runes", "gem.supportgem"), ("Fist of Kalguur", "gem.supportgem"),
+    ("Healing Runes", "gem.supportgem"), ("Runeforged Blades", "gem.supportgem"),
+    ("Runic Extraction", "gem.supportgem"), ("Runic Infusion", "gem.supportgem"),
+    ("Scouring Flame", "gem.supportgem"),
+    // Expedition lineage supports.
+    ("Olroth's Conviction", "gem.supportgem"), ("Olroth's Hubris", "gem.supportgem"),
+    ("Uhtred's Augury", "gem.supportgem"), ("Uhtred's Constellation", "gem.supportgem"),
+    ("Uhtred's Exodus", "gem.supportgem"), ("Uhtred's Omen", "gem.supportgem"),
+    ("Uhtred's Rite", "gem.supportgem"), ("Styrn's Anthem", "gem.supportgem"),
+];
+
 pub const PILLAR_NAMES: &[&str] = &[
     // Currency orbs, every tier the pillar can stack.
     "Mirror of Kalandra", "Divine Orb", "Exalted Orb",
@@ -177,7 +213,7 @@ pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
     let unit_divine = rates.iter()
         .find(|r| r.id == id || r.name == name)
         .map(|r| r.divine).filter(|v| *v > 0.0);
-    Some(PillarReward { name, id, quantity, unit_divine })
+    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None })
 }
 
 /// Thaumaturgic Flux prices by level like uncut gems:
@@ -213,7 +249,48 @@ pub fn parse_flux_reward(line: &str, rates: &[NamedRate])
     let unit_divine = rates.iter()
         .find(|r| r.id == id || r.name == name)
         .map(|r| r.divine).filter(|v| *v > 0.0);
-    Some(PillarReward { name, id, quantity, unit_divine })
+    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None })
+}
+
+/// Kalguuran / lineage gem choice: exact gem name in the OCR
+/// line, optional "(Level N)" that is the gem level, never the
+/// quantity. Priced from live lineage rates when present, else
+/// by exact-name instant trade listings in the caller.
+pub fn parse_gem_reward(line: &str, rates: &[NamedRate])
+    -> Option<PillarReward> {
+    let norm = normalize_ocr(line);
+    let (base_name, category) = PILLAR_GEMS.iter()
+        .filter(|(name, _)| norm.contains(&normalize_ocr(name)))
+        .max_by_key(|(name, _)| normalize_ocr(name).len())?;
+    let lower = line.to_lowercase();
+    let mut level: Option<u32> = None;
+    if let Some(pos) = lower.find("level") {
+        let digits: String = lower[pos + 5..].chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit()).collect();
+        level = digits.parse().ok().filter(|l| (1..=20).contains(l));
+    }
+    let mut qty_line = lower.clone();
+    if let Some(pos) = qty_line.find("level") {
+        let tail: String = qty_line[pos..].chars()
+            .take_while(|c| c.is_ascii_alphabetic() || c.is_whitespace()
+                || c.is_ascii_digit()).collect();
+        qty_line = qty_line.replacen(&tail, " ", 1);
+    }
+    let quantity = parse_quantity(&qty_line);
+    let slug = name_slug(base_name);
+    let (name, id) = match level {
+        Some(l) => (format!("{base_name} (Level {l})"), format!("{slug}-{l}")),
+        None => (base_name.to_string(), slug.clone()),
+    };
+    // Lineage rates carry the base name; a levelled skill gem
+    // must not take a level-less rate, trade fallback prices it.
+    let unit_divine = if level.is_none() {
+        rates.iter().find(|r| r.id == slug || r.name == *base_name)
+            .map(|r| r.divine).filter(|v| *v > 0.0)
+    } else { None };
+    Some(PillarReward { name, id, quantity, unit_divine,
+        gem_category: Some(category.to_string()), gem_level: level })
 }
 
 /// Quantity written beside a reward name: "10x Divine Orb",
@@ -325,6 +402,7 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
             found.push(PillarReward {
                 name: cand.0.clone(), id: cand.1.clone(),
                 quantity: qty, unit_divine: cand.2,
+                gem_category: None, gem_level: None,
             });
         }
     };
@@ -333,7 +411,10 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
     // header must never count as a Verisium stack choice.
     let is_chrome = |line: &str| {
         let l = line.to_lowercase();
-        l.contains("remnant") || l.contains("pillar")
+        // "pillar" alone is panel chrome, but Grim Pillars is
+        // a Kalguuran skill gem reward, never chrome.
+        l.contains("verisium remnant") || l.contains("verisium pillar")
+            || l.trim() == "pillar"
             || l.contains("choose") || l.contains("reward")
     };
     // OCR wraps "(Level 20)" under Thaumaturgic Flux / uncut
@@ -362,7 +443,8 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
         // Uncut gems price by level, never as a generic row
         // and never with the level counted as quantity.
         if let Some(reward) = parse_uncut_reward(line, rates)
-            .or_else(|| parse_flux_reward(line, rates)) {
+            .or_else(|| parse_flux_reward(line, rates))
+            .or_else(|| parse_gem_reward(line, rates)) {
             if let Some(existing) = found.iter_mut()
                 .find(|r| r.id == reward.id) {
                 existing.quantity = existing.quantity.max(reward.quantity);
@@ -623,6 +705,34 @@ mod tests {
         assert_eq!(flux.quantity, 1);
         assert_eq!(flux.total_divine(), Some(0.05));
         assert!(rewards.iter().any(|r| r.name == "Aldur's Saga"));
+    }
+
+    #[test] fn kalguuran_and_lineage_gems_are_items_not_currency() {
+        // Leonardo: specific Verisium skills are items, not
+        // currency. Every Kalguuran skill/support and the
+        // Expedition lineage supports recognize by OCR name
+        // with their trade gem category.
+        for (name, cat) in PILLAR_GEMS {
+            let rewards = match_rewards(name, &rates());
+            assert_eq!(rewards.len(), 1, "{name}: {rewards:?}");
+            assert_eq!(rewards[0].name, *name, "{name}");
+            assert_eq!(rewards[0].gem_category.as_deref(), Some(*cat), "{name}");
+            assert!(rewards[0].is_gem_item(), "{name}");
+        }
+        // Level is gem level, never quantity; lineage rate
+        // prices the support, levelled skill waits for trade.
+        let mut all = rates();
+        all.push(NamedRate { name: "Olroth's Conviction".into(),
+            id: "olroths-conviction".into(), divine: 12.0 });
+        let ocr = "Triskelion Cascade (Level 19)\nOlroth's Conviction\nBitter Dead";
+        let rewards = match_rewards(ocr, &all);
+        assert_eq!(rewards.len(), 3, "{rewards:?}");
+        assert_eq!(rewards[0].name, "Olroth's Conviction");
+        assert_eq!(rewards[0].total_divine(), Some(12.0));
+        let tri = rewards.iter().find(|r| r.name.contains("Triskelion")).unwrap();
+        assert_eq!(tri.gem_level, Some(19));
+        assert_eq!(tri.quantity, 1);
+        assert_eq!(tri.unit_divine, None);
     }
 
     #[test] fn unrelated_screen_recognizes_nothing() {

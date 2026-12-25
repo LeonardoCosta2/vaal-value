@@ -453,16 +453,34 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // carry showed price unavailable (Leonardo pillar
             // screenshot). One live trade-exchange query prices
             // every unpriced non-Boon row, then re-ranks Best.
+            // Gem items (Kalguuran skills, lineage supports)
+            // are not currency: exact-name instant trade
+            // listings price them, bulk exchange never sees
+            // their ids. Stackables keep the exchange fallback.
+            let rate_map: std::collections::HashMap<String, f64> =
+                rates.iter().map(|r| (r.id.clone(), r.divine)).collect();
+            let divine_in_exalted = rates.iter()
+                .find(|r| r.id == "exalted" && r.divine > 0.0)
+                .map(|r| 1.0 / r.divine)
+                .unwrap_or(settings.divine_rate_exalted);
+            let unpriced_gems: Vec<(String, String, String, Option<u32>)> =
+                rewards.iter()
+                    .filter(|r| r.unit_divine.is_none() && r.is_gem_item())
+                    .map(|r| (r.id.clone(), r.name.clone(),
+                              r.gem_category.clone().unwrap_or_default(),
+                              r.gem_level)).collect();
+            if !unpriced_gems.is_empty() {
+                let prices = trade::fetch_gem_unit_prices(
+                    &settings.league, &unpriced_gems,
+                    divine_in_exalted, &rate_map);
+                vaal_core::expedition::apply_exchange_prices(
+                    &mut rewards, &prices);
+            }
             let unpriced: Vec<String> = rewards.iter()
-                .filter(|r| r.unit_divine.is_none() && !r.is_boon())
+                .filter(|r| r.unit_divine.is_none() && !r.is_boon()
+                    && !r.is_gem_item())
                 .map(|r| r.id.clone()).collect();
             if !unpriced.is_empty() {
-                let rate_map: std::collections::HashMap<String, f64> =
-                    rates.iter().map(|r| (r.id.clone(), r.divine)).collect();
-                let divine_in_exalted = rates.iter()
-                    .find(|r| r.id == "exalted" && r.divine > 0.0)
-                    .map(|r| 1.0 / r.divine)
-                    .unwrap_or(settings.divine_rate_exalted);
                 let prices = trade::fetch_exchange_unit_prices(
                     &settings.league, &unpriced, divine_in_exalted, &rate_map);
                 vaal_core::expedition::apply_exchange_prices(

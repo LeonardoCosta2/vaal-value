@@ -498,6 +498,76 @@ pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
     }
 }
 
+/// Exact-name instant trade body for a Verisium gem item
+/// (Kalguuran skill/support, lineage support). Gems are items,
+/// not currency: bulk exchange ids do not exist for them.
+pub fn gem_search_body(name: &str, category: &str) -> Value {
+    json!({ "query": {
+        "status": { "option": "securable" },
+        "type": name,
+        "stats": [{ "type": "and", "filters": [] }],
+        "filters": {
+            "type_filters": { "filters": {
+                "category": { "option": category } } },
+            "misc_filters": { "filters": {
+                "corrupted": { "option": "false" },
+                "mirrored": { "option": "false" },
+                "sanctified": { "option": "false" } } } } },
+        "sort": { "price": "asc" } })
+}
+
+/// Unit price from instant gem listings: exact level only when
+/// the pillar showed one, isolated bait dropped, third cheapest
+/// prices the row like the exchange fallback. Pure, tested.
+pub fn pick_gem_price(listings: &[Listing], level: Option<u32>) -> Option<f64> {
+    let mut prices: Vec<f64> = listings.iter()
+        .filter(|l| l.price_divine > 0.0 && l.instant_buyout)
+        .filter(|l| match level {
+            None => true,
+            Some(want) => l.item.properties.iter().any(|prop| {
+                let p = prop.to_lowercase();
+                p.contains(&format!("level: {want}"))
+                    || p.contains(&format!("level {want} "))
+                    || p.ends_with(&format!("level {want}"))
+            }),
+        })
+        .map(|l| l.price_divine).collect();
+    prices.sort_by(|a, b| a.partial_cmp(b)
+        .unwrap_or(std::cmp::Ordering::Equal));
+    while prices.len() >= 3 && prices[0] < 0.35 * prices[2] {
+        prices.remove(0);
+    }
+    prices.get(2).or_else(|| prices.first()).copied()
+}
+
+/// Live instant prices for unpriced Verisium gem rows: one
+/// exact-name search per gem, sequential, no retry loop.
+pub fn fetch_gem_unit_prices(league: &str,
+    gems: &[(String, String, String, Option<u32>)],
+    divine_in_exalted: f64, rates: &CurrencyRates)
+    -> std::collections::HashMap<String, f64> {
+    let chaos_per_divine = rates.get("chaos").copied()
+        .filter(|r| *r > 0.0).map(|r| 1.0 / r).unwrap_or(0.0);
+    let mut out = std::collections::HashMap::new();
+    for (id, name, category, level) in gems {
+        let base_name = name.split(" (Level").next().unwrap_or(name);
+        let body = gem_search_body(base_name, category);
+        match search_and_fetch(league, &body, divine_in_exalted,
+                               chaos_per_divine, rates) {
+            Ok((_, total, listings)) => {
+                let price = pick_gem_price(&listings, *level);
+                crate::log::log(&format!(
+                    "expedition gem price name={base_name} level={level:?} total={total} listings={} price={price:?}",
+                    listings.len()));
+                if let Some(p) = price { out.insert(id.clone(), p); }
+            }
+            Err(e) => crate::log::log(&format!(
+                "expedition gem price failed name={base_name} {e:?}")),
+        }
+    }
+    out
+}
+
 fn snippet(v: &Value) -> String {
     let t = v.to_string();
     t.chars().take(300).collect()
@@ -2136,6 +2206,28 @@ mod waystone_currency_tests {
             assert_eq!(currency_id_for_item(&it).as_deref(), Some(id));
         }
         assert!(NINJA_TYPES.contains(&"UncutGems"));
+        assert!(NINJA_TYPES.contains(&"LineageSupportGems"));
+    }
+    #[test] fn verisium_gem_items_price_by_instant_listings_not_exchange() {
+        // Leonardo: Verisium specific skills are items, not
+        // currency. Exact type + gem category, securable.
+        let body = gem_search_body("Triskelion Cascade", "gem.activegem");
+        assert_eq!(body["query"]["type"], "Triskelion Cascade");
+        assert_eq!(body["query"]["status"]["option"], "securable");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "gem.activegem");
+        let sup = gem_search_body("Olroth's Conviction", "gem.supportgem");
+        assert_eq!(sup["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "gem.supportgem");
+        // Level exact, bait dropped, third cheapest prices.
+        let v = serde_json::json!({"result": [
+            {"id":"a","listing":{"price":{"amount":1,"currency":"chaos"},"indexed":"2026-12-24T00:00:00Z","account":{"name":"x"},"fee":1,"hideout_token":"t"},"item":{"typeLine":"Triskelion Cascade","properties":[{"name":"Level","values":[["19",0]]}]}},
+            {"id":"b","listing":{"price":{"amount":10,"currency":"divine"},"indexed":"2026-12-24T00:00:00Z","account":{"name":"x"},"fee":1,"hideout_token":"t"},"item":{"typeLine":"Triskelion Cascade","properties":[{"name":"Level","values":[["19",0]]}]}},
+            {"id":"c","listing":{"price":{"amount":11,"currency":"divine"},"indexed":"2026-12-24T00:00:00Z","account":{"name":"x"},"fee":1,"hideout_token":"t"},"item":{"typeLine":"Triskelion Cascade","properties":[{"name":"Level","values":[["19",0]]}]}},
+            {"id":"d","listing":{"price":{"amount":12,"currency":"divine"},"indexed":"2026-12-24T00:00:00Z","account":{"name":"x"},"fee":1,"hideout_token":"t"},"item":{"typeLine":"Triskelion Cascade","properties":[{"name":"Level","values":[["19",0]]}]}},
+            {"id":"e","listing":{"price":{"amount":2,"currency":"divine"},"indexed":"2026-12-24T00:00:00Z","account":{"name":"x"},"fee":1,"hideout_token":"t"},"item":{"typeLine":"Triskelion Cascade","properties":[{"name":"Level","values":[["20",0]]}]}}
+        ]});
+        let (listings, _) = parse_fetch_listings(&v, 312.0, 24.0, 1766606400);
+        assert_eq!(pick_gem_price(&listings, Some(19)), Some(12.0));
+        assert_eq!(pick_gem_price(&listings, Some(20)), Some(2.0));
     }
     #[test] fn windscream_and_hands_unique_flavour_excluded_search_name_base() {
         // Leonardo v0.1.38: flavour lines became New checked mods
@@ -2739,7 +2831,8 @@ pub fn parse_currency_rates_map(v: &Value) -> CurrencyRates {
 /// carry the Aldur pillar rewards.
 pub const NINJA_TYPES: &[&str] = &["Currency", "Forgemarks", "Runes",
     "Essences", "Fragments", "Ritual", "Breach", "Abyss",
-    "Expedition", "Delirium", "UncutGems"];
+    "Expedition", "Delirium", "UncutGems", "LineageSupportGems",
+    "Verisium"];
 
 /// Named live rates from one poe.ninja overview: display name,
 /// id and Divine per unit, for OCR name matching on the
