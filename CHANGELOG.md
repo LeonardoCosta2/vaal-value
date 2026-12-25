@@ -1,3 +1,7 @@
+## 0.4.13
+
+- Fractured source identification (Leonardo): every fractured modifier now names its source, Fracturing Orb yellow, Breach for the +20% Maximum Quality Essence of the Breach fractured mod, and Forgemark/Bloodmark red. Clipboard placeholders reading Forgemark or Bloodmarked by Komaki/Eldra/Rithva/Sevira classify directly, a Bloodforged result is caught by its exclusive "of Blood" affix, and multiple fractured modifiers classify as one Forgemark reforge batch since Fracturing Orb and Breach each fracture only one mod and block the others. Trade listings use the official fetch flags (forgemark/forgemarked), Bloodmarked hash options and affix, so quick view shows the same source and color. The overlay chip names the source instead of plain Fractured.
+
 ## 0.4.12
 
 - Quick view long names truncate on one line inside the card after the width reduction: item name, base, Grants Skill, total line, rune names and seller never wrap or shift the layout.

@@ -1038,8 +1038,56 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             }
         }
     }
+    // Fractured source from the official fetch object itself:
+    // flags.forgemark/forgemarked marks reforge results and
+    // placeholders, hash forgemarked|11..14 is Bloodmarked,
+    // affix "of Blood" is a Bloodforged result, +20 Maximum
+    // Quality fractured is Essence of the Breach, and a lone
+    // plain fractured mod is Fracturing Orb. Multiple plain
+    // fractured mods can only be one reforge batch, Forgemark.
+    let mut fractured_entries: Vec<(String, Option<&'static str>)> = Vec::new();
+    for key in ["explicitMods", "fracturedMods", "craftedMods"] {
+        if let Some(a) = item[key].as_array() {
+            for entry in a {
+                let Some(raw) = entry["description"].as_str()
+                    .or_else(|| entry["name"].as_str()) else { continue };
+                let line = strip_trade_markup(raw);
+                let lower = line.to_lowercase();
+                let hash = entry["hash"].as_str().unwrap_or("");
+                let affix = entry["mods"].as_array()
+                    .and_then(|m| m.first())
+                    .and_then(|m| m["name"].as_str()).unwrap_or("");
+                let is_fractured = entry["domain"].as_str() == Some("fractured")
+                    || entry["flags"]["fractured"].as_bool() == Some(true)
+                    || key == "fracturedMods";
+                if !is_fractured { continue; }
+                let source = if lower.starts_with("bloodmarked by")
+                    || affix == "of Blood"
+                    || ["|11", "|12", "|13", "|14"].iter()
+                        .any(|n| hash.ends_with(&format!("forgemarked{n}"))) {
+                    Some("Bloodmark")
+                } else if matches!(lower.as_str(), "forgemark"
+                    | "greater forgemark" | "perfect forgemark"
+                    | "upgrading forgemark")
+                    || entry["flags"]["forgemark"].as_bool() == Some(true)
+                    || entry["flags"]["forgemarked"].as_bool() == Some(true)
+                    || hash.contains("forgemarked|") {
+                    Some("Forgemark")
+                } else if lower.contains("maximum quality") {
+                    Some("Breach")
+                } else { None };
+                if !fractured_entries.iter().any(|(l, _)| *l == line) {
+                    fractured_entries.push((line, source));
+                }
+            }
+        }
+    }
+    let mod_origins: Vec<(String, String)> = fractured_entries.iter()
+        .map(|(line, source)| (line.clone(), source.unwrap_or(
+            if fractured_entries.len() > 1 { "Forgemark" }
+            else { "Fracturing Orb" }).to_string())).collect();
     ListingItem {
-        sockets, socketed, mod_tiers,
+        sockets, socketed, mod_tiers, mod_origins,
         name: strip_trade_markup(item["name"].as_str().unwrap_or("")),
         base: strip_trade_markup(item["typeLine"].as_str()
             .or_else(|| item["baseType"].as_str()).unwrap_or("")),
@@ -3350,6 +3398,30 @@ mod fetch_fixture_tests {
         assert_eq!(strip_trade_markup("36% increased [Chaos] Damage"), "36% increased Chaos Damage");
         assert_eq!(strip_trade_markup("15% increased [ItemRarity|Rarity of Items] found"), "15% increased Rarity of Items found");
         assert_eq!(strip_trade_markup("+28% to [Resistances|Lightning Resistance]"), "+28% to Lightning Resistance");
+    }
+    #[test] fn listing_fractured_source_flags() {
+        // Live fetch shape: reforge results carry
+        // flags.forgemarked, placeholders flags.forgemark and
+        // hash fractured.forgemarked|11..14 for Bloodmarked.
+        let forge = parse_listing_item(&json!({"name":"X","typeLine":"Topaz Ring",
+            "explicitMods":[{"description":"13% increased Cast Speed",
+                "domain":"fractured","hash":"stat.fractured.stat_2891184298",
+                "flags":{"fractured":true,"forgemarked":true},
+                "mods":[{"name":"of Nimbleness","tier":"S4"}]}]}));
+        assert_eq!(forge.origin_of("13% increased Cast Speed"), Some("Forgemark"));
+        let blood = parse_listing_item(&json!({"name":"X","typeLine":"Spectral Kris",
+            "explicitMods":[{"description":"[Bloodmark|Bloodmarked] by Komaki",
+                "domain":"fractured","hash":"stat.fractured.forgemarked|11",
+                "flags":{"fractured":true,"forgemark":true},
+                "mods":[{"tier":"S1"}]}]}));
+        assert_eq!(blood.origin_of("Bloodmarked by Komaki"), Some("Bloodmark"));
+        let breach = parse_listing_item(&json!({"name":"X","typeLine":"Gold Amulet",
+            "fracturedMods":["+20% to Maximum Quality"]}));
+        assert_eq!(breach.origin_of("+20% to Maximum Quality"), Some("Breach"));
+        let orb = parse_listing_item(&json!({"name":"X","typeLine":"Voltaic Staff",
+            "fracturedMods":["Gain 38 Life per enemy killed"]}));
+        assert_eq!(orb.origin_of("Gain 38 Life per enemy killed"),
+            Some("Fracturing Orb"));
     }
     #[test] fn listing_tiers_affix_letter_and_extended_covers_all() {
         // Screenshot v0.1.52: Pandemonium Grip listing side had

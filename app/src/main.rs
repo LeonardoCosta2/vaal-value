@@ -3116,7 +3116,19 @@ impl App {
             if item.sockets > 0 {
                 chips.push((Some("Sockets: ".into()), item.sockets.to_string(), col(d::CHIP_COLOR)));
             }
-            if item.fractured_item { chips.push((None, "Fractured".into(), col(d::CHIP_CORRUPT_COLOR))); }
+            let fractured_sources = item.fractured_source_labels();
+            if item.fractured_item || !fractured_sources.is_empty() {
+                let label = if fractured_sources.is_empty() {
+                    "Fractured".to_string()
+                } else { fractured_sources.join(" + ") };
+                let color = if fractured_sources.iter()
+                    .any(|s| matches!(*s, "Forgemark" | "Bloodmark")) {
+                    col(d::origin_color("Forgemark"))
+                } else if let Some(first) = fractured_sources.first() {
+                    col(d::origin_color(first))
+                } else { col(d::CHIP_CORRUPT_COLOR) };
+                chips.push((None, label, color));
+            }
             if item.desecrated_item { chips.push((None, "Desecrated".into(), col(d::CHIP_COLOR))); }
             if item.mirrored { chips.push((None, "Mirrored".into(), col(d::CHIP_COLOR))); }
             if item.sanctified { chips.push((None, "Sanctified".into(), col(d::CHIP_COLOR))); }
@@ -4962,7 +4974,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         // so a wrapped second line never overlaps the origin
         // line below (Remnant suffix overlapped its Suffix row).
         let special = m.all_origins().iter().any(|o| matches!(o,
-            Origin::Fractured | Origin::Forgemark | Origin::Bloodmark | Origin::Desecrated | Origin::Essence
+            Origin::Fractured | Origin::Forgemark | Origin::Bloodmark | Origin::Breach | Origin::Desecrated | Origin::Essence
             | Origin::Corrupted | Origin::Rune | Origin::Crafted
             | Origin::Enchant));
         let rest = if let Some(name) = &m.socketable {
@@ -5915,6 +5927,8 @@ impl eframe::App for App {
             for (label, bytes) in [
                 ("Desecrated", include_bytes!("../../assets/origin/desecrated.png").as_slice()),
                 ("Fractured", include_bytes!("../../assets/origin/fractured.png").as_slice()),
+                ("Fracturing Orb", include_bytes!("../../assets/origin/fractured.png").as_slice()),
+                ("Breach", include_bytes!("../../assets/essence/breach.png").as_slice()),
                 ("Forgemark", include_bytes!("../../assets/origin/forgemark.webp").as_slice()),
                 ("Bloodmark", include_bytes!("../../assets/origin/bloodmark.webp").as_slice()),
                 ("Essence", include_bytes!("../../assets/origin/essence.png").as_slice()),

@@ -272,8 +272,9 @@ pub fn tier_style(tier: u8) -> (Option<Rgb>, Rgb, Option<Rgb>) {
 /// blue, Desecrated green, Corrupted red, Rune blue.
 pub fn origin_color(origin: &str) -> Rgb {
     match origin {
-        "Fractured" => (0xf2, 0xc9, 0x4c),
+        "Fractured" | "Fracturing Orb" => (0xf2, 0xc9, 0x4c),
         "Forgemark" | "Bloodmark" => (0xff, 0x6b, 0x6b),
+        "Breach" => (0xb4, 0x8a, 0xd9),
         "Desecrated" => (0x7e, 0xe2, 0xa0),
         "Essence" => (0x9f, 0xd8, 0xff),
         "Corrupted" => (0xe0, 0x5a, 0x4e),

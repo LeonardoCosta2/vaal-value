@@ -42,7 +42,8 @@ fn preferred_kinds(origin: &Origin) -> &'static [&'static str] {
         // when no explicit equivalent exists.
         Origin::Fractured => &["explicit", "fractured"],
         Origin::Desecrated => &["explicit", "desecrated"],
-        Origin::Crafted | Origin::Essence => &["crafted", "explicit"],
+        Origin::Crafted | Origin::Essence | Origin::Breach =>
+            &["crafted", "fractured", "explicit"],
         Origin::Enchant | Origin::Corrupted => &["enchant", "explicit"],
         Origin::Unique => &["explicit"],
         Origin::Rune => &["rune", "augment", "explicit"],

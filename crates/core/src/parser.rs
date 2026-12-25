@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 fn default_true() -> bool { true }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Origin { Implicit, Prefix, Suffix, Fractured, Forgemark, Bloodmark, Desecrated, Essence, Crafted, Corrupted, Enchant, Rune, GrantsSkill, Unique, Unknown }
+pub enum Origin { Implicit, Prefix, Suffix, Fractured, Forgemark, Bloodmark, Breach, Desecrated, Essence, Crafted, Corrupted, Enchant, Rune, GrantsSkill, Unique, Unknown }
 impl Origin {
     pub fn label(&self) -> &'static str {
         match self { Origin::Implicit=>"Implicit", Origin::Prefix=>"Prefix", Origin::Suffix=>"Suffix",
-            Origin::Fractured=>"Fractured", Origin::Forgemark=>"Forgemark", Origin::Bloodmark=>"Bloodmark", Origin::Desecrated=>"Desecrated", Origin::Essence=>"Essence",
+            Origin::Fractured=>"Fracturing Orb", Origin::Forgemark=>"Forgemark", Origin::Bloodmark=>"Bloodmark", Origin::Breach=>"Breach", Origin::Desecrated=>"Desecrated", Origin::Essence=>"Essence",
             Origin::Crafted=>"Crafted", Origin::Corrupted=>"Corrupted", Origin::Enchant=>"Enchant",
             Origin::Rune=>"Rune", Origin::GrantsSkill=>"Grants Skill", Origin::Unique=>"Unique", Origin::Unknown=>"New" }
     }
@@ -164,6 +164,21 @@ impl Item {
         [("Fire", self.resistance("Fire")), ("Cold", self.resistance("Cold")),
          ("Lightning", self.resistance("Lightning")), ("Chaos", self.resistance("Chaos"))]
     }
+    /// Fractured source labels in display order, deduplicated:
+    /// Fracturing Orb, Breach, Forgemark and/or Bloodmark.
+    pub fn fractured_source_labels(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for m in &self.modifiers {
+            for o in m.all_origins() {
+                if matches!(o, Origin::Fractured | Origin::Breach
+                    | Origin::Forgemark | Origin::Bloodmark)
+                    && !out.contains(&o.label()) {
+                    out.push(o.label());
+                }
+            }
+        }
+        out
+    }
     /// Socketed runes of OUR item for quick view / overlay
     /// circles, duplicates kept (2x Perfect Iron Rune). Exact
     /// provenance names win; otherwise the combined effect line
@@ -283,8 +298,9 @@ fn origins_of(line: &str) -> Vec<Origin> {
     let mut out = Vec::new();
     // Order is display order: desecrated bone before fractured orb.
     for (tag, origin) in [("(desecrated)", Origin::Desecrated),
-        ("(bloodmark)", Origin::Bloodmark), ("(bloodforged)", Origin::Bloodmark),
-        ("(forgemark)", Origin::Forgemark),
+        ("(bloodmark)", Origin::Bloodmark), ("(bloodmarked)", Origin::Bloodmark),
+        ("(bloodforged)", Origin::Bloodmark),
+        ("(forgemark)", Origin::Forgemark), ("(forgemarked)", Origin::Forgemark),
         ("(fractured)", Origin::Fractured), ("(essence)", Origin::Essence),
         ("(crafted)", Origin::Crafted), ("(corrupted)", Origin::Corrupted),
         ("(enchant)", Origin::Enchant), ("(implicit)", Origin::Implicit),
@@ -332,6 +348,7 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
     // material icon, never plain fractured yellow (Leonardo).
     if lower.contains("bloodmark") || lower.contains("bloodforged") { origins.push(Origin::Bloodmark); }
     if lower.contains("forgemark") { origins.push(Origin::Forgemark); }
+    if lower.contains("breach") && lower.contains("fractured") { origins.push(Origin::Breach); }
     if lower.contains("fractured") { origins.push(Origin::Fractured); }
     if lower.contains("essence") { origins.push(Origin::Essence); }
     if lower.contains("crafted") { origins.push(Origin::Crafted); }
@@ -656,6 +673,37 @@ pub fn parse_item(text: &str) -> Item {
                 origins.retain(|o| *o != Origin::Crafted);
                 if !origins.contains(&Origin::Essence) { origins.push(Origin::Essence); }
             }
+            // Fractured source identification (Leonardo): the
+            // placeholder itself reads Forgemark / Bloodmarked by
+            // X before reforge, a Bloodforged result carries the
+            // exclusive affix name "of Blood", and +20 Maximum
+            // Quality is Essence of the Breach fractured in 1.0.
+            // Plain single fractured left over is Fracturing Orb.
+            let clean_lower = clean.to_lowercase();
+            let header_affix = header.as_ref().and_then(|h| h.affix.as_deref());
+            if clean_lower.starts_with("bloodmarked by")
+                || header_affix == Some("of Blood") {
+                origins.retain(|o| *o != Origin::Fractured);
+                if !origins.contains(&Origin::Bloodmark) {
+                    origins.push(Origin::Bloodmark);
+                }
+            } else if matches!(clean_lower.as_str(),
+                "forgemark" | "greater forgemark" | "perfect forgemark"
+                | "upgrading forgemark") {
+                origins.retain(|o| *o != Origin::Fractured);
+                if !origins.contains(&Origin::Forgemark) {
+                    origins.push(Origin::Forgemark);
+                }
+            }
+            if clean_lower.contains("maximum quality")
+                && origins.iter().any(|o| matches!(o,
+                    Origin::Fractured | Origin::Essence | Origin::Crafted)) {
+                origins.retain(|o| !matches!(o,
+                    Origin::Fractured | Origin::Essence | Origin::Crafted));
+                if !origins.contains(&Origin::Breach) {
+                    origins.push(Origin::Breach);
+                }
+            }
             // 1.0 marks replace plain fractured display: a
             // Forgemark/Bloodmark mod is red with its material
             // icon, never yellow Fracturing Orb (Ghoul Chant).
@@ -664,7 +712,7 @@ pub fn parse_item(text: &str) -> Item {
             }
             origins.sort_by_key(|o| match o {
                 Origin::Forgemark | Origin::Bloodmark => 0,
-                Origin::Desecrated => 1, Origin::Essence => 2,
+                Origin::Desecrated => 1, Origin::Essence | Origin::Breach => 2,
                 Origin::Fractured => 3, _ => 4 });
             let mut origin = origins[0].clone();
             let known = KNOWN.iter().any(|k| clean.contains(k));
@@ -718,7 +766,8 @@ pub fn parse_item(text: &str) -> Item {
             let special_off = !is_flat_mana && !is_chaos_resistance
                 && origins.iter().any(|o| matches!(o,
                 Origin::Crafted | Origin::Essence | Origin::Forgemark
-                | Origin::Bloodmark | Origin::Fractured | Origin::Rune));
+                | Origin::Bloodmark | Origin::Breach | Origin::Fractured
+                | Origin::Rune));
             let is_resistance = clean.contains("Resistance") && !special_off;
             // Bramble Claw gloves (Leonardo v0.1.43): Withered
             // Magnitude implicit, leech and gain-on-kill ANDed
@@ -811,7 +860,8 @@ pub fn parse_item(text: &str) -> Item {
             let socketable = if origins.contains(&Origin::Rune) {
                 crate::socketables::socketable_name_for_effect(&clean).map(String::from)
             } else { None };
-            let essence = if origins.contains(&Origin::Essence) {
+            let essence = if origins.contains(&Origin::Essence)
+                || origins.contains(&Origin::Breach) {
                 crate::essences::essence_for_mod(&clean).map(String::from)
             } else { None };
             let display_name = if tablet_uses {
@@ -834,6 +884,28 @@ pub fn parse_item(text: &str) -> Item {
                 socketable,
                 essence,
             });
+        }
+    }
+    // More than one fractured modifier can only come from one
+    // reforge batch: Fracturing Orb and Essence of the Breach
+    // each fracture one mod and block every other fracture
+    // source. Plain fractured lines beside another fractured
+    // source are therefore Forgemark results, red, never the
+    // yellow Fracturing Orb (Leonardo).
+    let fractured_count = item.modifiers.iter().filter(|m|
+        m.all_origins().iter().any(|o| matches!(o,
+            Origin::Fractured | Origin::Forgemark | Origin::Bloodmark
+            | Origin::Breach))).count();
+    if fractured_count > 1 {
+        for m in &mut item.modifiers {
+            if m.has_origin(&Origin::Fractured) {
+                for o in &mut m.origins {
+                    if *o == Origin::Fractured { *o = Origin::Forgemark; }
+                }
+                if m.origin == Origin::Fractured {
+                    m.origin = Origin::Forgemark;
+                }
+            }
         }
     }
     // Caster catalyst quality past the cap (Essence of the
@@ -1071,16 +1143,35 @@ mod tests {
         let t = "Item Class: Amulets\nRarity: Rare\nX\nSolar Amulet\n--------\nItem Level: 82\n--------\n+2 to Level of all Spell Skills (desecrated)\n+20% to Maximum Quality (essence)";
         let it = parse_item(t);
         assert_eq!(it.modifiers[0].origin, Origin::Desecrated);
-        assert_eq!(it.modifiers[1].origin, Origin::Essence);
+        assert_eq!(it.modifiers[1].origin, Origin::Breach);
     }
 
 
     #[test] fn woe_beads_essence_fractured_and_desecrated_fractured() {
         let t = "Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Fractured Crafted Prefix Modifier }\n+20% to Maximum Quality\n{ Desecrated Fractured Suffix Modifier (Tier: 1) }\n+40(36-40)% to Fire Resistance";
         let it = parse_item(t);
-        assert_eq!(it.modifiers[0].all_origins(), vec![Origin::Essence, Origin::Fractured]);
+        assert_eq!(it.modifiers[0].all_origins(), vec![Origin::Breach]);
         assert_eq!(it.modifiers[0].essence.as_deref(), Some("Essence of the Breach"));
-        assert_eq!(it.modifiers[1].all_origins(), vec![Origin::Desecrated, Origin::Fractured]);
+        // Two fractured sources only come from one reforge batch.
+        assert_eq!(it.modifiers[1].all_origins(), vec![Origin::Desecrated, Origin::Forgemark]);
+    }
+    #[test] fn fractured_source_orb_breach_forgemark_bloodmark() {
+        // Leonardo: identify whether fractured came from
+        // Fracturing Orb, Breach, Forgemark or Bloodmark, with
+        // Forgemark/Bloodmark red.
+        let orb = parse_item("Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 80\n--------\n{ Fractured Suffix Modifier \"of Vanquishing\" (Tier: 4) }\nGain 38(29-40) Life per enemy killed\n--------\nFractured Item");
+        assert_eq!(orb.fractured_source_labels(), vec!["Fracturing Orb"]);
+        assert_eq!(crate::design::origin_color("Fracturing Orb"), (0xf2, 0xc9, 0x4c));
+        let marks = parse_item("Item Class: Staves\nRarity: Rare\nX\nVoltaic Staff\n--------\nItem Level: 80\n--------\nForgemark (fractured)\nBloodmarked by Komaki (fractured)\n--------\nFractured Item");
+        assert_eq!(marks.modifiers[0].origin, Origin::Forgemark);
+        assert_eq!(marks.modifiers[1].origin, Origin::Bloodmark);
+        assert_eq!(crate::design::origin_color("Forgemark"), (0xff, 0x6b, 0x6b));
+        assert_eq!(crate::design::origin_color("Bloodmark"), (0xff, 0x6b, 0x6b));
+        let blood = parse_item("Item Class: Staves\nRarity: Rare\nX\nVoltaic Staff\n--------\nItem Level: 80\n--------\n{ Fractured Suffix Modifier \"of Blood\" }\nPhysical Spell Hits inflict Bleeding\n--------\nFractured Item");
+        assert_eq!(blood.modifiers[0].origin, Origin::Bloodmark);
+        let multi = parse_item("Item Class: Rings\nRarity: Rare\nX\nTopaz Ring\n--------\nItem Level: 80\n--------\n{ Fractured Suffix Modifier (Tier: 4) }\n13(13-14)% increased Cast Speed\n{ Fractured Suffix Modifier (Tier: 2) }\n+40(36-40)% to Fire Resistance\n--------\nFractured Item");
+        assert!(multi.modifiers.iter().all(|m| m.origin == Origin::Forgemark));
+        assert_eq!(multi.fractured_source_labels(), vec!["Forgemark"]);
     }
     #[test] fn the_vertex_corruption_enhancement_header_is_metadata() {
         // Leonardo v0.1.17: { Corruption Enhancement } became a New

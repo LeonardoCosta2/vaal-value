@@ -32,6 +32,9 @@ pub struct ListingItem {
     /// Tier per modifier line from trade extended.mods, so the
     /// preview shows the listing tier beside ours.
     #[serde(default)] pub mod_tiers: Vec<(String, u8)>,
+    /// Fractured source per line from trade flags/hash/affix:
+    /// Fracturing Orb, Breach, Forgemark or Bloodmark.
+    #[serde(default)] pub mod_origins: Vec<(String, String)>,
 }
 impl ListingItem {
     /// Non-implicit modifier lines in display order.
@@ -59,7 +62,28 @@ impl ListingItem {
     /// Origin label of a listing modifier line, for quick view
     /// colors and icons (Desecrated green, Fractured red, ...).
     pub fn origin_of(&self, line: &str) -> Option<&'static str> {
-        for (label, group) in [("Fractured", &self.fractured_mods),
+        if let Some((_, label)) = self.mod_origins.iter()
+            .find(|(l, _)| l == line) {
+            return Some(match label.as_str() {
+                "Forgemark" => "Forgemark",
+                "Bloodmark" => "Bloodmark",
+                "Breach" => "Breach",
+                _ => "Fracturing Orb",
+            });
+        }
+        let lower = line.to_lowercase();
+        if lower.starts_with("bloodmarked by") { return Some("Bloodmark"); }
+        if matches!(lower.as_str(), "forgemark" | "greater forgemark"
+            | "perfect forgemark" | "upgrading forgemark") {
+            return Some("Forgemark");
+        }
+        if self.fractured_mods.iter().any(|l| l == line) {
+            if lower.contains("maximum quality") { return Some("Breach"); }
+            // Multiple fractured mods only come from one reforge.
+            if self.fractured_mods.len() > 1 { return Some("Forgemark"); }
+            return Some("Fracturing Orb");
+        }
+        for (label, group) in [("Fracturing Orb", &self.fractured_mods),
             ("Desecrated", &self.desecrated_mods),
             ("Crafted", &self.crafted_mods),
             ("Enchant", &self.enchant_mods),
