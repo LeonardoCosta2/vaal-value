@@ -797,25 +797,103 @@ fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Respo
     resp
 }
 
-/// Send a chat command: clipboard + Enter, Ctrl+V, Enter. Windows only;
-/// the key press is the user's explicit trigger, nothing sends alone.
+/// Chat macro timing (v0.1.81): Leonardo could watch the old
+/// 60ms + 60ms version open the chat. Keep only the smallest
+/// pauses the game needs to focus chat and register the paste,
+/// and send each key group as one Win32 SendInput batch instead
+/// of initializing Enigo and issuing every key separately.
+const CHAT_OPEN_DELAY_MS: u64 = 12;
+const CHAT_PASTE_DELAY_MS: u64 = 4;
+const VK_RETURN: u16 = 0x0D;
+const VK_CONTROL: u16 = 0x11;
+const VK_V: u16 = 0x56;
+const CHAT_OPEN_KEYS: &[(u16, bool)] = &[(VK_RETURN, false), (VK_RETURN, true)];
+const CHAT_PASTE_KEYS: &[(u16, bool)] = &[
+    (VK_CONTROL, false), (VK_V, false), (VK_V, true), (VK_CONTROL, true),
+];
+const CHAT_SEND_KEYS: &[(u16, bool)] = &[(VK_RETURN, false), (VK_RETURN, true)];
+
+#[cfg(windows)]
+fn send_key_batch(keys: &[(u16, bool)]) -> u32 {
+    #[repr(C)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        _pad: u32,
+        dw_extra_info: usize,
+    }
+    #[repr(C)]
+    struct Input {
+        kind: u32,
+        _pad: u32,
+        ki: KeybdInput,
+        // INPUT's union is sized by MOUSEINPUT on Windows.
+        _tail: [u64; 1],
+    }
+    const INPUT_KEYBOARD: u32 = 1;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const _: () = assert!(std::mem::size_of::<Input>() == 40);
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
+        fn MapVirtualKeyW(code: u32, map_type: u32) -> u32;
+    }
+    let inputs: Vec<Input> = keys.iter().map(|&(vk, key_up)| Input {
+        kind: INPUT_KEYBOARD,
+        _pad: 0,
+        ki: KeybdInput {
+            w_vk: vk,
+            // Scan code too: games reading raw input can ignore a
+            // virtual-key-only synthetic event.
+            w_scan: unsafe { MapVirtualKeyW(vk as u32, 0) as u16 },
+            dw_flags: if key_up { KEYEVENTF_KEYUP } else { 0 },
+            time: 0,
+            _pad: 0,
+            dw_extra_info: 0,
+        },
+        _tail: [0],
+    }).collect();
+    unsafe {
+        SendInput(inputs.len() as u32, inputs.as_ptr(),
+                  std::mem::size_of::<Input>() as i32)
+    }
+}
+
+/// Send a chat command: clipboard first, then Enter, Ctrl+V and
+/// Enter in three immediate SendInput batches. Windows only; the
+/// key press is the user's explicit trigger, nothing sends alone.
 fn send_chat_command(text: &str) {
+    let started = std::time::Instant::now();
     if let Ok(mut clip) = arboard::Clipboard::new() {
         let _ = clip.set_text(text.to_string());
     }
     #[cfg(windows)]
     {
-        use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
-        if let Ok(mut enigo) = Enigo::new(&EnigoSettings::default()) {
-            let _ = enigo.key(Key::Return, Direction::Click);
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            let _ = enigo.key(Key::Control, Direction::Press);
-            let _ = enigo.key(Key::Unicode('v'), Direction::Click);
-            let _ = enigo.key(Key::Control, Direction::Release);
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            let _ = enigo.key(Key::Return, Direction::Click);
-        }
+        // Precise short wait: Windows thread sleep rounds a few
+        // milliseconds up to the timer tick, which is exactly the
+        // visible pause Leonardo saw. Spinning this dedicated
+        // macro thread for at most 16ms total costs nothing.
+        let wait_ms = |ms: u64| {
+            let until = std::time::Instant::now()
+                + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        };
+        let opened = send_key_batch(CHAT_OPEN_KEYS);
+        wait_ms(CHAT_OPEN_DELAY_MS);
+        let pasted = send_key_batch(CHAT_PASTE_KEYS);
+        wait_ms(CHAT_PASTE_DELAY_MS);
+        let sent = send_key_batch(CHAT_SEND_KEYS);
+        log(&format!(
+            "chat command macro sent open={opened}/{} paste={pasted}/{} send={sent}/{} elapsed_ms={}",
+            CHAT_OPEN_KEYS.len(), CHAT_PASTE_KEYS.len(), CHAT_SEND_KEYS.len(),
+            started.elapsed().as_millis()));
     }
+    #[cfg(not(windows))]
+    let _ = started;
 }
 
 
@@ -5284,6 +5362,20 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod embedded_icon_tests {
+    #[test] fn chat_macro_is_batched_and_nearly_instant() {
+        // Regression for Leonardo watching F5 open the chat:
+        // fixed pauses stay far below one visible beat, and the
+        // whole macro is only three batched key groups.
+        assert!(super::CHAT_OPEN_DELAY_MS + super::CHAT_PASTE_DELAY_MS <= 16);
+        assert_eq!(super::CHAT_OPEN_KEYS,
+                   &[(super::VK_RETURN, false), (super::VK_RETURN, true)]);
+        assert_eq!(super::CHAT_PASTE_KEYS, &[
+            (super::VK_CONTROL, false), (super::VK_V, false),
+            (super::VK_V, true), (super::VK_CONTROL, true),
+        ]);
+        assert_eq!(super::CHAT_SEND_KEYS, super::CHAT_OPEN_KEYS);
+    }
+
     #[test] fn origin_icons_decode() {
         for (name, bytes) in [
             ("desecrated", include_bytes!("../../assets/origin/desecrated.png").as_slice()),
