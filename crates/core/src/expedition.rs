@@ -77,10 +77,14 @@ pub const PILLAR_NAMES: &[&str] = &[
     // Expedition core.
     "Verisium", "Exceptional Verisium", "Liquid Verisium",
     "Expedition Logbook", "Expedition Tablet",
-    "Medved's Saga", "Olroth's Saga", "Uhtred's Saga",
+    "Shattered Triskelion", "The Triskelion Reforged",
+    "Aldur's Saga", "Medved's Saga", "Olroth's Saga", "Uhtred's Saga",
     "Vorana's Saga", "Medved's Crest of the Circle",
     "Vorana's Crest of the Scythe", "Uhtred's Crest of the Chalice",
     "Olroth's Crest of the Sun",
+    // Starlit Ore, every tier.
+    "Starlit Ore", "Venerable Starlit Ore", "Revered Starlit Ore",
+    "Veridical Starlit Ore", "Warding Starlit Ore",
     // Permanent Boons: unpriced, always worth taking once.
     "Olroth's Boon", "Uhtred's Boon", "Vorana's Boon",
     "Medved's Boon",
@@ -92,9 +96,24 @@ pub const PILLAR_NAMES: &[&str] = &[
     "Passion of Aldur", "Ire of Aldur",
     "Lesser Ward Rune", "Ward Rune", "Greater Ward Rune",
     "Lesser Charging Rune", "Charging Rune", "Greater Charging Rune",
-    "Masterwork Rune", "Rune of Heart", "Rune of Glancing",
-    "Rune of Stability", "Rune of Hollowing",
-    "Rune of Annihilation", "Rune of Protection",
+    "Masterwork Rune",
+    // Every named rune in Leonardo's Expedition screenshots.
+    "Rune of Renown", "Rune of Accumulation", "Rune of Foundations",
+    "Rune of the Prism", "Rune of the Blossom", "Rune of Consistency",
+    "Rune of Reach", "Rune of Vital Flame", "Rune of Confrontation",
+    "Ancient Rune of Extraction", "Ancient Rune of Blades",
+    "Ancient Rune of Mechanism",
+    "Warding Rune of Reinforcement", "Warding Rune of Protection",
+    "Warding Rune of Disintegration", "Warding Rune of Desperation",
+    "Warding Rune of Symbiosis", "Warding Rune of Courage",
+    "Warding Rune of Stability", "Warding Rune of Glancing",
+    "Warding Rune of Heart", "Warding Rune of Nourishment",
+    "Warding Rune of Annihilation", "Warding Rune of Armature",
+    "Warding Rune of Obsession", "Warding Rune of Equinox",
+    "Warding Rune of Salvaging", "Warding Rune of Bodyguards",
+    "Warding Rune of Hollowing",
+    "Emergent Vigour", "Emergent Possibility", "Emergent Protection",
+    "Emergent Instinct",
     // Fluxes.
     "Perfect Flux", "Void Flux", "Chilling Flux", "Blazing Flux",
     "Crackling Flux", "Thaumaturgic Flux",
@@ -154,6 +173,42 @@ pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
                     format!("uncut-{kind}-gem-{l}")),
         None => (format!("Uncut {kind_label} Gem"),
                  format!("uncut-{kind}-gem")),
+    };
+    let unit_divine = rates.iter()
+        .find(|r| r.id == id || r.name == name)
+        .map(|r| r.divine).filter(|v| *v > 0.0);
+    Some(PillarReward { name, id, quantity, unit_divine })
+}
+
+/// Thaumaturgic Flux prices by level like uncut gems:
+/// "Thaumaturgic Flux (Level 20)" is its own exchange item,
+/// id thaumaturgic-flux-20, and the level is never quantity.
+/// OCR often wraps "(Level 20)" onto the next line; the caller
+/// joins that before matching.
+pub fn parse_flux_reward(line: &str, rates: &[NamedRate])
+    -> Option<PillarReward> {
+    if !normalize_ocr(line).contains("thaumaturgicflux") { return None; }
+    let lower = line.to_lowercase();
+    let mut level: Option<u32> = None;
+    if let Some(pos) = lower.find("level") {
+        let digits: String = lower[pos + 5..].chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit()).collect();
+        level = digits.parse().ok().filter(|l| (5..=20).contains(l));
+    }
+    let mut qty_line = lower.clone();
+    if let Some(pos) = qty_line.find("level") {
+        let tail: String = qty_line[pos..].chars()
+            .take_while(|c| c.is_ascii_alphabetic() || c.is_whitespace()
+                || c.is_ascii_digit()).collect();
+        qty_line = qty_line.replacen(&tail, " ", 1);
+    }
+    let quantity = parse_quantity(&qty_line);
+    let (name, id) = match level {
+        Some(l) => (format!("Thaumaturgic Flux (Level {l})"),
+                    format!("thaumaturgic-flux-{l}")),
+        None => ("Thaumaturgic Flux".to_string(),
+                 "thaumaturgic-flux".to_string()),
     };
     let unit_divine = rates.iter()
         .find(|r| r.id == id || r.name == name)
@@ -281,13 +336,33 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
         l.contains("remnant") || l.contains("pillar")
             || l.contains("choose") || l.contains("reward")
     };
-    for line in ocr_text.lines() {
+    // OCR wraps "(Level 20)" under Thaumaturgic Flux / uncut
+    // gems: join a bare level line onto the previous line so
+    // the level prices the variant and never reads as quantity.
+    let mut lines: Vec<String> = Vec::new();
+    for raw in ocr_text.lines() {
+        let t = raw.trim().to_lowercase();
+        let bare = t.trim_matches(|c| c == '(' || c == ')');
+        let bare_level = bare.strip_prefix("level")
+            .map(|rest| rest.trim().chars().all(|c| c.is_ascii_digit())
+                && rest.trim().chars().any(|c| c.is_ascii_digit()))
+            .unwrap_or(false);
+        if bare_level {
+            if let Some(prev) = lines.last_mut() {
+                prev.push(' '); prev.push_str(raw.trim()); continue;
+            }
+        }
+        lines.push(raw.to_string());
+    }
+    for line in &lines {
+        let line = line.as_str();
         if is_chrome(line) { continue; }
         let norm_line = normalize_ocr(line);
         if norm_line.len() < 4 { continue; }
         // Uncut gems price by level, never as a generic row
         // and never with the level counted as quantity.
-        if let Some(reward) = parse_uncut_reward(line, rates) {
+        if let Some(reward) = parse_uncut_reward(line, rates)
+            .or_else(|| parse_flux_reward(line, rates)) {
             if let Some(existing) = found.iter_mut()
                 .find(|r| r.id == reward.id) {
                 existing.quantity = existing.quantity.max(reward.quantity);
@@ -476,6 +551,78 @@ mod tests {
         assert_eq!(rewards[2].name, "Uncut Support Gem (Level 5)");
         assert_eq!(rewards[2].quantity, 2);
         assert_eq!(rewards[2].total_divine(), Some(1.0));
+    }
+
+    #[test] fn all_expedition_screenshot_items_recognized() {
+        // Leonardo screenshots: fluxes, logbook, triskelions,
+        // every saga, verisium, crests, alloys, starlit ores
+        // and the named Aldur runes all recognize by OCR name,
+        // priced live or by exchange fallback, never missing.
+        for name in [
+            "Blazing Flux", "Chilling Flux", "Crackling Flux",
+            "Void Flux", "Perfect Flux", "Expedition Logbook",
+            "Shattered Triskelion", "The Triskelion Reforged",
+            "Aldur's Saga", "Medved's Saga", "Vorana's Saga",
+            "Uhtred's Saga", "Olroth's Saga", "Verisium",
+            "Exceptional Verisium", "Liquid Verisium",
+            "Medved's Crest of the Circle",
+            "Vorana's Crest of the Scythe",
+            "Uhtred's Crest of the Chalice",
+            "Olroth's Crest of the Sun",
+            "Runic Alloy", "Adaptive Alloy", "Protective Alloy",
+            "Expansive Alloy", "Swift Alloy", "Cyclonic Alloy",
+            "Prismatic Alloy", "Mystic Alloy", "Sovereign Alloy",
+            "Celestial Alloy", "Transcendent Alloy",
+            "The Runebinder's Alloy", "The Runefather's Alloy",
+            "Starlit Ore", "Venerable Starlit Ore",
+            "Revered Starlit Ore", "Veridical Starlit Ore",
+            "Warding Starlit Ore",
+            "Rune of Renown", "Rune of Accumulation",
+            "Rune of Foundations", "Rune of the Prism",
+            "Rune of the Blossom", "Rune of Consistency",
+            "Rune of Reach", "Rune of Vital Flame",
+            "Rune of Confrontation", "Ancient Rune of Extraction",
+            "Ancient Rune of Blades", "Ancient Rune of Mechanism",
+            "Warding Rune of Reinforcement",
+            "Warding Rune of Protection",
+            "Warding Rune of Disintegration",
+            "Warding Rune of Desperation",
+            "Warding Rune of Symbiosis", "Warding Rune of Courage",
+            "Warding Rune of Stability", "Warding Rune of Glancing",
+            "Warding Rune of Heart", "Warding Rune of Nourishment",
+            "Warding Rune of Annihilation",
+            "Warding Rune of Armature", "Warding Rune of Obsession",
+            "Warding Rune of Equinox", "Warding Rune of Salvaging",
+            "Warding Rune of Bodyguards", "Warding Rune of Hollowing",
+            "Serle's Triumph", "Cadigan's Epiphany",
+            "Astrid's Creativity", "Emergent Vigour",
+            "Emergent Possibility", "Emergent Protection",
+            "Emergent Instinct", "Uhtred's Sidereus", "Kolr's Hunt",
+            "Vorana's Carnage", "Thrud's Might", "Medved's Tending",
+            "Katla's Gloom", "Aldur's Legacy", "Passion of Aldur",
+            "Breath of Aldur", "Ire of Aldur", "Betrayal of Aldur",
+        ] {
+            let rewards = match_rewards(name, &rates());
+            assert_eq!(rewards.len(), 1, "{name}: {rewards:?}");
+            assert_eq!(rewards[0].name, name, "{name}");
+            assert!(!rewards[0].id.is_empty(), "{name}");
+        }
+    }
+
+    #[test] fn thaumaturgic_flux_prices_by_level_wrapped_ocr() {
+        let mut all = rates();
+        all.push(NamedRate { name: "Thaumaturgic Flux (Level 20)".into(),
+            id: "thaumaturgic-flux-20".into(), divine: 0.05 });
+        // Level wrapped onto its own OCR line, as in game.
+        let ocr = "Thaumaturgic Flux\n(Level 20)\nAldur's Saga";
+        let rewards = match_rewards(ocr, &all);
+        let flux = rewards.iter()
+            .find(|r| r.name.contains("Thaumaturgic")).unwrap();
+        assert_eq!(flux.name, "Thaumaturgic Flux (Level 20)");
+        assert_eq!(flux.id, "thaumaturgic-flux-20");
+        assert_eq!(flux.quantity, 1);
+        assert_eq!(flux.total_divine(), Some(0.05));
+        assert!(rewards.iter().any(|r| r.name == "Aldur's Saga"));
     }
 
     #[test] fn unrelated_screen_recognizes_nothing() {
