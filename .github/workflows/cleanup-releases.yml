@@ -1,0 +1,121 @@
+name: Cleanup old releases
+
+# Manual cleanup: Actions tab, "Cleanup old releases", "Run workflow".
+# It can also be triggered without the GitHub UI by pushing a tag named
+# cleanup-releases-<anything>, for example cleanup-releases-2026-12-25.
+# That trigger tag deletes itself at the end of the run.
+# Only releases are deleted. Git tags stay unless delete_tags is checked.
+on:
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: "How many of the newest releases to keep"
+        type: number
+        required: true
+        default: 1
+      delete_tags:
+        description: "Also delete the git tags of the removed releases"
+        type: boolean
+        required: true
+        default: false
+      dry_run:
+        description: "Only list what would be deleted, delete nothing"
+        type: boolean
+        required: true
+        default: false
+  push:
+    tags:
+      - "cleanup-releases-*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cleanup-releases
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete every release except the newest ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP_INPUT: ${{ inputs.keep }}
+          DELETE_TAGS_INPUT: ${{ inputs.delete_tags }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          keep="${KEEP_INPUT:-1}"
+          delete_tags="${DELETE_TAGS_INPUT:-false}"
+          dry_run="${DRY_RUN_INPUT:-false}"
+
+          case "$keep" in
+            ''|*[!0-9]*)
+              echo "::error::keep must be a whole number, got: $keep"
+              exit 1
+              ;;
+          esac
+          if [ "$keep" -lt 1 ]; then
+            echo "::error::keep must be at least 1, the latest release is never deleted"
+            exit 1
+          fi
+
+          # All releases, newest first. --paginate prints one JSON array per
+          # page, so jq -s flattens the pages into a single sorted list.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -s '[.[][]] | sort_by(.created_at) | reverse' > releases.json
+
+          total="$(jq 'length' releases.json)"
+          echo "Found $total release(s), keeping the newest $keep, dry_run=$dry_run, delete_tags=$delete_tags"
+          echo "Keeping:"
+          jq -r --argjson keep "$keep" '.[:$keep][] | "  \(.tag_name)  \(.name // "")  \(.created_at)"' releases.json
+
+          deleted=0
+          while IFS="$(printf '\t')" read -r id tag name; do
+            [ -n "$id" ] || continue
+            if [ "$dry_run" = "true" ]; then
+              echo "Would delete release $tag ($name)"
+              continue
+            fi
+            echo "Deleting release $tag ($name)"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" --silent
+            deleted=$((deleted + 1))
+            if [ "$delete_tags" = "true" ] && [ -n "$tag" ]; then
+              case "$tag" in
+                untagged-*) ;;
+                *)
+                  if gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" --silent; then
+                    echo "Deleted tag $tag"
+                  else
+                    echo "::warning::Could not delete tag $tag"
+                  fi
+                  ;;
+              esac
+            fi
+          done <<EOF
+          $(jq -r --argjson keep "$keep" '.[$keep:][] | [.id, .tag_name, (.name // "")] | @tsv' releases.json)
+          EOF
+
+          # A cleanup-releases-* trigger tag removes itself, so triggering a
+          # cleanup never leaves a stray tag behind.
+          case "$GITHUB_REF" in
+            refs/tags/cleanup-releases-*)
+              if [ "$dry_run" != "true" ]; then
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$GITHUB_REF_NAME" --silent \
+                  || echo "::warning::Could not delete trigger tag $GITHUB_REF_NAME"
+              fi
+              ;;
+          esac
+
+          {
+            echo "## Cleanup old releases"
+            echo ""
+            echo "- Releases found: $total"
+            echo "- Kept newest: $keep"
+            echo "- Deleted: $deleted"
+            echo "- Dry run: $dry_run"
+            echo "- Tags deleted too: $delete_tags"
+          } >> "$GITHUB_STEP_SUMMARY"

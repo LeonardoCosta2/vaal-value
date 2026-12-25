@@ -118,6 +118,8 @@ Binary: `target/release/vaal-value.exe`.
 
 The Inno Setup script lives in `installer/vaal-value.iss`. GitHub Actions in `.github/workflows/release.yml` runs tests and builds the Windows installer on release tags, publishing `VaalValue-Setup-<version>.exe`. The installer registers in Installed apps and Control Panel with the Vaal Cultivation Orb icon and uninstalls cleanly.
 
+Old releases can be cleaned up in one run: GitHub, Actions, **Cleanup old releases**, **Run workflow**. It keeps the newest release by default and deletes every older one. Git tags stay unless the delete tags option is checked, and dry run only lists what would be deleted. Pushing a tag named `cleanup-releases-<anything>` runs the same cleanup and the trigger tag deletes itself.
+
 ## Art note
 
 Path of Exile art belongs to Grinding Gear Games. The Vaal Cultivation Orb icon is used as the app icon by product decision. Before any commercial release, replace it with original art in the same format or ask for permission.
