@@ -1,3 +1,7 @@
+## 0.2.5
+
+- Alt+E capture affinity reverted (Leonardo: Alt+E stopped opening, only tray left click opened). WDA_EXCLUDEFROMCAPTURE reported success while the overlay was hidden, so the after-capture show was skipped. Restored the working hide, settle, capture, always show scan from v0.2.3. Spam coalescing, previous rewards staying on screen, early poe.ninja paint and the faster one-POST query stay.
+
 ## 0.2.4
 
 - Alt+E spam coalesces into one Verisium scan (Leonardo: spamming fell back to poe.ninja, and once the panel opened checking, closed itself and reopened with the poe.ninja price). Extra presses while a scan runs now join that scan and touch nothing: no concurrent scan blanking rewards, no hide/show capture flicker, no doubled exchange POSTs into a 429. Previous rewards stay on screen while re-scanning, poe.ninja-priced rows paint as soon as OCR matches and the official exchange updates them in place, and capture excludes our window via WDA_EXCLUDEFROMCAPTURE instead of hiding it, falling back to hide/show only if Windows refuses or the first read finds under two rewards.
