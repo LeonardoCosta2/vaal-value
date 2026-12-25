@@ -294,13 +294,17 @@ fn first_number(s: &str) -> Option<f64> {
 }
 
 fn origins_of(line: &str) -> Vec<Origin> {
-    let l = line.to_lowercase();
+    // Game spellings vary: Forgemarked, Forge-marked, Reforged,
+    // Blood-marked. Normalize separators so every spelling of a
+    // reforge result is red, never plain fractured yellow.
+    let l = line.to_lowercase().replace('-', "");
     let mut out = Vec::new();
     // Order is display order: desecrated bone before fractured orb.
     for (tag, origin) in [("(desecrated)", Origin::Desecrated),
         ("(bloodmark)", Origin::Bloodmark), ("(bloodmarked)", Origin::Bloodmark),
         ("(bloodforged)", Origin::Bloodmark),
         ("(forgemark)", Origin::Forgemark), ("(forgemarked)", Origin::Forgemark),
+        ("(reforged)", Origin::Forgemark), ("(bloodforged)", Origin::Bloodmark),
         ("(fractured)", Origin::Fractured), ("(essence)", Origin::Essence),
         ("(crafted)", Origin::Crafted), ("(corrupted)", Origin::Corrupted),
         ("(enchant)", Origin::Enchant), ("(implicit)", Origin::Implicit),
@@ -338,7 +342,7 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
     // { Enhancement } (anoint), { Unique Modifier }, { Rune ... }.
     let inner = line.strip_prefix('{')?.strip_suffix('}')?.trim();
     if inner.is_empty() { return None; }
-    let lower = inner.to_lowercase();
+    let lower = inner.to_lowercase().replace('-', "").replace(' ', "");
     let mut origins: Vec<Origin> = Vec::new();
     // A mod can carry several origins at once: Woe Beads Gold Amulet
     // mod came from desecrated and is fractured (Leonardo). Collect
@@ -347,12 +351,12 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
     // 1.0 reforging marks are their own origins, red with the
     // material icon, never plain fractured yellow (Leonardo).
     if lower.contains("bloodmark") || lower.contains("bloodforged") { origins.push(Origin::Bloodmark); }
-    if lower.contains("forgemark") { origins.push(Origin::Forgemark); }
+    if lower.contains("forgemark") || lower.contains("reforged") { origins.push(Origin::Forgemark); }
     if lower.contains("breach") && lower.contains("fractured") { origins.push(Origin::Breach); }
     if lower.contains("fractured") { origins.push(Origin::Fractured); }
     if lower.contains("essence") { origins.push(Origin::Essence); }
     if lower.contains("crafted") { origins.push(Origin::Crafted); }
-    if lower.contains("corruption enhancement") || lower.contains("corruption enchantment") {
+    if lower.contains("corruptionenhancement") || lower.contains("corruptionenchantment") {
         origins.push(Origin::Corrupted);
     } else if lower.contains("enhancement") || lower.contains("enchant") {
         origins.push(Origin::Enchant);
@@ -426,7 +430,8 @@ fn default_min(value: Option<f64>, range: Option<(f64, f64)>, gain_mod: bool) ->
 /// Item state lines: chips/flags, never modifier rows.
 fn is_state_line(line: &str) -> bool {
     matches!(line, "Corrupted" | "Twice Corrupted" | "Double Corrupted"
-        | "Fractured Item" | "Mirrored" | "Sanctified" | "Split"
+        | "Fractured Item" | "Forgemarked" | "Bloodmarked" | "Reforged"
+        | "Mirrored" | "Sanctified" | "Split"
         | "Synthesised Item" | "Unidentified" | "Empty Socket")
         || (line.starts_with("Unidentified (Tier ") && line.ends_with(')'))
 }
@@ -479,6 +484,7 @@ pub fn parse_item(text: &str) -> Item {
     let mut header_lines: Vec<&str> = Vec::new();
     let mut pending: Option<BraceHeader> = None;
     let mut after_corrupted = false;
+    let mut fractured_state_source: Option<Origin> = None;
     for (si, sec) in sections.iter().enumerate() {
         // Unique flavour prose is its own separator section of
         // numberless sentences after the mods (Windscream: "The
@@ -547,6 +553,16 @@ pub fn parse_item(text: &str) -> Item {
                 pending = None; continue;
             }
             if line == "Fractured Item" { item.fractured_item = true; pending = None; continue; }
+            if matches!(line, "Forgemarked" | "Reforged") {
+                item.fractured_item = true;
+                fractured_state_source = Some(Origin::Forgemark);
+                pending = None; continue;
+            }
+            if line == "Bloodmarked" {
+                item.fractured_item = true;
+                fractured_state_source = Some(Origin::Bloodmark);
+                pending = None; continue;
+            }
             if line == "Mirrored" { item.mirrored = true; pending = None; continue; }
             if line == "Sanctified" { item.sanctified = true; pending = None; continue; }
             if line == "Desecrated" { item.desecrated_item = true; pending = None; continue; }
@@ -886,6 +902,19 @@ pub fn parse_item(text: &str) -> Item {
             });
         }
     }
+    // Item-level Forgemarked/Bloodmarked state: every plain
+    // fractured mod on it is that reforge result, red.
+    if let Some(source) = fractured_state_source {
+        for m in &mut item.modifiers {
+            if m.has_origin(&Origin::Fractured) {
+                for o in &mut m.origins {
+                    if *o == Origin::Fractured { *o = source.clone(); }
+                }
+                if m.origins.is_empty() { m.origins = vec![source.clone()]; }
+                if m.origin == Origin::Fractured { m.origin = source.clone(); }
+            }
+        }
+    }
     // More than one fractured modifier can only come from one
     // reforge batch: Fracturing Orb and Essence of the Breach
     // each fracture one mod and block every other fracture
@@ -1172,6 +1201,24 @@ mod tests {
         let multi = parse_item("Item Class: Rings\nRarity: Rare\nX\nTopaz Ring\n--------\nItem Level: 80\n--------\n{ Fractured Suffix Modifier (Tier: 4) }\n13(13-14)% increased Cast Speed\n{ Fractured Suffix Modifier (Tier: 2) }\n+40(36-40)% to Fire Resistance\n--------\nFractured Item");
         assert!(multi.modifiers.iter().all(|m| m.origin == Origin::Forgemark));
         assert_eq!(multi.fractured_source_labels(), vec!["Forgemark"]);
+    }
+    #[test] fn reforged_spellings_and_state_are_red_never_yellow() {
+        // Leonardo 2026-12-25: fractured mods always showed yellow
+        // in the overlay. Every reforge spelling and the item
+        // state line must resolve to Forgemark/Bloodmark red.
+        for header in ["{ Reforged Suffix Modifier (Tier: 4) }",
+            "{ Forge-marked Suffix Modifier (Tier: 4) }",
+            "{ Forgemarked Suffix Modifier (Tier: 4) }"] {
+            let t = format!("Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 80\n--------\n{header}\nGain 38(29-40) Life per enemy killed (fractured)\n--------\nFractured Item");
+            let it = parse_item(&t);
+            assert_eq!(it.modifiers[0].origin, Origin::Forgemark, "{header}");
+            assert!(!it.modifiers[0].has_origin(&Origin::Fractured), "{header}");
+        }
+        let state = parse_item("Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 80\n--------\n{ Fractured Suffix Modifier (Tier: 4) }\nGain 38(29-40) Life per enemy killed\n--------\nForgemarked");
+        assert_eq!(state.modifiers[0].origin, Origin::Forgemark);
+        assert_eq!(state.fractured_source_labels(), vec!["Forgemark"]);
+        let blood = parse_item("Item Class: Staves\nRarity: Rare\nX\nVoltaic Staff\n--------\nItem Level: 80\n--------\nGain 38 Life per enemy killed (blood-marked)");
+        assert_eq!(blood.modifiers[0].origin, Origin::Bloodmark);
     }
     #[test] fn the_vertex_corruption_enhancement_header_is_metadata() {
         // Leonardo v0.1.17: { Corruption Enhancement } became a New

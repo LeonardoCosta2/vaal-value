@@ -1,3 +1,11 @@
+## 0.4.25
+
+- Fractured mod colors in the overlay (Leonardo 2026-12-25, always yellow): reforge spellings Reforged, Forge-marked, Forgemarked and Blood-marked plus the Forgemarked/Bloodmarked/Reforged item state line now resolve to Forgemark/Bloodmark, and overlay mod text takes the priority origin color even when the mod starts unchecked, so Forgemark and Bloodmark read red and only a plain Fracturing Orb mod stays yellow. Quick view ours side uses the same priority instead of last origin winning.
+
+## 0.4.24
+
+- Verisium reward card exact one-row height, quick view mod name one line never wraps.
+
 ## 0.4.23
 
 - Overlay item name never truncates: it wraps whole and the item band grows by the measured name height.

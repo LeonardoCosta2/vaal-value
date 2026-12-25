@@ -664,6 +664,17 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
             };
             if !is_current(&state, generation) { log("stale check discarded after clipboard"); return; }
             let item = parse_item(&text);
+            // Fractured source proof: log the raw clipboard lines
+            // that carry the source, so a yellow-instead-of-red
+            // report is measured from his PC, never guessed.
+            let fractured_lines: Vec<&str> = text.lines().map(|l| l.trim())
+                .filter(|l| { let l = l.to_lowercase();
+                    l.contains("fractur") || l.contains("forgemark")
+                    || l.contains("bloodmark") || l.contains("bloodforged")
+                    || l.contains("reforged") }).collect();
+            if !fractured_lines.is_empty() {
+                log(&format!("fractured clipboard lines: {fractured_lines:?}"));
+            }
             log(&format!("parsed item: {} ({}) mods=[{}]", item.name, item.base,
                 item.modifiers.iter().map(|m| format!("{}:{}{}", m.all_origins().iter().map(|o| o.label()).collect::<Vec<_>>().join("+"), m.name,
                     if m.enabled { "" } else { " (off)" }))
@@ -5118,10 +5129,22 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             Origin::Fractured | Origin::Forgemark | Origin::Bloodmark | Origin::Breach | Origin::Desecrated | Origin::Essence
             | Origin::Corrupted | Origin::Rune | Origin::Crafted
             | Origin::Enchant));
+        // Origin color by priority, not m.origin: a Forgemark or
+        // Bloodmark mod must read red in the overlay even when it
+        // starts unchecked, never plain fractured yellow
+        // (Leonardo 2026-12-25).
+        let priority_origin = m.all_origins().into_iter().min_by_key(|o| match o {
+            Origin::Forgemark | Origin::Bloodmark => 0,
+            Origin::Breach => 1, Origin::Desecrated => 2,
+            Origin::Essence => 3, Origin::Fractured => 4,
+            Origin::Corrupted => 5, Origin::Crafted => 6,
+            Origin::Enchant => 7, Origin::Rune => 8, _ => 9 });
         let rest = if let Some(name) = &m.socketable {
             col(socketables::socketable_color(name))
+        } else if special {
+            col(d::origin_color(priority_origin.as_ref()
+                .map(|o| o.label()).unwrap_or(m.origin.label())))
         } else if !m.enabled { col(d::ORIGIN_COLOR) }
-            else if special { col(d::origin_color(m.origin.label())) }
             else { col(d::MOD_LINE_COLOR) };
         let reserve = if m.tier.is_some() { 42.0 } else { 0.0 };
         // Granted skill: icon on the SAME line as the name and
@@ -5204,7 +5227,8 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 } else if let Some(a) = &m.affix {
                     let prefix = if is_pseudo { "" } else { " \u{b7} " };
                     ui.label(txt(&format!("{prefix}{a}"), d::ORIGIN_SIZE,
-                        col(d::origin_color(m.origin.label()))));
+                        col(d::origin_color(priority_origin.as_ref()
+                            .map(|o| o.label()).unwrap_or(m.origin.label())))));
                 }
                 if let Some((lo, hi)) = m.range {
                     ui.label(txt(&format!(" \u{b7} range {lo:.0} to {hi:.0}"),
@@ -5739,7 +5763,12 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                                         image_fit(ui, 18.0, tex);
                                         ui.add_space(4.0);
                                     }
-                                    if !matches!(o, Origin::Prefix | Origin::Suffix | Origin::Implicit) {
+                                    // Forgemark/Bloodmark red wins
+                                    // over plain fractured yellow.
+                                    if matches!(o, Origin::Forgemark | Origin::Bloodmark) {
+                                        line_color = col(d::origin_color(o.label()));
+                                    } else if !matches!(o, Origin::Prefix | Origin::Suffix | Origin::Implicit)
+                                        && line_color == col(d::MOD_LINE_COLOR) {
                                         line_color = col(d::origin_color(o.label()));
                                     }
                                 }
