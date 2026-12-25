@@ -33,7 +33,8 @@ pub struct ListingItem {
     /// preview shows the listing tier beside ours.
     #[serde(default)] pub mod_tiers: Vec<(String, u8)>,
     /// Fractured source per line from trade flags/hash/affix:
-    /// Fracturing Orb, Breach, Forgemark or Bloodmark.
+    /// Fractured (no source proof), Breach, Forgemark or
+    /// Bloodmark.
     #[serde(default)] pub mod_origins: Vec<(String, String)>,
 }
 impl ListingItem {
@@ -68,7 +69,7 @@ impl ListingItem {
                 "Forgemark" => "Forgemark",
                 "Bloodmark" => "Bloodmark",
                 "Breach" => "Breach",
-                _ => "Fracturing Orb",
+                _ => "Fractured",
             });
         }
         let lower = line.to_lowercase();
@@ -81,9 +82,9 @@ impl ListingItem {
             if lower.contains("maximum quality") { return Some("Breach"); }
             // Multiple fractured mods only come from one reforge.
             if self.fractured_mods.len() > 1 { return Some("Forgemark"); }
-            return Some("Fracturing Orb");
+            return Some("Fractured");
         }
-        for (label, group) in [("Fracturing Orb", &self.fractured_mods),
+        for (label, group) in [("Fractured", &self.fractured_mods),
             ("Desecrated", &self.desecrated_mods),
             ("Crafted", &self.crafted_mods),
             ("Enchant", &self.enchant_mods),

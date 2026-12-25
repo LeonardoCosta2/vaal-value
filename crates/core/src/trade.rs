@@ -1043,7 +1043,8 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     // placeholders, hash forgemarked|11..14 is Bloodmarked,
     // affix "of Blood" is a Bloodforged result, +20 Maximum
     // Quality fractured is Essence of the Breach, and a lone
-    // plain fractured mod is Fracturing Orb. Multiple plain
+    // plain fractured mod with no flag/hash proof stays generic
+    // Fractured. Multiple plain
     // fractured mods can only be one reforge batch, Forgemark.
     let mut fractured_entries: Vec<(String, Option<&'static str>)> = Vec::new();
     for key in ["explicitMods", "fracturedMods", "craftedMods"] {
@@ -1085,7 +1086,7 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     let mod_origins: Vec<(String, String)> = fractured_entries.iter()
         .map(|(line, source)| (line.clone(), source.unwrap_or(
             if fractured_entries.len() > 1 { "Forgemark" }
-            else { "Fracturing Orb" }).to_string())).collect();
+            else { "Fractured" }).to_string())).collect();
     ListingItem {
         sockets, socketed, mod_tiers, mod_origins,
         name: strip_trade_markup(item["name"].as_str().unwrap_or("")),
@@ -3421,7 +3422,7 @@ mod fetch_fixture_tests {
         let orb = parse_listing_item(&json!({"name":"X","typeLine":"Voltaic Staff",
             "fracturedMods":["Gain 38 Life per enemy killed"]}));
         assert_eq!(orb.origin_of("Gain 38 Life per enemy killed"),
-            Some("Fracturing Orb"));
+            Some("Fractured"), "no flag proof, never guess the orb");
     }
     #[test] fn listing_tiers_affix_letter_and_extended_covers_all() {
         // Screenshot v0.1.52: Pandemonium Grip listing side had

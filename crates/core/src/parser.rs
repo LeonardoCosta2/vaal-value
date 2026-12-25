@@ -6,7 +6,7 @@ pub enum Origin { Implicit, Prefix, Suffix, Fractured, Forgemark, Bloodmark, Bre
 impl Origin {
     pub fn label(&self) -> &'static str {
         match self { Origin::Implicit=>"Implicit", Origin::Prefix=>"Prefix", Origin::Suffix=>"Suffix",
-            Origin::Fractured=>"Fracturing Orb", Origin::Forgemark=>"Forgemark", Origin::Bloodmark=>"Bloodmark", Origin::Breach=>"Breach", Origin::Desecrated=>"Desecrated", Origin::Essence=>"Essence",
+            Origin::Fractured=>"Fractured", Origin::Forgemark=>"Forgemark", Origin::Bloodmark=>"Bloodmark", Origin::Breach=>"Breach", Origin::Desecrated=>"Desecrated", Origin::Essence=>"Essence",
             Origin::Crafted=>"Crafted", Origin::Corrupted=>"Corrupted", Origin::Enchant=>"Enchant",
             Origin::Rune=>"Rune", Origin::GrantsSkill=>"Grants Skill", Origin::Unique=>"Unique", Origin::Unknown=>"New" }
     }
@@ -119,6 +119,12 @@ pub struct Item {
     #[serde(default)] pub socket_filter_min: Option<u32>,
     pub grants_skill: Option<String>,
     pub grants_skill_level: Option<u32>,
+    /// Fractured source when the granted skill itself is the
+    /// fractured mod (Bloodforged "of Blood" belt grants a
+    /// skill): the Grants Skill line is consumed as metadata,
+    /// so without this the Bloodmark origin vanished and only
+    /// the Forgemark mods beside it showed (Victory Tether).
+    #[serde(default)] pub grants_skill_origin: Option<String>,
     /// Granted skill is a value differential (belt Purity of
     /// Ice): always starts unchecked (Leonardo), user checks it
     /// to narrow the search to that exact skill and level.
@@ -149,7 +155,7 @@ impl Default for Item {
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None, socket_filter_min: None,
-        grants_skill: None, grants_skill_level: None, grants_skill_enabled: false,
+        grants_skill: None, grants_skill_level: None, grants_skill_origin: None, grants_skill_enabled: false,
         base_item_enabled: false, base_empty_side: None, waystone_tier: None, waystone_stats: Vec::new(),
         modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
 }
@@ -165,9 +171,19 @@ impl Item {
          ("Lightning", self.resistance("Lightning")), ("Chaos", self.resistance("Chaos"))]
     }
     /// Fractured source labels in display order, deduplicated:
-    /// Fracturing Orb, Breach, Forgemark and/or Bloodmark.
+    /// Fractured (single plain mod, clipboard carries no source
+    /// proof: a lone Forgemark result and a Fracturing Orb mod
+    /// copy identically), Breach, Forgemark and/or Bloodmark.
     pub fn fractured_source_labels(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
+        if let Some(label) = self.grants_skill_origin.as_deref() {
+            out.push(match label {
+                "Forgemark" => "Forgemark",
+                "Bloodmark" => "Bloodmark",
+                "Breach" => "Breach",
+                _ => "Fractured",
+            });
+        }
         for m in &self.modifiers {
             for o in m.all_origins() {
                 if matches!(o, Origin::Fractured | Origin::Breach
@@ -585,7 +601,21 @@ pub fn parse_item(text: &str) -> Item {
                     item.grants_skill_level = it.next().and_then(|n| n.parse().ok());
                     item.grants_skill = it.next().map(|s| s.trim().into());
                 } else { item.grants_skill = Some(v.into()); }
-                pending = None;
+                if let Some(h) = pending.take() {
+                    item.grants_skill_origin = if h.affix.as_deref() == Some("of Blood")
+                        || h.origins.contains(&Origin::Bloodmark) {
+                        Some("Bloodmark".into())
+                    } else if h.origins.contains(&Origin::Forgemark) {
+                        Some("Forgemark".into())
+                    } else if h.origins.contains(&Origin::Breach) {
+                        Some("Breach".into())
+                    } else if h.origins.contains(&Origin::Fractured) {
+                        Some("Fractured".into())
+                    } else { None };
+                    if item.grants_skill_origin.is_some() {
+                        item.fractured_item = true;
+                    }
+                }
                 continue;
             }
             if si == 0 { header_lines.push(line); continue; }
@@ -694,7 +724,12 @@ pub fn parse_item(text: &str) -> Item {
             // X before reforge, a Bloodforged result carries the
             // exclusive affix name "of Blood", and +20 Maximum
             // Quality is Essence of the Breach fractured in 1.0.
-            // Plain single fractured left over is Fracturing Orb.
+            // Plain single fractured left over stays generic
+            // Fractured: clipboard proof from Leonardo PC log
+            // 2026-12-25, his Forgemark Ghoul Chant copies only
+            // "{ Fractured Suffix Modifier ... }" plus
+            // "Fractured Item", identical to a Fracturing Orb
+            // mod, so naming the orb was a guess.
             let clean_lower = clean.to_lowercase();
             let header_affix = header.as_ref().and_then(|h| h.affix.as_deref());
             if clean_lower.starts_with("bloodmarked by")
@@ -924,7 +959,8 @@ pub fn parse_item(text: &str) -> Item {
     let fractured_count = item.modifiers.iter().filter(|m|
         m.all_origins().iter().any(|o| matches!(o,
             Origin::Fractured | Origin::Forgemark | Origin::Bloodmark
-            | Origin::Breach))).count();
+            | Origin::Breach))).count()
+        + usize::from(item.grants_skill_origin.is_some());
     if fractured_count > 1 {
         for m in &mut item.modifiers {
             if m.has_origin(&Origin::Fractured) {
@@ -1189,7 +1225,7 @@ mod tests {
         // Fracturing Orb, Breach, Forgemark or Bloodmark, with
         // Forgemark/Bloodmark red.
         let orb = parse_item("Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 80\n--------\n{ Fractured Suffix Modifier \"of Vanquishing\" (Tier: 4) }\nGain 38(29-40) Life per enemy killed\n--------\nFractured Item");
-        assert_eq!(orb.fractured_source_labels(), vec!["Fracturing Orb"]);
+        assert_eq!(orb.fractured_source_labels(), vec!["Fractured"], "single plain fractured has no source proof in clipboard");
         assert_eq!(crate::design::origin_color("Fracturing Orb"), (0xf2, 0xc9, 0x4c));
         let marks = parse_item("Item Class: Staves\nRarity: Rare\nX\nVoltaic Staff\n--------\nItem Level: 80\n--------\nForgemark (fractured)\nBloodmarked by Komaki (fractured)\n--------\nFractured Item");
         assert_eq!(marks.modifiers[0].origin, Origin::Forgemark);
@@ -1201,6 +1237,13 @@ mod tests {
         let multi = parse_item("Item Class: Rings\nRarity: Rare\nX\nTopaz Ring\n--------\nItem Level: 80\n--------\n{ Fractured Suffix Modifier (Tier: 4) }\n13(13-14)% increased Cast Speed\n{ Fractured Suffix Modifier (Tier: 2) }\n+40(36-40)% to Fire Resistance\n--------\nFractured Item");
         assert!(multi.modifiers.iter().all(|m| m.origin == Origin::Forgemark));
         assert_eq!(multi.fractured_source_labels(), vec!["Forgemark"]);
+        // Victory Tether shape from Leonardo PC log: two plain
+        // fractured prefixes plus an "of Blood" fractured suffix
+        // whose line is Grants Skill. Bloodmark must survive the
+        // Grants Skill consumption and plain mods read Forgemark.
+        let belt = parse_item("Item Class: Belts\nRarity: Rare\nVictory Tether\nInvoking Belt\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\nHas 1 Charm Slot\n{ Fractured Prefix Modifier \"Abating\" (Tier: 2) }\n+272(268-311) to Armour\n{ Fractured Prefix Modifier \"Edged\" (Tier: 2) }\n68 to 124 Physical Thorns damage\n{ Fractured Suffix Modifier \"of Blood\" (Tier: 1) }\nGrants Skill: Level 12 Purity of Ice\n--------\nFractured Item");
+        assert_eq!(belt.grants_skill_origin.as_deref(), Some("Bloodmark"));
+        assert_eq!(belt.fractured_source_labels(), vec!["Bloodmark", "Forgemark"]);
     }
     #[test] fn reforged_spellings_and_state_are_red_never_yellow() {
         // Leonardo 2026-12-25: fractured mods always showed yellow
