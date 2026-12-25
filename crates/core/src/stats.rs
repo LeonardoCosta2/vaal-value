@@ -417,10 +417,18 @@ mod tests {
     #[test] fn dire_crown_mods_all_map() {
         let idx = fixture();
         let t = "Item Class: Helmets\nRarity: Rare\nDire Crown\nCryptic Helm\n--------\nArmour: 400 (augmented)\nEvasion Rating: 364 (augmented)\n--------\nItem Level: 79\n--------\n{ Prefix Modifier \"Aggressor's\" (Tier: 2) \u{2014} Life, Armour, Evasion }\n33(33-38)% increased Armour and Evasion\n{ Prefix Modifier \"Hero's\" (Tier: 2) \u{2014} Armour, Evasion }\n80(80-91)% increased Armour and Evasion\n{ Prefix Modifier \"Stalwart\" (Tier: 2) \u{2014} Life }\n+39(33-41) to maximum Life\n{ Suffix Modifier \"of Archaeology\" (Tier: 1) \u{2014} Rarity }\n17(15-18)% increased Rarity of Items found\n{ Suffix Modifier \"of Magma\" (Tier: 2) \u{2014} Elemental, Fire, Resistance }\n+40(36-40)% to Fire Resistance";
-        let item = parse_item(t);
+        let mut item = parse_item(t);
+        // Defence components default unchecked on helmets: total
+        // ar/ev equipment filters carry the comparable. Rechecking
+        // both hybrid rolls merges them into one summed filter.
+        assert!(item.modifiers.iter()
+            .filter(|m| m.name.contains("increased Armour and Evasion"))
+            .all(|m| !m.enabled));
+        for m in &mut item.modifiers {
+            if m.name.contains("increased Armour and Evasion") { m.enabled = true; }
+        }
         let (filters, unmapped) = idx.stat_filters(&item.modifiers);
         assert!(unmapped.is_empty(), "{unmapped:?}");
-        // Rarity off by default: 4 enabled filters, like EE2 4 of 7 stats.
         assert_eq!(filters.len(), 3, "hybrid duplicate stat ids merged");
         let ids: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
         assert!(ids.contains(&"explicit.stat_3299347043"), "life {ids:?}");

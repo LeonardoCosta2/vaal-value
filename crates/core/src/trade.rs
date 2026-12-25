@@ -791,13 +791,40 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // "Invalid filter: fractured" on Ghoul Chant (v0.1.36).
     // EE2 searches those mods by their stat, which we already do.
     if item.unidentified { misc["identified"] = json!({ "option": "false" }); }
-    // User-chosen minimum rune sockets (Any/0/1/2/3), EE2
-    // equipment_filters.rune_sockets, any socketable item.
+    // Equipment filters: user-chosen minimum rune sockets
+    // (Any/0/1/2/3) plus total defence for body/helmet/boots.
+    // Total defence is the comparable, not the split flat/inc
+    // components (parser defaults those unchecked): Apocalypse
+    // Suit ES841 Q20, pseudo 48, chaos 19. Live official trade
+    // 2026-12-24: es>=757 + pseudo>=43 + chaos>=17 matched 292
+    // instant, cheapest 2,2,2,4,4,4,4,4,4,5 Divine; the exact
+    // split shape (flat>=104, inc>=33, crafted inc>=68, chaos)
+    // matched 7 at 2,14,15,18,20,20,355 and suggested 15.
+    // Trade ar/ev/es mins are Q20-normalized (es>=757 returned
+    // ES649 at no quality, 778 at Q20), so min is 90% of the
+    // Q20 value. Keys ar/ev/es proven live; armour/evasion/
+    // energy_shield keys return HTTP 400 Invalid filter.
+    let mut equipment = json!({});
     if let Some(min) = item.socket_filter_min {
         if crate::parser::supports_sockets(&item.item_class) {
-            query["filters"]["equipment_filters"] = json!({ "filters": {
-                "rune_sockets": { "min": min } } });
+            equipment["rune_sockets"] = json!({ "min": min });
         }
+    }
+    if matches!(item.item_class.as_str(), "Body Armours" | "Helmets" | "Boots")
+        && item.rarity != "Unique" {
+        for prop in &item.properties {
+            let key = match prop.name.as_str() {
+                "Armour" => "ar", "Evasion Rating" => "ev",
+                "Energy Shield" => "es", _ => continue,
+            };
+            let q20 = prop.at_quality_20_from(item.quality);
+            if q20 > 0.0 {
+                equipment[key] = json!({ "min": (q20 * 0.9).floor() });
+            }
+        }
+    }
+    if equipment.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+        query["filters"]["equipment_filters"] = json!({ "filters": equipment });
     }
     // Item level is shown as a chip, not a hard filter: an exact ilvl
     // minimum starves listings for ordinary gear.
@@ -1607,6 +1634,49 @@ mod waystone_currency_tests {
         assert!(ids.contains(&"implicit.stat_1416292992"),"charm implicit searched {ids:?}");
         assert!(ids.contains(&"implicit.stat_2891184298"));
         assert!(ids.contains(&"explicit.stat_789117908"));
+    }
+    #[test] fn apocalypse_suit_total_es_pseudo_chaos_not_split_shape() {
+        // Leonardo screenshot v0.1.70: Apocalypse Suit Vile Robe
+        // ES841 Q20, hybrid rune 40, fire 27, cold 21, fractured
+        // chaos 19, flat ES +90/+25, inc ES 33 + essence 72.
+        // App suggested 15 Divine from 7 exact-shape listings
+        // (2,14,15,18,20,20,355). Live official trade audit
+        // 2026-12-24: es>=757 + pseudo>=43 + chaos>=17 matched
+        // 292 instant, cheapest 2,2,2,4,4,4,4,4,4,5 Divine;
+        // without chaos 4638 from 4 Chaos. Default query must
+        // be total ES + pseudo + chaos, split components and
+        // hybrid rune unchecked (rune already inside 841).
+        let t="Item Class: Body Armours\nRarity: Rare\nApocalypse Suit\nVile Robe\n--------\nQuality: +20% (augmented)\nEnergy Shield: 841 (augmented)\n--------\nSockets: S S\n--------\nItem Level: 79\n--------\n{ Rune Modifier }\n40% increased Armour, Evasion and Energy Shield (rune)\n{ Suffix Modifier (Tier: 3) }\n+27% to Fire Resistance\n{ Fractured Suffix Modifier \"of Expulsion\" (Tier: 3) }\n+19(16-19)% to Chaos Resistance\n{ Prefix Modifier \"Incandescent\" (Tier: 2) }\n+90(81-90) to maximum Energy Shield\n{ Prefix Modifier \"Archon's\" (Tier: 2) }\n+25(21-25) to maximum Energy Shield\n{ Suffix Modifier (Tier: 3) }\n33(33-38)% increased Energy Shield\n{ Essence Prefix Modifier \"Dauntless\" (Tier: 4) }\n72(68-79)% increased Energy Shield\n{ Suffix Modifier (Tier: 4) }\n+21% to Cold Resistance\n--------\nFractured Item";
+        let item=parse_item(t);
+        assert_eq!(item.properties[0].at_quality_20_from(item.quality), 841.0,
+            "Q20 body is 841 at Q20, never 1009");
+        let enabled: Vec<&str> = item.modifiers.iter().filter(|m| m.enabled)
+            .map(|m| m.name.as_str()).collect();
+        assert!(enabled.iter().any(|n| n.contains("Chaos Resistance")),
+            "fractured chaos checked {enabled:?}");
+        assert!(!enabled.iter().any(|n| n.contains("maximum Energy Shield")
+            || n.contains("increased Energy Shield")
+            || n.contains("Armour, Evasion")), "split/rune off {enabled:?}");
+        let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"pseudo","entries":[
+                {"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_3372524247","text":"#% to Fire Resistance","type":"explicit"},
+                {"id":"explicit.stat_4220027924","text":"#% to Cold Resistance","type":"explicit"},
+                {"id":"explicit.stat_2923486259","text":"#% to Chaos Resistance","type":"explicit"},
+                {"id":"explicit.stat_4052037485","text":"# to maximum Energy Shield (Local)","type":"explicit"},
+                {"id":"explicit.stat_4015621042","text":"#% increased Energy Shield","type":"explicit"}]}]}));
+        let (body, unmapped)=search_body_with_stats(&item,Some(&idx));
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"armour.chest");
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],756.0,
+            "90% of Q20 841 {body}");
+        let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
+        let got: Vec<(&str,f64)>=filters.iter()
+            .map(|f|(f["id"].as_str().unwrap(),f["value"]["min"].as_f64().unwrap())).collect();
+        assert_eq!(got, vec![
+            ("pseudo.pseudo_total_elemental_resistance",43.0),
+            ("explicit.stat_2923486259",17.0)], "{body}");
     }
     #[test] fn granted_skill_unchecked_default_check_exact_level() {
         // Belt Purity of Ice differential (Leonardo): always

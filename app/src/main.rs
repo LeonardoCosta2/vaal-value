@@ -1660,8 +1660,15 @@ impl App {
                 chips.push((None, "Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
             }
             for prop in &item.properties {
-                chips.push((Some(format!("{}: ", prop.name)),
-                    format!("{:.0} (Q20% {:.0})", prop.value, prop.at_quality_20()),
+                // Already Q20: the value IS the Q20 value, never
+                // 841 (Q20% 1009) on an ES841 Q20 body.
+                let q20 = prop.at_quality_20_from(item.quality);
+                let text = if item.quality.unwrap_or(0) >= 20 {
+                    format!("{:.0}", prop.value)
+                } else {
+                    format!("{:.0} (Q20% {:.0})", prop.value, q20)
+                };
+                chips.push((Some(format!("{}: ", prop.name)), text,
                     col(d::CHIP_COLOR)));
             }
             let widths: Vec<f32> = chips.iter()
@@ -1788,7 +1795,13 @@ impl App {
                         let m = &mut item_edit.modifiers[*i];
                         // Fixed 34px cell, center aligned: both runes
                         // share one baseline, never one lower.
-                        ui.allocate_ui_with_layout(egui::vec2(232.0, 34.0),
+                        // Single combined rune effect (hybrid
+                        // 40% Armour, Evasion and Energy Shield)
+                        // gets the full row, never truncated.
+                        let cell_w = if rune_idx.len() == 1 {
+                            (total - 10.0).max(232.0)
+                        } else { 232.0 };
+                        ui.allocate_ui_with_layout(egui::vec2(cell_w, 34.0),
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             let tex = m.socketable.as_ref().and_then(|n|

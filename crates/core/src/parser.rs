@@ -52,7 +52,15 @@ pub struct Modifier {
 pub struct Property { pub name: String, pub value: f64, pub augmented: bool }
 impl Property {
     /// Value at 20% quality, the way Exiled Exchange 2 shows defences.
-    pub fn at_quality_20(&self) -> f64 { (self.value * 1.2).floor() }
+    pub fn at_quality_20(&self) -> f64 { self.at_quality_20_from(None) }
+    /// Q20 value from the item's current quality: an ES 841 body
+    /// already at Q20 is 841 at Q20, never 841*1.2=1009
+    /// (Apocalypse Suit screenshot). No quality line means the
+    /// shown value carries no quality bonus yet.
+    pub fn at_quality_20_from(&self, quality: Option<u32>) -> f64 {
+        let q = quality.unwrap_or(0) as f64;
+        (self.value * 1.2 / (1.0 + q / 100.0)).floor()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -545,7 +553,16 @@ pub fn parse_item(text: &str) -> Item {
             // nonsense). Mana checked, pseudo, ES local/increased
             // on; fractured/essence/leech/gain/withered stay off.
             let is_flat_mana = clean.contains("to maximum Mana");
-            let special_off = !is_flat_mana && origins.iter().any(|o| matches!(o,
+            // Chaos resistance is a core comparable roll even
+            // fractured (Apocalypse Suit: ES841 body, fractured
+            // +19 Chaos; live trade ES>=757 + pseudo>=43 alone
+            // matched 4638 from 4 Chaos, adding chaos>=17 matched
+            // 292 from 2 Divine). It starts checked like flat
+            // Mana; rune chaos stays optional.
+            let is_chaos_resistance = clean.contains("Chaos Resistance")
+                && !origins.contains(&Origin::Rune);
+            let special_off = !is_flat_mana && !is_chaos_resistance
+                && origins.iter().any(|o| matches!(o,
                 Origin::Crafted | Origin::Essence | Origin::Forgemark
                 | Origin::Bloodmark | Origin::Fractured | Origin::Rune));
             let is_resistance = clean.contains("Resistance") && !special_off;
@@ -575,8 +592,31 @@ pub fn parse_item(text: &str) -> Item {
                 || (armour_class && (clean.contains("per Enemy Killed")
                     || clean.contains("per enemy killed")
                     || clean.contains("on Kill")));
+            // Defence components on body/helmet/boots start
+            // unchecked: the total defence property filter
+            // (equipment es/ar/ev at 90% of Q20, trade.rs) is
+            // the comparable. ANDing split flat ES (+90 and
+            // +25), suffix inc ES 33 and essence inc ES 72
+            // searched one crafted shape: 7 listings, Suggested
+            // 15 Divine, while total ES841 + pseudo + chaos
+            // trades at 2-5 Divine live. The hybrid rune 40%
+            // is already inside the 841 total, never a separate
+            // filter. Gloves keep the proven Bramble shape.
+            let defence_total_class = matches!(item.item_class.as_str(),
+                "Body Armours" | "Helmets" | "Boots")
+                && item.rarity != "Unique"
+                && item.properties.iter().any(|p| matches!(p.name.as_str(),
+                    "Armour" | "Evasion Rating" | "Energy Shield"));
+            let defence_component = defence_total_class && (
+                clean.contains("to maximum Energy Shield")
+                || clean.contains("to Armour")
+                || clean.contains("to Evasion Rating")
+                || (clean.contains("increased") && (clean.contains("Energy Shield")
+                    || clean.contains("Armour") || clean.contains("Evasion"))
+                    && !clean.contains("Recharge")));
             let enabled = !(origin == Origin::Unique && value.is_none())
-                && !special_off && !weak_off && (is_resistance
+                && !special_off && !weak_off && !defence_component
+                && (is_resistance
                 || (!clean.contains("Rarity of Items")
                 && match origin {
                     // EE2 staff checks 74% spell damage T3 too:
