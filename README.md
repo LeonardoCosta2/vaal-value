@@ -69,7 +69,7 @@ Check Base item when you want to price the crafting base, not the rolled item.
 
 ### Suggested, Quick, and Fair
 
-Suggested is calculated once from the live comparable sample, following the filtered market without pricing too cheap. Inflated, stale, and isolated bait listings are removed from the math. Fresh listings weigh more than listings sitting unsold. Quick sits below Suggested for a fast sale, Fair is the fair market value. With few comparable listings the suggestion shows with low confidence. With no comparables, no price is invented.
+Suggested is calculated once from the live comparable sample. Inflated and just-listed isolated bait listings are removed from the math, but a comparable instant buyout listing that has sat unsold for at least a day caps Fair and Suggested below itself, because pricing above a cheaper buyable listing cannot sell while it remains available. Only noncomparable, gone, or non-instant asking listings are exempt from that ceiling. Quick sits below Suggested for a fast sale, Fair is the fair market value. With few comparable listings the suggestion shows with low confidence. With no comparables, no price is invented.
 
 ## Using the Verisium pillar
 

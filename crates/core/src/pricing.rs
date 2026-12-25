@@ -301,11 +301,12 @@ pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate
 }
 
 /// Age weight for fair value: a listing from the last hours is
-/// the live market, a days-old unsold listing is weak evidence.
-/// Stale cheap listings must never drag the suggestion far below
-/// the fresh comparable cluster (Honour amulet v0.1.68: 5 Chaos
-/// 1d and 15 Chaos 4d beside fresh 4 Divine 4h / 5 Divine 55m
-/// suggested 14 Chaos, nowhere near the fresh market).
+/// the live market. An old cheap listing is different evidence:
+/// if it is comparable, securable and still unsold, it is a
+/// ceiling, because pricing above it cannot sell while a buyer
+/// can take the cheaper one instead (Leonardo, Honour amulet
+/// 2026-12-25: 5 Chaos 2d, 15 Chaos 4d and 1 Divine 7d beside
+/// fresh 4/5/5 Divine, Suggested 4.2 Divine cannot sell).
 fn age_weight(age_minutes: f64) -> f64 {
     if age_minutes <= 360.0 { 3.0 }
     else if age_minutes <= 1440.0 { 2.0 }
@@ -336,13 +337,15 @@ fn weighted_median(mut rows: Vec<(f64, f64)>) -> f64 {
 /// Suggested price built to actually sell. Listings arrive in
 /// seller currency and are compared converted to Divine, so a
 /// 5 Chaos listing and a 4 Divine listing sit on one scale.
-/// Fresh listings anchor the market: stale (>3d) listings drop
-/// out when at least two fresh ones exist, fair value is an
-/// age-and-instant weighted median, isolated far-under listings
-/// are bait and leave the sample entirely, and with a fresh
-/// cluster of two or more the suggestion never sits far below
-/// the cheapest fresh comparable. Display currency follows the
-/// fresh anchor listing, never a stale-currency majority.
+/// Fresh listings anchor the market, fair value is an
+/// age-and-instant weighted median, and a just-listed isolated
+/// far-under listing can be bait. But an unsold comparable
+/// securable listing at least a day old caps fair and suggested
+/// below itself: it is executable, so far-under alone is not
+/// proof of bait. Only noncomparable listings (filtered by
+/// estimate_comparable), gone listings and non-instant asking
+/// listings are exempt from that ceiling. Display currency
+/// follows the ceiling when it caps, else the fresh anchor.
 pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let mut ignored = 0usize;
     // Dedupe same seller + same price (price fixing / duplicates).
@@ -354,6 +357,21 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         pool.push(l);
     }
     if pool.is_empty() { return None; }
+    // Unsold ceiling candidate: cheapest comparable listing in
+    // the whole pool, securable/instant, not gone, listed at
+    // least a day ago. Live Honour proof 2026-12-25: the three
+    // cheap rows are Stellar Amulets meeting every checked min
+    // with equal or better rolls and stronger extra mods (cast
+    // speed plus resistance against his unchecked life regen),
+    // method psapi with a gold fee, so they are buyable, not
+    // bait and not noncomparable.
+    let pool_cheapest = pool.iter().map(|l| l.price_divine)
+        .fold(f64::INFINITY, f64::min);
+    let unsold_ceiling: Option<&Listing> = pool.iter().copied()
+        .filter(|l| l.instant_buyout && !l.gone
+            && l.age_minutes >= 1440.0
+            && l.price_divine <= pool_cheapest * 1.000_001)
+        .min_by(|a, b| a.price_divine.partial_cmp(&b.price_divine).unwrap());
     // Stale listings are unsold for a reason. With two or more
     // fresh (<=3d) listings they leave the sample; alone they
     // still price the item rather than inventing nothing.
@@ -370,14 +388,11 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         if med > 0.0 && l.price_divine > med * 2.5 { ignored += 1; } else { valid.push(l); }
     }
     if valid.is_empty() { return None; }
-    // Bait: an isolated listing far under the next one and far
-    // under the sample median is price fixing or a stale bargain
-    // nobody can actually buy. It leaves the sample completely,
-    // fair included, and the note says so. Repeat while the new
-    // cheapest is still isolated (5 Chaos then 15 Chaos under a
-    // 4 Divine cluster). Three fresh listings are enough to
-    // judge: the old >=4 rule let the Honour 5 Chaos listing
-    // anchor the whole suggestion.
+    // Bait: a just-listed isolated listing far under the next
+    // one and far under the sample median can be price fixing.
+    // It leaves the sample and the note says so. An unsold
+    // securable listing a day old is never bait by distance
+    // alone, it caps the estimate below instead.
     let sample_med = median(valid.iter().map(|l| l.price_divine).collect());
     let mut note = String::new();
     loop {
@@ -387,6 +402,9 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         fresh_sorted.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine).unwrap());
         if fresh_sorted.len() < 3 { break; }
         let (cheapest, next) = (fresh_sorted[0], fresh_sorted[1]);
+        if cheapest.instant_buyout && cheapest.age_minutes >= 1440.0 {
+            break;
+        }
         if cheapest.price_divine < next.price_divine * 0.5
             && cheapest.price_divine < sample_med * 0.5 {
             note = format!(
@@ -417,9 +435,8 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let anchor = anchor_listing.price_divine;
     let cheapest = anchor;
     // A fresh cluster (two or more fresh listings within 1.6x of
-    // the anchor) is the real market: the suggestion floors at
-    // 88% of the anchor and fair never reads below the cluster,
-    // whatever stale listings survived into the sample.
+    // the anchor) floors the suggestion at 88% of the anchor,
+    // unless an unsold cheaper comparable caps it below.
     let cluster = fresh_valid.iter()
         .filter(|l| l.price_divine <= anchor * 1.6).count() >= 2;
     if cluster { fair = fair.max(anchor * 0.97); }
@@ -442,6 +459,31 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         quick = quick.min(suggested * 0.92).min(anchor * 0.95);
     }
     patient = patient.clamp(fair * 1.01, fair * 3.0);
+    // Unsold ceiling wins over the fresh cluster: while the
+    // cheaper comparable securable listing remains available
+    // unsold, fair cannot read above it and suggested must
+    // undercut it to sell. Quick undercuts further.
+    let mut capped_by_unsold = false;
+    if let Some(ceiling) = unsold_ceiling {
+        if fair > ceiling.price_divine {
+            fair = ceiling.price_divine;
+            suggested = suggested.min(ceiling.price_divine * 0.95);
+            quick = quick.min(ceiling.price_divine * 0.86)
+                .min(suggested * 0.92);
+            patient = fair * 1.17;
+            capped_by_unsold = true;
+            let amount = if (ceiling.amount - ceiling.amount.round()).abs() < 1e-9 {
+                format!("{:.0}", ceiling.amount)
+            } else { format!("{:.1}", ceiling.amount) };
+            note = format!(
+                "Suggested capped below the cheapest unsold comparable instant listing at {amount} {}, listed {:.0}d ago. Pricing above it would not sell while it remains available.",
+                ceiling.currency, (ceiling.age_minutes / 1440.0).round().max(1.0));
+            crate::log::log(&format!(
+                "estimate unsold ceiling amount={} currency={} price_divine={:.4} age_minutes={:.0} instant={} seller={}",
+                ceiling.amount, ceiling.currency, ceiling.price_divine,
+                ceiling.age_minutes, ceiling.instant_buyout, ceiling.seller));
+        }
+    }
     let round_rel = |v: f64| if v >= 10.0 { v.round() }
         else if v >= 1.0 { (v * 10.0).round() / 10.0 }
         else { (v * 1000.0).round() / 1000.0 };
@@ -460,13 +502,16 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     // a 4 Divine market suggested 14 Chaos. Magnitude guard: a
     // Divine-scale suggestion shows Divine when Divine listings
     // exist in the sample, never thousands of Exalted.
-    let mut currency = anchor_listing.currency.clone();
-    if suggested >= 2.0 && currency != "divine"
+    let mut currency = if capped_by_unsold {
+        unsold_ceiling.map(|l| l.currency.clone())
+            .unwrap_or_else(|| anchor_listing.currency.clone())
+    } else { anchor_listing.currency.clone() };
+    if !capped_by_unsold && suggested >= 2.0 && currency != "divine"
         && valid.iter().any(|l| l.currency == "divine") {
         currency = "divine".into();
     }
     let units_per_divine = if currency == "divine" { 1.0 } else {
-        median(valid.iter()
+        median(pool.iter()
             .filter(|l| l.currency == currency && l.price_divine > 0.0 && l.amount > 0.0)
             .map(|l| l.amount / l.price_divine).collect())
     };
@@ -489,15 +534,24 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         .map(|l| format!("{} {}={:.3}div age={:.0}m", l.amount, l.currency, l.price_divine, l.age_minutes))
         .collect();
     crate::log::log(&format!(
-        "estimate inputs listings=[{}] valid_prices_divine={prices:?} fresh_anchor={anchor:.4} cluster={cluster} fair={fair:.4} currency={currency} units_per_divine={factor:.4} outputs quick={quick:.4} suggested={suggested:.4} fair={fair_r:.4} patient={patient:.4} amounts quick={quick_amount} suggested={suggested_amount} fair={fair_amount} patient={patient_amount} note={note:?}",
+        "estimate inputs listings=[{}] valid_prices_divine={prices:?} fresh_anchor={anchor:.4} cluster={cluster} capped_by_unsold={capped_by_unsold} fair={fair:.4} currency={currency} units_per_divine={factor:.4} outputs quick={quick:.4} suggested={suggested:.4} fair={fair_r:.4} patient={patient:.4} amounts quick={quick_amount} suggested={suggested_amount} fair={fair_amount} patient={patient_amount} note={note:?}",
         inputs.join(", ")));
     let _ = cheapest;
+    let ceiling_in_valid = unsold_ceiling.map(|c| valid.iter()
+        .any(|l| l.seller == c.seller
+            && (l.price_divine - c.price_divine).abs() < 1e-9))
+        .unwrap_or(false);
+    let valid_count = valid.len()
+        + if capped_by_unsold && !ceiling_in_valid { 1 } else { 0 };
+    let ignored_count = if capped_by_unsold && !ceiling_in_valid {
+        ignored.saturating_sub(1)
+    } else { ignored };
     Some(Estimate {
         suggested, quick, fair: fair_r, patient,
         sell_chance: chance,
         expected: if chance >= 88 { "likely within 2h".into() } else { "likely within a day".into() },
-        valid: valid.len(), ignored,
-        confidence: if valid.len() >= 10 { "high".into() } else if valid.len() >= 4 { "medium".into() } else { "low".into() },
+        valid: valid_count, ignored: ignored_count,
+        confidence: if valid_count >= 10 { "high".into() } else if valid_count >= 4 { "medium".into() } else { "low".into() },
         suggested_amount, quick_amount,
         fair_amount, patient_amount, currency, note,
     })
@@ -587,11 +641,13 @@ mod tests {
         assert!(!e.note.is_empty(), "{e:?}");
         assert!(e.quick < 45.0, "anchored under next valid: {e:?}");
     }
-    #[test] fn stale_ignored_asking_included() {
+    #[test] fn stale_unsold_caps_asking_included() {
         let mut v: Vec<Listing> = (0..5).map(|i| l(20.0 + i as f64, 30.0, &format!("s{i}"))).collect();
         v.push(l(5.0, 99999.0, "old"));
         let e = estimate(&v).unwrap();
-        assert!(e.fair >= 20.0, "stale cheap never anchors: {e:?}");
+        assert!(e.fair <= 5.0 && e.suggested < 5.0 && e.quick < e.suggested,
+            "unsold comparable securable at 5 caps suggestion: {e:?}");
+        assert!(e.note.contains("capped below"), "{e:?}");
         // Asking-price market proof: 1-5 Exalted Pearl rings.
         let asking: Vec<Listing> = [1.0,2.0,3.0,4.0,5.0].iter().enumerate().map(|(i,ex)| {
             let mut x=l(ex/292.0,30.0,&format!("a{i}")); x.amount=*ex;
@@ -646,13 +702,12 @@ mod tests {
         let e = estimate_comparable(&item, &v).expect("5 belt listings must suggest");
         assert!(e.suggested > 0.0 && e.suggested_amount > 0.0, "{e:?}");
     }
-    #[test] fn honour_amulet_fresh_cluster_never_suggests_stale_chaos() {
-        // Leonardo v0.1.68 screenshot, listings pulled correctly,
-        // only the suggestion was wrong: 5 Chaos 1d, 15 Chaos 4d,
-        // 1 Divine 6d, 4 Divine 4h, 5 Divine 55m, 35 Divine 7h
-        // suggested Chaos 14 (Quick 12, Fair 15). The fresh market
-        // is 4-5 Divine; stale Chaos listings and the isolated
-        // 5 Chaos bait must never anchor the suggestion.
+    #[test] fn honour_amulet_unsold_cheap_caps_below_fresh_cluster() {
+        // Leonardo 2026-12-25 correction: 5 Chaos 1d, 15 Chaos 4d
+        // and 1 Divine 6d are comparable securable listings still
+        // unsold beside fresh 4-5 Divine. Pricing above the
+        // cheaper unsold ones cannot sell, so they cap the
+        // suggestion below 5 Chaos instead of being called bait.
         let rate = 23.57; // chaos per divine
         let mk = |amount: f64, cur: &str, age: f64, seller: &str| {
             let price = if cur == "chaos" { amount / rate } else { amount };
@@ -668,13 +723,13 @@ mod tests {
             mk(35.0, "divine", 420.0, "f"),
         ];
         let e = estimate(&v).unwrap();
-        assert_eq!(e.currency, "divine", "fresh anchor currency, never stale chaos majority: {e:?}");
-        assert!((3.2..=4.2).contains(&e.suggested), "suggested near fresh 4 Divine cluster: {e:?}");
-        assert!(e.quick >= 3.0 && e.quick < e.suggested, "{e:?}");
-        assert!(e.fair >= 3.8 && e.suggested < e.fair && e.fair < e.patient, "{e:?}");
-        assert!(!e.note.is_empty(), "bait exclusion explained: {e:?}");
-        // Same market with the cheap listings fresh too: both
-        // isolated lows drop, suggestion still anchors on 4 Divine.
+        assert_eq!(e.currency, "chaos", "ceiling currency: {e:?}");
+        assert!(e.suggested_amount < 5.0 && e.quick_amount < e.suggested_amount,
+            "undercut unsold 5 Chaos: {e:?}");
+        assert!(e.fair_amount <= 5.0 && e.suggested < e.fair && e.fair < e.patient, "{e:?}");
+        assert!(e.note.contains("capped below"), "ceiling explained: {e:?}");
+        // Same cheap listings just listed, not unsold yet: both
+        // isolated lows can be bait, suggestion anchors on 4 Divine.
         let v2 = vec![
             mk(5.0, "chaos", 60.0, "a"),
             mk(15.0, "chaos", 90.0, "b"),
@@ -717,19 +772,21 @@ mod tests {
         assert_eq!(comparable_listings(&item, &v).len(), 6,
             "better-tier listings stay comparable");
         let e = estimate_comparable(&item, &v).unwrap();
-        assert_eq!(e.currency, "divine", "{e:?}");
-        assert!((3.2..=4.2).contains(&e.suggested),
-            "never 14 Chaos from the lone stale listing: {e:?}");
+        assert_eq!(e.currency, "chaos", "{e:?}");
+        assert!(e.suggested_amount < 5.0,
+            "comparable unsold 5 Chaos caps, never 4.2 Divine above it: {e:?}");
     }
     #[test] fn honour_amulet_live_2026_12_25_screenshot_sample() {
         // Live official trade verification 2026-12-25: exact
         // checked query (implicit attributes >=5, evasion >=39,
         // ES >=71, armour >=27, projectile skills >=2, amulet,
-        // securable) matched exactly these 8 listings. The
-        // 5 Chaos (2d), 15 Chaos (4d) and 1 Divine (7d) rows are
-        // old unsold/bait under the fresh 4/5/5/8 Divine market,
-        // and 30 Divine is inflated, so Suggested 4.2, Quick
-        // below the 4 Divine anchor and Fair 5 are correct.
+        // securable) matched exactly these 8 listings. Live item
+        // details prove the cheap rows comparable and stronger:
+        // Stellar Amulets, equal or better checked rolls, cast
+        // speed plus resistance instead of unchecked life regen,
+        // psapi with gold fee. They are buyable and unsold, so
+        // Suggested 4.2 Divine above them cannot sell; the
+        // 5 Chaos row caps suggested below 5 Chaos.
         let rate = 24.64;
         let mk = |amount: f64, cur: &str, age: f64, seller: &str| {
             let price = if cur == "chaos" { amount / rate } else { amount };
@@ -747,20 +804,49 @@ mod tests {
             mk(30.0, "divine", 60.0, "h"),
         ];
         let e = estimate(&v).unwrap();
-        assert_eq!(e.currency, "divine", "{e:?}");
-        assert!((e.suggested_amount - 4.2).abs() < 0.01, "{e:?}");
-        assert!(e.quick_amount < 4.0 && e.quick_amount < e.suggested_amount, "{e:?}");
-        assert!((e.fair_amount - 5.0).abs() < 0.01, "{e:?}");
+        assert_eq!(e.currency, "chaos", "{e:?}");
+        assert!(e.suggested_amount < 5.0, "undercut unsold 5 Chaos: {e:?}");
+        assert!(e.quick_amount < e.suggested_amount, "{e:?}");
+        assert!(e.fair_amount <= 5.0, "{e:?}");
+        assert!(e.note.contains("5 chaos"), "{e:?}");
     }
-    #[test] fn stale_cheap_never_drags_below_fresh_cluster() {
-        // Two fresh listings at 20/22, stale unsold at 8/9/10:
-        // suggestion stays near the fresh market, not the stale.
+    #[test] fn stale_cheap_caps_below_fresh_cluster() {
+        // Two fresh listings at 20/22, unsold comparable at
+        // 8/9/10: pricing above 8 cannot sell while it sits.
         let mut v = vec![l(20.0, 60.0, "f1"), l(22.0, 120.0, "f2")];
         v.extend([8.0, 9.0, 10.0].iter().enumerate()
             .map(|(i, p)| l(*p, 9999.0, &format!("old{i}"))));
         let e = estimate(&v).unwrap();
-        assert!(e.suggested >= 17.0, "fresh cluster floor: {e:?}");
+        assert!(e.suggested < 8.0 && e.fair <= 8.0, "unsold ceiling: {e:?}");
         assert!(e.quick < e.suggested && e.suggested < e.fair, "{e:?}");
+    }
+    #[test] fn unsold_ceiling_exempts_noninstant_gone_and_noncomparable() {
+        // Asking-price old cheap can be bait nobody answers, and
+        // a gone listing cannot be bought: neither caps.
+        for mutate in ["asking", "gone"] {
+            let mut cheap = l(0.2, 4.0 * 1440.0, "cheap");
+            cheap.amount = 5.0; cheap.currency = "chaos".into();
+            if mutate == "asking" { cheap.instant_buyout = false; }
+            if mutate == "gone" { cheap.gone = true; }
+            let v = vec![cheap, l(4.0, 240.0, "d"), l(5.0, 60.0, "e")];
+            let e = estimate(&v).unwrap();
+            assert_eq!(e.currency, "divine", "{mutate}: {e:?}");
+            assert!(e.suggested > 3.0, "{mutate} never caps: {e:?}");
+        }
+        // Proven noncomparable old cheap never caps either.
+        let item = crate::parser::parse_item("Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n10(7-10)% increased Cast Speed");
+        let mut cheap = l(0.2, 4.0 * 1440.0, "cheap");
+        cheap.amount = 5.0; cheap.currency = "chaos".into();
+        cheap.item.name = "Spirit Loop".into();
+        cheap.item.base = "Pearl Ring".into();
+        cheap.item.explicit_mods = vec!["+20% to Maximum Quality".into()];
+        let mut d = l(4.0, 240.0, "d");
+        d.item.name = "Loop D".into(); d.item.base = "Pearl Ring".into();
+        let mut f = l(5.0, 60.0, "e");
+        f.item.name = "Loop E".into(); f.item.base = "Pearl Ring".into();
+        let e = estimate_comparable(&item, &vec![cheap, d, f]).unwrap();
+        assert_eq!(e.currency, "divine", "{e:?}");
+        assert!(e.suggested > 3.0, "noncomparable never caps: {e:?}");
     }
     #[test] fn empty_is_none_never_invented() { assert!(estimate(&[]).is_none()); }
     #[test] fn one_to_three_comparable_listings_still_suggest() {

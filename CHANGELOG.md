@@ -1,3 +1,7 @@
+## 0.1.93
+
+- Unsold cheap comparable listings cap the suggestion (Leonardo correction, Honour Medallion 2026-12-25): live official trade details prove the 5 Chaos 2d, 15 Chaos 4d and 1 Divine 7d rows are Stellar Amulets meeting every checked minimum with equal or better rolls and stronger extra mods, cast speed plus resistance against his unchecked life regen, securable psapi listings with a gold fee. They are buyable and unsold, not bait and not noncomparable, so Suggested 4.2 Divine above them cannot sell. A comparable instant listing listed at least a day ago now caps Fair at its price and Suggested below it, Quick lower still, with the ceiling explained in Why this price and display currency following the ceiling. Just-listed isolated bait still drops, and noncomparable, gone, or non-instant asking listings never cap.
+
 ## 0.1.92
 
 - Honour amulet verified live on the official trade (2026-12-25): the exact checked query (implicit attributes >=5, evasion >=39, ES >=71, armour >=27, projectile skills >=2, amulet category, securable) matched exactly the 8 screenshot listings, 5 Chaos 2d, 15 Chaos 4d, 1 Divine 7d, 4 Divine 14h, 5 Divine 5h, 5 Divine 11h, 8 Divine 4h, 30 Divine 1h. The cheap rows are old unsold/bait under the fresh 4/5/5 Divine market and 30 Divine is inflated, so Suggested 4.2 Divine and Fair 5 are correct; Quick now shows its exact decimal instead of rounding 3.8 up to a misleading 4.
