@@ -3227,69 +3227,44 @@ impl App {
                     }
                 });
             });
-            // Labels on ONE full-width row (Leonardo): rarity,
-            // identified/unidentified tier, corrupted state and
-            // the editable Sockets number, existing chip design.
-            // Forgemark is not a label (EE2): mod color only.
+            // Header labels wrap whole to the next row when
+            // more follows Sockets/runes than fits (Leonardo
+            // asked): measured and packed first, never clipped
+            // at the edge, one row whenever everything fits.
             ui.add_space(8.0);
-            let (labels_rect, _) = ui.allocate_exact_size(
-                egui::vec2(total - d::ITEM_PADDING * 2.0,
-                    d::HEADER_LABEL_ROW_H), egui::Sense::hover());
-            let mut labels = ui.new_child(egui::UiBuilder::new()
-                .max_rect(labels_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)));
-            labels.spacing_mut().item_spacing =
-                egui::vec2(d::PROPS_GAP, 0.0);
+            enum HeaderLabel {
+                Chip(String, egui::Color32),
+                Sockets,
+                Rune(Option<usize>, Option<egui::TextureHandle>, bool),
+            }
+            let mut header_labels: Vec<HeaderLabel> = Vec::new();
             if !item.rarity.is_empty() {
-                chip(&mut labels, None, &item.rarity, col(d::CHIP_HOT_COLOR));
+                header_labels.push(HeaderLabel::Chip(
+                    item.rarity.clone(), col(d::CHIP_HOT_COLOR)));
             }
             if item.unidentified {
                 let v = match item.unidentified_tier {
                     Some(t) => format!("Unidentified Tier {t}"),
                     None => "Unidentified".into(),
                 };
-                chip(&mut labels, None, &v, col(d::CHIP_CORRUPT_COLOR));
+                header_labels.push(HeaderLabel::Chip(
+                    v, col(d::CHIP_CORRUPT_COLOR)));
             } else {
-                chip(&mut labels, None, "Identified", col(d::CHIP_COLOR));
+                header_labels.push(HeaderLabel::Chip(
+                    "Identified".into(), col(d::CHIP_COLOR)));
             }
             if item.twice_corrupted {
-                chip(&mut labels, None, "Twice Corrupted", col(d::CHIP_CORRUPT_COLOR));
+                header_labels.push(HeaderLabel::Chip(
+                    "Twice Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
             } else if item.corrupted {
-                chip(&mut labels, None, "Corrupted", col(d::CHIP_CORRUPT_COLOR));
+                header_labels.push(HeaderLabel::Chip(
+                    "Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
             } else {
-                chip(&mut labels, None, "Not Corrupted", col(d::CHIP_COLOR));
+                header_labels.push(HeaderLabel::Chip(
+                    "Not Corrupted".into(), col(d::CHIP_COLOR)));
             }
             if supports_sockets {
-                // Click the number and type the minimum, like
-                // EE2 Sockets: 2. Empty means Any.
-                egui::Frame::none().fill(col(d::CHIP_BG))
-                    .rounding(d::CHIP_RADIUS)
-                    .inner_margin(egui::Margin::symmetric(
-                        d::CHIP_PADDING_X, d::CHIP_PADDING_Y))
-                    .show(&mut labels, |ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            ui.label(txt("Sockets:", d::CHIP_FONT_SIZE,
-                                col(d::CHIP_COLOR)));
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut socket_input)
-                                    .font(inter_bold(d::CHIP_FONT_SIZE))
-                                    .text_color(col(d::CHIP_VALUE_COLOR))
-                                    .horizontal_align(egui::Align::Center)
-                                    .margin(egui::Margin::symmetric(0.0, 0.0))
-                                    .desired_width(d::SOCKET_INPUT_WIDTH)
-                                    .frame(false));
-                            socket_editing = resp.has_focus();
-                            if resp.changed() {
-                                socket_input.retain(|c| c.is_ascii_digit());
-                                socket_input.truncate(1);
-                                socket_change = Some(socket_input
-                                    .parse::<u32>().ok()
-                                    .map(|v| v.min(3)));
-                            }
-                        });
-                    });
+                header_labels.push(HeaderLabel::Sockets);
                 // Rune circles only, no names, right beside
                 // Sockets (Leonardo approved): click toggles
                 // that rune filter, empty socket is a dim
@@ -3309,27 +3284,131 @@ impl App {
                         let tex = rune_name.as_ref().and_then(|n|
                             self.socketable_icons.get(
                                 &socketables::canonical_socketable_name(n)))
-                            .or_else(|| self.origin_icons.get("Rune"));
-                        let mut enabled = m.enabled;
-                        if socket_rune(&mut labels, &mut enabled, tex) {
-                            rune_toggle = Some(idx);
-                        }
+                            .or_else(|| self.origin_icons.get("Rune"))
+                            .cloned();
+                        header_labels.push(HeaderLabel::Rune(
+                            Some(idx), tex, m.enabled));
                         shown += 1;
                     }
                 }
                 while shown < item.sockets {
-                    let (rect, _) = labels.allocate_exact_size(
-                        egui::vec2(d::RUNE_CIRCLE_SIZE, d::RUNE_CIRCLE_SIZE),
-                        egui::Sense::hover());
-                    labels.painter().circle_filled(rect.center(),
-                        d::RUNE_CIRCLE_SIZE / 2.0,
-                        egui::Color32::from_rgb(0x11,0x18,0x27));
-                    labels.painter().circle_stroke(rect.center(),
-                        d::RUNE_CIRCLE_SIZE / 2.0,
-                        egui::Stroke::new(1.5_f32,
-                            egui::Color32::from_rgb(0x48,0x4c,0x58)));
+                    header_labels.push(HeaderLabel::Rune(None, None, false));
                     shown += 1;
                 }
+            }
+            let labels_avail = total - d::ITEM_PADDING * 2.0;
+            let label_widths: Vec<f32> = header_labels.iter().map(|l| match l {
+                HeaderLabel::Chip(text, color) =>
+                    chip_width(ui, None, text, *color),
+                HeaderLabel::Sockets => ui.painter().layout(
+                    "Sockets:".to_string(), inter(d::CHIP_FONT_SIZE),
+                    col(d::CHIP_COLOR), f32::INFINITY).size().x
+                    + d::SOCKET_INPUT_WIDTH + d::CHIP_PADDING_X * 2.0 + 4.0,
+                HeaderLabel::Rune(..) => d::RUNE_CIRCLE_SIZE,
+            }).collect();
+            let label_rows = vaal_core::overlay::pack_chip_rows(
+                &label_widths, labels_avail, d::PROPS_GAP);
+            for (ri, row) in label_rows.iter().enumerate() {
+                if ri > 0 { ui.add_space(d::PROPS_GAP); }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing =
+                        egui::vec2(d::PROPS_GAP, 0.0);
+                    ui.set_min_height(d::HEADER_LABEL_ROW_H);
+                    for &i in row {
+                        match &header_labels[i] {
+                            HeaderLabel::Chip(text, color) =>
+                                chip(ui, None, text, *color),
+                            HeaderLabel::Sockets => {
+                                // Click the number and type the
+                                // minimum, like EE2 Sockets: 2.
+                                // Empty means Any. Focus selects
+                                // the old number whole, so typing
+                                // a digit replaces it instead of
+                                // appending then truncating back
+                                // to the old value (Leonardo:
+                                // typing behaved strangely).
+                                let before = socket_input.clone();
+                                egui::Frame::none().fill(col(d::CHIP_BG))
+                                    .rounding(d::CHIP_RADIUS)
+                                    .inner_margin(egui::Margin::symmetric(
+                                        d::CHIP_PADDING_X, d::CHIP_PADDING_Y))
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing =
+                                            egui::Vec2::ZERO;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing =
+                                                egui::Vec2::ZERO;
+                                            ui.label(txt("Sockets:",
+                                                d::CHIP_FONT_SIZE,
+                                                col(d::CHIP_COLOR)));
+                                            let output = egui::TextEdit::singleline(
+                                                &mut socket_input)
+                                                .id_salt("socket-input")
+                                                .font(inter_bold(d::CHIP_FONT_SIZE))
+                                                .text_color(col(d::CHIP_VALUE_COLOR))
+                                                .horizontal_align(egui::Align::Center)
+                                                .margin(egui::Margin::symmetric(0.0, 0.0))
+                                                .desired_width(d::SOCKET_INPUT_WIDTH)
+                                                .frame(false)
+                                                .show(ui);
+                                            let resp = output.response;
+                                            socket_editing = resp.has_focus();
+                                            if resp.gained_focus()
+                                                && !socket_input.is_empty() {
+                                                let mut state = output.state;
+                                                state.cursor.set_char_range(Some(
+                                                    egui::text::CCursorRange::two(
+                                                        egui::text::CCursor::new(0),
+                                                        egui::text::CCursor::new(
+                                                            socket_input.chars().count()))));
+                                                state.store(ui.ctx(), resp.id);
+                                            }
+                                            if resp.has_focus()
+                                                && ui.input(|i| i.key_pressed(
+                                                    egui::Key::Enter)) {
+                                                resp.surrender_focus();
+                                                socket_editing = false;
+                                            }
+                                            if resp.changed() {
+                                                socket_input =
+                                                    normalize_socket_input(
+                                                        &socket_input, &before);
+                                                if socket_input != before {
+                                                    socket_change = Some(
+                                                        socket_input
+                                                            .parse::<u32>().ok());
+                                                }
+                                            }
+                                        });
+                                    });
+                            }
+                            HeaderLabel::Rune(idx, tex, enabled) => {
+                                match idx {
+                                    Some(idx) => {
+                                        let mut enabled = *enabled;
+                                        if socket_rune(ui, &mut enabled,
+                                                       tex.as_ref()) {
+                                            rune_toggle = Some(*idx);
+                                        }
+                                    }
+                                    None => {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(d::RUNE_CIRCLE_SIZE,
+                                                d::RUNE_CIRCLE_SIZE),
+                                            egui::Sense::hover());
+                                        ui.painter().circle_filled(rect.center(),
+                                            d::RUNE_CIRCLE_SIZE / 2.0,
+                                            egui::Color32::from_rgb(0x11,0x18,0x27));
+                                        ui.painter().circle_stroke(rect.center(),
+                                            d::RUNE_CIRCLE_SIZE / 2.0,
+                                            egui::Stroke::new(1.5_f32,
+                                                egui::Color32::from_rgb(0x48,0x4c,0x58)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
             }
         });
         self.socket_input = socket_input;
@@ -3687,33 +3766,13 @@ impl App {
         } else {
             self.edit_cache = Some((item_ptr, item_edit));
         }
-        if self.filters_dirty {
-            let current = lock_state(&self.state).item.clone();
-            // Entering Search with the mouse searches at once, no
-            // click needed (Leonardo). Edge only: hovering still
-            // never repeats, click still works.
-            let mut search_trigger: Option<&str> = None;
-            band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
-                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    let resp = trade_link_enabled(ui, "Search", true);
-                    let entered = self.search_hover.on_hover(resp.hovered());
-                    if resp.clicked() { search_trigger = Some("click"); }
-                    else if entered { search_trigger = Some("hover"); }
-                });
-            });
-            if let Some(how) = search_trigger {
-                if let Some(it) = current {
-                    log(&format!("search triggered by {how}"));
-                    self.filters_dirty = false;
-                    self.search_hover.reset();
-                    run_research(self.state.clone(), self.settings.clone(), (*it).clone());
-                }
-            }
-        } else {
-            self.search_hover.reset();
-        }
+        // Search sits in the listings header row, aligned with
+        // Trade on the same baseline and in the same button
+        // colors (Leonardo screenshot: Search floated in its
+        // own band above). Entering Search with the mouse
+        // searches at once, edge only, click still works.
+        let mut search_trigger: Option<&str> = None;
+        if !self.filters_dirty { self.search_hover.reset(); }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
         let mut hovered_eye: Option<(Listing, egui::Rect, bool)> = None;
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y,
@@ -3721,13 +3780,16 @@ impl App {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                cell(ui, total - d::PANEL_PADDING_X * 2.0 - 104.0,
+                let buttons_w = trade_link_width("Trade")
+                    + if self.filters_dirty {
+                        8.0 + trade_link_width("Search") } else { 0.0 };
+                cell(ui, total - d::PANEL_PADDING_X * 2.0 - buttons_w,
                     d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(txt(&format!("{} matched{}", state.search_total, if state.listings.iter().any(|l| l.instant_buyout) { " · Instant" } else { "" }), 12.0, col(d::APP_TEXT))); if false { ui.label(small_caps(if state.similar { "Similar items" } else { "Similar listings" }, d::PANEL_H3_SIZE,
-                        col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true)); } });
-                cell(ui, 104.0, d::PANEL_HEAD_MIN_HEIGHT,
+                    ui.label(txt(&format!("{} matched{}", state.search_total, if state.listings.iter().any(|l| l.instant_buyout) { " · Instant" } else { "" }), 12.0, col(d::APP_TEXT))); });
+                cell(ui, buttons_w, d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     if trade_link(ui, "Trade").clicked() && !state.search_id.is_empty() {
                         // Hold pinned until PoE foreground again:
                         // browser focus and mouse leave must not
@@ -3735,6 +3797,13 @@ impl App {
                         self.trade_hold.start();
                         log("open in trade: overlay held until PoE foreground");
                         open_url(&trade::open_in_trade_url(&self.settings.league, &state.search_id));
+                    }
+                    if self.filters_dirty {
+                        ui.add_space(8.0);
+                        let resp = trade_link_enabled(ui, "Search", true);
+                        let entered = self.search_hover.on_hover(resp.hovered());
+                        if resp.clicked() { search_trigger = Some("click"); }
+                        else if entered { search_trigger = Some("hover"); }
                     }
                 });
             });
@@ -3786,6 +3855,14 @@ impl App {
                     }
                 });
         });
+        if let Some(how) = search_trigger {
+            if let Some(it) = lock_state(&self.state).item.clone() {
+                log(&format!("search triggered by {how}"));
+                self.filters_dirty = false;
+                self.search_hover.reset();
+                run_research(self.state.clone(), self.settings.clone(), (*it).clone());
+            }
+        }
         if state.why_open {
             band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 10.0, None, |ui| {
                 ui.set_width(total - d::PANEL_PADDING_X * 2.0);
@@ -4796,8 +4873,35 @@ fn panel_head(ui: &mut egui::Ui, total: f32, title: &str, _right: Option<()>) {
     ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
 }
 /// .trade-link: border #50525e, bg #373943, padding 5/9, 11px 700.
+
+/// Socket quantity typing: one digit 0..=3, empty is Any.
+/// Typing a digit over the old number replaces it whichever
+/// side of the cursor it lands on (appending then truncating
+/// kept the old digit, Leonardo: typing behaved strangely).
+/// Non-digits never dirty the filter, values clamp to 3 in
+/// the display itself, never 9 shown while searching 3.
+fn normalize_socket_input(raw: &str, before: &str) -> String {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return if raw.is_empty() { String::new() } else { before.to_string() };
+    }
+    let digit = if digits.len() == 1 {
+        digits.chars().next().unwrap()
+    } else if digits.starts_with(before) && !before.is_empty() {
+        digits.chars().last().unwrap()
+    } else if digits.ends_with(before) && !before.is_empty() {
+        digits.chars().next().unwrap()
+    } else {
+        digits.chars().last().unwrap()
+    };
+    digit.to_digit(10).unwrap().min(3).to_string()
+}
+fn trade_link_width(text: &str) -> f32 {
+    text.chars().count() as f32 * 6.1 + d::TRADE_LINK_PADDING_X * 2.0
+        + if text == "Trade" { 16.0 } else { 0.0 }
+}
 fn trade_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let width = text.chars().count() as f32 * 6.1 + d::TRADE_LINK_PADDING_X * 2.0 + if text == "Trade" { 16.0 } else { 0.0 };
+    let width = trade_link_width(text);
     let height = d::TRADE_LINK_FONT_SIZE * d::LINE_HEIGHT_NORMAL
         + d::TRADE_LINK_PADDING_Y * 2.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click()); let resp = pointer(resp);
@@ -8451,7 +8555,13 @@ mod embedded_icon_tests {
         // number typed like EE2, Suggested in a fixed slot,
         // art zoomed in a smaller area, prices higher up.
         let src = include_str!("main.rs");
-        assert!(src.contains("Labels on ONE full-width row"));
+        assert!(src.contains("Header labels wrap whole to the next row"));
+        assert!(src.contains("pack_chip_rows("));
+        assert!(src.contains("normalize_socket_input("));
+        assert!(src.contains("resp.gained_focus()"));
+        // Search aligned with Trade, same header row/colors.
+        assert!(src.contains("Search sits in the listings header row"));
+        assert!(src.contains("trade_link_width(\"Search\")"));
         assert!(src.contains("draw_image_fit(ui, rect.shrink(2.0), tex)"));
         assert!(src.contains("cell(ui, d::SUGGESTED_WIDTH, item_row_h,"));
         assert!(src.contains("TextEdit::singleline(&mut socket_input)"));
@@ -8473,6 +8583,18 @@ mod embedded_icon_tests {
         assert!(src.contains("centered_label(ui, \"1 =\""));
         assert!(src.contains("d::COMPARE_SOCKET_LINE_H"));
         assert!(src.contains("paint_galley_centered_y(ui, x, rect.center().y, galley"));
+    }
+
+    #[test] fn socket_typing_replaces_old_digit() {
+        // Typing over 2 replaces it on either cursor side,
+        // never appends then truncates back to 2.
+        assert_eq!(super::normalize_socket_input("23", "2"), "3");
+        assert_eq!(super::normalize_socket_input("32", "2"), "3");
+        assert_eq!(super::normalize_socket_input("3", "2"), "3");
+        assert_eq!(super::normalize_socket_input("", "2"), "");
+        assert_eq!(super::normalize_socket_input("9", "2"), "3");
+        assert_eq!(super::normalize_socket_input("x", "2"), "2");
+        assert_eq!(super::normalize_socket_input("0", ""), "0");
     }
 
     #[test] fn origin_icons_decode() {

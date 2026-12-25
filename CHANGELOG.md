@@ -1,3 +1,8 @@
+## 0.4.33
+- Socket quantity typing fixed (Leonardo: typing in the Sockets number behaved strangely): clicking the number selects the old value whole and typing a digit replaces it on either cursor side, instead of appending then truncating back to the old digit. Empty stays Any, values clamp to 3 in the display itself, non-digits never dirty the filter, Enter commits and releases focus, and the input keeps a stable id so header label wrapping never drops focus mid-type.
+- Search button aligned with Trade (Leonardo screenshot): Search no longer floats in its own band above the listings, it sits in the matched/Instant header row beside Trade on the same baseline, same button colors and height, hover-to-search and click unchanged.
+- Header labels wrap: rarity, Identified/Unidentified, Corrupted state, Sockets and rune circles are measured and packed, so anything that does not fit after the sockets wraps whole to the next row instead of clipping at the edge. One row whenever everything fits, as before.
+
 ## 0.4.32
 - Removed clipped exact-base text beside Pseudo/Base item tabs.
 - Item name colors by rarity: Magic blue, Normal gray, Unique orange, Rare gold.
