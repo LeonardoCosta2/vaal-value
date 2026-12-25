@@ -1,3 +1,7 @@
+## 0.4.49
+
+- Dread Spiral Breach Ring search matches EE2 mins (Leonardo screenshots 2026-12-25: EE2 matched 114, ours 42). The Breach Ring +20 Maximum Quality base implicit now searches as an implicit at exact min 20, never as Essence/crafted at min 18. EE2 90% mins floor instead of round: pseudo total elemental resistance 25 -> 22, evasion 101 -> 90, leech 6.87 -> 6.1, while tier floors keep cold 31 -> 29 and cast 20 -> 19, and skill levels stay exact.
+
 ## 0.4.48
 
 - Unidentified search now matches EE2 exactly: rarity nonunique and unidentified tier as a minimum only. Crescent Dagger tier 2 goes from 2 matched to EE2's 8.

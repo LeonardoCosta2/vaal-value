@@ -111,7 +111,7 @@ pub fn pseudo_resistance_for(mods: &[Modifier], item_class: &str)
     let min = if matches!(item_class, "Body Armours" | "Helmets" | "Boots") {
         (total - 1.0).max(0.0)
     } else {
-        (total * 0.9).round()
+        (total * 0.9).floor()
     };
     Some((total, min))
 }
@@ -275,7 +275,7 @@ impl StatIndex {
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "pseudo.pseudo_total_elemental_resistance".into());
             let default_min = pseudo_resistance_for(mods, item_class)
-                .map(|(_, m)| m).unwrap_or_else(|| (total * 0.9).round());
+                .map(|(_, m)| m).unwrap_or_else(|| (total * 0.9).floor());
             merged.push((id, Some(pseudo_min.unwrap_or(default_min)), None));
         }
         let mana_pseudo = if pseudo_mana_enabled { pseudo_mana(mods) } else { None };
@@ -573,7 +573,7 @@ mod tests {
         assert!(ids.contains(&("pseudo.pseudo_total_mana", 70.0)), "mana 78 pseudo min 70 {ids:?}");
         assert!(ids.contains(&("explicit.stat_4052037485", 45.0)), "LOCAL flat ES {ids:?}");
         assert!(!ids.iter().any(|(i,_)| *i=="explicit.stat_3489782002"), "never global ES {ids:?}");
-        assert!(ids.contains(&("explicit.stat_4015621042", 64.0)), "inc ES {ids:?}");
+        assert!(ids.contains(&("explicit.stat_4015621042", 63.0)), "inc ES EE2 floor min {ids:?}");
         assert_eq!(ids.len(), 4, "only strong comparable set {ids:?}");
     }
     #[test] fn pain_hold_pseudo_mana_and_all_res_ee2() {
@@ -615,6 +615,44 @@ mod tests {
         assert!(!ids.iter().any(|(i,_)| i.contains("1050105434")
             || i.contains("1671376347") || i.contains("2901986750")),
             "no split mana/resistance ANDs: {ids:?}");
+    }
+
+    #[test] fn dread_spiral_breach_ring_ee2_mins() {
+        // Leonardo 2026-12-25: EE2 matched 114, ours 42.
+        // EE2 mins: pseudo 25 -> 22, implicit Maximum Quality
+        // 20 exact, cold 31 -> 29, evasion 101 -> 90, leech
+        // 6.87 -> 6.1, cast 20 -> 19. Ours rounded pseudo to
+        // 23, searched quality as crafted at min 18.
+        let v = json!({"result":[
+            {"id":"pseudo","entries":[
+                {"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"}]},
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_quality","text":"+#% to Maximum Quality","type":"implicit"}]},
+            {"id":"crafted","entries":[
+                {"id":"crafted.stat_quality","text":"+#% to Maximum Quality","type":"crafted"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_cold","text":"#% increased Cold Damage","type":"explicit"},
+                {"id":"explicit.stat_cast","text":"#% increased Cast Speed","type":"explicit"},
+                {"id":"explicit.stat_fire","text":"#% to Fire Resistance","type":"explicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Rings\nRarity: Rare\nDread Spiral\nBreach Ring\n--------\nItem Level: 79\n--------\n{ Implicit Modifier }\n+20% to Maximum Quality\n{ Prefix Modifier \"Hailing\" (Tier: 2) }\n31(29-34)% increased Cold Damage\n{ Prefix Modifier \"Blurred\" (Tier: 5) }\n+101(80-107) to Evasion Rating\n{ Suffix Modifier \"of the Locust\" (Tier: 2) }\nLeech 6.87(6-7)% of Physical Attack Damage as Life\n{ Suffix Modifier \"of Legerdemain\" (Tier: 1) }\n20(19-20)% increased Cast Speed\n{ Suffix Modifier (Tier: 2) }\n+25% to Fire Resistance";
+        let item = parse_item(t);
+        let quality = item.modifiers.iter().find(|m| m.name.contains("Maximum Quality")).unwrap();
+        assert!(quality.enabled && quality.has_origin(&crate::parser::Origin::Implicit), "{quality:?}");
+        assert_eq!(quality.min, Some(20.0));
+        assert_eq!(pseudo_resistance_for(&item.modifiers, "Rings"), Some((25.0, 22.0)));
+        let evasion = item.modifiers.iter().find(|m| m.name.contains("Evasion")).unwrap();
+        assert_eq!(evasion.min, Some(90.0));
+        let leech = item.modifiers.iter().find(|m| m.name.contains("Leech")).unwrap();
+        assert_eq!(leech.min, Some(6.1));
+        let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let get = |id: &str| filters.iter().find(|f| f["id"] == id).unwrap();
+        assert_eq!(get("pseudo.pseudo_total_elemental_resistance")["value"]["min"], 22.0);
+        assert_eq!(get("implicit.stat_quality")["value"]["min"], 20.0);
+        assert!(!filters.iter().any(|f| f["id"] == "crafted.stat_quality"));
+        assert_eq!(get("explicit.stat_cold")["value"]["min"], 29.0);
+        assert_eq!(get("explicit.stat_cast")["value"]["min"], 19.0);
     }
 
     #[test] fn ghoul_cry_ee2_pseudo_mana_reduced_requirements() {

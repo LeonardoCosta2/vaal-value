@@ -435,19 +435,20 @@ fn clean_mod_line(line: &str) -> (String, Option<(f64, f64)>) {
     (joined, range)
 }
 
-/// Default search minimum, EE2 rounding (Ghoul Chant proof
-/// 2026-12-24): 90% of the roll rounded to nearest, never below
-/// the tier range low, never above the roll itself.
-/// +5 chaos levels -> 5, 74 spell -> 67, 49 gain -> 44,
-/// 30 mana (range 28-35) -> 28, 11 cold (11-16) -> 11,
-/// 43 cast (39-47) -> 39.
-fn default_min(value: Option<f64>, range: Option<(f64, f64)>, gain_mod: bool) -> Option<f64> {
+/// Default search minimum, EE2 rounding: 90% of the roll
+/// floored, never below the tier range low, never above the
+/// roll itself. Dread Spiral proof 2026-12-25: evasion 101
+/// -> EE2 min 90 (not rounded 91), leech 6.87 -> 6.1;
+/// tier floors still lift cold 31 (29-34) -> 29 and cast
+/// 20 (19-20) -> 19.
+fn default_min(value: Option<f64>, range: Option<(f64, f64)>, _gain_mod: bool) -> Option<f64> {
     value.map(|v| {
         if v <= 0.0 { return v; }
-        // Gain mods floor (Ghoul Cry Gain 42 Mana per enemy
-        // killed -> EE2 min 37, not rounded 38); other mods
-        // round (74 spell damage -> 67).
-        let mut m = if gain_mod { (v * 0.9).floor() } else { (v * 0.9).round() };
+        let mut m = if v.fract() == 0.0 {
+            (v * 0.9).floor()
+        } else {
+            (v * 0.9 * 10.0).floor() / 10.0
+        };
         // EE2 mins keep the tier floor: chaos 36 -> 35, cast 20 -> 19,
         // spell damage 74 -> 67, gain mana 30 -> 28.
         if let Some((lo, _)) = range { m = m.max(lo); }
@@ -752,7 +753,13 @@ pub fn parse_item(text: &str) -> Item {
                 && !origins.contains(&Origin::Essence) {
                 origins.push(Origin::Essence);
             }
-            if clean.to_lowercase().contains("maximum quality") {
+            // Breach Ring base implicit +20 Maximum Quality is
+            // an implicit in EE2, never Essence/crafted: our
+            // crafted-family search matched 42 vs EE2 114 on
+            // Dread Spiral (2026-12-25). Only non-implicit
+            // Maximum Quality is the Essence of the Breach mod.
+            if clean.to_lowercase().contains("maximum quality")
+                && !origins.contains(&Origin::Implicit) {
                 origins.retain(|o| *o != Origin::Crafted);
                 if !origins.contains(&Origin::Essence) { origins.push(Origin::Essence); }
             }
@@ -976,6 +983,8 @@ pub fn parse_item(text: &str) -> Item {
                 // increased stat at max -30, EE2 exact min 30
                 // (Ghoul Cry), never the 90% min 27.
                 min: if tablet_mod
+                    || clean.to_lowercase().contains("maximum quality")
+                    || clean.contains("to Level of all")
                     || clean.contains("reduced Attribute Requirements") {
                     value
                 } else {
@@ -1042,7 +1051,7 @@ pub fn parse_item(text: &str) -> Item {
                                 m.name = m.name.replacen(
                                     &format!("{v:.0}"), &format!("{eff:.0}"), 1);
                                 m.value = Some(eff);
-                                m.min = default_min(Some(eff), m.range, false);
+                                m.min = Some(eff);
                             }
                         }
                     }
