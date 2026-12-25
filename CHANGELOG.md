@@ -1,3 +1,7 @@
+## 0.3.5
+
+- Segmented Pseudo/Base item tabs (Leonardo chose segmented over folder and underline): one dark track with equal Pseudo and Base item segments, selected segment soft gold with dark text, hover and pointer cursor on the unselected segment. Search behavior unchanged from 0.3.4.
+
 ## 0.3.4
 
 - Pseudo/Base item tabs like EE2 (Leonardo Sapphire Ring): tabs replace the Base item checkbox, Pseudo default. Entering Base item on a magic item checks implicit and its prefix/suffix, searching exact Sapphire Ring, magic rarity, cold implicit, rarity prefix and Empty Suffix instead of 10000 generic listings.

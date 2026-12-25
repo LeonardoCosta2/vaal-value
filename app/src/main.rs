@@ -2958,30 +2958,41 @@ impl App {
             if matches!(item_edit.rarity.as_str(), "Normal" | "Magic" | "Rare")
                 && trade::base_item_applies(&item_edit) {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-                    // EE2 tabs, not a checkbox: Pseudo is the
-                    // default search, Base item is its own tab.
-                    for (label, base_tab) in [("Pseudo", false),
-                        ("Base item", true)] {
+                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 0.0);
+                    // Segmented tabs (Leonardo chose segmented):
+                    // Pseudo is the default search, Base item is
+                    // its own segment. One dark track, equal
+                    // segments, selected soft gold with dark text.
+                    let (track, _) = ui.allocate_exact_size(
+                        egui::vec2(220.0, 34.0), egui::Sense::hover());
+                    ui.painter().rect_filled(track, 6.0,
+                        egui::Color32::from_rgb(0x1b, 0x22, 0x30));
+                    for (i, (label, base_tab)) in [("Pseudo", false),
+                        ("Base item", true)].into_iter().enumerate() {
                         let selected = item_edit.base_item_enabled == base_tab;
-                        let w = if base_tab { 82.0 } else { 66.0 };
-                        let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(w, 26.0), egui::Sense::click());
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(track.min.x + 4.0 + i as f32 * 106.0,
+                                track.min.y + 4.0),
+                            egui::vec2(106.0, 26.0));
+                        let resp = ui.interact(rect,
+                            ui.id().with(("pseudo-base-segment", label)),
+                            egui::Sense::click());
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
-                            if selected { egui::Color32::from_rgb(0x3a,0x4a,0x63) }
-                            else { col(d::MOD_INPUT_BG) });
-                        ui.painter().rect_stroke(rect, d::BUTTON_RADIUS,
-                            egui::Stroke::new(1.0_f32,
-                                if selected { egui::Color32::from_rgb(0xe8,0xc1,0x5a) }
-                                else { col(d::MOD_INPUT_BORDER) }));
+                        if selected {
+                            ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
+                                SOFT_GOLD);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
+                                egui::Color32::from_rgb(0x2a, 0x35, 0x48));
+                        }
                         ui.painter().text(rect.center(),
                             egui::Align2::CENTER_CENTER, label,
                             inter_bold(11.0),
-                            if selected { egui::Color32::WHITE }
-                            else { col(d::TOP_TEXT) });
+                            if selected {
+                                egui::Color32::from_rgb(0x11, 0x18, 0x27)
+                            } else { col(d::TOP_TEXT) });
                         if resp.clicked() && !selected {
                             if base_tab {
                                 trade::activate_base_item(&mut item_edit);
