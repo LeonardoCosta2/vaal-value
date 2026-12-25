@@ -95,6 +95,14 @@ static SETTINGS_OPEN: std::sync::atomic::AtomicBool =
 /// by a fresh check so a fast reopen wins.
 static OVERLAY_FORCE_HIDE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// UI acknowledgement for a tray/Menu Settings wake: bumped
+/// when the UI frame actually processes the event. The wake
+/// retries until this moves, so a wake the invisible
+/// viewport swallowed can never strand Settings unopened
+/// (Leonardo log 2026-12-25 22:52:44Z, three tray clicks,
+/// no ui received event line at all).
+static SETTINGS_WAKE_ACK: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 /// Mouse-leave watcher state, written by the UI frame and read
 /// by a background Win32 thread. The UI must never repaint just
 /// to poll the cursor: Leonardo still saw ~10% CPU idle on
@@ -6735,6 +6743,8 @@ impl eframe::App for App {
                     open_url(&hotkeys::wiki_url(&name));
                 }
                 AppEvent::Action(Action::Menu) => {
+                    SETTINGS_WAKE_ACK.fetch_add(1,
+                        std::sync::atomic::Ordering::SeqCst);
                     if self.show_settings {
                         self.close_settings(ctx, "menu");
                     } else {
@@ -6745,6 +6755,8 @@ impl eframe::App for App {
                     spawn_chat_command(text.clone());
                 }
                 AppEvent::TraySettings => {
+                    SETTINGS_WAKE_ACK.fetch_add(1,
+                        std::sync::atomic::Ordering::SeqCst);
                     self.open_settings(ctx, "tray menu settings");
                 }
                 AppEvent::ReadyToast => {
@@ -7221,6 +7233,39 @@ fn sync_viewport_visible(visible: bool) {
 /// visible (overlay or Settings already up).
 #[cfg(windows)]
 fn win32_wake_for_settings(reason: &str) {
+    // Leonardo log 2026-12-25 22:52:44Z: after the clear-frame
+    // close synced the viewport Visible(false), three tray
+    // Settings clicks in a row produced no "ui received
+    // event" line at all. External ShowWindow off-screen
+    // plus request_repaint no longer woke a frame: winit
+    // still believed the window invisible and dropped the
+    // repaint, so the queued Visible(true) and the
+    // TraySettings event sat forever. Ctrl+D never hit this
+    // because win32_show brings the window to top and
+    // foregrounds it, and those activation events run a
+    // frame that applies the queued commands. Wake the same
+    // way here, and retry until the UI ack moves.
+    let ack_before = SETTINGS_WAKE_ACK.load(
+        std::sync::atomic::Ordering::SeqCst);
+    win32_wake_for_settings_once(reason);
+    let reason = reason.to_string();
+    std::thread::spawn(move || {
+        for attempt in 1..=8 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if SETTINGS_WAKE_ACK.load(
+                std::sync::atomic::Ordering::SeqCst) != ack_before {
+                return;
+            }
+            log(&format!(
+                "settings wake retry {attempt} ({reason}): UI ack not moved"));
+            win32_wake_for_settings_once(&reason);
+        }
+        log(&format!(
+            "settings wake gave up ({reason}): UI never acked"));
+    });
+}
+#[cfg(windows)]
+fn win32_wake_for_settings_once(reason: &str) {
     use std::ffi::c_void;
     use std::sync::atomic::Ordering;
     #[link(name = "user32")]
@@ -7229,6 +7274,11 @@ fn win32_wake_for_settings(reason: &str) {
         fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32,
                         cx: i32, cy: i32, flags: u32) -> i32;
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn BringWindowToTop(hwnd: *mut c_void) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+        fn InvalidateRect(hwnd: *mut c_void, rect: *const WinRect,
+                          erase: i32) -> i32;
+        fn UpdateWindow(hwnd: *mut c_void) -> i32;
     }
     sync_viewport_visible(true);
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
@@ -7238,7 +7288,17 @@ fn win32_wake_for_settings(reason: &str) {
     }
     unsafe {
         if IsWindowVisible(hwnd) != 0 {
-            log(&format!("win32 wake for settings ({reason}): already visible, UI event only"));
+            // Already up (overlay, Settings, or the off-screen
+            // park from a swallowed wake): never move it, but
+            // still activate and invalidate, because the
+            // second and third tray clicks at 22:52:48Z and
+            // 22:52:53Z took this branch and woke nothing.
+            let fg = SetForegroundWindow(hwnd);
+            BringWindowToTop(hwnd);
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            UpdateWindow(hwnd);
+            log(&format!("win32 wake for settings ({reason}): already visible, activate fg={fg} invalidate"));
+            sync_viewport_visible(true);
             return;
         }
         apply_background_window_style(hwnd as isize);
@@ -7249,7 +7309,14 @@ fn win32_wake_for_settings(reason: &str) {
         let pos_ok = SetWindowPos(hwnd, -1isize as *mut c_void,
             -10000, 0, 0, 0, 0x0001 | 0x0010 | 0x0040);
         let was_visible = ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
-        log(&format!("win32 wake for settings ({reason}): offscreen show SetWindowPos={pos_ok} ShowWindow was_visible={was_visible} IsWindowVisible={}",
+        // Activation is the wake winit cannot drop; Settings
+        // foregrounds on reveal anyway, so no focus surprise
+        // beyond the Settings open he just asked for.
+        BringWindowToTop(hwnd);
+        let fg = SetForegroundWindow(hwnd);
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+        UpdateWindow(hwnd);
+        log(&format!("win32 wake for settings ({reason}): offscreen show SetWindowPos={pos_ok} ShowWindow was_visible={was_visible} IsWindowVisible={} activate fg={fg}",
             IsWindowVisible(hwnd)));
     }
     sync_viewport_visible(true);
@@ -8306,6 +8373,10 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                         1001 => {
                             SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
                             log("native tray menu Settings/League chosen, UI reveals after clear");
+                            // Wake before queueing, like Menu
+                            // dispatch, so the ack snapshot in
+                            // the wake predates UI processing.
+                            win32_wake_for_settings("tray menu settings");
                             let _ = tx.try_send(AppEvent::TraySettings);
                             sent = true;
                         }
@@ -8328,16 +8399,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     }
                 }
             }
-            if sent {
-                // Invisible viewport never runs update(), and a
-                // queued Visible(true) command is only applied
-                // inside a frame, so TraySettings sat queued
-                // forever (log 17:31:46Z, nothing for 31s).
-                // Wake the HWND off-screen like Ctrl+D wakes
-                // it on-screen; UI clears, renders Settings
-                // hidden, then reveals at the real rect.
-                win32_wake_for_settings("tray menu settings");
-            }
+            let _ = sent;
         }
     });
 }
@@ -8912,6 +8974,14 @@ mod embedded_icon_tests {
         assert!(src.contains("win32_wake_for_settings(\"menu\")"));
         assert!(src.contains("-10000, 0, 0, 0, 0x0001 | 0x0010 | 0x0040"));
         assert!(src.contains("stale settings event dropped, fresh check in same wake"));
+        // 22:52:44Z: clear-frame Visible(false) made winit
+        // drop the off-screen wake entirely, three clicks,
+        // no UI event. Wake must activate, invalidate and
+        // retry until the UI ack moves.
+        assert!(src.contains("SETTINGS_WAKE_ACK"));
+        assert!(src.contains("settings wake retry"));
+        assert!(src.contains("already visible, activate"));
+        assert!(src.contains("InvalidateRect(hwnd, std::ptr::null(), 0)"));
         assert!(src.contains("batch_has_check"));
         // Second-click bug: SW_HIDE during the clear frame
         // stopped the reveal frame; off-screen visible only.
