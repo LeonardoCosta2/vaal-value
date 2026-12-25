@@ -1,3 +1,9 @@
+## 0.1.95
+
+- Unidentified items search like Exiled Exchange: exact base and rarity, Unidentified tier pinned, item level minimum, sockets and checked implicit, instead of a generic category pool with 10000 listings. The chip reads Unidentified Tier 5 and the tier line is no longer a New modifier.
+- Revealed magic base items: Base item searches the exact base with the checked implicit and explicit, and the empty side is a real filter, Empty Prefix when the item only has a suffix, Empty Suffix when it only has a prefix, and no empty filter when both sides are filled.
+- Settings opens only on the first launch. After that, launching the app again shows a small Vaal Value is ready and running in background toast without stealing focus, then it settles into the tray. Autostart with --tray stays hidden.
+
 ## 0.1.94
 
 - Settings picks up updates by itself (Leonardo): opening Settings re-checks GitHub in the background, and with Settings open it re-checks every 5 minutes, so a new version surfaces in Updates with no Check now click. A check from the last minute is not repeated and a running download is left alone.

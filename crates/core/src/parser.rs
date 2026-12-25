@@ -92,6 +92,9 @@ pub struct Item {
     /// must use type + rarity unique, never name=base (HTTP 400
     /// Unknown item name, Leonardo v0.1.10).
     #[serde(default)] pub unidentified: bool,
+    /// Clipboard "Unidentified (Tier 5)": EE2 searches
+    /// misc_filters.unidentified_tier, never a modifier row.
+    #[serde(default)] pub unidentified_tier: Option<u32>,
     pub rarity: String,
     pub item_level: Option<u32>,
     pub quality: Option<u32>,
@@ -138,7 +141,7 @@ pub struct Item {
 }
 impl Default for Item {
     fn default() -> Self { Self { name: String::new(), base: String::new(),
-        item_class: String::new(), unidentified: false, rarity: String::new(),
+        item_class: String::new(), unidentified: false, unidentified_tier: None, rarity: String::new(),
         item_level: None, quality: None, quality_kind: None, sockets: 0,
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false,
@@ -405,6 +408,7 @@ fn is_state_line(line: &str) -> bool {
     matches!(line, "Corrupted" | "Twice Corrupted" | "Double Corrupted"
         | "Fractured Item" | "Mirrored" | "Sanctified" | "Split"
         | "Synthesised Item" | "Unidentified" | "Empty Socket")
+        || (line.starts_with("Unidentified (Tier ") && line.ends_with(')'))
 }
 
 /// Phrases the game prints inside the item that are not modifiers:
@@ -511,7 +515,12 @@ pub fn parse_item(text: &str) -> Item {
             if let Some(v) = line.strip_prefix("Sockets:") {
                 item.sockets = v.matches('S').count() as u32; continue;
             }
-            if line == "Unidentified" { item.unidentified = true; pending = None; continue; }
+            if line == "Unidentified" || (line.starts_with("Unidentified (Tier ")
+                && line.ends_with(')')) {
+                item.unidentified = true;
+                item.unidentified_tier = first_number(line).map(|n| n as u32);
+                pending = None; continue;
+            }
             if line == "Fractured Item" { item.fractured_item = true; pending = None; continue; }
             if line == "Mirrored" { item.mirrored = true; pending = None; continue; }
             if line == "Sanctified" { item.sanctified = true; pending = None; continue; }

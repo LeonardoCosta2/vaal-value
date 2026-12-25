@@ -37,6 +37,7 @@ enum AppEvent {
     TrayOpen,
     TrayMenu,
     TraySettings,
+    ReadyToast,
     TrayLogFolder,
     TrayQuit,
 }
@@ -64,6 +65,7 @@ const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
 // Height is exactly the two buttons: 1 border + 8 margin + 34
 // Settings + 6 gap + 34 Quit + 8 margin + 1 border = 92, no slack.
 const TRAY_MENU_SIZE: [f32; 2] = [168.0, 92.0];
+const TOAST_SIZE: [f32; 2] = [360.0, 84.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
 /// when opening. Blindly win32_show(SETTINGS) on every Menu press
@@ -154,6 +156,8 @@ struct App {
     state: Arc<Mutex<CheckState>>,
     show_settings: bool,
     show_tray_menu: bool,
+    show_ready_toast: bool,
+    toast_until_ms: u64,
     tray_menu_opened_ms: u64,
     tray_menu_had_focus: bool,
     settings_tab: String,
@@ -1669,6 +1673,7 @@ impl App {
             self.show_settings, self.overlay.visible));
         self.show_settings = true;
         self.show_tray_menu = false;
+        self.show_ready_toast = false;
         self.overlay.settings_open = true;
         self.overlay.show(now_ms());
         self.mouse_leave.reset();
@@ -2309,7 +2314,13 @@ impl App {
             if item.desecrated_item { chips.push((None, "Desecrated".into(), col(d::CHIP_COLOR))); }
             if item.mirrored { chips.push((None, "Mirrored".into(), col(d::CHIP_COLOR))); }
             if item.sanctified { chips.push((None, "Sanctified".into(), col(d::CHIP_COLOR))); }
-            if item.unidentified { chips.push((None, "Unidentified".into(), col(d::CHIP_COLOR))); }
+            if item.unidentified {
+                let label = match item.unidentified_tier {
+                    Some(t) => format!("Unidentified Tier {t}"),
+                    None => "Unidentified".into(),
+                };
+                chips.push((None, label, col(d::CHIP_COLOR)));
+            }
             if item.twice_corrupted {
                 chips.push((None, "Twice Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
             } else if item.corrupted {
@@ -2440,10 +2451,13 @@ impl App {
                     ui.label(bold("Base item", d::MOD_LINE_SIZE,
                         col(d::APP_TEXT)));
                     ui.add_space(8.0);
-                    ui.label(txt(&format!("exact {} \u{b7} {} base",
+                    ui.label(txt(&format!("exact {} \u{b7} {} base{}",
                         item_edit.base,
                         trade::base_item_target_rarity(&item_edit)
-                            .unwrap_or("normal")),
+                            .unwrap_or("normal"),
+                        trade::base_empty_modifier(&item_edit)
+                            .map(|(_, _, label)| format!(" \u{b7} {label}"))
+                            .unwrap_or_default()),
                         11.0, col(d::ORIGIN_COLOR)));
                 });
                 ui.add_space(10.0);
@@ -3179,6 +3193,27 @@ impl App {
     /// items never delivered clicks on Leonardo's Windows, then
     /// right click went straight to settings and Quit vanished.
     /// This egui popup always delivers: Open, Settings, log, Quit.
+    fn ready_toast_ui(&mut self, ui: &mut egui::Ui) {
+        // EE2-style ready toast (Leonardo screenshot): logo,
+        // name, one line, no focus steal, auto-hides to tray.
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        egui::Frame::none().fill(CARD)
+            .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                if let Some(icon) = &self.icon {
+                    ui.image((icon.id(), egui::vec2(44.0, 44.0)));
+                    ui.add_space(14.0);
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.label(bold("Vaal Value", 17.0, TEXT));
+                    ui.add_space(4.0);
+                    ui.label(txt("Is ready and running in background", 13.0, MUTED));
+                });
+            });
+        });
+    }
     fn tray_menu_ui(&mut self, ui: &mut egui::Ui) {
         // Discreet quick menu only: Settings and Quit, no title.
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -5039,6 +5074,7 @@ impl eframe::App for App {
                     log("hotkey price check");
                     self.show_settings = false;
                     self.show_tray_menu = false;
+                    self.show_ready_toast = false;
                     self.overlay.settings_open = false;
                     SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                     self.overlay.show(now_ms());
@@ -5057,6 +5093,7 @@ impl eframe::App for App {
                     log("hotkey expedition pillar scan");
                     self.show_settings = false;
                     self.show_tray_menu = false;
+                    self.show_ready_toast = false;
                     self.overlay.settings_open = false;
                     SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                     self.overlay.show(now_ms());
@@ -5120,6 +5157,22 @@ impl eframe::App for App {
                 AppEvent::TraySettings => {
                     self.show_tray_menu = false;
                     self.open_settings(ctx, "tray menu settings");
+                }
+                AppEvent::ReadyToast => {
+                    if !self.show_settings && !self.show_tray_menu {
+                        log("ready toast show, settings stays closed");
+                        self.show_ready_toast = true;
+                        self.toast_until_ms = now_ms() + 4_000;
+                        self.overlay.show(now_ms());
+                        self.mouse_leave.reset();
+                        #[cfg(windows)] win32_show("ready toast", TOAST_SIZE, true);
+                        #[cfg(not(windows))]
+                        {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                egui::vec2(TOAST_SIZE[0], TOAST_SIZE[1])));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        }
+                    }
                 }
                 AppEvent::TrayLogFolder => { log("tray open log folder"); open_log_folder(); }
                 AppEvent::TrayQuit => {
@@ -5194,7 +5247,7 @@ impl eframe::App for App {
                     self.hide_overlay_reason(ctx, "tray menu click outside");
                 }
             }
-            if !self.trade_hold.suppresses_hide() && !in_win32_grace && !self.show_tray_menu && self.overlay.on_focus(focused, now_ms()) {
+            if !self.trade_hold.suppresses_hide() && !in_win32_grace && !self.show_tray_menu && !self.show_ready_toast && self.overlay.on_focus(focused, now_ms()) {
                 log("focus loss hide"); self.compare = None; self.compare_pinned = false;
                 #[cfg(windows)] win32_hide("focus loss");
                 #[cfg(not(windows))]
@@ -5212,10 +5265,28 @@ impl eframe::App for App {
         // transparent framebuffer showing the game through gaps.
         ctx.layer_painter(egui::LayerId::background())
             .rect_filled(ctx.screen_rect(), 0.0, BG);
+        if self.show_ready_toast && now_ms() >= self.toast_until_ms {
+            log("ready toast auto hide to tray");
+            self.show_ready_toast = false;
+            self.hide_overlay_reason(ctx, "ready toast timeout");
+        }
+        if self.show_ready_toast {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if self.show_ready_toast && now_ms() >= self.toast_until_ms {
+            log("ready toast auto hide to tray");
+            self.show_ready_toast = false;
+            self.hide_overlay_reason(ctx, "ready toast timeout");
+        }
+        if self.show_ready_toast {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)
             .stroke(egui::Stroke::new(1.0_f32, BORDER))
             .inner_margin(egui::Margin::same(d::APP_BORDER_WIDTH))).show(ctx, |ui| {
-            if self.show_tray_menu {
+            if self.show_ready_toast {
+                self.ready_toast_ui(ui);
+            } else if self.show_tray_menu {
                 self.tray_menu_ui(ui);
             } else if self.show_settings {
                 // Always render, drag included: the v0.1.60 render
@@ -5227,7 +5298,7 @@ impl eframe::App for App {
                 self.overlay(ui);
             }
         });
-        if !self.show_settings && !self.show_tray_menu && self.overlay.visible {
+        if !self.show_settings && !self.show_tray_menu && !self.show_ready_toast && self.overlay.visible {
             self.render_compare(ctx);
         } else {
             self.compare = None; self.compare_pinned = false;
@@ -5253,6 +5324,7 @@ impl eframe::App for App {
                 || self.trade_hold.suppresses_hide()
                 || self.overlay.pinned
                 || self.show_settings
+                || self.show_ready_toast
                 || self.compare_panel_hovered
                 || self.dragging_header
                 || self.editing_filter;
@@ -5472,7 +5544,8 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let anchor_tmp = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) } else { None };
         let work_tmp = vaal_core::overlay::RectI { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
-        let full_height = logical_size != SETTINGS_SIZE && logical_size != TRAY_MENU_SIZE;
+        let full_height = logical_size != SETTINGS_SIZE && logical_size != TRAY_MENU_SIZE
+            && logical_size != TOAST_SIZE;
         let (w, h) = vaal_core::overlay::responsive_size_for(anchor_tmp, work_tmp, logical_size, scale, full_height);
         let anchor = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) }
@@ -5481,7 +5554,11 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
             left: work.left, top: work.top, right: work.right, bottom: work.bottom };
         let cursor = if have_cursor { Some((cursor_pt[0], cursor_pt[1])) } else { None };
         let pos_cursor = if reason.starts_with("tray") { None } else { cursor };
-        let (x, y) = if logical_size == TRAY_MENU_SIZE {
+        let (x, y) = if logical_size == TOAST_SIZE {
+            // Bottom right of the work area, like EE2 ready toast.
+            ((work.right - w - 24).max(work.left + 4),
+             (work.bottom - h - 24).max(work.top + 4))
+        } else if logical_size == TRAY_MENU_SIZE {
             // Beside the tray click, clamped inside that monitor.
             let (cx, cy) = cursor.unwrap_or((work.right, work.bottom));
             ((cx - w).clamp(work.left + 4, (work.right - w - 4).max(work.left + 4)),
@@ -6166,12 +6243,13 @@ fn main() -> eframe::Result {
     let instance_lock = match std::net::UdpSocket::bind("127.0.0.1:47821") {
         Ok(sock) => Some(sock),
         Err(e) => {
-            // Installer/update launch while the old instance runs:
-            // tell it to open Settings (Welcome only on first
-            // install) instead of silently keeping the old screen.
-            log(&format!("another instance already running ({e}), signalling settings"));
+            // Second launch while running: EE2-style ready toast
+            // only. Settings opens on first launch, tray, gear or
+            // Shift+Space, never just because the exe ran again
+            // (Leonardo 2026-12-25).
+            log(&format!("another instance already running ({e}), signalling ready toast"));
             if let Ok(sock) = std::net::UdpSocket::bind("127.0.0.1:0") {
-                let _ = sock.send_to(b"settings", "127.0.0.1:47821");
+                let _ = sock.send_to(b"ready", "127.0.0.1:47821");
             }
             return Ok(());
         }
@@ -6209,11 +6287,10 @@ fn main() -> eframe::Result {
             let mut buf = [0u8; 32];
             loop {
                 match sock.recv_from(&mut buf) {
-                    Ok((n, _)) if &buf[..n] == b"settings" => {
-                        log("second instance signal: opening settings");
-                        SETTINGS_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-                        #[cfg(windows)] win32_show("tray menu settings", SETTINGS_SIZE, true);
-                        let _ = tx.send(AppEvent::TraySettings);
+                    Ok((n, _)) if &buf[..n] == b"ready" => {
+                        log("second instance signal: ready toast, no settings");
+                        #[cfg(windows)] win32_show("ready toast", TOAST_SIZE, true);
+                        let _ = tx.send(AppEvent::ReadyToast);
                     }
                     Ok(_) => {}
                     Err(e) => { log(&format!("instance signal recv failed: {e}")); break; }
@@ -6250,19 +6327,24 @@ fn main() -> eframe::Result {
     // (Leonardo 2026-12-24). Tray autostart stays hidden, settings
     // is what opens first from tray/Shift+Space then.
     let first_run = !settings.first_run_done;
-    // Installer/manual launch lands on Settings config first,
-    // never empty overlay. Only --tray autostart stays hidden.
-    let open_settings_first = !start_in_tray;
+    // Settings/Welcome only on the very first launch
+    // (Leonardo 2026-12-25, EE2 behavior). Every later manual
+    // launch goes straight to background with the ready toast;
+    // --tray autostart stays fully hidden.
+    let open_settings_first = first_run && !start_in_tray;
+    let show_toast_first = !first_run && !start_in_tray;
     if first_run { log("first run: opening Welcome settings"); }
-    else if open_settings_first { log("manual/install launch: opening Settings first"); }
+    else if show_toast_first { log("later launch: background ready toast, no settings"); }
     SETTINGS_OPEN.store(open_settings_first, std::sync::atomic::Ordering::SeqCst);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size(if open_settings_first { SETTINGS_SIZE } else { OVERLAY_SIZE })
+        .with_inner_size(if open_settings_first { SETTINGS_SIZE }
+            else if show_toast_first { TOAST_SIZE } else { OVERLAY_SIZE })
         // egui default minimum restored the tray menu to 256x256
         // physical (log rect_after) over the Win32 168x92 rect:
         // huge empty space under Settings/Quit (Leonardo).
         .with_min_inner_size([120.0, 80.0])
-        .with_position(if open_settings_first { [280.0, 140.0] } else { [12.0, 12.0] })
+        .with_position(if open_settings_first { [280.0, 140.0] }
+            else if show_toast_first { [1500.0, 900.0] } else { [12.0, 12.0] })
         .with_decorations(false)
         .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
         .with_transparent(false)
@@ -6306,9 +6388,10 @@ fn main() -> eframe::Result {
     });
     let mut overlay = OverlayState::default();
     overlay.visible = !start_in_tray;
-    overlay.settings_open = open_settings_first;
     overlay.shown_at_ms = now_ms();
-    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false, tray_menu_opened_ms: 0, tray_menu_had_focus: false, settings_tab: "General".into(),
+    overlay.settings_open = open_settings_first;
+    let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false,
+        show_ready_toast: show_toast_first, toast_until_ms: now_ms() + 4_000, tray_menu_opened_ms: 0, tray_menu_had_focus: false, settings_tab: "General".into(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,

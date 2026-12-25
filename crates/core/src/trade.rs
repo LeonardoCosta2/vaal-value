@@ -1015,11 +1015,29 @@ pub fn is_tablet(item: &Item) -> bool {
         || item.base.trim().ends_with(" Tablet")
 }
 pub fn base_item_applies(item: &Item) -> bool {
-    !is_tablet(item)
+    !item.unidentified && !is_tablet(item)
         && !matches!(item.item_class.trim(), "Waystones" | "Wombgifts")
         && !item.item_class.contains("Gems")
         && item.waystone_tier.is_none()
         && !is_currency_item(item)
+}
+
+/// EE2 "# Empty Modifier" (item.has_empty_modifier): a revealed
+/// magic base with only a suffix still has its prefix open, and
+/// that open side is value. Option 1=Prefix, 2=Suffix, 0=Any.
+/// Returns (option, count, label) for the Base item magic target,
+/// based on the checked explicit sides that will be searched.
+pub fn base_empty_modifier(item: &Item) -> Option<(u32, u32, &'static str)> {
+    if base_item_target_rarity(item) != Some("magic") { return None; }
+    let explicit = base_checked_explicit(item);
+    if explicit.is_empty() || explicit.len() >= 2 { return None; }
+    let has_prefix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Prefix));
+    let has_suffix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Suffix));
+    match (has_prefix, has_suffix) {
+        (false, true) => Some((1, 1, "Empty Prefix")),
+        (true, false) => Some((2, 1, "Empty Suffix")),
+        _ => Some((0, 1, "Empty Modifier")),
+    }
 }
 
 pub fn base_item_target_rarity(item: &Item) -> Option<&'static str> {
@@ -1084,10 +1102,24 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     } else if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": "nonunique" } } });
+        // Unidentified magic/rare is a crafting-base gamble:
+        // EE2 searches the exact base (Obsidian Dagger), never
+        // the whole dagger category pool that matched 10000
+        // generic 1 Exalted listings (Leonardo 2026-12-25).
+        if item.unidentified && !item.base.is_empty()
+            && !CLASSES.contains(&item.base.as_str()) {
+            query["type"] = json!(item.base);
+            query["filters"]["type_filters"] = json!({ "filters": {
+                "rarity": { "option": item.rarity.to_lowercase() } } });
+        }
         // ALL rare/magic by EE2 category (Leonardo 16:20): ring
         // exact Pearl Ring base zeroed Fate Nail, category
         // accessory.ring finds the market like staff did.
-        if let Some(cat) = category.filter(|c| *c != "currency") {
+        if item.unidentified && !item.base.is_empty()
+            && !CLASSES.contains(&item.base.as_str()) {
+            // Exact base above wins; category would reopen the
+            // generic 10000 pool.
+        } else if let Some(cat) = category.filter(|c| *c != "currency") {
             query["filters"]["type_filters"]["filters"]["category"] =
                 json!({ "option": cat });
         } else if !is_currency_item(item) && !item.base.is_empty()
@@ -1217,7 +1249,19 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // no such keys, sending fractured=true returned HTTP 400
     // "Invalid filter: fractured" on Ghoul Chant (v0.1.36).
     // EE2 searches those mods by their stat, which we already do.
-    if item.unidentified { misc["identified"] = json!({ "option": "false" }); }
+    if item.unidentified {
+        misc["identified"] = json!({ "option": "false" });
+        // EE2 Unidentified: 5 chip = misc unidentified_tier.
+        // Exact tier, exact base and item level floor together
+        // replace the generic category pool (Obsidian Dagger
+        // ilvl80 tier5 matched 0 in EE2, 10000 for us).
+        if let Some(tier) = item.unidentified_tier {
+            misc["unidentified_tier"] = json!({ "min": tier, "max": tier });
+        }
+        if let Some(il) = item.item_level {
+            misc["ilvl"] = json!({ "min": il });
+        }
+    }
     // Equipment filters: user-chosen minimum rune sockets
     // (Any/0/1/2/3) plus total defence for body/helmet/boots.
     // Total defence is the comparable, not the split flat/inc
@@ -1232,7 +1276,11 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // Q20 value. Keys ar/ev/es proven live; armour/evasion/
     // energy_shield keys return HTTP 400 Invalid filter.
     let mut equipment = json!({});
-    if let Some(min) = item.socket_filter_min {
+    // EE2 unidentified chip Sockets: 1 is an enabled filter.
+    let socket_min = item.socket_filter_min.or_else(|| {
+        if item.unidentified && item.sockets > 0 { Some(item.sockets) } else { None }
+    });
+    if let Some(min) = socket_min {
         // Normal base target is base name + item level only.
         if base_target != Some("normal")
             && crate::parser::supports_sockets(&item.item_class) {
@@ -1313,6 +1361,18 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         if let Some(max) = st.max { value["max"] = json!(max); }
         stat_filters.push(json!({ "id": st.key, "value": value,
             "disabled": false }));
+    }
+    // Revealed magic Base item: exact base + checked implicit
+    // + checked explicit + the still-empty side, like EE2
+    // "# Empty Modifier" enabled in exact mode. Without it a
+    // one-suffix magic base also matched two-affix bases with
+    // no crafting room left.
+    if base_target == Some("magic") {
+        if let Some((option, count, _label)) = base_empty_modifier(item) {
+            stat_filters.push(json!({ "id": "item.has_empty_modifier",
+                "value": { "min": count, "option": option },
+                "disabled": false }));
+        }
     }
     if !stat_filters.is_empty() {
         query["stats"][0]["filters"] = json!(stat_filters);
@@ -2125,7 +2185,12 @@ mod waystone_currency_tests {
             let it=crate::parser::parse_item(&t);
             let (body,_)=search_body_with_stats(&it,None);
             assert_eq!(body["query"]["filters"]["misc_filters"]["filters"][key]["option"],val,"{line} {body}");
-            assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
+            if line == "Unidentified" {
+                assert_eq!(body["query"]["type"],"Pearl Ring","exact base {body}");
+                assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(),"{body}");
+            } else {
+                assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.ring");
+            }
         }
         // clean = not corrupted, not mirrored/sanctified
         let t="Item Class: Amulets\nRarity: Rare\nX\nSolar Amulet\n--------\nItem Level: 80\n--------\n+10 to Intelligence (suffix)";
@@ -2370,6 +2435,60 @@ mod waystone_currency_tests {
             ("pseudo.pseudo_total_elemental_resistance",47.0),
             ("explicit.stat_2923486259",17.0)], "{body}");
     }
+    #[test] fn unidentified_tier_exact_base_like_ee2() {
+        // Leonardo Obsidian Dagger: EE2 exact base, Magic,
+        // ilvl80, Sockets 1, Unidentified: 5, implicit checked,
+        // matched 0. Ours matched 10000 generic daggers and
+        // showed Unidentified as a New modifier row.
+        let t="Item Class: Daggers\nRarity: Magic\nObsidian Dagger\n--------\nPhysical Damage: 10-29\nCritical Hit Chance: 16.00%\nAttacks per Second: 1.80\n--------\nSockets: S\nItem Level: 80\n--------\n{ Implicit Modifier }\nAmbushing Hits with this Weapon Inflict Bleeding\n--------\nUnidentified (Tier 5)";
+        let it=parse_item(t);
+        assert!(it.unidentified); assert_eq!(it.unidentified_tier,Some(5));
+        assert_eq!(it.sockets,1);
+        assert!(!it.modifiers.iter().any(|m| m.name.contains("Unidentified")),"{:?}",it.modifiers);
+        assert!(!base_item_applies(&it),"no Base item row on unidentified");
+        let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_ambush","text":"Ambushing Hits with this Weapon Inflict Bleeding","type":"implicit"}]}]}));
+        let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Obsidian Dagger","{body}");
+        let tf=&body["query"]["filters"]["type_filters"]["filters"];
+        assert_eq!(tf["rarity"]["option"],"magic","{body}");
+        assert!(tf["category"].is_null(),"never generic dagger pool {body}");
+        let misc=&body["query"]["filters"]["misc_filters"]["filters"];
+        assert_eq!(misc["identified"]["option"],"false");
+        assert_eq!(misc["unidentified_tier"]["min"],5);
+        assert_eq!(misc["unidentified_tier"]["max"],5);
+        assert_eq!(misc["ilvl"]["min"],80);
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],1);
+        let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
+        assert_eq!(filters.len(),1,"implicit only {body}");
+        assert_eq!(filters[0]["id"],"implicit.stat_ambush");
+    }
+    #[test] fn revealed_magic_base_empty_prefix_like_ee2() {
+        // Revealed magic base, one suffix explicit: exact base
+        // + checked implicit + checked explicit + empty prefix
+        // (EE2 item.has_empty_modifier option 1=Prefix).
+        let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_ambush","text":"Ambushing Hits with this Weapon Inflict Bleeding","type":"implicit"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_melee","text":"+# to Level of all Melee Skills","type":"explicit"}]}]}));
+        let mut it=parse_item("Item Class: Daggers\nRarity: Magic\nPhantom Kris of Dueling\nObsidian Dagger\n--------\nSockets: S\nItem Level: 80\n--------\n{ Implicit Modifier }\nAmbushing Hits with this Weapon Inflict Bleeding\n{ Suffix Modifier (Tier: 4) }\n+1 to Level of all Melee Skills");
+        it.base_item_enabled=true;
+        assert_eq!(base_empty_modifier(&it),Some((1,1,"Empty Prefix")));
+        let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Obsidian Dagger");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"magic");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],80);
+        let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
+        let ids: Vec<&str>=filters.iter().map(|f|f["id"].as_str().unwrap()).collect();
+        assert_eq!(ids,vec!["implicit.stat_ambush","explicit.stat_melee","item.has_empty_modifier"],"{body}");
+        let empty=filters.iter().find(|f|f["id"]=="item.has_empty_modifier").unwrap();
+        assert_eq!(empty["value"]["min"],1);
+        assert_eq!(empty["value"]["option"],1,"1 = empty prefix");
+    }
     #[test] fn granted_skill_unchecked_default_check_exact_level() {
         // Belt Purity of Ice differential (Leonardo): always
         // starts unchecked, checking searches the exact
@@ -2433,13 +2552,13 @@ mod waystone_currency_tests {
         assert_eq!(rarity(&body),"magic","never rare listings {body}");
         assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(),"{body}");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],82);
-        assert_eq!(ids(&body),vec!["implicit.stat_1","explicit.stat_2"],"{body}");
+        assert_eq!(ids(&body),vec!["implicit.stat_1","explicit.stat_2","item.has_empty_modifier"],"{body}");
         assert!(!is_generic_body(&it,&body), "base search prices the base");
         // Checking the skill adds its exact level on top.
         it.grants_skill_enabled=true;
         let (body,_)=search_body_with_stats(&it,Some(&idx));
         assert_eq!(ids(&body),
-            vec!["implicit.stat_1","explicit.stat_2","skill.lightning_bolt"],"{body}");
+            vec!["implicit.stat_1","explicit.stat_2","skill.lightning_bolt","item.has_empty_modifier"],"{body}");
         // Screenshot shape: rare body, only +90 ES prefix
         // checked, everything else unchecked -> magic Vile
         // Robe with that one prefix, no 10000 rare pool.
@@ -2452,7 +2571,7 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["type"],"Vile Robe");
         assert_eq!(rarity(&body),"magic","{body}");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],79);
-        assert_eq!(ids(&body),vec!["explicit.stat_3"],"{body}");
+        assert_eq!(ids(&body),vec!["explicit.stat_3","item.has_empty_modifier"],"{body}");
         assert!(body["query"]["filters"]["equipment_filters"].is_null(),
             "no defence total in base mode {body}");
         // Two prefixes + one suffix checked: magic cap keeps
