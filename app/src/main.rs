@@ -65,7 +65,7 @@ const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
 // Height is exactly the two buttons: 1 border + 8 margin + 34
 // Settings + 6 gap + 34 Quit + 8 margin + 1 border = 92, no slack.
 const TRAY_MENU_SIZE: [f32; 2] = [168.0, 92.0];
-const TOAST_SIZE: [f32; 2] = [360.0, 84.0];
+const TOAST_SIZE: [f32; 2] = [304.0, 72.0];
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
 /// when opening. Blindly win32_show(SETTINGS) on every Menu press
@@ -158,6 +158,7 @@ struct App {
     show_tray_menu: bool,
     show_ready_toast: bool,
     toast_until_ms: u64,
+    toast_placed: bool,
     tray_menu_opened_ms: u64,
     tray_menu_had_focus: bool,
     settings_tab: String,
@@ -3197,8 +3198,12 @@ impl App {
         // EE2-style ready toast (Leonardo screenshot): logo,
         // name, one line, no focus steal, auto-hides to tray.
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        // Fill the exact window: no strip of panel color around
+        // the card (Leonardo white spacing screenshot).
+        ui.set_min_size(ui.available_size());
         egui::Frame::none().fill(CARD)
             .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 if let Some(icon) = &self.icon {
@@ -5280,10 +5285,19 @@ impl eframe::App for App {
         }
         if self.show_ready_toast {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
-        }
+            if !self.toast_placed {
+                self.toast_placed = true;
+                // Bottom center exact size, also on first launch
+                // where no event placed the window.
+                #[cfg(windows)] win32_show("ready toast", TOAST_SIZE, true);
+            }
+        } else { self.toast_placed = false; }
+        // Toast exact fit: no panel margin or border strip
+        // leaving dark empty right/bottom (Leonardo).
+        let panel_margin = if self.show_ready_toast { 0.0 } else { d::APP_BORDER_WIDTH };
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER))
-            .inner_margin(egui::Margin::same(d::APP_BORDER_WIDTH))).show(ctx, |ui| {
+            .stroke(egui::Stroke::new(panel_margin, BORDER))
+            .inner_margin(egui::Margin::same(panel_margin))).show(ctx, |ui| {
             if self.show_ready_toast {
                 self.ready_toast_ui(ui);
             } else if self.show_tray_menu {
@@ -5555,9 +5569,8 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let cursor = if have_cursor { Some((cursor_pt[0], cursor_pt[1])) } else { None };
         let pos_cursor = if reason.starts_with("tray") { None } else { cursor };
         let (x, y) = if logical_size == TOAST_SIZE {
-            // Bottom right of the work area, like EE2 ready toast.
-            ((work.right - w - 24).max(work.left + 4),
-             (work.bottom - h - 24).max(work.top + 4))
+            // Bottom center of the work area (Leonardo).
+            vaal_core::overlay::toast_position(work_i, w, h)
         } else if logical_size == TRAY_MENU_SIZE {
             // Beside the tray click, clamped inside that monitor.
             let (cx, cy) = cursor.unwrap_or((work.right, work.bottom));
@@ -6391,7 +6404,7 @@ fn main() -> eframe::Result {
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
     let app = App { settings, state, show_settings: open_settings_first, show_tray_menu: false,
-        show_ready_toast: show_toast_first, toast_until_ms: now_ms() + 4_000, tray_menu_opened_ms: 0, tray_menu_had_focus: false, settings_tab: "General".into(),
+        show_ready_toast: show_toast_first, toast_until_ms: now_ms() + 4_000, toast_placed: false, tray_menu_opened_ms: 0, tray_menu_had_focus: false, settings_tab: "General".into(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,

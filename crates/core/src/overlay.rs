@@ -178,6 +178,11 @@ pub fn pack_chip_rows(widths: &[f32], total: f32, gap: f32) -> Vec<Vec<usize>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn toast_is_bottom_center_exact() {
+        let work = RectI { left: -1920, top: 0, right: 0, bottom: 1040 };
+        assert_eq!(toast_position(work, 304, 72), (-1112, 944));
+    }
     use super::*;
     #[test] fn hover_search_fires_once_on_entering_only() {
         let mut h = HoverTrigger::default();
@@ -329,6 +334,12 @@ pub const PANEL_FRACTION: f64 = 0.335;
 /// left of it. Cursor on the left panel (stash/vendor) mirrors the
 /// rule: overlay immediately right of that panel, so it never covers
 /// the hovered item. Cursor elsewhere defaults to beside inventory.
+/// Ready toast: bottom center of the work area (Leonardo), exact
+/// window size, 24px above the taskbar edge.
+pub fn toast_position(work: RectI, width: i32, height: i32) -> (i32, i32) {
+    ((work.left + ((work.right - work.left - width) / 2)).max(work.left + 4),
+     (work.bottom - height - 24).max(work.top + 4))
+}
 pub fn overlay_position(anchor: Option<RectI>, work: RectI, width: i32, height: i32) -> (i32, i32) {
     overlay_position_beside_panel(anchor, work, width, height, None)
 }
