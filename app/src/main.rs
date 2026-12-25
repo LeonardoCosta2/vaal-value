@@ -2958,14 +2958,40 @@ impl App {
             if matches!(item_edit.rarity.as_str(), "Normal" | "Magic" | "Rare")
                 && trade::base_item_applies(&item_edit) {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    if mod_check(ui, &mut item_edit.base_item_enabled) {
-                        dirty = true;
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                    // EE2 tabs, not a checkbox: Pseudo is the
+                    // default search, Base item is its own tab.
+                    for (label, base_tab) in [("Pseudo", false),
+                        ("Base item", true)] {
+                        let selected = item_edit.base_item_enabled == base_tab;
+                        let w = if base_tab { 82.0 } else { 66.0 };
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(w, 26.0), egui::Sense::click());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
+                            if selected { egui::Color32::from_rgb(0x3a,0x4a,0x63) }
+                            else { col(d::MOD_INPUT_BG) });
+                        ui.painter().rect_stroke(rect, d::BUTTON_RADIUS,
+                            egui::Stroke::new(1.0_f32,
+                                if selected { egui::Color32::from_rgb(0xe8,0xc1,0x5a) }
+                                else { col(d::MOD_INPUT_BORDER) }));
+                        ui.painter().text(rect.center(),
+                            egui::Align2::CENTER_CENTER, label,
+                            inter_bold(11.0),
+                            if selected { egui::Color32::WHITE }
+                            else { col(d::TOP_TEXT) });
+                        if resp.clicked() && !selected {
+                            if base_tab {
+                                trade::activate_base_item(&mut item_edit);
+                            } else {
+                                item_edit.base_item_enabled = false;
+                            }
+                            dirty = true;
+                        }
                     }
-                    ui.add_space(8.0);
-                    ui.label(bold("Base item", d::MOD_LINE_SIZE,
-                        col(d::APP_TEXT)));
-                    ui.add_space(8.0);
+                    ui.add_space(2.0);
                     ui.label(txt(&format!("exact {} \u{b7} {} base{}",
                         item_edit.base,
                         trade::base_item_target_rarity(&item_edit)

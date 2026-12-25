@@ -1273,6 +1273,25 @@ pub fn base_empty_modifier(item: &Item) -> Option<(u32, u32, &'static str)> {
     }
 }
 
+/// EE2 Pseudo/Base item tabs: entering Base item on a magic
+/// item checks its implicit and its one prefix/suffix, so a
+/// Hoarder's Sapphire Ring searches exact Sapphire Ring magic
+/// with cold implicit, rarity prefix and Empty Suffix, never
+/// the 10000 generic magic pool from implicit alone.
+pub fn activate_base_item(item: &mut Item) {
+    item.base_item_enabled = true;
+    if item.rarity == "Magic" {
+        for m in &mut item.modifiers {
+            if m.socketable.is_none()
+                && (m.has_origin(&crate::parser::Origin::Implicit)
+                    || m.has_origin(&crate::parser::Origin::Prefix)
+                    || m.has_origin(&crate::parser::Origin::Suffix)) {
+                m.enabled = true;
+            }
+        }
+    }
+}
+
 pub fn base_item_target_rarity(item: &Item) -> Option<&'static str> {
     if !base_item_applies(item) { return None; }
     match item.rarity.as_str() {
@@ -3052,6 +3071,22 @@ mod waystone_currency_tests {
             assert!(ids(&body).is_empty(), "{body}");
             assert!(!is_generic_body(&it, &body), "normal base prices");
         }
+    }
+    #[test] fn sapphire_base_tab_exact_magic_empty_suffix() {
+        let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"implicit","entries":[{"id":"implicit.cold","text":"+#% to Cold Resistance","type":"implicit"}]},
+            {"id":"explicit","entries":[{"id":"explicit.rarity","text":"#% increased Rarity of Items found","type":"explicit"}]}]}));
+        let mut it=parse_item("Item Class: Rings\nRarity: Magic\nHoarder's Sapphire Ring\nSapphire Ring\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\n21% to Cold Resistance\n{ Prefix Modifier (Tier: 1) }\n16% increased Rarity of Items found");
+        activate_base_item(&mut it);
+        assert_eq!(base_empty_modifier(&it),Some((2,1,"Empty Suffix")));
+        let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Sapphire Ring");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"magic");
+        let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
+        let ids:Vec<&str>=filters.iter().map(|f|f["id"].as_str().unwrap()).collect();
+        assert_eq!(ids,vec!["implicit.cold","explicit.rarity","item.has_empty_modifier"],"{body}");
+        assert_eq!(filters[2]["value"]["option"],2);
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(total_label(10_000, 10), "10000+ listings");
