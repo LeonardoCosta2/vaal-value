@@ -92,7 +92,7 @@ impl ListingItem {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Listing {
     pub price_divine: f64,
     /// Seller amount in seller currency, shown exactly as listed.
@@ -114,6 +114,84 @@ pub struct Listing {
     #[serde(default)] pub icon: String,
     /// Full listing item for the eye hover compare panel.
     #[serde(default)] pub item: ListingItem,
+    /// Official hideout travel token from the fetch listing,
+    /// present only on securable instant-buyout listings where
+    /// the trade site shows its Travel to Hideout button. It is
+    /// a short-lived credential: never serialized, never logged,
+    /// redacted from Debug, sent once only on the user's click.
+    #[serde(default, skip_serializing)] pub hideout_token: String,
+}
+impl std::fmt::Debug for Listing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Listing")
+            .field("price_divine", &self.price_divine)
+            .field("amount", &self.amount)
+            .field("currency", &self.currency)
+            .field("age_minutes", &self.age_minutes)
+            .field("instant_buyout", &self.instant_buyout)
+            .field("in_demand", &self.in_demand)
+            .field("gone", &self.gone)
+            .field("seller", &self.seller)
+            .field("id", &self.id)
+            .field("hideout_token_present", &!self.hideout_token.is_empty())
+            .finish_non_exhaustive()
+    }
+}
+/// A hideout token is usable only as the exact JWT the trade
+/// fetch issued for travel: three segments, payload tok=hideout
+/// when the claim is present, and not expired. A whisper token
+/// (in-person listings) or an expired token never travels.
+pub fn hideout_token_valid(token: &str, now_unix: i64) -> bool {
+    let mut parts = token.split('.');
+    let (Some(_head), Some(payload), Some(_sig), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else { return false };
+    if payload.is_empty() || _sig.is_empty() { return false; }
+    let Some(bytes) = base64url_decode(payload) else { return false };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    else { return false };
+    if let Some(tok) = v["tok"].as_str() {
+        if tok != "hideout" { return false; }
+    }
+    match v["exp"].as_i64() {
+        Some(exp) => exp > now_unix,
+        None => false,
+    }
+}
+fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'-' => Some(62),
+            b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = input.trim_end_matches('=').as_bytes();
+    if bytes.len() % 4 == 1 { return None; }
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc = 0u32;
+        for &c in chunk { acc = (acc << 6) | val(c)?; }
+        let shift = (4 - chunk.len()) * 6;
+        acc <<= shift;
+        out.push((acc >> 16) as u8);
+        if chunk.len() > 2 { out.push((acc >> 8) as u8); }
+        if chunk.len() > 3 { out.push(acc as u8); }
+    }
+    Some(out)
+}
+impl Listing {
+    /// Travel to Hideout exists only where the trade site shows
+    /// it: securable instant-buyout listing, not gone, carrying
+    /// a live hideout token. In-person/whisper listings, bulk
+    /// exchange offers and expired tokens get no button.
+    pub fn can_travel_to_hideout(&self, now_unix: i64) -> bool {
+        self.instant_buyout && !self.gone
+            && hideout_token_valid(&self.hideout_token, now_unix)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -411,7 +489,31 @@ mod tests {
     use super::*;
     fn l(price: f64, age: f64, seller: &str) -> Listing {
         Listing { price_divine: price, amount: price, currency: "divine".into(), age_minutes: age, bulk_have: 0.0, bulk_want: 0.0,
-            instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), stock: 0.0, id: seller.into(), icon: String::new(), item: ListingItem::default() }
+            instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), stock: 0.0, id: seller.into(), icon: String::new(), item: ListingItem::default(), hideout_token: String::new() }
+    }
+    #[test] fn travel_only_securable_live_hideout_token() {
+        // JWT payload {"tok":"hideout","exp":2000000000}.
+        let live = "e30.eyJ0b2siOiJoaWRlb3V0IiwiZXhwIjoyMDAwMDAwMDAwfQ.sig";
+        let whisper = "e30.eyJ0b2siOiJ3aGlzcGVyIiwiZXhwIjoyMDAwMDAwMDAwfQ.sig";
+        let expired = "e30.eyJ0b2siOiJoaWRlb3V0IiwiZXhwIjoxMDAwMDAwMDAwfQ.sig";
+        let now = 1_700_000_000;
+        assert!(hideout_token_valid(live, now));
+        assert!(!hideout_token_valid(whisper, now));
+        assert!(!hideout_token_valid(expired, now));
+        assert!(!hideout_token_valid("", now));
+        assert!(!hideout_token_valid("not-a-jwt", now));
+        let mut listing = l(5.0, 10.0, "seller");
+        assert!(!listing.can_travel_to_hideout(now), "no token, no button");
+        listing.hideout_token = live.into();
+        assert!(listing.can_travel_to_hideout(now));
+        listing.instant_buyout = false;
+        assert!(!listing.can_travel_to_hideout(now), "in-person never travels");
+        listing.instant_buyout = true;
+        listing.gone = true;
+        assert!(!listing.can_travel_to_hideout(now));
+        // Token never leaks through Debug or serialization.
+        assert!(!format!("{listing:?}").contains(live));
+        assert!(!serde_json::to_string(&listing).unwrap().contains(live));
     }
     #[test] fn inflated_and_duplicates_removed() {
         let mut v: Vec<Listing> = (0..8).map(|i| l(40.0 + i as f64, 60.0, &format!("s{i}"))).collect();

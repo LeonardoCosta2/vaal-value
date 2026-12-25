@@ -22,16 +22,44 @@ pub const APP_TEXT: Rgb = (0xe6, 0xed, 0xf7);
 pub const APP_BORDER: Rgb = (0x55, 0x51, 0x45);
 pub const APP_BORDER_WIDTH: f32 = 1.0;
 pub const APP_RADIUS: f32 = 0.0; // square corners
-/// Alegreya SC has no SemiBold cut, so Leonardo's "a bit more
-/// weight" (v0.1.77) shifts every role one step up: body text is
-/// Medium 500 instead of Regular 400.
-pub const FONT_FAMILY: &str = "AlegreyaSCMedium";
-/// Bold role at ExtraBold 800 instead of Bold 700.
-pub const FONT_BOLD: &str = "AlegreyaSCExtraBold";
-/// Extra-bold role at Black 900, the heaviest cut.
-pub const FONT_XBOLD: &str = "AlegreyaSCBlack";
+/// Leonardo reverted the v0.1.77 extra weight: body text is
+/// Alegreya SC Regular 400 again.
+pub const FONT_FAMILY: &str = "AlegreyaSCRegular";
+/// Bold role at Bold 700 again.
+pub const FONT_BOLD: &str = "AlegreyaSCBold";
+/// Extra-bold role at ExtraBold 800 again.
+pub const FONT_XBOLD: &str = "AlegreyaSCExtraBold";
+/// Letter spacing for readable small-caps text (Leonardo
+/// v0.1.78): the Dark Route screenshot read cramped at zero.
+pub const LETTER_SPACING_EM: f32 = 0.04;
 /// EE2-like button corner radius (Leonardo v0.1.76).
 pub const BUTTON_RADIUS: f32 = 4.0;
+/// Suggested price: currency image plus number only, no currency
+/// name, number sized proportionally to the image (Leonardo).
+pub const SUGGESTED_ICON_SIZE: f32 = 24.0;
+pub const SUGGESTED_FONT_SIZE: f32 = 24.0;
+/// Compact waystone pseudo grid: two columns of stat cards,
+/// explicit mods collapsed behind one expandable row, so the
+/// price list stays visible without scrolling the overlay.
+pub const WAYSTONE_STAT_COLS: usize = 2;
+pub const WAYSTONE_STAT_GAP: f32 = 7.0;
+pub const WAYSTONE_STAT_CARD_H: f32 = 42.0;
+pub const WAYSTONE_MODS_SCROLL_H: f32 = 300.0;
+/// Short waystone pseudo label for the two-column cards:
+/// "Waystone Drop Chance: 135%" reads "Drop Chance 135%" and
+/// "Monster Effectiveness: 47%" reads "Effectiveness 47%", so
+/// every card fits one line beside its Min input.
+pub fn waystone_stat_short_label(label: &str) -> String {
+    if let Some(count) = label.strip_suffix(" Modifiers") {
+        if count.chars().all(|c| c.is_ascii_digit()) {
+            return format!("Modifier Count {count}");
+        }
+    }
+    label.replace("Waystone Drop Chance:", "Drop Chance")
+        .replace("Monster Effectiveness:", "Effectiveness")
+        .replace("Monster Pack Size:", "Pack Size")
+        .replace(':', "")
+}
 /// Alegreya SC line height, closest OFL small-caps to PoE Fontin
 /// SmallCaps, whose redistribution licence is not clear.
 /// Every text run sets this explicitly except .meta (1.5).
@@ -331,6 +359,9 @@ pub const COMPARE_TIER_GAP: f32 = 6.0;
 pub const COMPARE_TIER_FONT_SIZE: f32 = 9.5;
 pub const COMPARE_TIER_PADDING_X: f32 = 4.0;
 pub const COMPARE_FOOTER_H: f32 = 32.0;
+/// Travel to Hideout row in quick preview, only on securable
+/// instant listings carrying a live hideout token.
+pub const COMPARE_TRAVEL_ROW_H: f32 = 48.0;
 /// Compare geometry solved from the ACTUAL available width
 /// (scrollbar included). Old code solved from COMPARE_WIDTH and
 /// then added card padding inside the row columns, overflowing
@@ -425,10 +456,33 @@ pub fn header_league_width(total: f32, rate_width: f32) -> f32 {
 mod tests {
     use super::*;
     #[test] fn poe_like_font_and_button_radius() {
-        assert_eq!(FONT_FAMILY, "AlegreyaSCMedium");
-        assert_eq!(FONT_BOLD, "AlegreyaSCExtraBold");
-        assert_eq!(FONT_XBOLD, "AlegreyaSCBlack");
+        // Extra weight reverted (Leonardo): Regular/Bold/ExtraBold.
+        assert_eq!(FONT_FAMILY, "AlegreyaSCRegular");
+        assert_eq!(FONT_BOLD, "AlegreyaSCBold");
+        assert_eq!(FONT_XBOLD, "AlegreyaSCExtraBold");
         assert_eq!(BUTTON_RADIUS, 4.0);
+        assert!(LETTER_SPACING_EM > 0.0);
+        // Suggested number proportional to its currency image.
+        assert_eq!(SUGGESTED_FONT_SIZE, SUGGESTED_ICON_SIZE);
+    }
+    #[test] fn waystone_compact_grid_and_labels() {
+        assert_eq!(WAYSTONE_STAT_COLS, 2);
+        assert_eq!(waystone_stat_short_label("Waystone Drop Chance: 135%"),
+            "Drop Chance 135%");
+        assert_eq!(waystone_stat_short_label("Monster Effectiveness: 47%"),
+            "Effectiveness 47%");
+        assert_eq!(waystone_stat_short_label("Monster Pack Size: 30%"),
+            "Pack Size 30%");
+        assert_eq!(waystone_stat_short_label("Item Rarity: 44%"),
+            "Item Rarity 44%");
+        assert_eq!(waystone_stat_short_label("8 Modifiers"),
+            "Modifier Count 8");
+        // Five pseudo rows in two columns take three card rows,
+        // far less than five full modifier rows plus eight
+        // explicit rows, so listings stay on screen.
+        let rows = (5 + WAYSTONE_STAT_COLS - 1) / WAYSTONE_STAT_COLS;
+        assert_eq!(rows, 3);
+        assert!(rows as f32 * WAYSTONE_STAT_CARD_H < 150.0);
     }
     #[test] fn grids_solve_exactly_at_design_width() {
         let w = DESIGN_WIDTH;

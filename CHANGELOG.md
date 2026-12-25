@@ -1,3 +1,9 @@
+## 0.1.78
+- Waystone compact like the approved faithful preview (Dark Route screenshot: pseudo rows plus 8 explicit mods pushed every price off screen): one chip row (tier, corrupted, revives), EE2 pseudo stats as two-column cards with short labels and Min inputs, explicit mods collapsed behind one "8 modifiers" row that expands into its own capped scroll area. Header, Suggested, price list and bottom bar stay fixed, no scrollbar on the overlay itself, only the expanded mods area and the price list scroll. A new waystone starts collapsed again.
+- Readability: letter spacing on overlay text and modifier lines, and the v0.1.77 extra font weight reverted at Leonardo's request, back to Alegreya SC Regular/Bold/ExtraBold.
+- Suggested price is currency image plus number only, no written currency name, number sized proportionally to the image.
+- Travel to Hideout button in quick preview, only on securable instant-buyout listings carrying a live hideout token, exactly where the trade site shows it. One human click sends one POST to the official whisper endpoint with that token on the logged-in session, no retry, token never logged or serialized, whisper tokens of in-person listings never read. Contested/gone, login expired and rate limit read as their own status beside the button.
+
 ## 0.1.77
 - Typography one weight step heavier (Leonardo): Alegreya SC has no SemiBold cut, so body text moves Regular 400 to Medium 500, bold role to ExtraBold 800 and extra-bold role to Black 900.
 

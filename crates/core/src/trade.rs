@@ -75,8 +75,23 @@ static TRADE_QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// on EVERY response so 400 vs 403 vs 429 is provable from the
 /// log; set-cookie is never logged.
 pub fn trade_send_json(_kind: crate::ratelimit::RequestKind, label: &str,
-                       mut build: impl FnMut(&reqwest::blocking::Client)
+                       build: impl FnMut(&reqwest::blocking::Client)
                            -> reqwest::blocking::RequestBuilder)
+    -> Result<TradeResponse, TradeError> {
+    trade_send_json_retry(label, build, true)
+}
+/// Same sender with no 429 retry: a travel command is one
+/// user click, one POST, never resent automatically.
+fn trade_send_json_once(label: &str,
+                        build: impl FnMut(&reqwest::blocking::Client)
+                            -> reqwest::blocking::RequestBuilder)
+    -> Result<TradeResponse, TradeError> {
+    trade_send_json_retry(label, build, false)
+}
+fn trade_send_json_retry(label: &str,
+                         mut build: impl FnMut(&reqwest::blocking::Client)
+                             -> reqwest::blocking::RequestBuilder,
+                         allow_retry: bool)
     -> Result<TradeResponse, TradeError> {
     let _queue = TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 0..2 {
@@ -120,10 +135,12 @@ pub fn trade_send_json(_kind: crate::ratelimit::RequestKind, label: &str,
             text.chars().take(200).collect::<String>()));
         // Body wait text is a fallback only when no header came.
         let effective_retry = retry_after.or_else(|| body_wait_secs(&v));
-        if let Some(wait) = retry_delay_secs(status, effective_retry, attempt) {
+        if allow_retry {
+          if let Some(wait) = retry_delay_secs(status, effective_retry, attempt) {
             crate::log::log(&format!("trade real GGG 429, one retry in {wait}s"));
             std::thread::sleep(std::time::Duration::from_secs(wait));
             continue;
+          }
         }
         return Ok(TradeResponse { status, body: v,
             retry_after_secs: effective_retry });
@@ -142,6 +159,7 @@ fn body_wait_secs(v: &Value) -> Option<u64> {
 fn trade_label(url: &str) -> &'static str {
     if url.contains("/search/") { "search" }
     else if url.contains("/fetch/") { "fetch" }
+    else if url.contains("/whisper") { "whisper" }
     else if url.contains("/exchange/") { "exchange" }
     else if url.contains("/data/stats") { "data-stats" }
     else if url.contains("/data/static") { "data-static" }
@@ -153,6 +171,39 @@ pub fn trade_get_json(url: &str) -> Result<TradeResponse, TradeError> {
 }
 fn trade_post_json(url: &str, body: &Value) -> Result<TradeResponse, TradeError> {
     trade_send_json(crate::ratelimit::RequestKind::Search, trade_label(url), |c| c.post(url).json(body))
+}
+/// Travel to Hideout, exactly the trade site button: one POST
+/// to /api/trade2/whisper with the listing hideout token, on
+/// the logged-in session. Human click only, called once per
+/// click, no retry, token never logged (the response log holds
+/// only the success body). Success false means the item is
+/// contested or already gone.
+pub fn travel_to_hideout(token: &str) -> Result<bool, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64).unwrap_or(0);
+    if !crate::pricing::hideout_token_valid(token, now) {
+        return Err("This listing can no longer travel. Search again.".into());
+    }
+    if !crate::auth::has_session() {
+        return Err("Log in to Path of Exile in Settings first.".into());
+    }
+    let body = json!({ "token": token });
+    let TradeResponse { status, body: v, .. } = trade_send_json_once(
+        "whisper", |c| c.post(format!("{TRADE_BASE}/api/trade2/whisper"))
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Origin", TRADE_BASE)
+            .json(&body))
+        .map_err(|_| "Could not reach trade. Check connection and try again.".to_string())?;
+    crate::log::log(&format!(
+        "travel to hideout http={status} success={:?}",
+        v["success"].as_bool()));
+    match status {
+        200 => Ok(v["success"].as_bool().unwrap_or(false)),
+        401 | 403 => Err("Login expired. Log in again in Settings.".into()),
+        429 => Err("Trade rate limit. Wait a moment and try again.".into()),
+        _ => Err(format!("Travel failed (trade http {status}).")),
+    }
 }
 pub fn rate_limit_remaining_secs() -> u64 { 0 }
 pub fn rate_limit_unlock_unix() -> i64 { 0 }
@@ -587,6 +638,12 @@ pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_d
             id: r["id"].as_str().unwrap_or("").into(),
             icon: r["item"]["icon"].as_str().unwrap_or("").into(),
             item: parse_listing_item(&r["item"]),
+            // Only the hideout travel token of a securable
+            // instant listing. The whisper_token of in-person
+            // listings is never read, stored or sent.
+            hideout_token: if !l["fee"].is_null() {
+                l["hideout_token"].as_str().unwrap_or("").into()
+            } else { String::new() },
         });
     }
     (listings, skipped)
@@ -626,7 +683,9 @@ pub fn parse_exchange_listings_rated(v: &Value, divine_in_exalted: f64, chaos_pe
                 id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() },
                 icon: offer["item"]["icon"].as_str().or_else(|| offer["item"]["image"].as_str())
                     .or_else(|| r["item"]["icon"].as_str()).unwrap_or("").into(),
-                item: parse_listing_item(&r["item"]) });
+                item: parse_listing_item(&r["item"]),
+                // Bulk exchange has no Travel to Hideout button.
+                hideout_token: String::new() });
         }
     }
     // EE2 bulk tabs default to Divine offers. Bait 1 Chaos / 5
@@ -2129,7 +2188,8 @@ mod fetch_fixture_tests {
         // Recorded shape of GET /api/trade2/fetch/...&realm=poe2
         let v = json!({"result":[
             {"id":"a1","listing":{"indexed":"2026-12-24T14:50:00Z","fee":1,"in_demand":true,
-                "price":{"amount":2,"currency":"divine"},"account":{"name":"seller1"}},
+                "price":{"amount":2,"currency":"divine"},"account":{"name":"seller1"},
+                "hideout_token":"e30.eyJ0b2siOiJoaWRlb3V0IiwiZXhwIjoyMDAwMDAwMDAwfQ.sig"},
              "item":{"icon":"https://example.invalid/i.png","name":"<<set:MS>><<set:M>><<set:S>>The Sunken Vessel",
                 "typeLine":"Knight Armour","ilvl":82,"corrupted":true,
                 "implicitMods":["+50 to Spirit"],
@@ -2138,7 +2198,9 @@ mod fetch_fixture_tests {
                 "properties":[{"name":"Armour","values":[["400",1]]}],
                 "requirements":[{"name":"Level","values":[["70",0]]}]}},
             {"id":"a2","listing":{"indexed":"2026-12-24T14:00:00Z","fee":null,
-                "price":{"amount":300,"currency":"exalted"},"account":{"name":"seller2"}},
+                "price":{"amount":300,"currency":"exalted"},"account":{"name":"seller2"},
+                "whisper_token":"e30.eyJ0b2siOiJ3aGlzcGVyIiwiZXhwIjoyMDAwMDAwMDAwfQ.sig",
+                "hideout_token":"must-not-be-read"},
              "item":{"icon":""}},
             {"id":"a3","listing":{"indexed":"2026-12-24T14:55:00Z","fee":1,
                 "price":{"amount":5,"currency":"mirror"},"account":{"name":"seller3"}},
@@ -2151,6 +2213,10 @@ mod fetch_fixture_tests {
         assert_eq!(listings[2].currency, "mirror"); assert_eq!(listings[2].price_divine, 0.0);
         assert_eq!(listings[0].price_divine, 2.0);
         assert!(listings[0].instant_buyout && listings[0].in_demand);
+        assert!(listings[0].can_travel_to_hideout(1_700_000_000));
+        assert!(listings[1].hideout_token.is_empty(),
+            "in-person whisper token never stored");
+        assert!(!listings[1].can_travel_to_hideout(1_700_000_000));
         assert_eq!(listings[0].age_minutes, 10.0);
         assert_eq!(listings[1].price_divine, 1.0);
         assert!(!listings[1].instant_buyout);

@@ -168,6 +168,16 @@ struct App {
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     filters_dirty: bool,
+    /// Waystone explicit mods start collapsed behind the
+    /// "N modifiers" row; expanding is per checked waystone, a
+    /// new waystone starts collapsed again (Leonardo compact).
+    waystone_mods_expanded: bool,
+    waystone_mods_key: String,
+    /// Travel to Hideout click state: one POST in flight at a
+    /// time, status line beside the button, per listing.
+    travel_status: String,
+    travel_listing_id: String,
+    travel_rx: Option<Receiver<Result<bool, String>>>,
     /// Search button hover edge: entering it searches once,
     /// no click needed, never repeats while hovering.
     search_hover: HoverTrigger,
@@ -1394,7 +1404,15 @@ impl App {
     fn money(&self, ui: &mut egui::Ui, amount: f64, currency: &str,
              icon_size: f32, font_size: f32, color: egui::Color32, gap: f32) {
         money_row(ui, self.currency_tex(currency), amount, currency,
-                  icon_size, font_size, color, gap);
+                  icon_size, font_size, color, gap, true);
+    }
+    /// Suggested price only: currency image plus number, never
+    /// the currency name written out (Leonardo: no "Chaos Orb"
+    /// before the number, the image says it).
+    fn money_suggested(&self, ui: &mut egui::Ui, amount: f64, currency: &str) {
+        money_row(ui, self.currency_tex(currency), amount, currency,
+                  d::SUGGESTED_ICON_SIZE, d::SUGGESTED_FONT_SIZE,
+                  col(d::PRICE_MAIN_COLOR), 6.0, false);
     }
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
         self.money(ui, l.amount, &l.currency, d::LISTING_ICON_SIZE,
@@ -1519,6 +1537,8 @@ impl App {
             });
             return;
         };
+        let is_waystone = item.waystone_tier.is_some()
+            || item.item_class == "Waystones";
         // .item grid: 64px 1fr auto, gap 12, padding 12, align center.
         let text_h = d::ITEM_NAME_SIZE * d::LINE_HEIGHT_NORMAL
             + if item.grants_skill.is_some() {
@@ -1598,7 +1618,11 @@ impl App {
                     let cat = trade::category_label(&item.item_class);
                     let mut parts = vec![format!("Category {cat}")];
                     if item.sockets > 0 { parts.push(format!("Sockets {}", item.sockets)); }
-                    if let Some(q) = item.quality { parts.push(format!("Quality +{q}%")); }
+                    if !is_waystone {
+                        if let Some(q) = item.quality {
+                            parts.push(format!("Quality +{q}%"));
+                        }
+                    }
                     ui.add(egui::Label::new(txt(&parts.join(" · "), 12.0, col(d::TOP_TEXT))).truncate());
                 });
                 ui.add_space(d::ITEM_GRID_GAP);
@@ -1609,7 +1633,7 @@ impl App {
                     if let Some(e) = &state.estimate {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            self.money(ui, e.suggested_amount, &e.currency, 24.0, 30.0, col(d::PRICE_MAIN_COLOR), 6.0);
+                            self.money_suggested(ui, e.suggested_amount, &e.currency);
                         });
                         ui.add_space(4.0);
                         ui.label(txt(&format!("Quick {:.0} · Fair {:.0}", e.quick_amount, e.fair_amount), 12.0, col(d::TOP_TEXT)));
@@ -1625,23 +1649,32 @@ impl App {
         // covers the rest. Chips are measured and packed into
         // rows first: the last chip that would overflow wraps
         // whole to the next row, never clips (Evasion Rating).
-        if !item.properties.is_empty() { band(ui, col(d::PROPS_BG), d::PROPS_PADDING_X, d::PROPS_PADDING_Y,
+        // Waystone compact (approved preview): one chip row,
+        // tier, corrupted and revives only. Item level already
+        // sits in the subtitle and the pseudo stats below carry
+        // rarity/effectiveness/drop chance, so repeating them
+        // as Q20 chips only pushed the prices off screen.
+        if !item.properties.is_empty() || is_waystone { band(ui, col(d::PROPS_BG), d::PROPS_PADDING_X, d::PROPS_PADDING_Y,
              Some(col(d::PROPS_BORDER_TOP)), |ui| {
             let avail = total - d::PROPS_PADDING_X * 2.0;
             ui.set_width(avail);
             let mut chips: Vec<(Option<String>, String, egui::Color32)> = Vec::new();
-            if let Some(il) = item.item_level {
-                chips.push((Some("Item Level: ".into()), il.to_string(), col(d::CHIP_COLOR)));
+            if !is_waystone {
+                if let Some(il) = item.item_level {
+                    chips.push((Some("Item Level: ".into()), il.to_string(), col(d::CHIP_COLOR)));
+                }
             }
             if let Some(t) = item.waystone_tier {
                 chips.push((Some("Waystone Tier: ".into()), t.to_string(), col(d::CHIP_HOT_COLOR)));
             }
-            if let Some(q) = item.quality {
+            if !is_waystone {
+              if let Some(q) = item.quality {
                 let label = match &item.quality_kind {
                     Some(kind) => format!("Quality ({kind}): "),
                     None => "Quality: ".to_string(),
                 };
                 chips.push((Some(label), format!("+{q}%"), col(d::CHIP_HOT_COLOR)));
+              }
             }
             if item.sockets > 0 {
                 chips.push((Some("Sockets: ".into()), item.sockets.to_string(), col(d::CHIP_COLOR)));
@@ -1657,10 +1690,12 @@ impl App {
                 chips.push((None, "Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
             }
             for prop in &item.properties {
+                if is_waystone && !prop.name.contains("Revives") { continue; }
                 // Already Q20: the value IS the Q20 value, never
-                // 841 (Q20% 1009) on an ES841 Q20 body.
+                // 841 (Q20% 1009) on an ES841 Q20 body. Waystone
+                // revives never show a Q20 projection.
                 let q20 = prop.at_quality_20_from(item.quality);
-                let text = if item.quality.unwrap_or(0) >= 20 {
+                let text = if is_waystone || item.quality.unwrap_or(0) >= 20 {
                     format!("{:.0}", prop.value)
                 } else {
                     format!("{:.0} (Q20% {:.0})", prop.value, q20)
@@ -1741,6 +1776,15 @@ impl App {
         // .panel Item modifiers, single column full width.
         let mut edited_item: Option<Item> = None;
         let mut editing_filter = false;
+        // Waystone explicit mods collapsed by default per item:
+        // a new waystone never inherits the expanded state.
+        let waystone_key = format!("{}|{}|{:?}|{:?}", item.name, item.base,
+            item.item_level, item.waystone_tier);
+        if self.waystone_mods_key != waystone_key {
+            self.waystone_mods_key = waystone_key;
+            self.waystone_mods_expanded = false;
+        }
+        let mut waystone_expanded = self.waystone_mods_expanded;
         band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             if !state.unmapped.is_empty() {
@@ -1877,24 +1921,34 @@ impl App {
                     item_edit.grants_skill_enabled = gm.enabled;
                 }
             }
-            // EE2 waystone pseudo rows (pack size, drop chance,
+            // EE2 waystone pseudo stats (pack size, drop chance,
             // item/monster rarity, effectiveness, modifier
-            // count): checked by default, explicit mods below
-            // start unchecked. Editing shows Search, hover
-            // searches, same as any filter row.
-            for st in item_edit.waystone_stats.iter_mut() {
-                let mut wm = vaal_core::parser::Modifier {
-                    raw: st.label.clone(), value: Some(st.value),
-                    name: st.label.clone(),
-                    origin: Origin::Unknown, origins: vec![], tier: None,
-                    enabled: st.enabled, min: st.min, max: st.max,
-                    affix: Some("Pseudo".into()), range: None,
-                    socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut wm, &mut dirty,
-                    &mut editing_filter, &[]);
-                st.enabled = wm.enabled;
-                st.min = wm.min;
-                st.max = wm.max;
+            // count): checked by default. Compact two-column
+            // cards (approved preview) instead of five full
+            // rows, so the price list stays visible. Editing
+            // shows Search, hover searches, same as any filter.
+            if is_waystone && !item_edit.waystone_stats.is_empty() {
+                let avail = total - d::PANEL_PADDING_X * 2.0;
+                let card_w = (avail - d::WAYSTONE_STAT_GAP
+                    * (d::WAYSTONE_STAT_COLS - 1) as f32)
+                    / d::WAYSTONE_STAT_COLS as f32;
+                let count = item_edit.waystone_stats.len();
+                let mut idx = 0;
+                while idx < count {
+                    if idx > 0 { ui.add_space(d::WAYSTONE_STAT_GAP); }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        for col_idx in 0..d::WAYSTONE_STAT_COLS {
+                            if idx + col_idx >= count { break; }
+                            if col_idx > 0 { ui.add_space(d::WAYSTONE_STAT_GAP); }
+                            let st = &mut item_edit.waystone_stats[idx + col_idx];
+                            waystone_stat_card(ui, card_w, st,
+                                &mut dirty, &mut editing_filter);
+                        }
+                    });
+                    idx += d::WAYSTONE_STAT_COLS;
+                }
+                ui.add_space(10.0);
             }
             // EE2 pseudo row replaces separate resistance rows.
             let pseudo = vaal_core::stats::pseudo_resistance_for(&item_edit.modifiers, &item_edit.item_class);
@@ -1912,32 +1966,46 @@ impl App {
                 item_edit.pseudo_resistance_enabled = pm.enabled;
                 item_edit.pseudo_resistance_min = pm.min;
             }
-            for m in item_edit.modifiers.iter_mut()
-                .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune))
-                .filter(|m| pseudo.is_none() || !(m.name.contains("Fire Resistance")
-                    || m.name.contains("Cold Resistance")
-                    || m.name.contains("Lightning Resistance"))) {
-                // Named socketable: its own icon only. Generic
-                // rune art is only for unnamed rune mods.
-                // Every origin icon side by side: desecrated bone
-                // + Fracturing Orb when a mod is both (Woe Beads).
-                let texes: Vec<&egui::TextureHandle> = match &m.socketable {
-                    Some(name) => self.socketable_icons
-                        .get(&socketables::canonical_socketable_name(name))
-                        .into_iter().collect(),
-                    None => m.all_origins().iter().filter_map(|o| {
-                        if *o == Origin::Essence {
-                            // Respective essence art, generic only
-                            // when identity is unknown.
-                            m.essence.as_ref().and_then(|e| self.essence_icons.get(e))
-                                .or_else(|| self.origin_icons.get(o.label()))
-                        } else { self.origin_icons.get(o.label()) }
-                    }).collect(),
-                };
-                mod_row(ui, total - 10.0, m, &mut dirty, &mut editing_filter, &texes);
+            if is_waystone {
+                // Explicit mods collapsed behind one row; opened,
+                // only this mods area scrolls (capped height),
+                // header, Suggested, prices and bottom bar stay
+                // fixed. No scrollbar on the overlay itself.
+                let explicit_count = item_edit.modifiers.iter()
+                    .filter(|m| m.socketable.is_none()
+                        && !m.has_origin(&Origin::Rune)).count();
+                if explicit_count > 0 {
+                    let avail = total - d::PANEL_PADDING_X * 2.0;
+                    if waystone_mods_header(ui, avail, explicit_count,
+                                            waystone_expanded) {
+                        waystone_expanded = !waystone_expanded;
+                    }
+                    if waystone_expanded {
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("waystone-mods")
+                            .auto_shrink([false, false])
+                            .max_height(d::WAYSTONE_MODS_SCROLL_H)
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                explicit_mod_rows(ui, total, &mut item_edit,
+                                    pseudo, &mut dirty, &mut editing_filter,
+                                    &self.socketable_icons, &self.essence_icons,
+                                    &self.origin_icons);
+                            });
+                    }
+                }
+            } else {
+                explicit_mod_rows(ui, total, &mut item_edit, pseudo,
+                    &mut dirty, &mut editing_filter,
+                    &self.socketable_icons, &self.essence_icons,
+                    &self.origin_icons);
             }
             if dirty { edited_item = Some(item_edit); }
         });
+        self.waystone_mods_expanded = waystone_expanded;
         self.editing_filter = editing_filter;
         if let Some(edited) = edited_item {
             self.filters_dirty = true;
@@ -2152,6 +2220,42 @@ impl App {
             self.compare_last_pos = [f32::NAN, f32::NAN];
             return;
         };
+        // Travel result lands here; status is per listing and a
+        // new listing never inherits the previous travel line.
+        if self.travel_listing_id != compare.listing.id
+            && self.travel_rx.is_none() {
+            self.travel_listing_id = compare.listing.id.clone();
+            self.travel_status.clear();
+        }
+        if let Some(rx) = &self.travel_rx {
+            match rx.try_recv() {
+                Ok(Ok(true)) => {
+                    self.travel_status = "Traveling to hideout...".into();
+                    self.travel_rx = None;
+                    ctx.request_repaint();
+                }
+                Ok(Ok(false)) => {
+                    self.travel_status =
+                        "Item contested or already gone.".into();
+                    self.travel_rx = None;
+                    ctx.request_repaint();
+                }
+                Ok(Err(e)) => {
+                    self.travel_status = e;
+                    self.travel_rx = None;
+                    ctx.request_repaint();
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.travel_status = "Travel failed. Try again.".into();
+                    self.travel_rx = None;
+                }
+                Err(_) => ctx.request_repaint_after(
+                    std::time::Duration::from_millis(200)),
+            }
+        }
+        let can_travel = compare.listing.can_travel_to_hideout(now_unix());
+        let travel_in_flight = self.travel_rx.is_some();
+        let travel_status = self.travel_status.clone();
         let rows_implicit = vaal_core::pricing::align_compare_rows(
             &compare.item.modifiers.iter()
                 .filter(|m| m.origin == Origin::Implicit)
@@ -2183,7 +2287,8 @@ impl App {
         let row_count = rows_implicit.len() + rows_explicit.len();
         // Exact fit for every mod row, top aligned beside the
         // overlay, capped only by the monitor itself.
-        let height = d::compare_panel_height(rune_rows, groups, rows_h, row_count)
+        let height = (d::compare_panel_height(rune_rows, groups, rows_h, row_count)
+            + if can_travel { d::COMPARE_TRAVEL_ROW_H } else { 0.0 })
             .clamp(250.0, monitor_h.max(outer.height()).max(760.0));
         let mut x = outer.left() - d::COMPARE_WIDTH - d::COMPARE_GAP_FROM_OVERLAY;
         if x < 0.0 { x = outer.right() + d::COMPARE_GAP_FROM_OVERLAY; }
@@ -2198,6 +2303,10 @@ impl App {
         let socketable_texes = self.socketable_icons.clone();
         let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
         let hovered_inner = hovered.clone();
+        let travel_listing_id = compare.listing.id.clone();
+        let travel_token = compare.listing.hideout_token.clone();
+        let travel_clicked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let travel_clicked_inner = travel_clicked.clone();
         let builder = egui::ViewportBuilder::default()
             .with_title("Vaal Value compare")
             .with_inner_size([d::COMPARE_WIDTH, height])
@@ -2236,12 +2345,29 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
                 // No scrollbar: panel height fits every row.
-                compare_panel(ui, &compare, &rows_implicit, &rows_explicit,
+                if compare_panel(ui, &compare, &rows_implicit, &rows_explicit,
                               &tiers, &your_tex, &listing_tex, &currency_tex, &essence_texes, &essence_generic,
-                              &origin_texes, &socketable_texes);
+                              &origin_texes, &socketable_texes,
+                              can_travel, travel_in_flight, &travel_status) {
+                    travel_clicked_inner.set(true);
+                }
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
             });
         });
+        if travel_clicked.get() && self.travel_rx.is_none() && can_travel {
+            // One human click, one POST with the hideout token.
+            // Token moves into the worker thread only, never logged.
+            let token = travel_token;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.travel_rx = Some(rx);
+            self.travel_listing_id = travel_listing_id;
+            self.travel_status = "Traveling...".into();
+            log("travel to hideout clicked");
+            std::thread::spawn(move || {
+                let _ = tx.send(trade::travel_to_hideout(&token));
+            });
+            ctx.request_repaint();
+        }
         self.compare_panel_hovered = hovered.get();
         if self.compare_panel_hovered {
             self.compare_last_hover_ms = now_ms();
@@ -2696,20 +2822,25 @@ fn inter_bold(size: f32) -> egui::FontId {
 fn inter_xbold(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name(d::FONT_XBOLD.into()))
 }
-/// Alegreya SC Medium (500) with explicit line height.
+/// Alegreya SC Regular (400, extra weight reverted) with
+/// explicit line height and letter spacing so small caps read
+/// without cramping (Leonardo Dark Route screenshot).
 fn txt(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(inter(size)).color(color)
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
+        .extra_letter_spacing(size * d::LETTER_SPACING_EM)
 }
-/// Bold role, Alegreya SC ExtraBold (800).
+/// Bold role, Alegreya SC Bold (700).
 fn bold(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(inter_bold(size)).color(color)
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
+        .extra_letter_spacing(size * d::LETTER_SPACING_EM)
 }
-/// Extra-bold role, Alegreya SC Black (900).
+/// Extra-bold role, Alegreya SC ExtraBold (800).
 fn xbold(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(inter_xbold(size)).color(color)
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
+        .extra_letter_spacing(size * d::LETTER_SPACING_EM)
 }
 /// Uppercase label with CSS letter-spacing .11em, exact.
 fn small_caps(text: &str, size: f32, color: egui::Color32,
@@ -2966,18 +3097,138 @@ fn mod_line_job(line: &str, value_color: egui::Color32,
     job.append(&prefix, 0.0, egui::TextFormat {
         font_id: inter(d::MOD_LINE_SIZE), color: rest_color,
         line_height: Some(d::MOD_LINE_SIZE * d::LINE_HEIGHT_NORMAL),
+        extra_letter_spacing: d::MOD_LINE_SIZE * d::LETTER_SPACING_EM,
         ..Default::default() });
     if !value.is_empty() {
         job.append(&value, 0.0, egui::TextFormat {
             font_id: inter_xbold(d::MOD_VAL_SIZE), color: value_color,
             line_height: Some(d::MOD_VAL_SIZE * d::LINE_HEIGHT_NORMAL),
+            extra_letter_spacing: d::MOD_VAL_SIZE * d::LETTER_SPACING_EM,
             ..Default::default() });
     }
     job.append(&suffix, 0.0, egui::TextFormat {
         font_id: inter(d::MOD_LINE_SIZE), color: rest_color,
         line_height: Some(d::MOD_LINE_SIZE * d::LINE_HEIGHT_NORMAL),
+        extra_letter_spacing: d::MOD_LINE_SIZE * d::LETTER_SPACING_EM,
         ..Default::default() });
     job
+}
+
+/// Compact waystone pseudo card (approved preview): checkbox,
+/// short label with value, Min input, two cards per row. Max
+/// stays in the search state untouched, the preview card shows
+/// the Min that drives the EE2 pseudo search.
+fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
+                      st: &mut vaal_core::parser::WaystoneStat,
+                      dirty: &mut bool, editing: &mut bool) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, d::WAYSTONE_STAT_CARD_H), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 6.0, egui::Color32::from_rgb(0x2b,0x35,0x48));
+    ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32,
+        egui::Color32::from_rgb(0x46,0x53,0x6a)));
+    let inner = rect.shrink2(egui::vec2(8.0, 0.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner)
+        .layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    if mod_check(&mut child, &mut st.enabled) { *dirty = true; }
+    child.add_space(6.0);
+    let label_w = (inner.width() - d::CHECK_SIZE - 6.0
+        - d::MOD_INPUT_WIDTH - 6.0).max(40.0);
+    cell(&mut child, label_w, d::WAYSTONE_STAT_CARD_H,
+        egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.add(egui::Label::new(bold(
+            &d::waystone_stat_short_label(&st.label), 11.5,
+            if st.enabled { col(d::APP_TEXT) } else { col(d::ORIGIN_COLOR) }))
+            .truncate());
+    });
+    child.add_space(6.0);
+    let mut text = st.min.map(|v| format!("{v:.0}")).unwrap_or_default();
+    let edit = egui::TextEdit::singleline(&mut text)
+        .font(inter(d::MOD_INPUT_FONT_SIZE))
+        .text_color(col(d::MOD_INPUT_COLOR))
+        .horizontal_align(egui::Align::Center)
+        .margin(egui::Margin::symmetric(
+            d::MOD_INPUT_PADDING_X, d::MOD_INPUT_PADDING_Y))
+        .desired_width(d::MOD_INPUT_WIDTH)
+        .hint_text(egui::RichText::new("Min").font(inter(9.5))
+            .color(col(d::ORIGIN_COLOR)));
+    let visuals = child.visuals_mut();
+    visuals.extreme_bg_color = col(d::MOD_INPUT_BG);
+    visuals.widgets.inactive.bg_stroke =
+        egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
+    visuals.widgets.hovered.bg_stroke =
+        egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
+    visuals.widgets.active.bg_stroke =
+        egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
+    visuals.widgets.inactive.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
+    visuals.widgets.hovered.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
+    visuals.widgets.active.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
+    let response = child.add_sized([d::MOD_INPUT_WIDTH, d::MOD_INPUT_HEIGHT], edit);
+    if response.has_focus() { *editing = true; }
+    if response.changed() {
+        st.min = text.trim().parse().ok();
+        *dirty = true;
+    }
+}
+/// Collapsed waystone explicit mods row: "8 modifiers" plus a
+/// chevron, whole row clickable, cursor pointer. Expanded it
+/// reads the same row with the chevron up, mods scroll below.
+fn waystone_mods_header(ui: &mut egui::Ui, width: f32, count: usize,
+                        expanded: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(width, 40.0), egui::Sense::click());
+    let resp = pointer(resp);
+    ui.painter().rect_filled(rect, 6.0, col(d::PANEL_BG));
+    ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32,
+        egui::Color32::from_rgb(0x46,0x53,0x6a)));
+    ui.painter().text(egui::pos2(rect.left() + 11.0, rect.center().y),
+        egui::Align2::LEFT_CENTER, format!("{count} modifiers"),
+        inter_bold(12.0), col(d::APP_TEXT));
+    // Lucide ChevronDown / ChevronUp at the right edge.
+    let c = egui::pos2(rect.right() - 18.0, rect.center().y);
+    let stroke = egui::Stroke::new(1.8_f32, col(d::LEAGUE_COLOR));
+    let (a, b, e) = if expanded {
+        (egui::pos2(c.x - 6.0, c.y + 3.0), egui::pos2(c.x, c.y - 3.0),
+         egui::pos2(c.x + 6.0, c.y + 3.0))
+    } else {
+        (egui::pos2(c.x - 6.0, c.y - 3.0), egui::pos2(c.x, c.y + 3.0),
+         egui::pos2(c.x + 6.0, c.y - 3.0))
+    };
+    ui.painter().line_segment([a, b], stroke);
+    ui.painter().line_segment([b, e], stroke);
+    resp.clicked()
+}
+/// Explicit modifier rows shared by the normal panel and the
+/// expanded waystone mods scroll area, one renderer both ways.
+#[allow(clippy::too_many_arguments)]
+fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
+                     pseudo: Option<(f64, f64)>, dirty: &mut bool,
+                     editing_filter: &mut bool,
+                     socketable_icons: &std::collections::HashMap<String, egui::TextureHandle>,
+                     essence_icons: &std::collections::HashMap<String, egui::TextureHandle>,
+                     origin_icons: &std::collections::HashMap<String, egui::TextureHandle>) {
+    for m in item_edit.modifiers.iter_mut()
+        .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune))
+        .filter(|m| pseudo.is_none() || !(m.name.contains("Fire Resistance")
+            || m.name.contains("Cold Resistance")
+            || m.name.contains("Lightning Resistance"))) {
+        // Named socketable: its own icon only. Generic rune art
+        // is only for unnamed rune mods. Every origin icon side
+        // by side: desecrated bone + Fracturing Orb when a mod
+        // is both (Woe Beads).
+        let texes: Vec<&egui::TextureHandle> = match &m.socketable {
+            Some(name) => socketable_icons
+                .get(&socketables::canonical_socketable_name(name))
+                .into_iter().collect(),
+            None => m.all_origins().iter().filter_map(|o| {
+                if *o == Origin::Essence {
+                    m.essence.as_ref().and_then(|e| essence_icons.get(e))
+                        .or_else(|| origin_icons.get(o.label()))
+                } else { origin_icons.get(o.label()) }
+            }).collect(),
+        };
+        mod_row(ui, total - 10.0, m, dirty, editing_filter, &texes);
+    }
 }
 /// .mod grid 18px 1fr 52px 52px gap 8, padding 7/0, border-top,
 /// align start. Inputs 52x28, bg #212228, border, centered 12px.
@@ -3158,7 +3409,8 @@ fn age_text(age_minutes: f64) -> String {
 /// Icon, amount, non-Divine currency name, exact flex gap.
 fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
              amount: f64, currency: &str, icon_size: f32,
-             font_size: f32, color: egui::Color32, gap: f32) {
+             font_size: f32, color: egui::Color32, gap: f32,
+             show_name: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         if let Some(tex) = tex {
@@ -3166,9 +3418,11 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
             ui.add_space(gap);
         }
         ui.label(xbold(&format_amount(amount), font_size, color));
-        if let Some(name) = currency_label(currency) {
-            ui.add_space(gap);
-            ui.label(bold(&name, 11.0, color));
+        if show_name {
+            if let Some(name) = currency_label(currency) {
+                ui.add_space(gap);
+                ui.label(bold(&name, 11.0, color));
+            }
         }
     });
 }
@@ -3187,7 +3441,10 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  essence_texes: &std::collections::HashMap<String, egui::TextureHandle>,
                  essence_generic: &Option<egui::TextureHandle>,
                  origin_texes: &std::collections::HashMap<String, egui::TextureHandle>,
-                 socketable_texes: &std::collections::HashMap<String, egui::TextureHandle>) {
+                 socketable_texes: &std::collections::HashMap<String, egui::TextureHandle>,
+                 can_travel: bool, travel_in_flight: bool,
+                 travel_status: &str) -> bool {
+    let mut travel_clicked = false;
     use vaal_core::pricing::CompareVerdict;
     let total_w = ui.available_width();
     let col_w = ((total_w - d::COMPARE_CARD_GAP) / 2.0).max(120.0); // exact: general padding already reserved by frame
@@ -3209,6 +3466,39 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         ui.cursor().left() + total_w), y,
         egui::Stroke::new(2.0_f32, col(d::LEAGUE_COLOR)));
     ui.add_space(10.0);
+    // Travel to Hideout only where the trade site shows it:
+    // securable instant listing with a live hideout token.
+    if can_travel {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            let (rect, resp) = ui.allocate_exact_size(
+                egui::vec2(196.0, 34.0),
+                if travel_in_flight { egui::Sense::hover() }
+                else { egui::Sense::click() });
+            let resp = if travel_in_flight { resp } else { pointer(resp) };
+            ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
+                if travel_in_flight {
+                    egui::Color32::from_rgb(0x2c,0x36,0x48)
+                } else { egui::Color32::from_rgb(0x3a,0x4a,0x63) });
+            ui.painter().rect_stroke(rect, d::BUTTON_RADIUS,
+                egui::Stroke::new(1.0_f32, col(d::LEAGUE_COLOR)));
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER,
+                if travel_in_flight { "Traveling..." }
+                else { "Travel to Hideout" },
+                inter_bold(13.0),
+                if travel_in_flight { col(d::TOP_TEXT) }
+                else { egui::Color32::WHITE });
+            if resp.clicked() && !travel_in_flight {
+                travel_clicked = true;
+            }
+            if !travel_status.is_empty() {
+                ui.add_space(10.0);
+                ui.add(egui::Label::new(txt(travel_status, 11.0,
+                    col(d::TOP_TEXT))).truncate());
+            }
+        });
+        ui.add_space(d::COMPARE_TRAVEL_ROW_H - 34.0);
+    }
     let listing = &compare.listing;
     let li = &listing.item;
     let listing_name = if !li.name.is_empty() { li.name.clone() }
@@ -3547,6 +3837,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         ui.label(txt("No modifier data in this listing.", 11.0, col(d::TOP_TEXT)));
     }
     // Price/status live in the listing card header, one line.
+    travel_clicked
 }
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -3557,9 +3848,9 @@ fn install_fonts(ctx: &egui::Context) {
     // assets/fonts/AlegreyaSC-OFL.txt), the closest free small
     // caps. Inter stays as glyph fallback for symbols.
     for (name, bytes) in [
-        (d::FONT_FAMILY, include_bytes!("../../assets/fonts/AlegreyaSC-Medium.ttf").as_slice()),
-        (d::FONT_BOLD, include_bytes!("../../assets/fonts/AlegreyaSC-ExtraBold.ttf").as_slice()),
-        (d::FONT_XBOLD, include_bytes!("../../assets/fonts/AlegreyaSC-Black.ttf").as_slice()),
+        (d::FONT_FAMILY, include_bytes!("../../assets/fonts/AlegreyaSC-Regular.ttf").as_slice()),
+        (d::FONT_BOLD, include_bytes!("../../assets/fonts/AlegreyaSC-Bold.ttf").as_slice()),
+        (d::FONT_XBOLD, include_bytes!("../../assets/fonts/AlegreyaSC-ExtraBold.ttf").as_slice()),
         ("InterFallback", include_bytes!("../../assets/fonts/Inter-Regular.ttf").as_slice()),
     ] {
         fonts.font_data.insert(name.to_string(),
@@ -4921,7 +5212,7 @@ fn main() -> eframe::Result {
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
-        texture_failures: Default::default(), filters_dirty: false, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(),
+        texture_failures: Default::default(), filters_dirty: false, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(),
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN],
         mouse_leave: MouseLeaveTracker::default(),
