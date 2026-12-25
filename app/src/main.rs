@@ -5766,7 +5766,12 @@ impl eframe::App for App {
         {
             let (skill_name, skill_bytes) = {
                 let st = lock_state(&self.state);
-                (st.skill_image_for.clone(), st.skill_image.clone())
+                // No per-frame byte clone once this skill's
+                // texture already exists (CPU/memory churn).
+                let have = self.skill_icon.as_ref().map(|(n, _)| n.as_str())
+                    == Some(st.skill_image_for.as_str());
+                (st.skill_image_for.clone(),
+                 if have { None } else { st.skill_image.clone() })
             };
             let skill_key = format!("skill:{skill_name}:{}", skill_bytes.as_ref().map(|b| b.len()).unwrap_or(0));
             if !skill_name.is_empty() && !self.texture_failures.contains(&skill_key)
@@ -5895,13 +5900,27 @@ impl eframe::App for App {
             }
         }
         {
-            let bytes = lock_state(&self.state).item_image.clone();
-            if bytes.is_none() { self.item_tex = None; }
-            if let Some(bytes) = bytes {
-                let key = bytes.iter().fold(bytes.len(), |a, b| a.wrapping_mul(31).wrapping_add(*b as usize));
+            // Key from length + sampled bytes under the lock;
+            // clone the image only when the texture must change,
+            // never every repaint (CPU/memory churn).
+            let (key, bytes) = {
+                let st = lock_state(&self.state);
+                match &st.item_image {
+                    None => (None, None),
+                    Some(b) => {
+                        let mut k = b.len();
+                        for i in [0, b.len() / 3, b.len() / 2, b.len().saturating_sub(1)] {
+                            k = k.wrapping_mul(31).wrapping_add(*b.get(i).unwrap_or(&0) as usize);
+                        }
+                        let need = self.item_tex.as_ref().map(|(kk, _)| *kk) != Some(k);
+                        (Some(k), if need { Some(b.clone()) } else { None })
+                    }
+                }
+            };
+            if key.is_none() { self.item_tex = None; }
+            if let (Some(key), Some(bytes)) = (key, bytes) {
                 let fail_key = format!("item:{key}");
-                if self.item_tex.as_ref().map(|(k, _)| *k) != Some(key)
-                    && !self.texture_failures.contains(&fail_key) {
+                if !self.texture_failures.contains(&fail_key) {
                     match load_texture(ctx, "item-image", &bytes) {
                         Some(tex) => { self.item_tex = Some((key, tex)); }
                         None => { remember_texture_failure(&mut self.texture_failures, fail_key); }
@@ -6080,7 +6099,7 @@ impl eframe::App for App {
         // mouse leave; closing resumes only after release.
         self.overlay.ctrl_held = ctrl_held(ctx); // fresh GetAsyncKeyState
         if self.overlay.ctrl_held && self.overlay.visible && !self.show_settings && !self.show_tray_menu {
-            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         if let Some(focused) = ctx.input(|i| i.viewport().focused) {
             let in_win32_grace = {
@@ -6148,7 +6167,7 @@ impl eframe::App for App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 }
                 if self.toast_pending {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(500));
                 }
             }
         }
@@ -6158,7 +6177,7 @@ impl eframe::App for App {
             self.hide_overlay_reason(ctx, "ready toast timeout");
         }
         if self.show_ready_toast {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         if self.show_ready_toast && now_ms() >= self.toast_until_ms {
             log("ready toast auto hide to tray");
@@ -6166,7 +6185,7 @@ impl eframe::App for App {
             self.hide_overlay_reason(ctx, "ready toast timeout");
         }
         if self.show_ready_toast {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
             if !self.toast_placed {
                 self.toast_placed = true;
                 // Bottom center exact size, also on first launch
@@ -6242,13 +6261,18 @@ impl eframe::App for App {
             // was sampled: entering immediately, holding Ctrl and
             // leaving must see entered + exempt on the same clock.
             if !self.overlay.pinned && !self.show_settings {
-                ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                // CPU (Leonardo 12.6%): 60ms meant 16 full UI
+                // redraws/s while merely open. Poll at 4fps while
+                // inside/not yet entered; 10fps only during the
+                // short outside grace window before hiding.
+                let poll_ms = if inside == Some(false) && self.mouse_leave.entered { 100 } else { 250 };
+                ctx.request_repaint_after(std::time::Duration::from_millis(poll_ms));
             }
         }
         if !self.show_settings && lock_state(&self.state).skill_image_pending {
             // Wake until the async Grants Skill icon lands and
             // its texture is created in the frame above.
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         if !self.show_settings && lock_state(&self.state).checking {
             // 4fps while checking or counting down the rate limit,
@@ -7041,7 +7065,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                     if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(50)); // tray pump only; keyboard hook is callback-driven
         }
     });
 }
@@ -7307,7 +7331,7 @@ fn main() -> eframe::Result {
                 .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
                 .collect();
             files.sort_by(|a, b| b.0.cmp(&a.0));
-            files.truncate(MAX_ICON_CACHE_ENTRIES);
+            files.truncate(24); // warm only recent art; disk cache stays the store, RAM stays lean
             let mut warmed = 0usize;
             for (_, path) in files {
                 let Some(stem) = path.file_stem().and_then(|x| x.to_str()).map(|x| x.to_string()) else { continue };
