@@ -1,3 +1,7 @@
+## 0.4.20
+
+- CPU closed fix: sync eframe/winit visibility with Win32 hide/show so hidden GL surface stops presenting at 10% CPU.
+
 ## 0.4.19
 - Space bar felt held/delayed in game (Leonardo 2026-12-25): plain Space was never swallowed (only Shift+Space matches the menu, now unit tested with Ctrl/Alt variants too), but the input thread pumped messages with PeekMessage plus sleep(50ms), and WH_KEYBOARD_LL is delivered through that thread queue, so every key, dodge roll included, could wait up to 50ms before the hook saw it. The pump is now a blocking GetMessage loop that wakes instantly on key/tray messages and costs zero CPU idle; tray events drain after each dispatched batch. Plain Space without Shift also takes a lock-free fast path straight to CallNextHookEx (disabled automatically if a custom binding claims Space without Shift), and repeat tracking moved from a mutex HashSet to two atomic words so no keyup in game locks hook state.
 

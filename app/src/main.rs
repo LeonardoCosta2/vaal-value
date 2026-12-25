@@ -6671,8 +6671,26 @@ fn apply_background_window_style(hwnd: isize) {
     }
 }
 
+/// Keep winit/eframe visibility in sync with the Win32 show/hide.
+/// Leonardo log 2026-12-25: overlay open 0.4% CPU, closed 10%,
+/// no repaint fps lines after hide and tray Settings events sat
+/// unprocessed. ShowWindow hid the HWND but winit still believed
+/// the window visible, so eframe kept presenting the hidden GL
+/// surface where vsync no longer blocks, saturating a core in
+/// present outside update(). Visible(false) stops that paint;
+/// Visible(true) plus request_repaint wakes it for real surfaces.
+#[cfg(windows)]
+fn sync_viewport_visible(visible: bool) {
+    if let Ok(st) = hook_state().lock() {
+        if let Some(ctx) = &st.ctx {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+            ctx.request_repaint();
+        }
+    }
+}
 #[cfg(windows)]
 fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) {
+    sync_viewport_visible(true);
     use std::ffi::c_void;
     use std::sync::atomic::Ordering;
     #[link(name = "user32")]
@@ -6996,6 +7014,11 @@ fn win32_hide(reason: &str) -> bool {
         fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     }
     OVERLAY_FORCE_HIDE.store(true, Ordering::SeqCst);
+    // Settings-open clear renders one hidden Settings frame
+    // before reveal, so that hide must not stop eframe updates.
+    if reason != "settings open clear stale frame" {
+        sync_viewport_visible(false);
+    }
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
     if hwnd.is_null() { log(&format!("win32 hide ({reason}): no HWND")); return false; }
     unsafe {
