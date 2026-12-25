@@ -378,6 +378,7 @@ struct App {
     editing_filter: bool,
     frame_count: u64,
     frame_window_start_ms: u64,
+    last_frame_start_ms: u64,
     /// Open in Trade hold: overlay stays pinned until PoE is
     /// foreground again. saw_away arms the release, so the
     /// browser still opening does not release it instantly.
@@ -5682,6 +5683,30 @@ fn open_url(url: &str) { open_path(url); }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Frame pacing (Leonardo CPU 12% idle, log fps=23 overlay /
+        // 80 settings / 65 toast): something wakes egui far faster
+        // than our 250-500ms polls, and each full redraw costs
+        // ~43ms on the overlay, saturating a core. Cap the frame
+        // period: 40ms while the user is actually giving input
+        // (hover, scroll, drag, keys), 160ms for input-less
+        // repaints (polls, spurious wakes). Sleeping here coalesces
+        // queued repaint requests instead of painting each one;
+        // the first frame after idle is never delayed because the
+        // last frame start is long past.
+        {
+            let active = ctx.input(|i| !i.events.is_empty()
+                || i.smooth_scroll_delta != egui::Vec2::ZERO);
+            let min_period_ms: u64 = if active { 40 } else { 160 };
+            let now = now_ms();
+            if self.last_frame_start_ms > 0 {
+                let elapsed = now.saturating_sub(self.last_frame_start_ms);
+                if elapsed < min_period_ms {
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        min_period_ms - elapsed));
+                }
+            }
+            self.last_frame_start_ms = now_ms();
+        }
         // Overlay hidden from any path (Esc hook thread, focus,
         // mouse leave, X): quick preview closes with it, always.
         if OVERLAY_FORCE_HIDE.swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -5766,8 +5791,9 @@ impl eframe::App for App {
         if frame_now.saturating_sub(self.frame_window_start_ms) >= 1000 {
             let fps = self.frame_count;
             if cfg!(debug_assertions) || fps > 8 {
-                log(&format!("repaint fps={fps} checking={} settings={}",
-                    lock_state(&self.state).checking, self.show_settings));
+                log(&format!("repaint fps={fps} checking={} settings={} causes={:?}",
+                    lock_state(&self.state).checking, self.show_settings,
+                    ctx.repaint_causes()));
             }
             self.frame_count = 0;
             self.frame_window_start_ms = frame_now;
@@ -7334,10 +7360,12 @@ fn main() -> eframe::Result {
         .with_visible(open_settings_first)
         .with_title("Vaal Value");
     if let Some(icon) = window_icon { viewport = viewport.with_icon(icon); }
-    // vsync off: with vsync on, every native-drag move event
-    // redrew and waited for the next refresh, so the settings
-    // window trailed the cursor (Leonardo drag lag v0.1.61).
-    let options = eframe::NativeOptions { viewport, vsync: false, ..Default::default() };
+    // vsync on (Leonardo CPU 12% idle): vsync off let spurious
+    // wakes paint unthrottled, 80fps in settings. The settings
+    // drag itself moves on its own Win32 thread, so vsync no
+    // longer trails the cursor; frame pacing in update() caps
+    // input-less repaints on top of this.
+    let options = eframe::NativeOptions { viewport, vsync: true, ..Default::default() };
     // Warm item art from the bounded disk cache at startup, so
     // the first Ctrl+D after launch paints the item image
     // instantly instead of waiting on a page+image fetch
@@ -7404,7 +7432,7 @@ fn main() -> eframe::Result {
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
-        texture_failures: Default::default(), filters_dirty: false, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(),
+        texture_failures: Default::default(), filters_dirty: false, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(), last_frame_start_ms: 0,
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN],
         mouse_leave: MouseLeaveTracker::default(),
