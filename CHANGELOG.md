@@ -1,3 +1,9 @@
+## 0.1.67
+- Quick preview height fits all modifier rows: exact panel height (title, header, groups, every row and gaps) instead of the old estimate that clipped the last mods, viewport size synced when hovering a listing with more rows, top aligned beside the overlay, no vertical scrollbar.
+- Quick preview general padding increased to 16 around the whole panel, cards solving exactly inside it with no leftover scrollbar reserve.
+- Row separators clipped inside each card, inset by card padding; the old full-width line leaked past the right card edge and across the gap.
+- Overlay closing closes the quick preview with it on every path, including Esc from the keyboard hook thread that hides the window without touching UI state.
+
 ## 0.1.66
 - Search on hover: entering the Search button with the mouse searches at once, no click needed. Fires once on the entering edge, never repeats while hovering, and click still works.
 

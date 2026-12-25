@@ -65,6 +65,13 @@ const TRAY_MENU_SIZE: [f32; 2] = [168.0, 92.0];
 /// settings would not open).
 static SETTINGS_OPEN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Set by every Win32 hide, including the Esc hook thread that
+/// hides the HWND without touching UI state. The next UI frame
+/// consumes it and closes the quick preview with the overlay:
+/// the compare viewport must never outlive the overlay
+/// (Leonardo). Cleared by win32_show so a fast reopen wins.
+static OVERLAY_FORCE_HIDE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 const TEXT: egui::Color32 = egui::Color32::from_rgb(230, 226, 214);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(179, 175, 163);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(158, 230, 174);
@@ -156,6 +163,8 @@ struct App {
     /// Quick view pinned by clicking the eye: stays until clicked
     /// again or a new check starts. Hover alone is transient.
     compare_pinned: bool,
+    compare_last_size: [f32; 2],
+    compare_last_pos: [f32; 2],
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     filters_dirty: bool,
@@ -2047,6 +2056,8 @@ impl App {
     fn render_compare(&mut self, ctx: &egui::Context) {
         let Some(compare) = self.compare.clone() else {
             self.compare_panel_hovered = false;
+            self.compare_last_size = [0.0, 0.0];
+            self.compare_last_pos = [f32::NAN, f32::NAN];
             return;
         };
         let rows_implicit = vaal_core::pricing::align_compare_rows(
@@ -2063,11 +2074,11 @@ impl App {
             &your_explicit.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
             &compare.listing.item.explicit_compare());
         let tiers: Vec<Option<u8>> = your_explicit.iter().map(|m| m.tier).collect();
-        let layout = d::compare_layout(d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0 - 12.0);
+        let layout = d::compare_layout(d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0);
         let rows_h: f32 = rows_implicit.iter().chain(rows_explicit.iter()).map(|row|
             d::compare_mod_row_height(row.ours.as_deref(), row.theirs.as_deref(), layout.inner_w)
         ).sum();
-        let groups = (!rows_implicit.is_empty() as u8 + !rows_explicit.is_empty() as u8) as f32;
+        let groups = (!rows_implicit.is_empty() as usize + !rows_explicit.is_empty() as usize);
         let rune_rows = compare.item.modifiers.iter()
             .filter_map(|m| m.socketable.clone()).count()
             .max(compare.listing.item.socketed.len());
@@ -2078,10 +2089,11 @@ impl App {
         // (Leonardo). Old eye-anchored 760 cap forced scrolling.
         let monitor_h = ctx.input(|i| i.viewport().monitor_size)
             .map(|m| m.y).unwrap_or(outer.height());
-        let height = (d::compare_header_height(rune_rows) + 28.0 + 42.0
-            + groups * d::COMPARE_GROUP_H
-            + rows_h + d::COMPARE_FOOTER_H + d::COMPARE_PADDING * 2.0 + 8.0)
-            .clamp(250.0, outer.height().max(monitor_h).max(760.0));
+        let row_count = rows_implicit.len() + rows_explicit.len();
+        // Exact fit for every mod row, top aligned beside the
+        // overlay, capped only by the monitor itself.
+        let height = d::compare_panel_height(rune_rows, groups, rows_h, row_count)
+            .clamp(250.0, monitor_h.max(outer.height()).max(760.0));
         let mut x = outer.left() - d::COMPARE_WIDTH - d::COMPARE_GAP_FROM_OVERLAY;
         if x < 0.0 { x = outer.right() + d::COMPARE_GAP_FROM_OVERLAY; }
         let y = outer.top().max(0.0);
@@ -2108,8 +2120,23 @@ impl App {
             .with_close_button(false)
             .with_minimize_button(false)
             .with_maximize_button(false);
+        let compare_id = egui::ViewportId::from_hash_of("vaal-compare");
+        // Builder inner size only applies when the viewport is
+        // created; hovering a listing with more mods while the
+        // preview is open kept the old small height and clipped
+        // rows. Sync size and top-aligned position on change.
+        if self.compare_last_size != [d::COMPARE_WIDTH, height] {
+            ctx.send_viewport_cmd_to(compare_id,
+                egui::ViewportCommand::InnerSize(egui::vec2(d::COMPARE_WIDTH, height)));
+            self.compare_last_size = [d::COMPARE_WIDTH, height];
+        }
+        if self.compare_last_pos != [x, y] {
+            ctx.send_viewport_cmd_to(compare_id,
+                egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+            self.compare_last_pos = [x, y];
+        }
         ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("vaal-compare"), builder, move |ctx, _class| {
+            compare_id, builder, move |ctx, _class| {
             egui::CentralPanel::default().frame(egui::Frame::none()
                 .fill(col(d::APP_BG))
                 .stroke(egui::Stroke::new(1.0_f32, col(d::APP_BORDER)))
@@ -3054,13 +3081,13 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  socketable_texes: &std::collections::HashMap<String, egui::TextureHandle>) {
     use vaal_core::pricing::CompareVerdict;
     let total_w = ui.available_width();
-    let col_w = ((total_w - 12.0 - d::COMPARE_CARD_GAP) / 2.0).max(120.0); // scrollbar reserved, no left clip
+    let col_w = ((total_w - d::COMPARE_CARD_GAP) / 2.0).max(120.0); // exact: general padding already reserved by frame
     // Quick view header: title only. Price and age live discreetly
     // inside the listing card, never highlighted in the header
     // (Leonardo: this screen is the direct item comparison).
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        cell(ui, total_w - 12.0, 24.0,
+        cell(ui, total_w, 24.0,
             egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.label(xbold("Quick view", 16.0, col(d::APP_TEXT)));
             ui.add_space(8.0);
@@ -3070,7 +3097,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
     ui.add_space(6.0);
     let y = ui.cursor().top();
     ui.painter().hline(egui::Rangef::new(ui.cursor().left(),
-        ui.cursor().left() + total_w - 12.0), y,
+        ui.cursor().left() + total_w), y,
         egui::Stroke::new(2.0_f32, col(d::LEAGUE_COLOR)));
     ui.add_space(10.0);
     let listing = &compare.listing;
@@ -3382,9 +3409,18 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
             };
             row2(ui, h, &mut left, &mut right);
             if row_idx + 1 < rows.len() {
-                let y = ui.cursor().top();
-                ui.painter().hline(ui.available_rect_before_wrap().x_range(), y,
-                    egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP)));
+                // Separator clipped inside each card, inset by
+                // card padding: the old full available-width
+                // hline leaked past the right card edge and
+                // across the gap (Leonardo screenshot).
+                let y = ui.cursor().top() - 2.0;
+                let x0 = ui.cursor().left();
+                let stroke = egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP));
+                for card_x in [x0, x0 + col_w + d::COMPARE_CARD_GAP] {
+                    ui.painter().hline(egui::Rangef::new(
+                        card_x + d::COMPARE_CARD_PADDING,
+                        card_x + col_w - d::COMPARE_CARD_PADDING), y, stroke);
+                }
             }
         }
     }
@@ -3452,6 +3488,16 @@ fn open_url(url: &str) { open_path(url); }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Overlay hidden from any path (Esc hook thread, focus,
+        // mouse leave, X): quick preview closes with it, always.
+        if OVERLAY_FORCE_HIDE.swap(false, std::sync::atomic::Ordering::SeqCst)
+            && (self.compare.is_some() || self.overlay.visible) {
+            log("overlay hide closes quick preview");
+            self.compare = None; self.compare_pinned = false;
+            self.compare_panel_hovered = false;
+            self.overlay.hide();
+            self.mouse_leave.reset();
+        }
         self.poll_login(ctx);
         if self.update_release.is_none() {
             if let Ok(mut slot) = self.update_slot.lock() {
@@ -3995,6 +4041,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
     extern "system" { fn GetLastError() -> u32; }
     #[repr(C)] #[derive(Clone, Copy)]
     struct WinPoint { x: i32, y: i32 }
+    OVERLAY_FORCE_HIDE.store(false, Ordering::SeqCst);
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
     if hwnd.is_null() {
         log(&format!("win32 show ({reason}) FAILED: HWND not captured yet"));
@@ -4176,6 +4223,7 @@ fn win32_hide(reason: &str) {
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
         fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     }
+    OVERLAY_FORCE_HIDE.store(true, Ordering::SeqCst);
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
     if hwnd.is_null() { log(&format!("win32 hide ({reason}): no HWND")); return; }
     unsafe {
@@ -4378,6 +4426,11 @@ unsafe extern "system" fn keyboard_hook_proc(
         if in_poe && !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
             log("escape hide via hook (no-activate overlay)");
             std::thread::spawn(|| win32_hide("escape hook"));
+            // Wake UI: it consumes OVERLAY_FORCE_HIDE and closes
+            // the quick preview viewport with the overlay.
+            if let Ok(st) = hook_state().lock() {
+                if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+            }
             return 1;
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
@@ -4746,6 +4799,7 @@ fn main() -> eframe::Result {
         hotkey_status, settings_shared, visuals_set: false,
         texture_failures: Default::default(), filters_dirty: false, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(),
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
+        compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN],
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default(),

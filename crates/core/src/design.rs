@@ -279,7 +279,7 @@ pub const FOOT_GROUP_WIDTHS: [f32; 4] = [88.0, 104.0, 54.0, 84.0];
 // Eye hover compare panel (new surface, same design language)
 pub const COMPARE_WIDTH: f32 = 604.0;
 pub const COMPARE_GAP_FROM_OVERLAY: f32 = 8.0;
-pub const COMPARE_PADDING: f32 = 12.0;
+pub const COMPARE_PADDING: f32 = 16.0; // general padding around whole quick preview (Leonardo)
 pub const COMPARE_CARD_GAP: f32 = 8.0;
 pub const COMPARE_CARD_BG: Rgb = (0x28, 0x34, 0x49);
 pub const COMPARE_CARD_BORDER: Rgb = (0x48, 0x4c, 0x58);
@@ -300,6 +300,22 @@ pub const COMPARE_RUNE_ICON: f32 = 24.0;
 pub fn compare_header_height(rune_rows: usize) -> f32 {
     COMPARE_HEADER_H + COMPARE_SOCKET_LINE_H
         + rune_rows as f32 * COMPARE_RUNE_ROW_H
+}
+/// Exact quick-preview viewport height: general padding top and
+/// bottom, title block, header card row, group rows and every
+/// modifier row, each row2 followed by its 4px gap. The old
+/// estimate omitted the title block and per-row gaps, so the
+/// panel was too short and clipped the last mods with no
+/// scrollbar to reach them (Leonardo).
+pub fn compare_panel_height(rune_rows: usize, groups: usize,
+                            rows_h: f32, row_count: usize) -> f32 {
+    let title = 24.0 + 6.0 + 10.0;
+    let header = compare_header_height(rune_rows) + 28.0
+        + COMPARE_SOCKET_LINE_H + 8.0 + 4.0;
+    let group_h = groups as f32 * (COMPARE_GROUP_H + 4.0);
+    let mods = rows_h + row_count as f32 * 4.0;
+    let empty = if row_count == 0 { 18.0 } else { 0.0 };
+    COMPARE_PADDING * 2.0 + title + header + group_h + mods + empty
 }
 pub const COMPARE_GROUP_H: f32 = 34.0; // Modifiers label margin-bottom, never glued to rows
 pub const COMPARE_VALUE_COL: f32 = 52.0;
@@ -464,6 +480,20 @@ mod tests {
         assert_eq!(compare_mod_row_height(Some("Gain 49% of Damage as Extra Chaos Damage"), None, inner),
                    compare_mod_row_height(None, Some("Gain 49% of Damage as Extra Chaos Damage"), inner));
         assert!(compare_mod_row_height(Some("+78 to maximum Mana"), Some("+40% to Fire Resistance"), inner) >= 44.0);
+    }
+    #[test] fn compare_panel_height_fits_all_rows() {
+        // 1 implicit + 6 explicit typical belt/gloves: height
+        // grows with every row and group, padding included.
+        let inner = compare_layout(COMPARE_WIDTH - COMPARE_PADDING * 2.0).inner_w;
+        let row = compare_mod_row_height(Some("+78 to maximum Mana"),
+            Some("+40% to Fire Resistance"), inner);
+        let h7 = compare_panel_height(1, 2, row * 7.0, 7);
+        let h1 = compare_panel_height(1, 1, row, 1);
+        assert!(h7 > h1 + row * 5.0, "{h7} vs {h1}");
+        assert!(h7 >= COMPARE_PADDING * 2.0 + 40.0 + row * 7.0);
+        assert_eq!(compare_panel_height(0, 0, 0.0, 0),
+            COMPARE_PADDING * 2.0 + 40.0
+            + compare_header_height(0) + 28.0 + COMPARE_SOCKET_LINE_H + 12.0 + 18.0);
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (0x23, 0x2b, 0x3a));
