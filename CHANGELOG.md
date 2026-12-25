@@ -1,3 +1,6 @@
+## 0.4.18
+- Scroll still under 60fps (Leonardo 2026-12-25): the per-frame UI snapshot deep-cloned the item, all listings, leagues and expedition, and the modifiers panel deep-cloned the whole item again every frame, so each scroll frame paid full string allocation before rendering. State item/listings/leagues/expedition are now Arc pointer clones in the snapshot, the editable item copy is cached across frames keyed by the state Arc and only re-cloned on a real edit, and the price list is virtualized with show_rows at the exact 32px row height so off-screen listings never lay out. Idle pacing from v0.4.16 is unchanged, scroll input is never paced.
+
 ## 0.4.17
 - Settings no longer flashes the last item search: the previous query is cleared on hide and before Settings opens, the input thread never reveals the shared window early, and Settings renders one hidden frame before the window is shown.
 

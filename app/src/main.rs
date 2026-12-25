@@ -152,9 +152,12 @@ struct ExpeditionState {
 
 #[derive(Clone, Default)]
 struct CheckState {
-    item: Option<Item>,
+    // Arc so the per-frame UI snapshot is pointer clones:
+    // deep-cloning item + 10 listings + leagues every frame
+    // capped scroll below 60fps (Leonardo 2026-12-25).
+    item: Option<Arc<Item>>,
     estimate: Option<Estimate>,
-    listings: Vec<Listing>,
+    listings: Arc<Vec<Listing>>,
     search_total: u64,
     search_id: String,
     market: Option<MarketState>,
@@ -173,7 +176,7 @@ struct CheckState {
     skill_image_pending: bool,
     divine_image: Option<Vec<u8>>,
     exalted_image: Option<Vec<u8>>,
-    leagues: Vec<String>,
+    leagues: Arc<Vec<String>>,
     generation: u64,
     checking: bool,
     checked_at_unix: i64,
@@ -195,7 +198,7 @@ struct CheckState {
     divine_rate_exalted: f64,
     /// Some while the overlay shows the Expedition pillar scan
     /// instead of an item price check.
-    expedition: Option<ExpeditionState>,
+    expedition: Option<Arc<ExpeditionState>>,
     /// Unidentified unique chooser: every unique on this base
     /// from the official index, with official art + trend.
     unique_candidates: Vec<UniqueCandidate>,
@@ -319,7 +322,7 @@ impl CheckState {
     fn clear_search(&mut self) {
         self.generation += 1;
         self.item = None; self.estimate = None;
-        self.listings.clear(); self.listings.shrink_to_fit();
+        self.listings = Arc::new(Vec::new()); 
         self.search_total = 0; self.search_id.clear();
         self.market = None; self.status.clear();
         self.why_open = false; self.pinned = false;
@@ -415,6 +418,10 @@ struct App {
     /// again or a new check starts. Hover alone is transient.
     compare_pinned: bool,
     compare_last_size: [f32; 2],
+    /// Editable item copy cached across frames keyed by the
+    /// state Arc pointer: cloning the whole item (every mod
+    /// string) each frame capped scroll below 60fps.
+    edit_cache: Option<(usize, Item)>,
     compare_last_pos: [f32; 2],
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
@@ -535,7 +542,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.generation += 1;
     s.checking = true;
     s.checked_at_unix = 0;
-    s.item = None; s.estimate = None; s.listings.clear(); s.listings.shrink_to_fit();
+    s.item = None; s.estimate = None; s.listings = Arc::new(Vec::new()); 
     s.search_total = 0;
     s.listing_images.clear(); s.listing_images.shrink_to_fit();
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
@@ -697,7 +704,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         let mut s = lock_state(&state);
         s.generation += 1;
         s.checking = true;
-        s.item = None; s.estimate = None; s.listings.clear(); s.listings.shrink_to_fit();
+        s.item = None; s.estimate = None; s.listings = Arc::new(Vec::new()); 
         s.listing_images.clear(); s.listing_images.shrink_to_fit();
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
         s.item_image = None; s.skill_image = None; s.skill_image_for.clear();
@@ -706,11 +713,11 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         // Keep the previous rewards on screen while re-scanning:
         // blanking to a checking panel read as close/reopen.
         let previous = s.expedition.take()
-            .map(|e| e.rewards).unwrap_or_default();
-        s.expedition = Some(ExpeditionState {
+            .map(|e| e.rewards.clone()).unwrap_or_default();
+        s.expedition = Some(Arc::new(ExpeditionState {
             rewards: previous, checking: true,
             status: "Reading the pillar choices...".into(),
-        });
+        }));
         s.status = "Reading the pillar choices...".into();
         s.generation
     };
@@ -733,9 +740,9 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 let mut s = lock_state(state);
                 s.checking = false;
                 s.checked_at_unix = now_unix();
-                s.expedition = Some(ExpeditionState {
+                s.expedition = Some(Arc::new(ExpeditionState {
                     rewards, checking: false, status: status.clone(),
-                });
+                }));
                 s.status = status;
             };
             // Capture with only the game on screen. Our own
@@ -800,10 +807,10 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // cannot answer. No blank checking panel.
             if rewards.len() >= 2 && is_current(&state, generation) {
                 let mut s = lock_state(&state);
-                s.expedition = Some(ExpeditionState {
+                s.expedition = Some(Arc::new(ExpeditionState {
                     rewards: rewards.clone(), checking: true,
                     status: "Checking live prices...".into(),
-                });
+                }));
                 s.status = "Checking live prices...".into();
             }
             // Alloys and other stackables poe.ninja does not
@@ -890,10 +897,10 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             log("expedition thread panicked, recovered");
             let mut s = lock_state(&state2);
             s.checking = false;
-            s.expedition = Some(ExpeditionState {
+            s.expedition = Some(Arc::new(ExpeditionState {
                 rewards: Vec::new(), checking: false,
                 status: "Expedition scan failed internally, see log. Press Alt+E again.".into(),
-            });
+            }));
         }
     });
 }
@@ -1096,7 +1103,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
     let generation = {
         let mut s = lock_state(&state);
         s.generation += 1; s.checking = true; s.checked_at_unix = 0;
-        s.estimate = None; s.listings.clear(); s.listings.shrink_to_fit();
+        s.estimate = None; s.listings = Arc::new(Vec::new()); 
         s.listing_images.clear(); s.listing_images.shrink_to_fit();
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
         s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0;
@@ -1131,7 +1138,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
     if !uniques::needs_unique_choice(&item) { return false; }
     {
         let mut s = lock_state(&state);
-        s.item = Some(item.clone());
+        s.item = Some(Arc::new(item.clone()));
         s.checking = true;
         s.status = format!("Which unique is this {}?", item.base);
     }
@@ -1203,7 +1210,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         {
             let mut s = lock_state(&state);
             s.status = format!("Checking {} live in {}...", item.name, settings.league);
-            s.item = Some(item.clone());
+            s.item = Some(Arc::new(item.clone()));
             // Keep the known correct art for this base/name while
             // searching and if the icon fallback later fails.
             // Zero results is a normal state, never an error box.
@@ -1352,7 +1359,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.sample_fetched = result.listings.len();
                 s.similar = result.similar;
                 s.currency_price = result.currency_price.clone();
-                s.listings = result.listings;
+                s.listings = Arc::new(result.listings);
                 s.search_total = result_total;
                 // Price is ready NOW; icons fill in after. Waiting
                 // for every listing icon read as a slow search.
@@ -2123,6 +2130,7 @@ impl App {
     /// chooser, compare, travel and their textures/bytes.
     fn clear_last_search(&mut self) {
         self.compare = None; self.compare_pinned = false;
+        self.edit_cache = None;
         self.listing_icons.clear(); self.listing_icons.shrink_to_fit();
         self.unique_icons.clear(); self.unique_icons.shrink_to_fit();
         self.item_tex = None; self.skill_icon = None;
@@ -2744,7 +2752,7 @@ impl App {
                 });
                 ui.add_space(16.0);
                 let mut curs: Vec<String> = vec![];
-                for l in &state.listings {
+                for l in state.listings.iter() {
                     if !curs.contains(&l.currency) { curs.push(l.currency.clone()); }
                 }
                 ui.label(txt(&format!("{} matched · {}",
@@ -2925,7 +2933,7 @@ impl App {
                 }
             });
             if let Some(candidate) = picked {
-                let mut chosen = item.clone();
+                let mut chosen = (**item).clone();
                 chosen.name = candidate.name.clone();
                 {
                     let mut st = lock_state(&self.state);
@@ -3233,8 +3241,13 @@ impl App {
             }
         }); }
         // .panel Item modifiers, single column full width.
-        let mut edited_item: Option<Item> = None;
         let mut editing_filter = false;
+        let item_ptr = Arc::as_ptr(item) as usize;
+        let mut item_edit = match self.edit_cache.take() {
+            Some((ptr, cached)) if ptr == item_ptr => cached,
+            _ => (**item).clone(),
+        };
+        let mut dirty = false;
         // Waystone explicit mods collapsed by default per item:
         // a new waystone never inherits the expanded state.
         let waystone_key = format!("{}|{}|{:?}|{:?}", item.name, item.base,
@@ -3253,8 +3266,6 @@ impl App {
                     state.unmapped.len()), d::ORIGIN_SIZE, col(d::ORIGIN_COLOR)));
                 ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
             }
-            let mut item_edit = item.clone();
-            let mut dirty = false;
             // Base item marking (Leonardo): search crafting
             // bases, never rare listings. Normal target is base
             // name + item level only; magic target adds the
@@ -3545,13 +3556,16 @@ impl App {
                     }
                 }
             }
-            if dirty { edited_item = Some(item_edit); }
         }); }
         self.waystone_mods_expanded = waystone_expanded;
         self.editing_filter = editing_filter;
-        if let Some(edited) = edited_item {
+        if dirty {
             self.filters_dirty = true;
-            lock_state(&self.state).item = Some(edited);
+            let arc = Arc::new(item_edit.clone());
+            self.edit_cache = Some((Arc::as_ptr(&arc) as usize, item_edit));
+            lock_state(&self.state).item = Some(arc);
+        } else {
+            self.edit_cache = Some((item_ptr, item_edit));
         }
         if self.filters_dirty {
             let current = lock_state(&self.state).item.clone();
@@ -3574,7 +3588,7 @@ impl App {
                     log(&format!("search triggered by {how}"));
                     self.filters_dirty = false;
                     self.search_hover.reset();
-                    run_research(self.state.clone(), self.settings.clone(), it);
+                    run_research(self.state.clone(), self.settings.clone(), (*it).clone());
                 }
             }
         } else {
@@ -3635,9 +3649,14 @@ impl App {
                 .auto_shrink([false, false])
                 .max_height(rows_h)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                .show(ui, |ui| {
+                // Virtualized: only visible rows render, row
+                // height is exact (7 + 18 + 7), so scrolling
+                // never lays out off-screen listings.
+                .show_rows(ui, d::LISTING_PADDING_Y * 2.0 + d::LISTING_ICON_SIZE,
+                    state.listings.len(), |ui, range| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    for (idx, l) in state.listings.iter().enumerate() {
+                    for idx in range {
+                        let l = &state.listings[idx];
                         if let Some((rect, clicked)) = self.listing_row(ui, total, l, idx) {
                             hovered_eye = Some((l.clone(), rect, clicked));
                         }
@@ -3675,7 +3694,7 @@ impl App {
                 if clicked { self.compare_pinned = true; }
                 self.compare = Some(CompareData {
                     generation: state.generation, eye_rect,
-                    item: item.clone(), listing });
+                    item: (**item).clone(), listing });
                 self.compare_last_hover_ms = now;
                 if !same { ui.ctx().request_repaint(); }
             }
@@ -4239,7 +4258,7 @@ impl App {
                     "General" => {
                         // League dropdown, custom, Lucide ChevronDown.
                         ui.label(txt("League", 12.0, MUTED));
-                        let mut leagues = lock_state(&self.state).leagues.clone();
+                        let mut leagues = (*lock_state(&self.state).leagues).clone();
                         if leagues.is_empty() { leagues = self.settings.leagues_cache.clone(); }
                         if leagues.is_empty() {
                             leagues = trade::FALLBACK_LEAGUES.iter().map(|l| l.to_string()).collect();
@@ -4408,7 +4427,7 @@ impl App {
                         }
                         ui.separator();
                         ui.label(txt("League", 12.0, MUTED));
-                        let mut leagues = lock_state(&self.state).leagues.clone();
+                        let mut leagues = (*lock_state(&self.state).leagues).clone();
                         if leagues.is_empty() { leagues = self.settings.leagues_cache.clone(); }
                         if leagues.is_empty() {
                             leagues = trade::FALLBACK_LEAGUES.iter().map(|l| l.to_string()).collect();
@@ -4425,7 +4444,7 @@ impl App {
                             let cached = self.settings.leagues_cache.clone();
                             std::thread::spawn(move || {
                                 let (leagues, _live) = trade::leagues_with_fallback(&cached);
-                                lock_state(&state).leagues = leagues;
+                                lock_state(&state).leagues = Arc::new(leagues);
                             });
                         }
                         ui.label(txt("New leagues appear here by themselves from the official trade data. Divine rate caches about 31 minutes.", 10.5, MUTED));
@@ -7688,9 +7707,9 @@ fn main() -> eframe::Result {
     // Exe renamed to Vaal Value.exe in 0.2.7: refresh an enabled
     // autostart entry so it never points at the deleted old name.
     if settings.start_with_windows { let _ = set_autostart(true); }
-    lock_state(&state).leagues = if settings.leagues_cache.is_empty() {
+    lock_state(&state).leagues = Arc::new(if settings.leagues_cache.is_empty() {
         trade::FALLBACK_LEAGUES.iter().map(|s| s.to_string()).collect()
-    } else { settings.leagues_cache.clone() };
+    } else { settings.leagues_cache.clone() });
     // Hotkeys + tray on a dedicated Windows input thread with its
     // own message pump and a low level keyboard hook. RegisterHotKey
     // on the eframe main thread (v0.1.1-v0.1.3) depended on the
@@ -7845,7 +7864,7 @@ fn main() -> eframe::Result {
         hotkey_status, settings_shared, visuals_set: false,
         texture_failures: Default::default(), filters_dirty: false, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(), last_frame_start_ms: 0,
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
-        compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN],
+        compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], edit_cache: None,
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(),
@@ -8006,9 +8025,9 @@ mod embedded_icon_tests {
         st.generation = 7; st.checking = true;
         st.search_total = 27; st.search_id = "abc".into();
         st.status = "27 matched".into();
-        st.expedition = Some(Default::default());
+        st.expedition = Some(std::sync::Arc::new(Default::default()));
         st.currency_price = Some((5.0, "chaos".into()));
-        st.leagues = vec!["Conquerors of Wraeclast".into()];
+        st.leagues = std::sync::Arc::new(vec!["Conquerors of Wraeclast".into()]);
         st.divine_rate_exalted = 318.0;
         st.clear_search();
         assert_eq!(st.generation, 8);
@@ -8025,6 +8044,18 @@ mod embedded_icon_tests {
         assert!(!src.contains(concat!("win32_show(\"tray menu settings\"")));
         assert!(!src.contains(concat!("win32_show(\"menu\", SETTINGS_SIZE")));
         assert!(src.contains("settings reveal after hidden settings frame"));
+    }
+
+    #[test] fn scroll_snapshot_is_pointer_clone_and_list_virtualized() {
+        // Leonardo 2026-12-25: scroll under 60fps. Snapshot
+        // must stay Arc pointer clones, editable item cached,
+        // price list virtualized at exact row height.
+        let src = include_str!("main.rs");
+        assert!(src.contains("listings: Arc<Vec<Listing>>"));
+        assert!(src.contains("item: Option<Arc<Item>>"));
+        assert!(src.contains("edit_cache: Option<(usize, Item)>"));
+        assert!(src.contains(".show_rows(ui, d::LISTING_PADDING_Y * 2.0 + d::LISTING_ICON_SIZE,"));
+        assert!(!src.contains(concat!("let mut item_edit = item", ".clone();")));
     }
 
     #[test] fn expedition_spam_coalesces_to_one_scan() {
