@@ -152,7 +152,7 @@ pub fn classify_foreground(process_name: Option<&str>, title: Option<&str>,
                 Some(_) => Foreground::Poe2,
             }
         }
-        Some("vaal-value.exe") | Some("vaal-value") => Foreground::OwnApp,
+        Some("vaal value.exe") | Some("vaal value") | Some("Vaal Value.exe") | Some("vaal-value") => Foreground::OwnApp,
         Some(_) => Foreground::Other,
         None => match title.as_deref() {
             Some(t) if t.contains("path of exile 2") => Foreground::Poe2,
@@ -280,19 +280,19 @@ mod tests {
         // Own overlay/settings foreground: pin and menu work so the
         // user is not trapped; price check, wiki and chat stay PoE2 only.
         assert!(is_allowed_foreground(&Action::PinToggle,
-            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+            Some("Vaal Value.exe"), Some("Vaal Value"), Some(own), own));
         assert!(is_allowed_foreground(&Action::Menu,
-            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+            Some("Vaal Value.exe"), Some("Vaal Value"), Some(own), own));
         assert!(!is_allowed_foreground(&Action::PriceCheck,
-            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+            Some("Vaal Value.exe"), Some("Vaal Value"), Some(own), own));
         // Expedition screenshots the game: PoE2 foreground only.
         assert!(!is_allowed_foreground(&Action::Expedition,
-            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+            Some("Vaal Value.exe"), Some("Vaal Value"), Some(own), own));
         assert!(is_allowed_foreground(&Action::Expedition,
             Some("PathOfExile_x64Steam.exe"), Some("Path of Exile 2"),
             Some(100), own));
         assert!(!is_allowed_foreground(&Action::ChatCommand("/hideout".into()),
-            Some("vaal-value.exe"), Some("Vaal Value"), Some(own), own));
+            Some("Vaal Value.exe"), Some("Vaal Value"), Some(own), own));
         // Process query failed but exact game title present: allowed.
         assert!(is_allowed_foreground(&Action::PriceCheck, None,
             Some("Path of Exile 2"), Some(100), own));

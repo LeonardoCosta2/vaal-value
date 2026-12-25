@@ -111,7 +111,7 @@ cargo build --release -p vaal-value
 cargo test
 ```
 
-Binary: `target/release/vaal-value.exe`.
+Binary: `target/release/vaal-value.exe`, installed as `Vaal Value.exe` so Task Manager shows only Vaal Value.
 
 ## Installer
 

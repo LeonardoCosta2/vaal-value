@@ -20,9 +20,11 @@ UninstallDisplayName=Vaal Value
 ; Old versioned icon files go before the new one lands, so the
 ; Start menu shortcut never points at a stale cached path.
 Type: files; Name: "{app}\vaal-value-icon-*.ico"
+; Pre-0.2.7 exe name: Task Manager must show only Vaal Value.
+Type: files; Name: "{app}\vaal-value.exe"
 
 [Files]
-Source: "..\target\release\vaal-value.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\vaal-value.exe"; DestDir: "{app}"; DestName: "Vaal Value.exe"; Flags: ignoreversion
 ; Versioned icon filename (Leonardo: icon still small/unfilled
 ; after update): Windows caches shortcut icons by path, and the
 ; exe path never changes across updates, so Explorer kept
@@ -33,14 +35,14 @@ Source: "..\assets\icon.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\cast-on-critical.png"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\vaal-value-icon-{#MyAppVersion}.ico"; IconIndex: 0
-Name: "{autodesktop}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\vaal-value-icon-{#MyAppVersion}.ico"; IconIndex: 0; Tasks: desktopicon
+Name: "{group}\Vaal Value"; Filename: "{app}\Vaal Value.exe"; IconFilename: "{app}\vaal-value-icon-{#MyAppVersion}.ico"; IconIndex: 0
+Name: "{autodesktop}\Vaal Value"; Filename: "{app}\Vaal Value.exe"; IconFilename: "{app}\vaal-value-icon-{#MyAppVersion}.ico"; IconIndex: 0; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
-Filename: "{app}\vaal-value.exe"; Description: "Launch Vaal Value"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Vaal Value.exe"; Description: "Launch Vaal Value"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // Tell Explorer associations/icons changed so it drops cached

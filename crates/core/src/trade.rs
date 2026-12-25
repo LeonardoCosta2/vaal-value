@@ -2064,18 +2064,29 @@ pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
     }
     names.push(item.base.clone());
     for name in names {
+        // Race both art pages: serial page+image fetches took
+        // over a second and the item box sat blank after the
+        // price already landed (Obsidian Dagger, Leonardo).
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
         for page in [format!("https://poe2db.tw/us/{}", poe2db_slug(&name)),
                      format!("https://metabot.gg/en/path-of-exile-2/uniques/{}", slugify(&name))] {
-            if let Ok(resp) = agent().get(&page).send() {
-                if let Ok(html) = read_response_text_limited(resp, MAX_HTML_RESPONSE_BYTES) {
-                    if let Some(icon) = parse_og_image(&html)
-                        .filter(|u| !u.contains("metabot_og_card")) {
-                        crate::log::log(&format!("item icon fallback page={page} url={icon}"));
-                        if let Some(bytes) = fetch_image_bytes(&icon) { return Some(bytes); }
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                if let Ok(resp) = agent().get(&page).send() {
+                    if let Ok(html) = read_response_text_limited(resp, MAX_HTML_RESPONSE_BYTES) {
+                        if let Some(icon) = parse_og_image(&html)
+                            .filter(|u| !u.contains("metabot_og_card")) {
+                            crate::log::log(&format!("item icon fallback page={page} url={icon}"));
+                            if let Some(bytes) = fetch_image_bytes(&icon) {
+                                let _ = tx.send(bytes);
+                            }
+                        }
                     }
                 }
-            }
+            });
         }
+        drop(tx);
+        if let Ok(bytes) = rx.recv() { return Some(bytes); }
     }
     None
 }

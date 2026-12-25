@@ -488,6 +488,9 @@ fn icon_cache_path(key: &str) -> Option<std::path::PathBuf> {
     let safe: String = key.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
     Some(base.join("VaalValue").join("icon-cache").join(format!("{safe}.bin")))
 }
+fn safe_icon_key(key: &str) -> String {
+    key.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect()
+}
 fn icon_cache_load(key: &str) -> Option<Vec<u8>> {
     if key.len() > 512 { return None; }
     let path = icon_cache_path(key)?;
@@ -531,6 +534,7 @@ fn icon_cache_save(key: &str, bytes: &[u8]) {
 }
 fn embedded_base_art(base: &str) -> Option<&'static [u8]> {
     Some(match base {
+        "Obsidian Dagger" => include_bytes!("../../assets/base/obsidian-dagger.webp").as_slice(),
         "Voltaic Staff" => include_bytes!("../../assets/base/voltaic-staff.webp").as_slice(),
         "Pearl Ring" => include_bytes!("../../assets/base/pearl-ring.webp").as_slice(),
         "Gold Amulet" => include_bytes!("../../assets/base/gold-amulet.webp").as_slice(),
@@ -1056,7 +1060,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
             } else if let Some(bytes) = embedded_currency_art(&item.name) {
                 s.item_image = Some(bytes.to_vec());
                 log("item icon embedded currency instant");
-            } else if let Some(bytes) = s.item_icon_cache.get(&icon_key) {
+            } else if let Some(bytes) = s.item_icon_cache.get(&icon_key)
+                .or_else(|| s.item_icon_cache.get(&safe_icon_key(&icon_key))) {
                 s.item_image = Some(bytes.clone());
             } else if let Some(bytes) = icon_cache_load(&icon_key) {
                 log(&format!("item icon disk cache instant key={icon_key} bytes={}", bytes.len()));
@@ -6481,7 +6486,7 @@ fn spawn_update_helper(installer: &std::path::Path) -> Result<(), String> {
     let dir = update::download_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("could not create update folder: {e}"))?;
-    let helper = dir.join("vaal-value-updater.exe");
+    let helper = dir.join("Vaal Value.exe");
     std::fs::copy(&exe, &helper)
         .map_err(|e| format!("could not prepare the updater: {e}"))?;
     let mut cmd = std::process::Command::new(&helper);
@@ -6620,6 +6625,9 @@ fn main() -> eframe::Result {
     // The old startup burst (leagues + stats + rates) spent the
     // budget before the first Ctrl+D, which then 429'd.
     vaal_core::ratelimit::restore_persisted();
+    // Exe renamed to Vaal Value.exe in 0.2.7: refresh an enabled
+    // autostart entry so it never points at the deleted old name.
+    if settings.start_with_windows { let _ = set_autostart(true); }
     lock_state(&state).leagues = if settings.leagues_cache.is_empty() {
         trade::FALLBACK_LEAGUES.iter().map(|s| s.to_string()).collect()
     } else { settings.leagues_cache.clone() };
@@ -6707,6 +6715,35 @@ fn main() -> eframe::Result {
     // redrew and waited for the next refresh, so the settings
     // window trailed the cursor (Leonardo drag lag v0.1.61).
     let options = eframe::NativeOptions { viewport, vsync: false, ..Default::default() };
+    // Warm item art from the bounded disk cache at startup, so
+    // the first Ctrl+D after launch paints the item image
+    // instantly instead of waiting on a page+image fetch
+    // (Obsidian Dagger blank box, Leonardo 2026-12-25).
+    {
+        let st = state.clone();
+        std::thread::spawn(move || {
+            let Some(dir) = icon_cache_path("warm").and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
+            let Ok(read) = std::fs::read_dir(&dir) else { return };
+            let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = read.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
+                .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+                .collect();
+            files.sort_by(|a, b| b.0.cmp(&a.0));
+            files.truncate(MAX_ICON_CACHE_ENTRIES);
+            let mut warmed = 0usize;
+            for (_, path) in files {
+                let Some(stem) = path.file_stem().and_then(|x| x.to_str()).map(|x| x.to_string()) else { continue };
+                if stem.starts_with("currency-") { continue; }
+                if let Ok(bytes) = std::fs::read(&path) {
+                    if bytes.len() > 100 && bytes.len() <= MAX_CACHED_ICON_BYTES {
+                        insert_bounded(&mut lock_state(&st).item_icon_cache, stem, bytes);
+                        warmed += 1;
+                    }
+                }
+            }
+            log(&format!("item icon cache warmed entries={warmed}"));
+        });
+    }
     // Currency icons download once; textures are created in update().
     let currency_state = state.clone();
     {
@@ -6884,6 +6921,18 @@ mod embedded_icon_tests {
         assert!(iss.contains("vaal-value-icon-*.ico"));
         assert!(iss.contains("SHChangeNotify"));
         assert!(!iss.contains("IconFilename: \"{app}\\vaal-value.exe\""));
+        // Task Manager shows only Vaal Value (Leonardo): exe
+        // file and FileDescription are exactly that, old
+        // vaal-value.exe is deleted on upgrade.
+        assert!(iss.contains("DestName: \"Vaal Value.exe\""));
+        assert!(iss.contains("Filename: \"{app}\\Vaal Value.exe\""));
+        assert!(iss.contains("Name: \"{app}\\vaal-value.exe\""));
+        let build = include_str!("../build.rs");
+        assert!(build.contains("res.set(\"FileDescription\", \"Vaal Value\")"));
+        assert!(build.contains("res.set(\"OriginalFilename\", \"Vaal Value.exe\")"));
+        // Obsidian Dagger art embedded: instant, no fetch.
+        let art = super::embedded_base_art("Obsidian Dagger").unwrap();
+        assert_eq!(&art[0..4], b"RIFF");
     }
 
     #[test] fn expedition_spam_coalesces_to_one_scan() {

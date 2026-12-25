@@ -1,3 +1,8 @@
+## 0.2.7
+
+- Task Manager shows only Vaal Value (Leonardo): the exe is now Vaal Value.exe and its FileDescription, ProductName, InternalName and OriginalFilename are exactly Vaal Value, instead of vaal-value with a long description. Installer shortcuts, launch and the update helper use the new name and the old vaal-value.exe is deleted on upgrade.
+- Item image instant (Leonardo Obsidian Dagger blank box): Obsidian Dagger official art is embedded, the bounded disk icon cache warms into memory at startup so the first Ctrl+D after launch paints cached art immediately, and the poe2db/metabot art fallback races both pages in parallel instead of serial page+image fetches that took over a second after the price landed.
+
 ## 0.2.6
 
 - Tray click only opens Settings/Quit (Leonardo): left click no longer opens the overlay window. Any tray click, left, right or double, opens only the quick menu with Settings and Quit; the overlay stays on Ctrl+D inside PoE2. Double-click second event is deduped so it cannot re-show the menu.
