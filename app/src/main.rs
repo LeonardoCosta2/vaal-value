@@ -671,9 +671,10 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
             };
             if !is_current(&state, generation) { log("stale check discarded after clipboard"); return; }
             let mut item = parse_item(&text);
-            // Leonardo 2026-12-25: no checkbox starts checked.
-            // User marks what they want, hovers Search.
-            vaal_core::parser::uncheck_all_filters(&mut item);
+            // Leonardo 2026-12-25: only pseudo elemental
+            // resistance and pseudo Life start checked, like
+            // EE2. User marks the rest, hovers Search.
+            vaal_core::parser::apply_entry_filter_defaults(&mut item);
             // Fractured source proof: log the raw clipboard lines
             // that carry the source, so a yellow-instead-of-red
             // report is measured from his PC, never guessed.
@@ -1377,7 +1378,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         }
         if !auto_search {
             // Item + mods + art show, nothing searched yet:
-            // every checkbox is unchecked and Search shows
+            // only pseudo resistance/Life are checked and Search shows
             // for the hover until a search runs (Leonardo 2026-12-25).
             let mut s = lock_state(&state);
             if s.generation == generation {
@@ -3869,7 +3870,8 @@ impl App {
         // searches at once, edge only, click still works.
         let mut search_trigger: Option<&str> = None;
         // Search shows before the first search (overlay opens
-        // unchecked, user marks, hover Search searches), hides
+        // with only pseudo resistance/Life checked, user marks
+        // the rest, hover Search searches), hides
         // once a search runs, and returns on any filter edit
         // (Leonardo 2026-12-25). A failed search leaves
         // checked_at at 0, so Search returns for a retry.
@@ -8900,10 +8902,10 @@ mod embedded_icon_tests {
         assert_eq!(super::age_text(400.0), "6h  ago");
         assert_eq!(super::age_text(59.9), "59m  ago");
         assert_eq!(super::age_text(47.0 * 60.0), "1d  ago");
-        // Search shows unchecked, hides after searching,
+        // Search shows on entry, hides after searching,
         // returns on any filter edit (Leonardo 2026-12-25).
         let src = include_str!("main.rs");
-        assert!(src.contains("uncheck_all_filters(&mut item)"));
+        assert!(src.contains("apply_entry_filter_defaults(&mut item)"));
         assert!(src.contains("Check what you want, then hover Search."));
         assert!(src.contains("let search_visible = self.filters_dirty"));
         assert!(src.contains("if search_visible {"));

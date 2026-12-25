@@ -1174,17 +1174,21 @@ pub fn parse_item(text: &str) -> Item {
     item
 }
 
-/// Overlay entry state (Leonardo 2026-12-25): NO checkbox
-/// starts checked. The user marks what they want, then hovers
+/// Overlay entry state (Leonardo 2026-12-25): only the pseudo
+/// total Elemental Resistance and pseudo total maximum Life
+/// rows start checked, like EE2. Every other checkbox starts
+/// unchecked; the user marks what they want, then hovers
 /// Search. Parser defaults stay as the EE2 recommended set for
-/// query building/tests; the app clears them on Ctrl+D entry.
-pub fn uncheck_all_filters(item: &mut Item) {
+/// query building/tests; the app applies this on Ctrl+D entry.
+/// The two pseudo flags are harmless when the item has no such
+/// row: no row renders and no pseudo filter is built.
+pub fn apply_entry_filter_defaults(item: &mut Item) {
     for m in &mut item.modifiers { m.enabled = false; }
     for w in &mut item.waystone_stats { w.enabled = false; }
-    item.pseudo_resistance_enabled = false;
+    item.pseudo_resistance_enabled = true;
     item.pseudo_mana_enabled = false;
     item.pseudo_es_enabled = false;
-    item.pseudo_life_enabled = false;
+    item.pseudo_life_enabled = true;
     item.grants_skill_enabled = false;
 }
 
@@ -1608,17 +1612,19 @@ mod fresh_validation_tests {
         assert_eq!(staff.total_info_line().as_deref(), Some("Spirit: 100"));
     }
 
-    #[test] fn uncheck_all_filters_clears_every_checkbox() {
-        // Leonardo 2026-12-25: overlay opens with nothing
-        // checked, user marks, hover Search searches.
-        let mut it = parse_item("Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n+40% to Fire Resistance (suffix)\n+207 to maximum Mana (prefix)");
+    #[test] fn entry_defaults_only_pseudo_resistance_and_life_checked() {
+        // Leonardo 2026-12-25: EE2 always opens with pseudo
+        // elemental resistance and pseudo Life checked; every
+        // other checkbox starts unchecked, user marks the rest,
+        // hover Search searches.
+        let mut it = parse_item("Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n+40% to Fire Resistance (suffix)\n+207 to maximum Mana (prefix)\n+95 to maximum Life (prefix)");
         assert!(has_filter_checkboxes(&it));
-        uncheck_all_filters(&mut it);
+        apply_entry_filter_defaults(&mut it);
         assert!(it.modifiers.iter().all(|m| !m.enabled));
-        assert!(!it.pseudo_resistance_enabled);
+        assert!(it.pseudo_resistance_enabled);
         assert!(!it.pseudo_mana_enabled);
         assert!(!it.pseudo_es_enabled);
-        assert!(!it.pseudo_life_enabled);
+        assert!(it.pseudo_life_enabled);
         assert!(!it.grants_skill_enabled);
         assert!(it.waystone_stats.iter().all(|w| !w.enabled));
         let bare = Item::default();
