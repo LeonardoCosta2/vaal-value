@@ -111,7 +111,7 @@ pub struct Item {
     #[serde(default)] pub desecrated_item: bool,
     /// Unrevealed (veiled) desecrated prefix/suffix count.
     /// EE2 shows one "Veiled: 1" chip and searches misc
-    /// veiled=true; the placeholder is never a modifier row
+    /// desecrated=true; the placeholder is never a modifier row
     /// or a New unmapped stat (Ghoul Cry screenshot).
     #[serde(default)] pub veiled_count: u32,
     /// EE2 pseudo total elemental resistance search row (Fate Nail:
@@ -715,7 +715,7 @@ pub fn parse_item(text: &str) -> Item {
             // Unrevealed desecrated placeholder (Ghoul Cry:
             // "{ Prefix Modifier \"Veiled\" }" + "Desecrated
             // Prefix"): EE2 counts it as Veiled: 1 chip and
-            // searches misc veiled=true, 5 of 6 stats, matched
+            // searches misc desecrated=true, 5 of 6 stats, matched
             // 2. Ours made it a checked New modifier row with
             // a banner and matched 5 revealed items too.
             let veiled_placeholder = header.as_ref().map(|h| h.veiled).unwrap_or(false)

@@ -1,3 +1,6 @@
+## 0.4.39
+- Veiled search filter corrected (Leonardo screenshot: Ghoul Cry still 0 matched on v0.4.38 against EE2 matched 2). Live official trade proof with the same 5 stats: misc veiled=true matched 0 and pseudo unrevealed matched 0, misc desecrated=true matched exactly the 2 EE2 listings. The unrevealed desecrated placeholder now searches desecrated=true; the green Veiled N label stays.
+
 ## 0.4.38
 - Unrevealed desecrated modifier like EE2 (Leonardo Ghoul Cry screenshots: he desecrated the staff and did not reveal it; EE2 showed a Veiled: 1 chip, 5 of 6 stats, matched 2, ours showed a checked Desecrated Prefix row with a 1 new modifier banner and matched 5). The veiled placeholder is no longer a modifier row or unmapped stat: it counts into a green Veiled N header label (prefix, suffix and multiple placeholders) and the search sends the official misc veiled=true filter (data/filters Unrevealed), so only unrevealed listings match.
 

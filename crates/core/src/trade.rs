@@ -1600,11 +1600,14 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // fractured key, sending fractured=true returned HTTP 400
     // "Invalid filter: fractured" on Ghoul Chant (v0.1.36).
     // Revealed desecrated searches by its stat. Unrevealed
-    // desecrated placeholder is EE2 "Veiled: 1" chip =
-    // official misc veiled=true (data/filters "Unrevealed"),
-    // Ghoul Cry matched 2 in EE2 against our 5 without it.
+    // desecrated placeholder is EE2 "Veiled: 1" chip, but
+    // trade-side it is misc desecrated=true, NOT veiled=true:
+    // live Ghoul Cry query 2026-12-25, same 5 stats, veiled=true
+    // and pseudo unrevealed matched 0, desecrated=true matched
+    // exactly the 2 EE2 listings (1 and 8 Divine). Leonardo
+    // screenshot on v0.4.38 confirmed our veiled=true gave 0.
     if item.veiled_count > 0 {
-        misc["veiled"] = json!({ "option": "true" });
+        misc["desecrated"] = json!({ "option": "true" });
     }
     if item.unidentified {
         misc["identified"] = json!({ "option": "false" });
@@ -3043,7 +3046,8 @@ mod waystone_currency_tests {
         let (body,unmapped)=search_body_with_stats(&it,None);
         assert!(unmapped.is_empty(),"{unmapped:?}");
         let misc=&body["query"]["filters"]["misc_filters"]["filters"];
-        assert_eq!(misc["veiled"]["option"],"true","{body}");
+        assert_eq!(misc["desecrated"]["option"],"true","{body}");
+        assert!(misc.get("veiled").is_none(),"veiled=true matched 0 live, desecrated=true matched EE2 2: {body}");
         // Suffix and multiple placeholders count too.
         let it2=parse_item("Item Class: Rings\nRarity: Rare\nX\nGold Ring\n--------\nItem Level: 80\n--------\n{ Suffix Modifier \"Veiled\" }\nDesecrated Suffix\n{ Prefix Modifier \"Veiled\" }\nDesecrated Prefix");
         assert_eq!(it2.veiled_count,2);
