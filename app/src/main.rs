@@ -2453,6 +2453,175 @@ impl App {
         });
         });
     }
+
+    /// Currency page redesign (Leonardo approved 2026-12-25):
+    /// official item image centered, full name, big price,
+    /// chevron/percent/volume, have/stack, Best/Bulk/Stock
+    /// cards, then clean offers. Same essence, no weak table
+    /// header page and no truncated generic item header.
+    fn currency_ui(&mut self, ui: &mut egui::Ui, state: &CheckState,
+                   item: &Item, total: f32) {
+        band(ui, col(d::ITEM_BG), d::ITEM_PADDING, 18.0, None, |ui| {
+            ui.set_width(total - d::ITEM_PADDING * 2.0);
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(112.0, 112.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 8.0,
+                    egui::Color32::from_rgb(0x1b,0x22,0x30));
+                if let Some((_, tex)) = &self.item_tex {
+                    draw_image_fit(ui, egui::Rect::from_center_size(
+                        rect.center(), egui::vec2(96.0, 96.0)), tex);
+                }
+                ui.add_space(14.0);
+                ui.label(bold(&item.name, 26.0, col(d::ITEM_NAME_COLOR)));
+                ui.add_space(4.0);
+                ui.label(txt(&format!("Currency · {}",
+                    trade::category_label(&item.item_class)),
+                    13.0, col(d::ITEM_SUB_COLOR)));
+                ui.add_space(16.0);
+                if let Some((amount, cur)) = &state.currency_price {
+                    self.money(ui, *amount, cur, 34.0, 38.0,
+                        col(d::PRICE_MAIN_COLOR), 10.0);
+                } else {
+                    ui.label(txt(&state.status, 14.0, col(d::TOP_TEXT)));
+                }
+                if let Some(trend) = &state.unique_trend {
+                    ui.add_space(10.0);
+                    let rising = trend.total_change >= 0.0;
+                    let color = if rising { GREEN }
+                        else { egui::Color32::from_rgb(240, 120, 110) };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(15.0, 15.0), egui::Sense::hover());
+                        lucide_icon_at(ui,
+                            if rising { "chevrons-up" } else { "chevrons-down" },
+                            rect.center(), 15.0, color);
+                        ui.add_space(1.0);
+                        ui.label(bold(&format!("{:.0} %",
+                            trend.total_change.abs()), 13.0, color));
+                        if let Some(volume) = trend.volume_per_hour {
+                            ui.add_space(8.0);
+                            ui.label(bold(&format!("Volume {} / hour",
+                                uniques::format_volume_per_hour(volume)),
+                                13.0, color));
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(txt("Last 7 days", 11.0, col(d::TOP_TEXT)));
+                }
+                if let Some((amount, cur)) = &state.currency_price {
+                    let (have, stack) = item.raw_text.lines()
+                        .find_map(|l| l.strip_prefix("Stack Size:"))
+                        .map(|r| { let mut it = r.trim().split('/');
+                            (it.next().and_then(|n| n.trim().parse::<f64>().ok()).unwrap_or(1.0),
+                             it.next().and_then(|n| n.trim().parse::<f64>().ok()).unwrap_or(1.0)) })
+                        .unwrap_or((1.0, 1.0));
+                    ui.add_space(10.0);
+                    let unit = currency_label(cur).unwrap_or_else(|| "Divine".into());
+                    ui.label(txt(&format!(
+                        "You have x{have:.0}: {} {unit} · Stack x{stack:.0}: {} {unit}",
+                        format_amount(amount * have),
+                        format_amount(amount * stack)),
+                        12.0, col(d::TOP_TEXT)));
+                }
+            });
+        });
+        if state.listings.is_empty() { return; }
+        // Best is the modal offer cluster, never one isolated
+        // bait row: most rows at the same amount/currency,
+        // then deepest stock, then cheapest.
+        let mut best: Option<&Listing> = None;
+        let mut best_key = (0usize, 0i64);
+        for l in &state.listings {
+            let count = state.listings.iter().filter(|x|
+                x.currency == l.currency && (x.amount - l.amount).abs() < 0.001)
+                .count();
+            let key = (count, l.stock as i64);
+            if best.is_none() || key > best_key
+                || (key == best_key && l.price_divine
+                    < best.unwrap().price_divine) {
+                best = Some(l); best_key = key;
+            }
+        }
+        if let Some(best) = best {
+            band(ui, col(d::PRICE_BG), d::PRICE_PADDING_X, 14.0,
+                 Some(col(d::PRICE_BORDER_TOP)), |ui| {
+                let avail = total - d::PRICE_PADDING_X * 2.0;
+                ui.set_width(avail);
+                let card_w = (avail - 20.0) / 3.0;
+                let ratio = if best.bulk_want > 0.0 {
+                    format!("{} / {}", format_amount(best.bulk_have),
+                        format_amount(best.bulk_want))
+                } else { "-".into() };
+                let cards = [
+                    ("Best", format!("{} {}", format_amount(best.amount),
+                        currency_label(&best.currency)
+                            .unwrap_or_else(|| "Divine".into()))),
+                    ("Bulk", ratio),
+                    ("Stock", format!("{:.0}", best.stock)),
+                ];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for (i, (label, value)) in cards.iter().enumerate() {
+                        if i > 0 { ui.add_space(10.0); }
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(card_w, 68.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 6.0,
+                            egui::Color32::from_rgb(0x1b,0x22,0x30));
+                        ui.painter().text(
+                            egui::pos2(rect.center().x, rect.min.y + 20.0),
+                            egui::Align2::CENTER_CENTER, *label,
+                            inter(12.0), col(d::TOP_TEXT));
+                        ui.painter().text(
+                            egui::pos2(rect.center().x, rect.min.y + 45.0),
+                            egui::Align2::CENTER_CENTER, value,
+                            inter_bold(16.0), col(d::APP_TEXT));
+                    }
+                });
+                ui.add_space(16.0);
+                let mut curs: Vec<String> = vec![];
+                for l in &state.listings {
+                    if !curs.contains(&l.currency) { curs.push(l.currency.clone()); }
+                }
+                ui.label(txt(&format!("{} matched · {}",
+                    state.search_total, curs.join(" / ")),
+                    11.0, col(d::TOP_TEXT)));
+                ui.add_space(8.0);
+                let cols = [170.0, 80.0, 70.0, 90.0];
+                ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for (i, h) in ["Price", "Bulk", "Stock", "Listed"].iter().enumerate() {
+                        cell(ui, cols[i], 14.0,
+                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(small_caps(h, 11.0, col(d::TOP_TEXT), 0.0, false)); });
+                    } });
+                for l in state.listings.iter().take(5) {
+                    ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        cell(ui, cols[0], 22.0,
+                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            self.money(ui, l.amount, &l.currency, 15.0, 13.0,
+                                col(d::APP_TEXT), 5.0); });
+                        cell(ui, cols[1], 22.0,
+                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let ratio = if l.bulk_want > 0.0 {
+                                format!("{}/{}", format_amount(l.bulk_have),
+                                    format_amount(l.bulk_want))
+                            } else { "-".into() };
+                            ui.label(txt(&ratio, 11.0, col(d::TOP_TEXT))); });
+                        cell(ui, cols[2], 22.0,
+                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(txt(&format!("{:.0}", l.stock),
+                                11.0, col(d::TOP_TEXT))); });
+                        cell(ui, cols[3], 22.0,
+                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(txt(&age_text(l.age_minutes),
+                                11.0, col(d::TOP_TEXT))); });
+                    });
+                }
+            });
+        }
+    }
     fn overlay_body(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let total = ui.available_width();
@@ -2606,6 +2775,10 @@ impl App {
                 log(&format!("unique chooser picked base={} name={}", chosen.base, chosen.name));
                 run_research(self.state.clone(), self.settings.clone(), chosen);
             }
+            return;
+        }
+        if trade::is_currency_item(item) {
+            self.currency_ui(ui, &state, item, total);
             return;
         }
         let is_waystone = item.waystone_tier.is_some()
@@ -2885,62 +3058,6 @@ impl App {
                 });
             }
         }); }
-        if trade::is_currency_item(item) {
-            // Dedicated currency layout: approx poe.ninja price,
-            // stack total, no mods/listings forced (Leonardo).
-            band(ui, col(d::PRICE_BG), d::PRICE_PADDING_X, d::PRICE_PADDING_Y,
-                 Some(col(d::PRICE_BORDER_TOP)), |ui| {
-                ui.set_width(total - d::PRICE_PADDING_X * 2.0);
-                // Clean currency (Leonardo): price, stack, offers.
-                // No explanatory prose under it.
-                if let Some((amount, cur)) = &state.currency_price {
-                    self.money(ui, *amount, cur, 22.0, 24.0,
-                        col(d::PRICE_MAIN_COLOR), 8.0);
-
-                    // Stack Size: have/full, e.g. 1/20 Auric Gold.
-                    let (have, stack) = item.raw_text.lines()
-                        .find_map(|l| l.strip_prefix("Stack Size:"))
-                        .map(|r| { let mut it = r.trim().split('/');
-                            (it.next().and_then(|n| n.trim().parse::<f64>().ok()).unwrap_or(1.0),
-                             it.next().and_then(|n| n.trim().parse::<f64>().ok()).unwrap_or(1.0)) })
-                        .unwrap_or((1.0, 1.0));
-                    ui.label(txt(&format!("You have x{have:.0}: {:.2} · Stack x{stack:.0}: {:.2}", amount*have, amount*stack), 12.0, col(d::TOP_TEXT)));
-                    if !state.listings.is_empty() {
-                        ui.add_space(8.0);
-                        let mut curs: Vec<String> = vec![];
-                        for l in &state.listings { if !curs.contains(&l.currency) { curs.push(l.currency.clone()); } }
-                        ui.label(txt(&format!("{} matched · {}", state.search_total, curs.join(" / ")), 11.0, col(d::TOP_TEXT)));
-                        // Aligned bulk columns, human age (EE2).
-                        let cols = [150.0, 70.0, 70.0, 80.0];
-                        ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            for (i, h) in ["Price", "Bulk", "Stock", "Listed"].iter().enumerate() {
-                                cell(ui, cols[i], 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.label(small_caps(h, 11.0, col(d::TOP_TEXT), 0.0, false)); });
-                            } });
-                        for l in state.listings.iter().take(5) {
-                            ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                                cell(ui, cols[0], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    self.money(ui, l.amount, &l.currency, 14.0, 12.0, col(d::APP_TEXT), 4.0); });
-                                cell(ui, cols[1], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    // Exact listed ratio pay/get,
-                                    // never amount/1 (Omen 1/4).
-                                    let ratio = if l.bulk_want > 0.0 {
-                                        format!("{}/{}", format_amount(l.bulk_have), format_amount(l.bulk_want))
-                                    } else { "-".into() };
-                                    ui.label(txt(&ratio, 11.0, col(d::TOP_TEXT))); });
-                                cell(ui, cols[2], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.label(txt(&format!("{:.0}", l.stock), 11.0, col(d::TOP_TEXT))); });
-                                cell(ui, cols[3], 20.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.label(txt(&age_text(l.age_minutes), 11.0, col(d::TOP_TEXT))); });
-                            });
-                        }
-                    }
-                } else {
-                    ui.label(txt(&state.status, 12.0, col(d::TOP_TEXT)));
-                }
-            });
-            return;
-        }
         // .panel Item modifiers, single column full width.
         let mut edited_item: Option<Item> = None;
         let mut editing_filter = false;

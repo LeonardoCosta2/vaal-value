@@ -1,3 +1,7 @@
+## 0.4.1
+
+- Currency page redesign (Leonardo approved): official item image centered in its own card, full untruncated name, Currency/category line, big central price with currency image, chevron/percent/Volume line, You have/Stack totals with currency name, Best/Bulk/Stock cards where Best is the modal offer cluster never one isolated bait row, then clean Price/Bulk/Stock/Listed offers. Generic truncated item header and weak left-aligned currency table page are gone for currency/stackables.
+
 ## 0.4.0
 
 - Currency volume per hour (Leonardo approved design): currency and stackables show Lucide chevrons-up green when rising or chevrons-down red when falling, the 7-day percent, a little space, then Volume X / hour in the same color, replacing the sparkline on that line. Volume is items traded per hour from the poe.ninja exchange overview (volumePrimaryValue divided by primaryValue), cached with the trend and never invented when the line has no volume. Uniques keep chevron, percent and the simple graph.
