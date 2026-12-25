@@ -1616,7 +1616,14 @@ impl App {
                         d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR))).truncate());
                     ui.add_space(6.0);
                     let cat = trade::category_label(&item.item_class);
-                    let mut parts = vec![format!("Category {cat}")];
+                    // Tablet header like EE2: exact base and
+                    // corrupted state, never generic Category.
+                    let mut parts = if trade::is_tablet(item) {
+                        vec![format!("Exact {} \u{b7} {}", item.base,
+                            if item.twice_corrupted { "Twice Corrupted" }
+                            else if item.corrupted { "Corrupted" }
+                            else { "Not Corrupted" })]
+                    } else { vec![format!("Category {cat}")] };
                     if item.sockets > 0 { parts.push(format!("Sockets {}", item.sockets)); }
                     if !is_waystone {
                         if let Some(q) = item.quality {
@@ -2172,6 +2179,13 @@ impl App {
                 if eye.hovered() || eye.clicked() { eye_hover = Some((eye.rect, eye.clicked())); }
                 ui.add_space(d::LISTING_PRICE_GAP);
                 self.listing_money(ui, l);
+                // Own listing label: seller is the logged-in
+                // account, so it never reads as a buy target.
+                if l.is_own(&self.settings.poe_account) {
+                    ui.add_space(8.0);
+                    ui.label(bold("Yours", d::STATUS_LABEL_SIZE,
+                        col(d::STATUS_LABEL_COLOR)));
+                }
             });
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_AGE_COL, d::LISTING_ICON_SIZE,
@@ -2254,6 +2268,7 @@ impl App {
             }
         }
         let can_travel = compare.listing.can_travel_to_hideout_for(now_unix(), &self.settings.poe_account);
+        let listing_is_own = compare.listing.is_own(&self.settings.poe_account);
         let travel_in_flight = self.travel_rx.is_some();
         let travel_status = self.travel_status.clone();
         let rows_implicit = vaal_core::pricing::align_compare_rows(
@@ -2348,7 +2363,8 @@ impl App {
                 if compare_panel(ui, &compare, &rows_implicit, &rows_explicit,
                               &tiers, &your_tex, &listing_tex, &currency_tex, &essence_texes, &essence_generic,
                               &origin_texes, &socketable_texes,
-                              can_travel, travel_in_flight, &travel_status) {
+                              can_travel, travel_in_flight, &travel_status,
+                              listing_is_own) {
                     travel_clicked_inner.set(true);
                 }
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
@@ -3207,8 +3223,13 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                      socketable_icons: &std::collections::HashMap<String, egui::TextureHandle>,
                      essence_icons: &std::collections::HashMap<String, egui::TextureHandle>,
                      origin_icons: &std::collections::HashMap<String, egui::TextureHandle>) {
+    // Tablet implicit is base identity, hidden like EE2's
+    // 5-stat list; uses remaining pseudo row stays.
+    let hide_tablet_implicit = vaal_core::trade::is_tablet(item_edit);
     for m in item_edit.modifiers.iter_mut()
         .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune))
+        .filter(|m| !(hide_tablet_implicit
+            && m.has_origin(&Origin::Implicit)))
         .filter(|m| pseudo.is_none() || !(m.name.contains("Fire Resistance")
             || m.name.contains("Cold Resistance")
             || m.name.contains("Lightning Resistance"))) {
@@ -3443,7 +3464,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  origin_texes: &std::collections::HashMap<String, egui::TextureHandle>,
                  socketable_texes: &std::collections::HashMap<String, egui::TextureHandle>,
                  can_travel: bool, travel_in_flight: bool,
-                 travel_status: &str) -> bool {
+                 travel_status: &str, listing_is_own: bool) -> bool {
     let mut travel_clicked = false;
     use vaal_core::pricing::CompareVerdict;
     let total_w = ui.available_width();
@@ -3517,7 +3538,8 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
          compare.item.grants_skill.clone().map(|s| format!("Grants Skill: {s}")),
          compare.item.corrupted, compare.item.sockets,
          compare.item.own_runes()),
-        ("Listing", listing_tex, listing_name, listing_base,
+        (if listing_is_own { "Listing \u{b7} Yours" } else { "Listing" },
+         listing_tex, listing_name, listing_base,
          li.total_info_line(&compare.item.item_class),
          li.grants.first().cloned(), li.corrupted, li.sockets, li.socketed.clone()),
     ];

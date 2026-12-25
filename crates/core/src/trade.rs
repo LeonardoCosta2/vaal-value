@@ -736,7 +736,7 @@ pub fn category_trade_id(item_class: &str) -> Option<&'static str> {
         "Two Hand Maces" => "weapon.twomace", "Two Hand Swords" => "weapon.twosword",
         "Jewels" => "jewel", "Abyss Jewels" => "jewel.abyss",
         "Flasks" => "flask", "Charms" => "flask.charm",
-        "Waystones" => "map.waystone", "Tablets" => "map.tablet",
+        "Waystones" => "map.waystone", "Tablets" | "Tablet" => "map.tablet",
         "Relics" => "sanctum.relic", "Shields" => "armour.shield",
         "Traps" => "weapon.trap",
         "Skill Gems" => "gem.activegem", "Support Gems" => "gem.supportgem",
@@ -805,8 +805,16 @@ fn base_checked_explicit(item: &Item) -> Vec<crate::parser::Modifier> {
 /// tablets, currency and gems have no crafting base to find
 /// (Leonardo: waystone showed Base item), so the row and the
 /// mode disappear for them.
+/// Tablet detection robust to the singular clipboard class
+/// "Tablet" and to a missing class line: exact base identity
+/// carries the search, never a crafting base.
+pub fn is_tablet(item: &Item) -> bool {
+    item.item_class.contains("Tablet")
+        || item.base.trim().ends_with(" Tablet")
+}
 pub fn base_item_applies(item: &Item) -> bool {
-    !matches!(item.item_class.trim(), "Waystones" | "Tablets" | "Wombgifts")
+    !is_tablet(item)
+        && !matches!(item.item_class.trim(), "Waystones" | "Wombgifts")
         && !item.item_class.contains("Gems")
         && item.waystone_tier.is_none()
         && !is_currency_item(item)
@@ -965,6 +973,21 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 json!({ "min": il });
         }
     }
+    // Tablet like EE2: exact base type (Ritual Tablet), never
+    // the map.tablet category pool, and Not Corrupted below.
+    // Godless Dictate matched 2 in EE2 with the 5 exact stats;
+    // category or unmapped stats matched 10000 at 1 Chaos.
+    // Unique tablets keep name + base from the unique branch.
+    let tablet = is_tablet(item);
+    if tablet && item.rarity != "Unique"
+        && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str())
+        && item.base != "Tablet" && item.base != "Tablets" {
+        query["type"] = json!(item.base);
+        if let Some(o) = query.as_object_mut() { o.remove("name"); }
+        if let Some(f) = query["filters"].as_object_mut() {
+            f.remove("type_filters");
+        }
+    }
     // EE2 misc: corrupted item only excludes twice-corrupted unless
     // twice; clean item excludes corrupted. Mirrored/sanctified
     // excluded for normal/magic/rare. Sending corrupted=true (old
@@ -983,8 +1006,12 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     } else {
         misc["corrupted"] = json!({ "option": "false" });
     }
-    misc["mirrored"] = json!({ "option": if item.mirrored { "true" } else { "false" } });
-    misc["sanctified"] = json!({ "option": if item.sanctified { "true" } else { "false" } });
+    // Tablet misc is corrupted state only, like the EE2
+    // "Not Corrupted" header; mirrored/sanctified never send.
+    if !tablet {
+        misc["mirrored"] = json!({ "option": if item.mirrored { "true" } else { "false" } });
+        misc["sanctified"] = json!({ "option": if item.sanctified { "true" } else { "false" } });
+    }
     // Fractured/desecrated are chips only: trade misc_filters has
     // no such keys, sending fractured=true returned HTTP 400
     // "Invalid filter: fractured" on Ghoul Chant (v0.1.36).
@@ -1147,7 +1174,8 @@ fn body_summary(body: &Value) -> String {
 /// item category. None when stage 1 was not exact-base or no
 /// category/stats, so similars never widen a generic pool.
 pub fn similar_body(item: &Item, body: &Value) -> Option<Value> {
-    if item.rarity == "Unique" || item.waystone_tier.is_some() { return None; }
+    if item.rarity == "Unique" || item.waystone_tier.is_some()
+        || is_tablet(item) { return None; }
     let cat = category_trade_id(&item.item_class)?;
     if body["query"].get("type").is_none() { return None; }
     if body["query"]["stats"][0]["filters"].as_array().map(|a| a.is_empty()).unwrap_or(true) { return None; }
@@ -1679,6 +1707,70 @@ mod waystone_currency_tests {
         assert!(!base_item_applies(&it));
         assert_eq!(base_item_target_rarity(&it), None);
     }
+    #[test] fn godless_dictate_ritual_tablet_like_ee2() {
+        // Leonardo screenshots: EE2 exact Ritual Tablet, Not
+        // Corrupted, 5 of 5 stats checked at exact mins, uses
+        // pseudo 10, rarity 10, pack 7, defer 27, reroll 30,
+        // matched 2 (3 Divine, 100 Chaos). Ours showed Base
+        // item, implicit checked, uses New, rarity unchecked,
+        // 90% mins, 4 unmapped, 10000 matched at 1 Chaos.
+        // Clipboard class is singular "Tablet".
+        let t = "Item Class: Tablet\nRarity: Rare\nGodless Dictate\nRitual Tablet\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\nAdds Ritual Altars to a Map\n10 uses remaining\n--------\n{ Prefix Modifier \"Collector's\" (Tier: 1) }\n10(8-12)% increased Rarity of Items found in Map\n{ Prefix Modifier \"Breeding\" (Tier: 1) }\n7(5-7)% increased Pack Size in Map\n{ Suffix Modifier \"of Devotion\" (Tier: 1) }\nDeferring Favours at Ritual Altars in Map costs 27(20-30)% reduced Tribute\n{ Suffix Modifier \"of the Dogma\" (Tier: 1) }\nRerolling Favours at Ritual Altars in Map costs 30(30-20)% reduced Tribute";
+        let it = parse_item(t);
+        assert_eq!(it.item_class, "Tablets");
+        assert!(is_tablet(&it));
+        assert!(!base_item_applies(&it), "no Base item on tablet");
+        assert_eq!(base_item_target_rarity(&it), None);
+        let implicit = it.modifiers.iter()
+            .find(|m| m.name.contains("Adds Ritual Altars")).unwrap();
+        assert!(!implicit.enabled, "implicit never a checked stat");
+        let checked: Vec<(&str, Option<f64>)> = it.modifiers.iter()
+            .filter(|m| m.enabled)
+            .map(|m| (m.name.as_str(), m.min)).collect();
+        assert_eq!(checked.len(), 5, "{checked:?}");
+        assert_eq!(checked[0], ("10 uses remaining (Tablets)", Some(10.0)));
+        assert_eq!(it.modifiers.iter().find(|m| m.enabled).unwrap()
+            .affix.as_deref(), Some("Pseudo"));
+        assert!(checked.iter().any(|(n, m)| n.contains("Rarity of Items")
+            && *m == Some(10.0)), "rarity checked exact 10: {checked:?}");
+        assert!(checked.iter().any(|(n, m)| n.contains("Pack Size")
+            && *m == Some(7.0)), "pack exact 7: {checked:?}");
+        assert!(checked.iter().any(|(n, m)| n.contains("Deferring")
+            && *m == Some(27.0)), "defer exact 27: {checked:?}");
+        assert!(checked.iter().any(|(n, m)| n.contains("Rerolling")
+            && *m == Some(30.0)), "reroll exact 30: {checked:?}");
+        // Official stat texts/ids from data/stats live: uses is
+        // pseudo, tribute stats print increased with negative
+        // rolls, so reduced 27/30 search max -27/-30.
+        let idx = crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"pseudo","entries":[
+                {"id":"pseudo.pseudo_number_of_uses_remaining","text":"# uses remaining (Tablets)","type":"pseudo"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_2306002879","text":"#% increased Rarity of Items found in Map","type":"explicit"},
+                {"id":"explicit.stat_2017682521","text":"#% increased Pack Size in Map","type":"explicit"},
+                {"id":"explicit.stat_1345835998","text":"Deferring Favours at Ritual Altars in Map costs #% increased Tribute","type":"explicit"},
+                {"id":"explicit.stat_2282052746","text":"Rerolling Favours at Ritual Altars in Map costs #% increased Tribute","type":"explicit"}]}]}));
+        let (body, unmapped) = search_body_with_stats(&it, Some(&idx));
+        assert!(unmapped.is_empty(), "no New stats: {unmapped:?}");
+        assert_eq!(body["query"]["type"], "Ritual Tablet");
+        assert!(body["query"].get("name").is_none());
+        assert!(body["query"]["filters"].get("type_filters").is_none(),
+            "exact type, no category pool: {body}");
+        let misc = &body["query"]["filters"]["misc_filters"]["filters"];
+        assert_eq!(misc["corrupted"]["option"], "false", "Not Corrupted");
+        assert!(misc.get("mirrored").is_none());
+        assert!(misc.get("sanctified").is_none());
+        let filters = body["query"]["stats"][0]["filters"].as_array().unwrap();
+        assert_eq!(filters.len(), 5, "5 of 5 stats: {filters:?}");
+        let get = |id: &str| filters.iter().find(|f| f["id"] == id).unwrap();
+        assert_eq!(get("pseudo.pseudo_number_of_uses_remaining")["value"]["min"], 10.0);
+        assert_eq!(get("explicit.stat_2306002879")["value"]["min"], 10.0);
+        assert_eq!(get("explicit.stat_2017682521")["value"]["min"], 7.0);
+        assert_eq!(get("explicit.stat_1345835998")["value"]["max"], -27.0);
+        assert_eq!(get("explicit.stat_2282052746")["value"]["max"], -30.0);
+        assert!(similar_body(&it, &body).is_none(),
+            "tablet never widens to category similars");
+    }
     #[test] fn marchioness_lunar_amulet_body_exact_base() {
         let t="Item Class: Amulets\nRarity: Rare\nMarchioness\nLunar Amulet\n--------\nItem Level: 82\n--------\n+38 to Spirit (implicit)\n+44 to Intelligence (suffix)\n+31% to Lightning Resistance (suffix)\n27% increased Cast Speed (suffix)\n+96 to maximum Life (prefix)\n+58 to maximum Mana (prefix)\n35% increased Spell Damage (prefix)";
         let it=parse_item(t);
@@ -1861,7 +1953,12 @@ mod waystone_currency_tests {
             assert_eq!(category_trade_id(class), Some(cat), "{class}");
             let it=parse_item(&format!("Item Class: {class}\nRarity: Rare\nX\nSome Base\n--------\nItem Level: 80"));
             let body=search_body(&it);
-            if cat!="currency" { assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],cat,"{class} {body}"); }
+            if class=="Tablets" {
+                // Tablet searches exact base type like EE2,
+                // never the map.tablet category pool.
+                assert_eq!(body["query"]["type"],"Some Base","{body}");
+                assert!(body["query"]["filters"].get("type_filters").is_none());
+            } else if cat!="currency" { assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],cat,"{class} {body}"); }
             assert_eq!(body["query"]["status"]["option"],"securable","{class}");
         }
         // Currency goes exchange, never category search type.
@@ -2227,10 +2324,13 @@ mod fetch_fixture_tests {
         assert_eq!(listings[2].currency, "mirror"); assert_eq!(listings[2].price_divine, 0.0);
         assert_eq!(listings[0].price_divine, 2.0);
         assert!(listings[0].instant_buyout && listings[0].in_demand);
-        assert!(listings[0].can_travel_to_hideout(1_700_000_000));
+        assert!(listings[0].can_travel_to_hideout_for(1_700_000_000, "buyer#1"));
+        assert!(!listings[0].can_travel_to_hideout_for(1_700_000_000, "seller1"),
+            "own listing labelled Yours, no travel");
+        assert!(listings[0].is_own("seller1"));
         assert!(listings[1].hideout_token.is_empty(),
             "in-person whisper token never stored");
-        assert!(!listings[1].can_travel_to_hideout(1_700_000_000));
+        assert!(!listings[1].can_travel_to_hideout_for(1_700_000_000, "buyer#1"));
         assert_eq!(listings[0].age_minutes, 10.0);
         assert_eq!(listings[1].price_divine, 1.0);
         assert!(!listings[1].instant_buyout);

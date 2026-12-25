@@ -470,7 +470,15 @@ pub fn parse_item(text: &str) -> Item {
                 && (item.rarity == "Unique" || l.ends_with('.')));
         for line in sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
             if let Some(v) = line.strip_prefix("Item Class:") {
-                item.item_class = v.trim().into();
+                // Clipboard class is singular "Tablet" (Godless
+                // Dictate screenshot); every other rule keys on
+                // the plural class name, so normalize once here.
+                // Missing this showed Base item on a tablet and
+                // skipped the tablet search shape entirely.
+                item.item_class = match v.trim() {
+                    "Tablet" => "Tablets".into(),
+                    other => other.into(),
+                };
                 continue;
             }
             if let Some(v) = line.strip_prefix("Rarity:") { item.rarity = v.trim().into(); continue; }
@@ -747,7 +755,20 @@ pub fn parse_item(text: &str) -> Item {
             // Route: ANDing all 8 explicit mods matched 1 listing
             // while EE2 matched 4 by the pseudo map stats).
             let waystone_mod = item.item_class == "Waystones";
-            let enabled = !waystone_mod
+            // Tablet like EE2 (Godless Dictate Ritual Tablet):
+            // exact base, Not Corrupted, 5 of 5 stats checked at
+            // exact mins, uses remaining pseudo min 10, rarity
+            // 10, pack size 7, defer 27, reroll 30, matched 2.
+            // The implicit "Adds Ritual Altars to a Map" is the
+            // base identity, never a checked stat; uses remaining
+            // is the pseudo row. Our 90% mins, unchecked rarity
+            // and 4 unmapped stats matched 10000 at 1 Chaos.
+            let tablet_mod = item.item_class == "Tablets";
+            let tablet_uses = tablet_mod
+                && clean.to_lowercase().contains("uses remaining");
+            let enabled = if tablet_mod {
+                !origins.contains(&Origin::Implicit)
+            } else { !waystone_mod
                 && !(origin == Origin::Unique && value.is_none())
                 && !special_off && !weak_off && !defence_component
                 && (is_resistance
@@ -764,7 +785,7 @@ pub fn parse_item(text: &str) -> Item {
                             | "Two Hand Axes" | "Two Hand Maces" | "Two Hand Swords"))
                             .unwrap_or(true),
                     _ => true,
-                }));
+                })) };
             let clean = match (first_number(&clean), value) {
                 (Some(old), Some(new)) if old != new =>
                     clean.replacen(&format!("{old:.0}"), &format!("{new:.0}"), 1),
@@ -776,12 +797,23 @@ pub fn parse_item(text: &str) -> Item {
             let essence = if origins.contains(&Origin::Essence) {
                 crate::essences::essence_for_mod(&clean).map(String::from)
             } else { None };
+            let display_name = if tablet_uses {
+                // EE2 pseudo row label, official stat text.
+                format!("{:.0} uses remaining (Tablets)",
+                    value.unwrap_or(0.0))
+            } else { clean.clone() };
             item.modifiers.push(Modifier {
-                raw: line.to_string(), value, name: clean.clone(),
+                raw: line.to_string(), value, name: display_name,
                 origin, origins,
                 tier,
-                enabled, min: default_min(value, range, clean.starts_with("Gain ")), max: None,
-                affix: header.and_then(|h| h.affix), range,
+                enabled,
+                // Tablet stats search at the exact roll, never
+                // the generic 90% EE2 gear rounding.
+                min: if tablet_mod { value } else {
+                    default_min(value, range, clean.starts_with("Gain "))
+                }, max: None,
+                affix: if tablet_uses { Some("Pseudo".into()) }
+                    else { header.and_then(|h| h.affix) }, range,
                 socketable,
                 essence,
             });

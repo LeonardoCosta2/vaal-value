@@ -195,12 +195,21 @@ impl Listing {
     /// with HTTP 400 "You cannot secure items that you are
     /// selling yourself" (Leonardo log 2026-12-24). The site
     /// hides the button there, so we hide it by account name.
+    /// Own listing, labelled "Yours" in the list and quick
+    /// view. Account name is the logged-in profile name; with
+    /// no known account nothing is claimed as own.
+    pub fn is_own(&self, account: &str) -> bool {
+        !account.trim().is_empty() && !self.seller.trim().is_empty()
+            && self.seller.trim().eq_ignore_ascii_case(account.trim())
+    }
     pub fn can_travel_to_hideout_for(&self, now_unix: i64,
                                      account: &str) -> bool {
+        // Seller hideout only: travel needs a known account so
+        // an own listing can never slip through unlabeled.
         self.instant_buyout && !self.gone
             && hideout_token_valid(&self.hideout_token, now_unix)
-            && (account.trim().is_empty()
-                || !self.seller.trim().eq_ignore_ascii_case(account.trim()))
+            && !account.trim().is_empty()
+            && !self.is_own(account)
     }
 }
 
@@ -515,12 +524,21 @@ mod tests {
         let mut listing = l(5.0, 10.0, "seller");
         assert!(!listing.can_travel_to_hideout(now), "no token, no button");
         listing.hideout_token = live.into();
-        assert!(listing.can_travel_to_hideout(now));
+        // Seller hideout only: known account, not own listing.
+        assert!(!listing.can_travel_to_hideout(now),
+            "unknown account never travels");
+        assert!(listing.can_travel_to_hideout_for(now, "buyer#1234"));
+        assert!(!listing.is_own("buyer#1234"));
+        assert!(listing.is_own("SELLER"), "own label Yours, case-insensitive");
+        assert!(!listing.can_travel_to_hideout_for(now, "seller"),
+            "own listing never travels");
+        assert!(!listing.is_own(""), "no account, no Yours claim");
         listing.instant_buyout = false;
-        assert!(!listing.can_travel_to_hideout(now), "in-person never travels");
+        assert!(!listing.can_travel_to_hideout_for(now, "buyer#1234"),
+            "in-person never travels");
         listing.instant_buyout = true;
         listing.gone = true;
-        assert!(!listing.can_travel_to_hideout(now));
+        assert!(!listing.can_travel_to_hideout_for(now, "buyer#1234"));
         // Token never leaks through Debug or serialization.
         assert!(!format!("{listing:?}").contains(live));
         assert!(!serde_json::to_string(&listing).unwrap().contains(live));

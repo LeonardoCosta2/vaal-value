@@ -118,7 +118,13 @@ impl StatIndex {
     /// Accuracy flat and increased Armour/Evasion, weapon
     /// Attack Speed / Critical Hit Chance / Block.
     pub fn map_modifier_for(&self, m: &Modifier, item_class: &str) -> Option<String> {
-        let template = normalize_template(&m.name);
+        // Tablet tribute mods print "costs 27% reduced Tribute"
+        // but the official stat text is "costs #% increased
+        // Tribute" with a negative roll (Godless Dictate).
+        // Alias the template; stat_filters flips the bounds.
+        let template = normalize_template(&m.name)
+            .replace("costs #% reduced tribute",
+                     "costs #% increased tribute");
         let armour = matches!(item_class, "Helmets" | "Body Armours" | "Gloves"
             | "Boots" | "Shields" | "Tower Shields" | "Crest Shields"
             | "Targes" | "Bucklers" | "Foci" | "Quivers");
@@ -238,10 +244,17 @@ impl StatIndex {
                     // explicit cast 20 min 19 stay separate EE2
                     // filters; summing into explicit min 27 matched
                     // only 1 ring at 350 Divine (Leonardo v0.1.36).
+                    // Reduced tribute: min 27 reduced means the
+                    // increased-tribute stat is at most -27, so
+                    // bounds flip sign and swap sides.
+                    let (fmin, fmax) = if m.name.to_lowercase()
+                        .contains("reduced tribute") {
+                        (m.max.map(|v| -v), m.min.map(|v| -v))
+                    } else { (m.min, m.max) };
                     if let Some(e) = merged.iter_mut().find(|e| e.0 == id) {
-                        e.1 = match (e.1, m.min) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
-                        e.2 = match (e.2, m.max) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
-                    } else { merged.push((id, m.min, m.max)); }
+                        e.1 = match (e.1, fmin) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
+                        e.2 = match (e.2, fmax) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
+                    } else { merged.push((id, fmin, fmax)); }
                 }
                 None => unmapped.push(m.raw.clone()),
             }
