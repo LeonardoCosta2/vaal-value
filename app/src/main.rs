@@ -3323,8 +3323,12 @@ impl App {
                     + d::SOCKET_INPUT_WIDTH + d::CHIP_PADDING_X * 2.0 + 4.0,
                 HeaderLabel::Rune(..) => d::RUNE_CIRCLE_SIZE,
             }).collect();
-            let label_rows = vaal_core::overlay::pack_chip_rows(
-                &label_widths, labels_avail, d::PROPS_GAP);
+            // Rune circles wrap together, never split one
+            // beside Sockets and one below (Leonardo).
+            let rune_from = header_labels.iter().position(|l|
+                matches!(l, HeaderLabel::Rune(..)));
+            let label_rows = vaal_core::overlay::pack_chip_rows_grouped(
+                &label_widths, labels_avail, d::PROPS_GAP, rune_from);
             for (ri, row) in label_rows.iter().enumerate() {
                 if ri > 0 { ui.add_space(d::PROPS_GAP); }
                 ui.horizontal(|ui| {

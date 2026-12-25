@@ -321,6 +321,36 @@ pub fn pack_chip_rows(widths: &[f32], total: f32, gap: f32) -> Vec<Vec<usize>> {
     rows
 }
 
+/// Like pack_chip_rows, but the tail group starting at
+/// `group_from` wraps together: rune circles beside Sockets
+/// must never split one on the label row and one below
+/// (Leonardo Ghoul Cry screenshot, 2 sockets). A group wider
+/// than a whole row still packs individually.
+pub fn pack_chip_rows_grouped(widths: &[f32], total: f32, gap: f32,
+                              group_from: Option<usize>)
+    -> Vec<Vec<usize>> {
+    let Some(start) = group_from.filter(|s| *s < widths.len()) else {
+        return pack_chip_rows(widths, total, gap);
+    };
+    let group_w: f32 = widths[start..].iter().sum::<f32>()
+        + gap * (widths.len() - start - 1) as f32;
+    if group_w > total {
+        return pack_chip_rows(widths, total, gap);
+    }
+    let mut rows = pack_chip_rows(&widths[..start], total, gap);
+    let last_used = rows.last().map(|row| {
+        row.iter().map(|i| widths[*i]).sum::<f32>()
+            + gap * (row.len() - 1) as f32
+    }).unwrap_or(0.0);
+    let group: Vec<usize> = (start..widths.len()).collect();
+    if rows.is_empty() || last_used + gap + group_w > total {
+        rows.push(group);
+    } else if let Some(last) = rows.last_mut() {
+        last.extend(group);
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -374,6 +404,23 @@ mod tests {
         assert_eq!(rows, vec![vec![0, 1, 2, 3], vec![4]]);
         assert_eq!(pack_chip_rows(&[500.0], 470.0, 6.0), vec![vec![0]]);
         assert!(pack_chip_rows(&[], 470.0, 6.0).is_empty());
+    }
+    #[test] fn rune_circles_wrap_together_never_split() {
+        // Ghoul Cry labels: one 30px circle would fit after
+        // Sockets, the second would wrap alone. Both circles
+        // go to the next row together, also with 3 sockets.
+        let rows = pack_chip_rows_grouped(
+            &[55.0, 95.0, 125.0, 110.0, 95.0, 30.0, 30.0],
+            548.0, 6.0, Some(5));
+        assert_eq!(rows, vec![vec![0, 1, 2, 3, 4], vec![5, 6]]);
+        let rows3 = pack_chip_rows_grouped(
+            &[55.0, 95.0, 125.0, 110.0, 95.0, 30.0, 30.0, 30.0],
+            548.0, 6.0, Some(5));
+        assert_eq!(rows3, vec![vec![0, 1, 2, 3, 4], vec![5, 6, 7]]);
+        // When everything fits, one row as before.
+        let fit = pack_chip_rows_grouped(
+            &[55.0, 95.0, 95.0, 30.0, 30.0], 548.0, 6.0, Some(3));
+        assert_eq!(fit, vec![vec![0, 1, 2, 3, 4]]);
     }
     #[test] fn focus_never_granted_never_hides() {
         // The exact v0.1.1 failure: shown over the game, focus stays
