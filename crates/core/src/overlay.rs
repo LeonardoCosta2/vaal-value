@@ -387,8 +387,17 @@ pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dp
         h = if full_height { (poe_h - 24).max(320) }
             else { h }; // settings exact size, clamped to work area below
     }
-    w = w.min((work.right - work.left - 12).max(320)).max(320);
-    h = h.min((work.bottom - work.top - 12).max(320)).max(320);
+    if full_height {
+        w = w.min((work.right - work.left - 12).max(320)).max(320);
+        h = h.min((work.bottom - work.top - 12).max(320)).max(320);
+    } else {
+        // Settings/tray exact logical size: the old 320 floor
+        // forced the 168x92 tray menu to 320x320 physical, huge
+        // empty space under Settings/Quit (Leonardo log v0.1.63:
+        // chosen_rect 320x320). Only clamp to the work area.
+        w = w.min((work.right - work.left - 12).max(1)).max(1);
+        h = h.min((work.bottom - work.top - 12).max(1)).max(1);
+    }
     (w,h)
 }
 #[cfg(test)]
@@ -455,6 +464,9 @@ mod tray_size_tests {
         let work=RectI{left:0,top:0,right:2560,bottom:1390};
         let poe=RectI{left:0,top:0,right:2560,bottom:1440};
         assert_eq!(responsive_size_for(Some(poe),work,[760.0,560.0],1.25,false),(950,700));
+        // Tray menu exact: 168x92 logical at 125% = 210x115, no
+        // 320 floor, no empty space under the two buttons.
+        assert_eq!(responsive_size_for(Some(poe),work,[168.0,92.0],1.25,false),(210,115));
         assert_eq!(responsive_size_for(None,work,[520.0,1100.0],1.25,true).0,650);
     }
 }

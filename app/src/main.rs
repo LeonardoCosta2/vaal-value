@@ -2220,6 +2220,13 @@ impl App {
         ] {
             let drag = ui.interact(rect, egui::Id::new(id), egui::Sense::click_and_drag());
             if drag.drag_started() {
+                // Native StartDrag modal loop gated window movement
+                // on egui frames (60fps in Leonardo log) and trailed
+                // the cursor. A Win32 thread polls the cursor and
+                // SetWindowPos at 250Hz; DWM moves the surface,
+                // content stays, position never waits on a frame.
+                #[cfg(windows)] start_cursor_drag_thread();
+                #[cfg(not(windows))]
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
         }
@@ -3164,68 +3171,43 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                         }
                     });
                 });
-                // Sockets count + one aligned rune row each:
-                // icon circle + name on ONE line, never wrapping
-                // under the icon (Leonardo v0.1.38).
+                // Price on its OWN line below all the name
+                // content (name, base, grants, corrupted), never
+                // sharing the Sockets line: sharing overlapped
+                // "Sockets: 1" with "Exalted Orb" (Leonardo).
+                // Your item pads the same height so both cards
+                // stay aligned.
                 ui.add_space(6.0);
-                let socket_count = sockets.max(runes.len() as u32);
-                // Price discreet on the Sockets line, right
-                // aligned: with runes it used to dangle under
-                // them, mispositioned (Leonardo).
-                // Reserved widths, never shared: Sockets owns a
-                // fixed left cell, the discreet price owns the
-                // rest right-aligned inside its own cell. The old
-                // right_to_left nested in left_to_right reversed
-                // money_row and drew "Exalted Orb" over the
-                // Sockets count (Leonardo screenshot).
-                let inner_w = col_w - d::COMPARE_CARD_PADDING * 2.0;
-                let sockets_w = 76.0_f32.min(inner_w);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    cell(ui, sockets_w, d::COMPARE_SOCKET_LINE_H,
+                if let Some((amount, currency, meta, ctex)) = &price_line {
+                    let inner_w = col_w - d::COMPARE_CARD_PADDING * 2.0;
+                    cell(ui, inner_w, d::COMPARE_SOCKET_LINE_H,
                         egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(bold(
-                            &format!("Sockets: {socket_count}"),
-                            11.0, col(d::APP_TEXT))).truncate());
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        if let Some(tex) = ctex {
+                            image_fit(ui, 13.0, tex);
+                            ui.add_space(4.0);
+                        }
+                        ui.label(xbold(&format_amount(*amount), 11.0,
+                            col(d::TOP_TEXT)));
+                        if let Some(name) = currency_label(currency) {
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(bold(&name, 11.0,
+                                col(d::TOP_TEXT))).truncate());
+                        }
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(txt(meta, 10.5,
+                            col(d::TOP_TEXT))).truncate());
                     });
-                    if let Some((amount, currency, meta, ctex)) = &price_line {
-                        cell(ui, (inner_w - sockets_w).max(0.0),
-                            d::COMPARE_SOCKET_LINE_H,
-                            egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            // RTL: first added sits rightmost, so
-                            // visual order is icon, amount, currency
-                            // name, meta. Each label truncates inside
-                            // its reserved slice, never over Sockets.
-                            let meta_w = ui.fonts(|f| f.layout_no_wrap(
-                                meta.clone(), inter(10.5),
-                                egui::Color32::WHITE).size().x).min(118.0);
-                            cell(ui, meta_w, d::COMPARE_SOCKET_LINE_H,
-                                egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add(egui::Label::new(txt(meta, 10.5,
-                                    col(d::TOP_TEXT))).truncate());
-                            });
-                            ui.add_space(6.0);
-                            if let Some(name) = currency_label(currency) {
-                                let name_w = ui.fonts(|f| f.layout_no_wrap(
-                                    name.clone(), inter_bold(11.0),
-                                    egui::Color32::WHITE).size().x).min(84.0);
-                                cell(ui, name_w, d::COMPARE_SOCKET_LINE_H,
-                                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.add(egui::Label::new(bold(&name, 11.0,
-                                        col(d::TOP_TEXT))).truncate());
-                                });
-                                ui.add_space(4.0);
-                            }
-                            ui.label(xbold(&format_amount(*amount), 11.0,
-                                col(d::TOP_TEXT)));
-                            if let Some(tex) = ctex {
-                                ui.add_space(4.0);
-                                image_fit(ui, 13.0, tex);
-                            }
-                        });
-                    }
-                });
+                } else {
+                    ui.add_space(d::COMPARE_SOCKET_LINE_H);
+                }
+                // Sockets count alone on its line, then one
+                // aligned rune row each.
+                ui.add_space(2.0);
+                let socket_count = sockets.max(runes.len() as u32);
+                ui.add(egui::Label::new(bold(
+                    &format!("Sockets: {socket_count}"),
+                    11.0, col(d::APP_TEXT))).truncate());
                 // Only real runes get a row; an empty socket is
                 // just the count above, never an "Empty socket"
                 // row (Leonardo v0.1.44). Blank pad keeps both
@@ -3265,7 +3247,7 @@ fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
         let mut right = cells.remove(1);
         let mut left = cells.remove(0);
         let rune_rows = header_rune_rows;
-        row2(ui, d::compare_header_height(rune_rows) + 28.0, &mut *left, &mut *right);
+        row2(ui, d::compare_header_height(rune_rows) + 28.0 + d::COMPARE_SOCKET_LINE_H + 8.0, &mut *left, &mut *right);
     }
     for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
         if rows.is_empty() { continue; }
@@ -3728,6 +3710,8 @@ impl eframe::App for App {
                     self.overlay.settings_open = true;
                     self.overlay.show(now_ms());
                     self.mouse_leave.reset();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                        egui::vec2(TRAY_MENU_SIZE[0], TRAY_MENU_SIZE[1])));
                     ctx.request_repaint();
                 }
                 AppEvent::TraySettings => {
@@ -3917,6 +3901,45 @@ struct WinRect { left: i32, top: i32, right: i32, bottom: i32 }
 #[cfg(windows)]
 #[repr(C)]
 struct MonitorInfo { cb_size: u32, rc_monitor: WinRect, rc_work: WinRect, flags: u32 }
+
+/// Settings drag following the cursor on its own thread:
+/// SetWindowPos every 4ms while the left button is down, so the
+/// window tracks the mouse even when an egui frame is heavy.
+/// Content is never hidden or skipped (Leonardo v0.1.60/61).
+#[cfg(windows)]
+fn start_cursor_drag_thread() {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst);
+    if hwnd == 0 { return; }
+    std::thread::spawn(move || {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetCursorPos(pt: *mut [i32; 2]) -> i32;
+            fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
+            fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32,
+                            cx: i32, cy: i32, flags: u32) -> i32;
+            fn GetAsyncKeyState(vk: i32) -> i16;
+        }
+        let hwnd = hwnd as *mut c_void;
+        unsafe {
+            let mut pt = [0i32; 2];
+            let mut rect = WinRect::default();
+            if GetCursorPos(&mut pt) == 0 || GetWindowRect(hwnd, &mut rect) == 0 { return; }
+            let (ox, oy) = (pt[0] - rect.left, pt[1] - rect.top);
+            // SWP_NOSIZE|NOZORDER|NOACTIVATE|NOSENDCHANGING
+            let flags = 0x0001 | 0x0004 | 0x0010 | 0x0400;
+            while GetAsyncKeyState(0x01) < 0 { // VK_LBUTTON
+                let mut cur = [0i32; 2];
+                if GetCursorPos(&mut cur) != 0 {
+                    SetWindowPos(hwnd, std::ptr::null_mut(),
+                        cur[0] - ox, cur[1] - oy, 0, 0, flags);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        }
+    });
+}
 
 #[cfg(windows)]
 fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) {
@@ -4641,6 +4664,10 @@ fn main() -> eframe::Result {
     SETTINGS_OPEN.store(open_settings_first, std::sync::atomic::Ordering::SeqCst);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(if open_settings_first { SETTINGS_SIZE } else { OVERLAY_SIZE })
+        // egui default minimum restored the tray menu to 256x256
+        // physical (log rect_after) over the Win32 168x92 rect:
+        // huge empty space under Settings/Quit (Leonardo).
+        .with_min_inner_size([120.0, 80.0])
         .with_position(if open_settings_first { [280.0, 140.0] } else { [12.0, 12.0] })
         .with_decorations(false)
         .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
