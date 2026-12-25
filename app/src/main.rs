@@ -2253,7 +2253,7 @@ impl App {
                     std::time::Duration::from_millis(200)),
             }
         }
-        let can_travel = compare.listing.can_travel_to_hideout(now_unix());
+        let can_travel = compare.listing.can_travel_to_hideout_for(now_unix(), &self.settings.poe_account);
         let travel_in_flight = self.travel_rx.is_some();
         let travel_status = self.travel_status.clone();
         let rows_implicit = vaal_core::pricing::align_compare_rows(

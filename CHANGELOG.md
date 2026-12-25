@@ -1,3 +1,7 @@
+## 0.1.79
+
+- Travel to Hideout hidden on own listings, official HTTP 400 explained.
+
 ## 0.1.78
 - Waystone compact like the approved faithful preview (Dark Route screenshot: pseudo rows plus 8 explicit mods pushed every price off screen): one chip row (tier, corrupted, revives), EE2 pseudo stats as two-column cards with short labels and Min inputs, explicit mods collapsed behind one "8 modifiers" row that expands into its own capped scroll area. Header, Suggested, price list and bottom bar stay fixed, no scrollbar on the overlay itself, only the expanded mods area and the price list scroll. A new waystone starts collapsed again.
 - Readability: letter spacing on overlay text and modifier lines, and the v0.1.77 extra font weight reverted at Leonardo's request, back to Alegreya SC Regular/Bold/ExtraBold.

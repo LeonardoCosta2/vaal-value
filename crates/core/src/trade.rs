@@ -200,9 +200,23 @@ pub fn travel_to_hideout(token: &str) -> Result<bool, String> {
         v["success"].as_bool()));
     match status {
         200 => Ok(v["success"].as_bool().unwrap_or(false)),
-        401 | 403 => Err("Login expired. Log in again in Settings.".into()),
-        429 => Err("Trade rate limit. Wait a moment and try again.".into()),
-        _ => Err(format!("Travel failed (trade http {status}).")),
+        _ => Err(travel_error_message(status, &v)),
+    }
+}
+/// Friendly travel errors from the official body. Own listing
+/// is HTTP 400 code 2, not a broken endpoint or payload.
+pub fn travel_error_message(status: u16, v: &Value) -> String {
+    let msg = v["error"]["message"].as_str().unwrap_or("");
+    if msg.contains("selling yourself") {
+        "This is your own listing. Travel is not available.".into()
+    } else if status == 401 || status == 403 {
+        "Login expired. Log in again in Settings.".into()
+    } else if status == 429 {
+        "Trade rate limit. Wait a moment and try again.".into()
+    } else if !msg.is_empty() {
+        format!("Travel failed: {msg}")
+    } else {
+        format!("Travel failed (trade http {status}).")
     }
 }
 pub fn rate_limit_remaining_secs() -> u64 { 0 }

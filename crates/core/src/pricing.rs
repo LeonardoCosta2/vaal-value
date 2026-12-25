@@ -189,8 +189,18 @@ impl Listing {
     /// a live hideout token. In-person/whisper listings, bulk
     /// exchange offers and expired tokens get no button.
     pub fn can_travel_to_hideout(&self, now_unix: i64) -> bool {
+        self.can_travel_to_hideout_for(now_unix, "")
+    }
+    /// Own listings carry a token too, but GGG rejects travel
+    /// with HTTP 400 "You cannot secure items that you are
+    /// selling yourself" (Leonardo log 2026-12-24). The site
+    /// hides the button there, so we hide it by account name.
+    pub fn can_travel_to_hideout_for(&self, now_unix: i64,
+                                     account: &str) -> bool {
         self.instant_buyout && !self.gone
             && hideout_token_valid(&self.hideout_token, now_unix)
+            && (account.trim().is_empty()
+                || !self.seller.trim().eq_ignore_ascii_case(account.trim()))
     }
 }
 
