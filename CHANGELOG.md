@@ -1,3 +1,11 @@
+## 0.1.92
+
+- Honour amulet verified live on the official trade (2026-12-25): the exact checked query (implicit attributes >=5, evasion >=39, ES >=71, armour >=27, projectile skills >=2, amulet category, securable) matched exactly the 8 screenshot listings, 5 Chaos 2d, 15 Chaos 4d, 1 Divine 7d, 4 Divine 14h, 5 Divine 5h, 5 Divine 11h, 8 Divine 4h, 30 Divine 1h. The cheap rows are old unsold/bait under the fresh 4/5/5 Divine market and 30 Divine is inflated, so Suggested 4.2 Divine and Fair 5 are correct; Quick now shows its exact decimal instead of rounding 3.8 up to a misleading 4.
+- Update check failure is visible, never silent latest: Check now immediately shows Checking GitHub for updates, then the real result. A private repository answers 404 without a token, and Settings now says so plainly, that new versions cannot be seen and the repository must be public for Update now to work, instead of doing nothing. Rate limit and network failures read as their own errors too.
+- Listing conversion parentheses are text only: more space after the price, no currency image inside, more space between number and written currency, and the name never ends in Orb, reading (49  Chaos), (128  Exalted) or (812  Divine).
+- Listed age gets breathing room before ago, 20h  ago, with the age slot widened so alignment holds.
+- Overlay height forced: full game/screen height minus 8 even when the work area is shorter, full work-area height with no PoE anchor yet, and the Win32 show verifies the resulting rect and re-applies it with FRAMECHANGED if winit restored a shorter window, logging the forced rect.
+
 ## 0.1.91
 
 - Listing price conversions in parentheses (Leonardo): a Divine listing also reads its Chaos value, a Chaos listing its Exalted value, and a Mirror or Hinekora listing its Divine value, small space after the price, muted icon plus amount plus name for non-Divine, never invented when a rate is unknown.

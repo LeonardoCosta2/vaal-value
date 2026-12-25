@@ -721,6 +721,37 @@ mod tests {
         assert!((3.2..=4.2).contains(&e.suggested),
             "never 14 Chaos from the lone stale listing: {e:?}");
     }
+    #[test] fn honour_amulet_live_2026_12_25_screenshot_sample() {
+        // Live official trade verification 2026-12-25: exact
+        // checked query (implicit attributes >=5, evasion >=39,
+        // ES >=71, armour >=27, projectile skills >=2, amulet,
+        // securable) matched exactly these 8 listings. The
+        // 5 Chaos (2d), 15 Chaos (4d) and 1 Divine (7d) rows are
+        // old unsold/bait under the fresh 4/5/5/8 Divine market,
+        // and 30 Divine is inflated, so Suggested 4.2, Quick
+        // below the 4 Divine anchor and Fair 5 are correct.
+        let rate = 24.64;
+        let mk = |amount: f64, cur: &str, age: f64, seller: &str| {
+            let price = if cur == "chaos" { amount / rate } else { amount };
+            let mut x = l(price, age, seller);
+            x.amount = amount; x.currency = cur.into(); x
+        };
+        let v = vec![
+            mk(5.0, "chaos", 2.0 * 1440.0, "a"),
+            mk(15.0, "chaos", 4.0 * 1440.0, "b"),
+            mk(1.0, "divine", 7.0 * 1440.0, "c"),
+            mk(4.0, "divine", 14.0 * 60.0, "d"),
+            mk(5.0, "divine", 5.0 * 60.0, "e"),
+            mk(5.0, "divine", 11.0 * 60.0, "f"),
+            mk(8.0, "divine", 4.0 * 60.0, "g"),
+            mk(30.0, "divine", 60.0, "h"),
+        ];
+        let e = estimate(&v).unwrap();
+        assert_eq!(e.currency, "divine", "{e:?}");
+        assert!((e.suggested_amount - 4.2).abs() < 0.01, "{e:?}");
+        assert!(e.quick_amount < 4.0 && e.quick_amount < e.suggested_amount, "{e:?}");
+        assert!((e.fair_amount - 5.0).abs() < 0.01, "{e:?}");
+    }
     #[test] fn stale_cheap_never_drags_below_fresh_cluster() {
         // Two fresh listings at 20/22, stale unsold at 8/9/10:
         // suggestion stays near the fresh market, not the stale.
@@ -993,6 +1024,12 @@ pub fn listing_conversion(amount: f64, currency: &str, price_divine: f64,
         _ => None,
     }
 }
+/// Short written conversion name, never ending in Orb
+/// (Leonardo v0.1.92): Chaos, Exalted, Divine.
+pub fn conversion_name(currency: &str) -> &'static str {
+    match currency { "chaos" => "Chaos", "exalted" => "Exalted",
+                     "divine" => "Divine", _ => "" }
+}
 pub fn format_amount(amount: f64) -> String {
     if amount >= 100.0 { format!("{amount:.0}") }
     else if amount >= 10.0 { format!("{amount:.1}").trim_end_matches(".0").to_string() }
@@ -1020,6 +1057,9 @@ mod currency_tests {
                    Some((812.0, "divine")));
         assert_eq!(listing_conversion(1.0, "hinekora's-lock", 96.0, 314.0, 24.5),
                    Some((96.0, "divine")));
+        assert_eq!(conversion_name("chaos"), "Chaos");
+        assert_eq!(conversion_name("exalted"), "Exalted");
+        assert_eq!(conversion_name("divine"), "Divine");
         // Exalted and unknown rates never invent a conversion.
         assert_eq!(listing_conversion(50.0, "exalted", 0.16, 314.0, 24.5), None);
         assert_eq!(listing_conversion(2.0, "divine", 2.0, 0.0, 0.0), None);

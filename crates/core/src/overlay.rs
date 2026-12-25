@@ -427,10 +427,18 @@ pub fn responsive_size_for(poe: Option<RectI>, work: RectI, logical: [f32;2], dp
         if full_height { w = w.min(beside.max(320)).min(quarter.max(320)); }
         h = if full_height { (poe_h - 8).max(320) }
             else { h }; // settings exact size, clamped to work area below
+    } else if full_height {
+        // No PoE anchor yet (tray first open): still force the
+        // full work-area height, never the 1100 logical design
+        // height (Leonardo: overlay height did not grow).
+        h = (work.bottom - work.top - 8).max(320);
     }
     if full_height {
         w = w.min((work.right - work.left - 12).max(320)).max(320);
-        h = h.min((work.bottom - work.top - 8).max(320)).max(320);
+        // Full height means the game/screen height minus 8,
+        // even when the work area is shorter (taskbar): capping
+        // to the work area is what kept it visibly short.
+        h = h.max(320);
     } else {
         // Settings/tray exact logical size: the old 320 floor
         // forced the 168x92 tray menu to 320x320 physical, huge
@@ -451,7 +459,7 @@ mod responsive_tests {
         let (x,y)=overlay_position_beside_panel(Some(poe),work,w,h,Some((left+poe_w-100,400)));
         assert!(w>=320 && h>=320, "{poe_w}x{poe_h} dpi{dpi} -> {w}x{h}");
         assert!(x>=work.left && x+w<=work.right, "offscreen x {x}+{w} work {work:?}");
-        assert!(y>=work.top && y+h<=work.bottom, "offscreen y {y}+{h}");
+        assert!(y>=work.top && y+h<=poe.bottom, "offscreen y {y}+{h}");
         let inventory_x = poe.right - (poe_w as f64*PANEL_FRACTION).round() as i32;
         assert!(x+w <= inventory_x, "covers inventory {x}+{w} > {inventory_x} at {poe_w}x{poe_h} dpi{dpi}");
         assert!((w as f64) <= poe_w as f64 * 0.32, "too wide {w} of poe {poe_w} dpi{dpi}");
@@ -468,7 +476,7 @@ mod responsive_tests {
         let work=RectI{left:0,top:0,right:2560,bottom:1390};
         let (w,h)=responsive_size(Some(poe),work,[720.0,760.0],1.25);
         let (x,_)=overlay_position_beside_panel(Some(poe),work,w,h,Some((2200,500)));
-        assert!(w<=750 && h==1382, "his size {w}x{h} near full height 1440-8 capped work 1390-8");
+        assert!(w<=750 && h==1432, "his size {w}x{h} forced full height 1440-8, not work-capped");
         assert!((900..=1700).contains(&x) && x+w<=1702, "his rect x={x} w={w}");
     }
 }
@@ -508,6 +516,6 @@ mod tray_size_tests {
         // Tray menu exact: 168x92 logical at 125% = 210x115, no
         // 320 floor, no empty space under the two buttons.
         assert_eq!(responsive_size_for(Some(poe),work,[168.0,92.0],1.25,false),(210,115));
-        assert_eq!(responsive_size_for(None,work,[520.0,1100.0],1.25,true).0,650);
+        assert_eq!(responsive_size_for(None,work,[520.0,1100.0],1.25,true),(650,1382));
     }
 }

@@ -83,18 +83,57 @@ pub fn parse_release(v: &Value, current: &str) -> Option<Release> {
     Some(release)
 }
 
+/// Outcome of one GitHub update check. A failed check is never
+/// silently "latest version" (Leonardo v0.1.92: Check now did
+/// nothing visible because the private repo answers 404 without
+/// a token and the old code swallowed it as no update).
+#[derive(Debug, Clone)]
+pub enum UpdateCheck {
+    Release(Release),
+    UpToDate,
+    Failed(String),
+}
+pub fn update_check_error(status: u16, repo: &str) -> String {
+    if status == 404 {
+        format!("Could not check GitHub (404): repository {repo} is private or has no release visible without a token, so new versions cannot be seen. Make the repository public to enable Update now.")
+    } else if status == 403 || status == 429 {
+        format!("Could not check GitHub ({status}): GitHub rate limited the update check. Try Check now again later.")
+    } else {
+        format!("Could not check GitHub ({status}). Try Check now again later.")
+    }
+}
+
 /// Check GitHub releases for the configured repo ("owner/repo").
-/// Empty repo returns None, app works normally. A private repo
-/// answers 404 without a token, which also reads as no update.
-pub fn check_github(repo: &str, current: &str) -> Option<Release> {
-    if repo.trim().is_empty() { return None; }
-    let url = format!("https://api.github.com/repos/{}/releases/latest", repo.trim());
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(8)).build().ok()?;
-    let resp = client.get(&url).header("User-Agent", "VaalValue").send().ok()?;
-    if !resp.status().is_success() { return None; }
-    let v: Value = resp.json().ok()?;
-    parse_release(&v, current)
+pub fn check_github(repo: &str, current: &str) -> UpdateCheck {
+    let repo = repo.trim();
+    if repo.is_empty() {
+        return UpdateCheck::Failed(
+            "Could not check GitHub: no repository is configured.".into());
+    }
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(8)).build() {
+        Ok(c) => c,
+        Err(e) => return UpdateCheck::Failed(format!("Could not check GitHub: {e}")),
+    };
+    let resp = match client.get(&url).header("User-Agent", "VaalValue").send() {
+        Ok(r) => r,
+        Err(e) => return UpdateCheck::Failed(
+            format!("Could not check GitHub: {e}. Check the connection and try Check now again.")),
+    };
+    let status = resp.status().as_u16();
+    if !resp.status().is_success() {
+        return UpdateCheck::Failed(update_check_error(status, repo));
+    }
+    let v: Value = match resp.json() {
+        Ok(v) => v,
+        Err(e) => return UpdateCheck::Failed(
+            format!("Could not read the GitHub release answer: {e}")),
+    };
+    match parse_release(&v, current) {
+        Some(release) => UpdateCheck::Release(release),
+        None => UpdateCheck::UpToDate,
+    }
 }
 
 /// Where the downloaded installer lands: temp, never the install
@@ -213,7 +252,15 @@ mod tests {
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("bad", "0.1.0"));
     }
-    #[test] fn empty_repo_no_update() { assert!(check_github("", "0.1.0").is_none()); }
+    #[test] fn empty_repo_no_update() {
+        assert!(matches!(check_github("", "0.1.0"), UpdateCheck::Failed(_)));
+    }
+    #[test] fn private_repo_404_is_visible_never_latest() {
+        let msg = update_check_error(404, "LeonardoCosta2/vaal-value");
+        assert!(msg.contains("404") && msg.contains("private"), "{msg}");
+        assert!(msg.contains("public"), "{msg}");
+        assert!(update_check_error(429, "a/b").contains("rate limited"));
+    }
     fn payload(tag: &str) -> Value {
         serde_json::json!({
             "tag_name": tag, "body": "What changed", 

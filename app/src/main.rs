@@ -7,7 +7,7 @@
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use vaal_core::parser::{clipboard_verdict, parse_item, ClipboardVerdict, Item, Origin};
-use vaal_core::pricing::{currency_label, estimate_comparable, format_amount, listing_conversion, Estimate, Listing};
+use vaal_core::pricing::{conversion_name, currency_label, estimate_comparable, format_amount, listing_conversion, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action, HotkeyStatus};
@@ -158,7 +158,7 @@ struct App {
     tray_menu_had_focus: bool,
     settings_tab: String,
     update_release: Option<update::Release>,
-    update_slot: Arc<Mutex<Option<Option<update::Release>>>>,
+    update_slot: Arc<Mutex<Option<update::UpdateCheck>>>,
     /// Self-update (Leonardo): one click downloads the GitHub
     /// installer, installs silently in place and restarts.
     update_rx: Option<Receiver<UpdateEvent>>,
@@ -1859,24 +1859,20 @@ impl App {
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
         self.money(ui, l.amount, &l.currency, d::LISTING_ICON_SIZE,
                    d::LISTING_FONT_SIZE, col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
-        // Parenthetical conversion (Leonardo v0.1.91): Divine
-        // reads (Chaos), Chaos reads (Exalted), Mirror/Hinekora
-        // read (Divine). Small space, muted, icon plus amount
-        // plus name for non-Divine.
+        // Parenthetical conversion (Leonardo v0.1.92): Divine
+        // reads (49  Chaos), Chaos reads (128  Exalted),
+        // Mirror/Hinekora read (812  Divine). Text only inside
+        // the parentheses, no currency image, never ending in
+        // Orb, more breathing room after the price and between
+        // the number and the written currency.
         if let Some((amt, cur)) = listing_conversion(l.amount, &l.currency,
                 l.price_divine, self.settings.divine_rate_exalted,
                 self.settings.chaos_per_divine) {
-            ui.add_space(6.0);
+            ui.add_space(10.0);
             ui.label(txt("(", d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
-            if let Some(tex) = self.currency_tex(cur) {
-                image_fit(ui, 14.0, tex);
-                ui.add_space(4.0);
-            }
             ui.label(txt(&format_amount(amt), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
-            if let Some(name) = currency_label(cur) {
-                ui.add_space(4.0);
-                ui.label(txt(&name, 11.0, col(d::AGE_COLOR)));
-            }
+            ui.add_space(8.0);
+            ui.label(txt(conversion_name(cur), 11.0, col(d::AGE_COLOR)));
             ui.label(txt(")", d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
         }
     }
@@ -2254,7 +2250,7 @@ impl App {
                             self.money_suggested(ui, e.suggested_amount, &e.currency);
                         });
                         ui.add_space(4.0);
-                        ui.label(txt(&format!("Quick {:.0} · Fair {:.0}", e.quick_amount, e.fair_amount), 12.0, col(d::TOP_TEXT)));
+                        ui.label(txt(&format!("Quick {} · Fair {}", format_amount(e.quick_amount), format_amount(e.fair_amount)), 12.0, col(d::TOP_TEXT)));
                     } else if state.checking {
                         ui.label(txt("checking live...", 12.0, col(d::LEAGUE_COLOR)));
                     } else {
@@ -3018,16 +3014,23 @@ impl App {
     fn check_update_now(&mut self) {
         if self.update_checking { return; }
         self.update_checking = true;
+        // Visible feedback at once (Leonardo: Check now did
+        // nothing): the status line says it is checking, then
+        // the result, including a private-repo 404, replaces it.
+        self.update_status = "Checking GitHub for updates...".into();
         self.last_update_check_ms = now_ms();
+        log("update check started (Check now / scheduled)");
         let slot = self.update_slot.clone();
         let repo = self.settings.github_repo.clone();
         std::thread::spawn(move || {
-            let release = update::check_github(&repo, VERSION);
-            if let Some(r) = &release {
-                log(&format!("update available: {} installer={}",
-                    r.version, r.can_auto_update()));
+            let result = update::check_github(&repo, VERSION);
+            match &result {
+                update::UpdateCheck::Release(r) => log(&format!(
+                    "update available: {} installer={}", r.version, r.can_auto_update())),
+                update::UpdateCheck::UpToDate => log("update check: up to date"),
+                update::UpdateCheck::Failed(e) => log(&format!("update check failed: {e}")),
             }
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
         });
     }
 
@@ -3554,8 +3557,10 @@ impl App {
                                     open_url(&release.url);
                                 }
                             }
-                        } else {
-                            ui.label(txt("You are on the latest version GitHub shows.", 11.0, MUTED));
+                        } else if self.update_checking {
+                            ui.label(txt("Checking GitHub for updates...", 11.0, MUTED));
+                        } else if self.update_status.is_empty() {
+                            ui.label(txt("Press Check now to look for a new version on GitHub.", 11.0, MUTED));
                         }
                         if !self.update_status.is_empty() && self.update_rx.is_none() {
                             ui.label(txt(&self.update_status, 11.0,
@@ -4203,11 +4208,12 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         row_top - d::MOD_PADDING_Y + 0.5,
         egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
 }
-/// Listed age always reads with ago: 20h ago (Leonardo v0.1.91).
+/// Listed age always reads with ago and breathing room before
+/// it: 20h  ago (Leonardo v0.1.91, spacing v0.1.92).
 fn age_text(age_minutes: f64) -> String {
-    if age_minutes < 60.0 { format!("{age_minutes:.0}m ago") }
-    else if age_minutes < 1440.0 { format!("{:.0}h ago", age_minutes / 60.0) }
-    else { format!("{:.0}d ago", age_minutes / 1440.0) }
+    if age_minutes < 60.0 { format!("{age_minutes:.0}m  ago") }
+    else if age_minutes < 1440.0 { format!("{:.0}h  ago", age_minutes / 60.0) }
+    else { format!("{:.0}d  ago", age_minutes / 1440.0) }
 }
 /// Icon, amount, non-Divine currency name, exact flex gap.
 fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
@@ -4719,14 +4725,28 @@ impl eframe::App for App {
         }
         self.poll_login(ctx);
         self.poll_update(ctx);
-        if self.update_release.is_none() {
-            if let Ok(mut slot) = self.update_slot.lock() {
-                // Outer Some means the check finished, even when
-                // there is no newer release: Checking must clear.
-                if let Some(release) = slot.take() {
-                    self.update_release = release;
-                    self.update_checking = false;
+        if let Ok(mut slot) = self.update_slot.lock() {
+            // Some means the check finished: release, up to date
+            // or a visible failure (private repo 404). Checking
+            // always clears and the status line always says why.
+            if let Some(result) = slot.take() {
+                self.update_checking = false;
+                match result {
+                    update::UpdateCheck::Release(release) => {
+                        self.update_status = format!("Update {} available.", release.version);
+                        self.update_release = Some(release);
+                    }
+                    update::UpdateCheck::UpToDate => {
+                        self.update_release = None;
+                        self.update_status =
+                            "You are on the latest version GitHub shows.".into();
+                    }
+                    update::UpdateCheck::Failed(e) => {
+                        self.update_release = None;
+                        self.update_status = e;
+                    }
                 }
+                ctx.request_repaint();
             }
         }
         // Tray-resident for days: re-check GitHub every 6 hours
@@ -5447,6 +5467,19 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         GetWindowRect(hwnd, &mut after);
         log(&format!("win32 show ({reason}) result: SetWindowPos={pos_ok} err={pos_err} ShowWindow was_visible={was_visible} BringToTop={top_ok} SetForeground={fg_ok} IsWindowVisible={} rect_after={},{},{},{}",
             IsWindowVisible(hwnd), after.left, after.top, after.right, after.bottom));
+        // Force the full-height rect (Leonardo: height did not
+        // grow): if winit/egui restored a shorter window over
+        // the Win32 rect, set it again with FRAMECHANGED and
+        // log the forced result instead of accepting it.
+        if full_height && (after.right - after.left != w || after.bottom - after.top != h) {
+            let forced = SetWindowPos(hwnd, -1isize as *mut c_void, x, y, w, h,
+                flags | 0x0020); // SWP_FRAMECHANGED
+            let mut forced_rect = WinRect::default();
+            GetWindowRect(hwnd, &mut forced_rect);
+            log(&format!("win32 show ({reason}) forced full height: SetWindowPos={forced} rect_after={},{},{},{} wanted={x},{y},{},{}",
+                forced_rect.left, forced_rect.top, forced_rect.right, forced_rect.bottom,
+                x + w, y + h));
+        }
     }
 }
 
@@ -6122,14 +6155,20 @@ fn main() -> eframe::Result {
     let hotkey_warning = String::new();
     // Update check in the background with a timeout; it used to block
     // startup on the UI thread before the window existed.
-    let update_slot: Arc<Mutex<Option<Option<update::Release>>>> = Arc::new(Mutex::new(None));
+    let update_slot: Arc<Mutex<Option<update::UpdateCheck>>> = Arc::new(Mutex::new(None));
     if settings.check_updates_on_open {
         let slot = update_slot.clone();
         let repo = settings.github_repo.clone();
         std::thread::spawn(move || {
-            let release = update::check_github(&repo, VERSION);
-            if let Some(r) = &release { log(&format!("update available: {}", r.version)); }
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
+            let result = update::check_github(&repo, VERSION);
+            match &result {
+                update::UpdateCheck::Release(r) =>
+                    log(&format!("update available: {}", r.version)),
+                update::UpdateCheck::UpToDate => log("update check: up to date"),
+                update::UpdateCheck::Failed(e) =>
+                    log(&format!("update check failed: {e}")),
+            }
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
         });
     }
     let window_icon = decode_rgba(include_bytes!("../../assets/icon.png"), 64)

@@ -275,12 +275,12 @@ pub const MOD_INPUT_FONT_SIZE: f32 = 10.5;
 
 // .listing
 pub const LISTING_GRID_AGE_COL: f32 = 36.0; // Lvl column
-pub const LISTING_GRID_STATUS_COL: f32 = 132.0;
+pub const LISTING_GRID_STATUS_COL: f32 = 140.0;
 /// Fixed status slot (dot / in demand / gone) right-aligned and
 /// fixed age slot ("20h ago") so every dot and label lines up in
 /// one column regardless of age text width (Leonardo v0.1.91).
 pub const LISTING_STATUS_SLOT: f32 = 64.0;
-pub const LISTING_AGE_SLOT: f32 = 56.0;
+pub const LISTING_AGE_SLOT: f32 = 64.0;
 pub const LISTING_GRID_GAP: f32 = 7.0;
 pub const LISTING_PADDING_Y: f32 = 7.0;
 pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
