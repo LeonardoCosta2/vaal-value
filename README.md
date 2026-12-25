@@ -31,7 +31,7 @@ Every hotkey only works while Path of Exile 2 is in focus. Outside the game, not
 | Esc | Close the overlay and quick preview |
 | Click the tray icon | Native Windows menu with Settings/League and Quit |
 
-Holding Ctrl holds the overlay open even when you move the mouse out of it. Release Ctrl and it closes when you leave. Clicking outside the native tray menu closes it.
+Hold Ctrl to keep the overlay on screen: releasing Ctrl closes it, even with the mouse inside it. Pin it with Ctrl+Alt+D when you want it to stay after you release Ctrl. Clicking outside the native tray menu closes it.
 
 ## Price checking an item
 

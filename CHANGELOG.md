@@ -1,3 +1,7 @@
+## 0.4.14
+
+- Hold Ctrl to keep the overlay, release closes it (Leonardo 2026-12-25, easier than mouse-leave guessing): a Ctrl hold observed while the overlay is up arms release-to-close, so Ctrl+D stays while Ctrl is held and goes away the moment it is released, mouse inside or not. Pin with Ctrl+Alt+D is the exception and stays after release; unpinning while holding Ctrl re-arms, so the next release closes again. Settings, the ready toast and the Open in Trade hold survive a release, and an Alt+E pillar opened without Ctrl is not closed by a Ctrl that was never held. The keyboard hook wakes the UI on Ctrl down/up and that frame skips frame pacing, so arming and closing feel immediate with no repaint polling and no hidden-window wake.
+
 ## 0.4.13
 
 - Fractured source identification (Leonardo): every fractured modifier now names its source, Fracturing Orb yellow, Breach for the +20% Maximum Quality Essence of the Breach fractured mod, and Forgemark/Bloodmark red. Clipboard placeholders reading Forgemark or Bloodmarked by Komaki/Eldra/Rithva/Sevira classify directly, a Bloodforged result is caught by its exclusive "of Blood" affix, and multiple fractured modifiers classify as one Forgemark reforge batch since Fracturing Orb and Breach each fracture only one mod and block the others. Trade listings use the official fetch flags (forgemark/forgemarked), Bloodmarked hash options and affix, so quick view shows the same source and color. The overlay chip names the source instead of plain Fractured.

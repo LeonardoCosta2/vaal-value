@@ -31,6 +31,14 @@ pub struct OverlayState {
     pub pinned: bool,
     pub settings_open: bool,
     pub ctrl_held: bool,
+    /// Ctrl was held while this overlay was up: releasing it
+    /// closes the overlay (Leonardo 2026-12-25, hold Ctrl to
+    /// keep it on screen, release and it goes away, easier
+    /// than mouse-leave guessing). Armed only by an observed
+    /// hold, so an Alt+E pillar opened without Ctrl is not
+    /// closed by a Ctrl that was never held; pressing and
+    /// holding Ctrl over it arms the same release-to-close.
+    pub ctrl_hold_armed: bool,
     pub shown_at_ms: u64,
     pub had_focus: bool,
 }
@@ -38,7 +46,8 @@ pub struct OverlayState {
 impl Default for OverlayState {
     fn default() -> Self {
         Self { visible: true, pinned: false, settings_open: false,
-               ctrl_held: false, shown_at_ms: 0, had_focus: false }
+               ctrl_held: false, ctrl_hold_armed: false,
+               shown_at_ms: 0, had_focus: false }
     }
 }
 
@@ -47,10 +56,41 @@ impl OverlayState {
         self.visible = true;
         self.shown_at_ms = now_ms;
         self.had_focus = false;
+        // A fresh show starts unarmed: the next observed Ctrl
+        // hold arms release-to-close for this showing only.
+        self.ctrl_hold_armed = false;
     }
     pub fn hide(&mut self) {
         self.visible = false;
         self.had_focus = false;
+        self.ctrl_held = false;
+        self.ctrl_hold_armed = false;
+    }
+    /// Feed the physical Ctrl state. Returns true when the
+    /// overlay should hide now: Ctrl was held while the
+    /// overlay was up and has just been released. Pin is the
+    /// exception (Ctrl+Alt+D keeps it up after release);
+    /// settings and caller exemptions (ready toast, Open in
+    /// Trade hold) also survive the release and disarm, so a
+    /// stale arm never closes a later showing. Unpinning
+    /// while Ctrl is held re-arms, so releasing after unpin
+    /// closes again.
+    pub fn on_ctrl(&mut self, held: bool, exempt: bool) -> bool {
+        self.ctrl_held = held;
+        if held {
+            if self.visible && !self.settings_open && !exempt {
+                self.ctrl_hold_armed = true;
+            }
+            return false;
+        }
+        let armed = self.ctrl_hold_armed;
+        self.ctrl_hold_armed = false;
+        if armed && self.visible && !self.pinned
+            && !self.settings_open && !exempt {
+            self.hide();
+            return true;
+        }
+        false
     }
     /// Returns true when the overlay should hide now.
     pub fn on_focus(&mut self, focused: bool, now_ms: u64) -> bool {
@@ -263,12 +303,71 @@ mod tests {
     }
     #[test] fn ctrl_held_never_focus_hides_until_release() {
         let mut s = OverlayState::default();
-        s.show(0); s.on_focus(true, 100); s.ctrl_held = true;
+        s.show(0); s.on_focus(true, 100);
+        assert!(!s.on_ctrl(true, false));
         assert!(!s.on_focus(false, 999_999));
         assert!(s.visible);
-        s.ctrl_held = false;
-        assert!(s.on_focus(false, 999_999));
+        // Release itself now closes (Leonardo hold-to-keep).
+        assert!(s.on_ctrl(false, false));
         assert!(!s.visible);
+    }
+    #[test] fn ctrl_release_closes_unless_pinned() {
+        // Ctrl+D flow: overlay up while Ctrl held, release closes.
+        let mut s = OverlayState::default();
+        s.show(0);
+        assert!(!s.on_ctrl(true, false));
+        assert!(s.visible);
+        assert!(s.on_ctrl(false, false));
+        assert!(!s.visible);
+        // Pin exception: Ctrl+Alt+D while holding, release stays.
+        let mut s = OverlayState::default();
+        s.show(0);
+        assert!(!s.on_ctrl(true, false));
+        assert!(s.toggle_pin(10));
+        assert!(!s.on_ctrl(true, false));
+        assert!(!s.on_ctrl(false, false));
+        assert!(s.visible && s.pinned);
+        // Unpin while holding Ctrl re-arms: release closes.
+        assert!(!s.on_ctrl(true, false));
+        assert!(!s.toggle_pin(20));
+        assert!(!s.on_ctrl(true, false));
+        assert!(s.on_ctrl(false, false));
+        assert!(!s.visible);
+    }
+    #[test] fn ctrl_never_held_never_release_closes() {
+        // Alt+E pillar opened without Ctrl: no arm, stays up
+        // under the normal mouse-leave/focus rules.
+        let mut s = OverlayState::default();
+        s.show(0);
+        assert!(!s.on_ctrl(false, false));
+        assert!(s.visible);
+        // Pressing and holding Ctrl over it arms release-close.
+        assert!(!s.on_ctrl(true, false));
+        assert!(s.on_ctrl(false, false));
+        assert!(!s.visible);
+        // A fresh showing starts unarmed again.
+        s.show(1_000);
+        assert!(!s.on_ctrl(false, false));
+        assert!(s.visible);
+    }
+    #[test] fn ctrl_release_exemptions_disarm() {
+        // Settings open: release never closes, arm cleared.
+        let mut s = OverlayState::default();
+        s.show(0); s.settings_open = true;
+        assert!(!s.on_ctrl(true, false));
+        assert!(!s.on_ctrl(false, false));
+        assert!(s.visible);
+        s.settings_open = false;
+        assert!(!s.on_ctrl(false, false));
+        assert!(s.visible);
+        // Caller exemption (toast / Open in Trade hold): same.
+        let mut s = OverlayState::default();
+        s.show(0);
+        assert!(!s.on_ctrl(true, false));
+        assert!(!s.on_ctrl(false, true));
+        assert!(s.visible);
+        assert!(!s.on_ctrl(false, false));
+        assert!(s.visible);
     }
     #[test] fn escape_hides_unless_pinned_and_reshow_resets() {
         let mut s = OverlayState::default();

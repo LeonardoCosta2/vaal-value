@@ -105,6 +105,13 @@ static OVERLAY_WATCH_EXEMPT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static OVERLAY_WATCH_RESET: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+/// Ctrl down/up while a surface is up (Leonardo hold Ctrl to
+/// keep the overlay, release closes it): the hook sets this
+/// and wakes the UI, and that frame skips frame pacing so
+/// arming on press and closing on release feel immediate
+/// instead of waiting out the 250ms input-less pacing sleep.
+static CTRL_TRANSITION_WAKE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// Frame cost diagnostic: total update() milliseconds in the
 /// current 1s window, logged beside fps so idle CPU claims are
 /// measured, not guessed (Leonardo PC log root cause).
@@ -5746,7 +5753,13 @@ impl eframe::App for App {
         if app_surface_visible(self) {
             let active = ctx.input(|i| !i.events.is_empty()
                 || i.smooth_scroll_delta != egui::Vec2::ZERO);
-            let min_period_ms: u64 = if active { 80 } else { 250 };
+            // Ctrl press/release is real input the no-activate
+            // overlay never sees as an egui event: never pace
+            // that frame, hold-to-keep must react at once.
+            let ctrl_transition = CTRL_TRANSITION_WAKE
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            let min_period_ms: u64 = if ctrl_transition { 0 }
+                else if active { 80 } else { 250 };
             let now = now_ms();
             if self.last_frame_start_ms > 0 {
                 let elapsed = now.saturating_sub(self.last_frame_start_ms);
@@ -6177,6 +6190,23 @@ impl eframe::App for App {
             #[cfg(not(windows))]
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
+        // Hold Ctrl to keep the overlay, release closes it
+        // (Leonardo 2026-12-25). Armed only by a Ctrl hold
+        // observed while the overlay is up, so Alt+E without
+        // Ctrl keeps the normal mouse-leave rules. Pin
+        // (Ctrl+Alt+D) is the exception; settings, the ready
+        // toast and the Open in Trade hold also survive a
+        // release. Events above run first, so a pin pressed
+        // in the same wake wins over the release. No repaint
+        // poll: the keyboard hook wakes this frame on Ctrl
+        // down/up and it skips frame pacing.
+        if self.overlay.on_ctrl(ctrl_held(ctx),
+            self.trade_hold.suppresses_hide()
+                || self.show_ready_toast || self.toast_pending) {
+            log("ctrl release hide");
+            self.hide_overlay_reason(ctx, "ctrl release");
+            return;
+        }
         // Focus loss hides only if the overlay really had focus since
         // it was shown. If Windows kept focus on the game, staying up
         // is correct; hiding made Ctrl+D look like a crash in v0.1.1.
@@ -6197,7 +6227,8 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
         // Ctrl held holds overlay open through focus loss and
-        // mouse leave; closing resumes only after release.
+        // mouse leave; releasing it closes the overlay above
+        // unless pinned. Fresh state for the focus rule here.
         self.overlay.ctrl_held = ctrl_held(ctx); // fresh GetAsyncKeyState
         // No repaint poll while Ctrl is held: the keyboard hook
         // wakes the UI on Ctrl down/up, and the mouse-leave
@@ -6964,12 +6995,15 @@ unsafe extern "system" fn keyboard_hook_proc(
     if matches!(wparam, WM_KEYUP | WM_SYSKEYUP) {
         if matches!(vk, 0x11 | 0xA2 | 0xA3) {
             CTRL_HELD_HOOK.store(false, std::sync::atomic::Ordering::SeqCst);
-            // Wake UI so normal mouse-leave/focus rules resume,
-            // only while a surface is up: Ctrl in game with the
-            // overlay closed must not wake the hidden window.
+            // Wake UI: releasing Ctrl closes the overlay now
+            // (hold-to-keep), unless pinned. Only while a
+            // surface is up: Ctrl in game with the overlay
+            // closed must not wake the hidden window.
             #[link(name = "user32")] extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
             let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void;
             if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+                CTRL_TRANSITION_WAKE.store(true,
+                    std::sync::atomic::Ordering::SeqCst);
                 if let Ok(st) = hook_state().lock() {
                     if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
                 }
@@ -6983,9 +7017,14 @@ unsafe extern "system" fn keyboard_hook_proc(
     }
     if matches!(vk, 0x11 | 0xA2 | 0xA3) {
         CTRL_HELD_HOOK.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Wake UI so the hold arms release-to-close at once,
+        // only while a surface is up (hidden window stays
+        // asleep, CPU rule).
         #[link(name = "user32")] extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
         let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void;
         if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+            CTRL_TRANSITION_WAKE.store(true,
+                std::sync::atomic::Ordering::SeqCst);
             if let Ok(st) = hook_state().lock() {
                 if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
             }
