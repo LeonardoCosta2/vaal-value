@@ -1142,6 +1142,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
         s.unique_candidates.clear(); s.unique_candidates.shrink_to_fit();
         s.status = "Checking live trade...".into(); s.generation
     };
+    log(&format!("re-search worker spawning generation={generation}"));
     std::thread::spawn(move || {
         let _permit = permit;
         let state2 = state.clone();
@@ -3872,7 +3873,17 @@ impl App {
                 });
         });
         if let Some(how) = search_trigger {
-            if let Some(it) = lock_state(&self.state).item.clone() {
+            // Clone the item Arc and DROP the state guard before
+            // run_research locks state again on this UI thread.
+            // A temporary guard in an `if let` scrutinee lives
+            // through the whole body in Rust, so the old shape
+            // deadlocked the UI inside run_research: PC log
+            // 2026-12-25 showed "search triggered by hover" and
+            // "re-search after filter edit", then no live search
+            // ever started and the frozen pinned overlay only
+            // vanished on click outside, looking like a crash.
+            let item = { lock_state(&self.state).item.clone() };
+            if let Some(it) = item {
                 log(&format!("search triggered by {how}"));
                 self.filters_dirty = false;
                 self.search_hover.reset();
@@ -6308,13 +6319,15 @@ impl eframe::App for App {
             }
         }
         if self.divine_icon.is_none() && !self.texture_failures.contains("divine-download") {
-            if let Some(bytes) = &lock_state(&self.state).divine_image {
+            let bytes = { lock_state(&self.state).divine_image.clone() };
+            if let Some(bytes) = &bytes {
                 self.divine_icon = load_texture(ctx, "divine-orb", bytes);
                 if self.divine_icon.is_none() { remember_texture_failure(&mut self.texture_failures, "divine-download".into()); }
             }
         }
         if self.exalted_icon.is_none() && !self.texture_failures.contains("exalted-download") {
-            if let Some(bytes) = &lock_state(&self.state).exalted_image {
+            let bytes = { lock_state(&self.state).exalted_image.clone() };
+            if let Some(bytes) = &bytes {
                 self.exalted_icon = load_texture(ctx, "exalted-orb", bytes);
                 if self.exalted_icon.is_none() { remember_texture_failure(&mut self.texture_failures, "exalted-download".into()); }
             }
@@ -8611,6 +8624,23 @@ mod embedded_icon_tests {
         assert_eq!(super::normalize_socket_input("9", "2"), "3");
         assert_eq!(super::normalize_socket_input("x", "2"), "2");
         assert_eq!(super::normalize_socket_input("0", ""), "0");
+    }
+
+    #[test] fn search_hover_never_holds_state_guard_into_research() {
+        // PC log 2026-12-25: Search hover after socket edit
+        // froze the UI. The temporary MutexGuard in the old
+        // `if let Some(it) = lock_state(...).item.clone()`
+        // scrutinee lived through the body, and run_research
+        // locking state again on the same thread deadlocked.
+        // No live search started; click outside hid the frozen
+        // pinned overlay, which looked like a crash. Clone in
+        // a scoped statement so the guard drops first.
+        let src = include_str!("main.rs");
+        assert!(!src.contains(concat!(
+            "if let Some(it) = lock_state", "(&self.state).item.clone()")));
+        assert!(src.contains(
+            "let item = { lock_state(&self.state).item.clone() };"));
+        assert!(src.contains("re-search worker spawning generation="));
     }
 
     #[test] fn origin_icons_decode() {

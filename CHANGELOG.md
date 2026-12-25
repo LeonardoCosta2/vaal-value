@@ -1,3 +1,6 @@
+## 0.4.36
+- Search hover freeze after socket edit fixed (Leonardo: app crashed when he edited the socket value and hovered Search). PC log proof: no PANIC, "search triggered by hover" and "re-search after filter edit" at 18:46:37Z, then no live search ever started, and the frozen pinned overlay only hid on click outside at 18:46:43Z while the tray process stayed alive until his Quit at 18:48:49Z. Root cause was a self-deadlock: the temporary state MutexGuard in `if let Some(it) = lock_state(...).item.clone()` lives through the whole if-let body in Rust, and run_research locks the same state again on the same UI thread. The item Arc is now cloned in a scoped statement so the guard drops before re-search, the same temporary-guard shape no longer holds state across Divine/Exalted texture decode, and re-search logs its worker generation after locking so any future stall is provable from the log.
+
 ## 0.4.35
 - Socket number delete stays empty (explicit Any), no reset or crash on edit.
 
