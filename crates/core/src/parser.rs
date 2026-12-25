@@ -438,10 +438,12 @@ fn clean_mod_line(line: &str) -> (String, Option<(f64, f64)>) {
 fn default_min(value: Option<f64>, range: Option<(f64, f64)>, gain_mod: bool) -> Option<f64> {
     value.map(|v| {
         if v <= 0.0 { return v; }
-        let mut m = (v * 0.9).round();
+        // Gain mods floor (Ghoul Cry Gain 42 Mana per enemy
+        // killed -> EE2 min 37, not rounded 38); other mods
+        // round (74 spell damage -> 67).
+        let mut m = if gain_mod { (v * 0.9).floor() } else { (v * 0.9).round() };
         // EE2 mins keep the tier floor: chaos 36 -> 35, cast 20 -> 19,
         // spell damage 74 -> 67, gain mana 30 -> 28.
-        let _ = gain_mod;
         if let Some((lo, _)) = range { m = m.max(lo); }
         m.min(v)
     })
@@ -940,7 +942,13 @@ pub fn parse_item(text: &str) -> Item {
                 enabled,
                 // Tablet stats search at the exact roll, never
                 // the generic 90% EE2 gear rounding.
-                min: if tablet_mod { value } else {
+                // Reduced Attribute Requirements searches the
+                // increased stat at max -30, EE2 exact min 30
+                // (Ghoul Cry), never the 90% min 27.
+                min: if tablet_mod
+                    || clean.contains("reduced Attribute Requirements") {
+                    value
+                } else {
                     default_min(value, range, clean.starts_with("Gain "))
                 }, max: None,
                 affix: if tablet_uses { Some("Pseudo".into()) }

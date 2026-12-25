@@ -80,19 +80,23 @@ fn elemental_contribution(m: &Modifier) -> f64 {
     if m.name.contains("all Elemental Resistances") { v * 3.0 } else { v }
 }
 /// EE2 pseudo total maximum Mana row (Pain Hold: implicit +23
-/// and prefix +149 collapse to 172 total, min 154). Searching
-/// implicit and explicit flat Mana as separate ANDs beside
-/// chaos/rarity/cast/resistance starved the ring to 0 matched
-/// while EE2 matched 1 at 20 Divine. Only with 2+ flat Mana
-/// sources; a single roll keeps its exact explicit row.
+/// and prefix +149 collapse to 172 total, min 154; Ghoul Cry
+/// single prefix +255 still reads 255 total, min 249, the tier
+/// floor). Searching implicit and explicit flat Mana as
+/// separate ANDs beside chaos/rarity/cast/resistance starved
+/// the ring to 0 matched while EE2 matched 1 at 20 Divine.
+/// Min is 90% of the total floored, never below the summed
+/// tier floors of the components.
 pub fn pseudo_mana(mods: &[Modifier]) -> Option<(f64, f64)> {
     let flat: Vec<&Modifier> = mods.iter().filter(|m|
         m.name.contains("to maximum Mana")
         && !m.all_origins().contains(&Origin::Rune)).collect();
-    if flat.len() < 2 { return None; }
+    if flat.is_empty() { return None; }
     let total: f64 = flat.iter().filter_map(|m| m.value).sum();
     if total <= 0.0 { return None; }
-    Some((total, (total * 0.9).floor()))
+    let tier_floor: f64 = flat.iter()
+        .filter_map(|m| m.range.map(|(lo, _)| lo)).sum();
+    Some((total, (total * 0.9).floor().max(tier_floor).min(total)))
 }
 pub fn is_flat_mana(m: &Modifier) -> bool {
     m.name.contains("to maximum Mana")
@@ -161,7 +165,13 @@ impl StatIndex {
         // Alias the template; stat_filters flips the bounds.
         let template = normalize_template(&m.name)
             .replace("costs #% reduced tribute",
-                     "costs #% increased tribute");
+                     "costs #% increased tribute")
+            // Ghoul Cry: item prints "30% reduced Attribute
+            // Requirements", official stat is increased with a
+            // negative roll. Unaliased it stayed New/unmapped
+            // and out of the search: 61 matched vs EE2 5.
+            .replace("#% reduced attribute requirements",
+                     "#% increased attribute requirements");
         let armour = matches!(item_class, "Helmets" | "Body Armours" | "Gloves"
             | "Boots" | "Shields" | "Tower Shields" | "Crest Shields"
             | "Targes" | "Bucklers" | "Foci" | "Quivers");
@@ -290,7 +300,9 @@ impl StatIndex {
                     // increased-tribute stat is at most -27, so
                     // bounds flip sign and swap sides.
                     let (fmin, fmax) = if m.name.to_lowercase()
-                        .contains("reduced tribute") {
+                        .contains("reduced tribute")
+                        || m.name.to_lowercase()
+                            .contains("reduced attribute requirements") {
                         (m.max.map(|v| -v), m.min.map(|v| -v))
                     } else { (m.min, m.max) };
                     if let Some(e) = merged.iter_mut().find(|e| e.0 == id) {
@@ -558,7 +570,7 @@ mod tests {
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let ids: Vec<(&str, f64)> = filters.iter().map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 36.0)), "{ids:?}");
-        assert!(ids.contains(&("explicit.stat_1050105434", 70.0)), "mana 78 min 70 {ids:?}");
+        assert!(ids.contains(&("pseudo.pseudo_total_mana", 70.0)), "mana 78 pseudo min 70 {ids:?}");
         assert!(ids.contains(&("explicit.stat_4052037485", 45.0)), "LOCAL flat ES {ids:?}");
         assert!(!ids.iter().any(|(i,_)| *i=="explicit.stat_3489782002"), "never global ES {ids:?}");
         assert!(ids.contains(&("explicit.stat_4015621042", 64.0)), "inc ES {ids:?}");
@@ -603,5 +615,40 @@ mod tests {
         assert!(!ids.iter().any(|(i,_)| i.contains("1050105434")
             || i.contains("1671376347") || i.contains("2901986750")),
             "no split mana/resistance ANDs: {ids:?}");
+    }
+
+    #[test] fn ghoul_cry_ee2_pseudo_mana_reduced_requirements() {
+        // Leonardo 2026-12-25: EE2 matched 5 with pseudo mana
+        // 255 min 249, extra fire 55, reduced requirements 30,
+        // cast 34, gain mana kill 37. Ours matched 61: explicit
+        // mana, reduced requirements unmapped and excluded
+        // (official stat is increased, negative roll), gain
+        // min rounded to 38.
+        let v = json!({"result":[
+            {"id":"pseudo","entries":[
+                {"id":"pseudo.pseudo_total_mana","text":"+# total maximum Mana","type":"pseudo"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_1050105434","text":"# to maximum Mana","type":"explicit"},
+                {"id":"explicit.stat_3015669065","text":"Gain #% of Damage as Extra Fire Damage","type":"explicit"},
+                {"id":"explicit.stat_3639275092","text":"#% increased Attribute Requirements","type":"explicit"},
+                {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"},
+                {"id":"explicit.stat_1368271171","text":"Gain # Mana per enemy killed","type":"explicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Staves\nRarity: Rare\nGhoul Cry\nVoltaic Staff\n--------\nItem Level: 81\n--------\n{ Prefix Modifier \"Mazarine\" (Tier: 2) }\n+255(249-298) to maximum Mana\n{ Prefix Modifier \"Flamebound\" (Tier: 1) }\nGain 56(55-60)% of Damage as Extra Fire Damage\n{ Suffix Modifier \"of the Skilled\" (Tier: 2) }\n30% reduced Attribute Requirements\n{ Suffix Modifier \"of Assimilation\" (Tier: 3) }\n35(34-37)% increased Cast Speed\n{ Suffix Modifier \"of Assimilation\" (Tier: 1) }\nGain 42(36-45) Mana per enemy killed";
+        let item = parse_item(t);
+        assert_eq!(pseudo_mana(&item.modifiers), Some((255.0, 249.0)));
+        let (filters, unmapped) = idx.stat_filters_pseudo_for(
+            &item.modifiers, true, None, true, None, &item.item_class);
+        assert!(unmapped.is_empty(), "reduced requirements mapped: {unmapped:?}");
+        let get = |id: &str| filters.iter()
+            .find(|f| f["id"] == id).unwrap_or_else(|| panic!("{id} in {filters:?}"));
+        assert_eq!(get("pseudo.pseudo_total_mana")["value"]["min"], 249.0);
+        assert_eq!(get("explicit.stat_3015669065")["value"]["min"], 55.0);
+        let req = get("explicit.stat_3639275092");
+        assert_eq!(req["value"]["max"], -30.0, "reduced 30 = increased max -30");
+        assert!(req["value"].get("min").is_none(), "{req:?}");
+        assert_eq!(get("explicit.stat_2891184298")["value"]["min"], 34.0);
+        assert_eq!(get("explicit.stat_1368271171")["value"]["min"], 37.0);
+        assert_eq!(filters.len(), 5, "EE2 5 of 7 stats: {filters:?}");
     }
 }
