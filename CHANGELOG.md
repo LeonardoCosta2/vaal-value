@@ -1,3 +1,7 @@
+## 0.1.96
+
+- App icon fills its slot like Exiled Exchange (Leonardo screenshot): the Vaal Cultivation Orb art is cropped to its real alpha edge with the transparent padding removed, then regenerated at every Windows size (16, 20, 24, 32, 40, 48, 64, 128 and 256) in icon.ico, with small sizes sharpened. The same filled art feeds the exe resource, tray, window, installer setup icon, Control Panel and shortcuts, and shortcuts now point at the exe icon itself so Windows does not keep serving a cached small icon from the old icon.ico path.
+
 ## 0.1.95
 
 - Unidentified items search like Exiled Exchange: exact base and rarity, Unidentified tier pinned, item level minimum, sockets and checked implicit, instead of a generic category pool with 10000 listings. The chip reads Unidentified Tier 5 and the tier line is no longer a New modifier.

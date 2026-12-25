@@ -23,8 +23,8 @@ Source: "..\assets\icon.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\cast-on-critical.png"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\icon.ico"
-Name: "{autodesktop}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
+Name: "{group}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\vaal-value.exe"; IconIndex: 0
+Name: "{autodesktop}\Vaal Value"; Filename: "{app}\vaal-value.exe"; IconFilename: "{app}\vaal-value.exe"; IconIndex: 0; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked

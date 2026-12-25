@@ -6470,6 +6470,36 @@ mod embedded_icon_tests {
         assert_eq!(super::background_exstyle(style), style);
     }
 
+    #[test] fn app_icon_fills_every_windows_size() {
+        // Leonardo screenshot: our orb sat tiny inside its Windows
+        // slot next to Exiled Exchange filling theirs. The art is
+        // cropped to its alpha edge, and the ICO carries every
+        // Windows size so Explorer/tray/installer never downscale
+        // a padded 256 into a small dot.
+        let img = image::load_from_memory(
+            include_bytes!("../../assets/icon.png")).unwrap().to_rgba8();
+        let (mut x0, mut y0, mut x1, mut y1) =
+            (img.width(), img.height(), 0u32, 0u32);
+        for (x, y, px) in img.enumerate_pixels() {
+            if px[3] > 16 {
+                x0 = x0.min(x); y0 = y0.min(y);
+                x1 = x1.max(x); y1 = y1.max(y);
+            }
+        }
+        assert!(x0 <= 2 && y0 <= 2, "icon padding left/top {x0},{y0}");
+        assert!(x1 + 3 >= img.width() && y1 + 3 >= img.height(),
+                "icon padding right/bottom {x1},{y1} of {}x{}",
+                img.width(), img.height());
+        let ico = include_bytes!("../../assets/icon.ico");
+        assert_eq!(&ico[0..4], &[0, 0, 1, 0]);
+        let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+        let sizes: Vec<u32> = (0..count).map(|i| {
+            let w = ico[6 + i * 16] as u32;
+            if w == 0 { 256 } else { w }
+        }).collect();
+        assert_eq!(sizes, vec![16, 20, 24, 32, 40, 48, 64, 128, 256]);
+    }
+
     #[test] fn origin_icons_decode() {
         for (name, bytes) in [
             ("desecrated", include_bytes!("../../assets/origin/desecrated.png").as_slice()),
