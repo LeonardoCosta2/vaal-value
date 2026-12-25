@@ -3013,47 +3013,6 @@ impl App {
                             .unwrap_or_default()),
                         11.0, col(d::ORIGIN_COLOR)));
                 });
-                if item_edit.base_item_enabled
-                    && trade::base_empty_modifier(&item_edit).is_some() {
-                    // Approved layout (Leonardo): label on its own
-                    // line, segmented selector below it.
-                    ui.add_space(10.0);
-                    ui.label(txt("1 Empty Modifier", 12.0, col(d::TOP_TEXT)));
-                    ui.add_space(6.0);
-                    let (track, _) = ui.allocate_exact_size(
-                        egui::vec2(300.0, 34.0), egui::Sense::hover());
-                    ui.painter().rect_filled(track, 6.0,
-                        egui::Color32::from_rgb(0x1b, 0x22, 0x30));
-                    for (i, (label, side)) in [("Any", "any"),
-                        ("Prefix", "prefix"), ("Suffix", "suffix")]
-                        .into_iter().enumerate() {
-                        let selected = item_edit.base_empty_side.as_deref() == Some(side);
-                        let rect = egui::Rect::from_min_size(
-                            egui::pos2(track.min.x + 4.0 + i as f32 * 97.0,
-                                track.min.y + 4.0),
-                            egui::vec2(97.0, 26.0));
-                        let resp = ui.interact(rect,
-                            ui.id().with(("empty-side-segment", label)),
-                            egui::Sense::click());
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if selected {
-                            ui.painter().rect_filled(rect, d::BUTTON_RADIUS, SOFT_GOLD);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
-                                egui::Color32::from_rgb(0x2a, 0x35, 0x48));
-                        }
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label,
-                            inter_bold(11.0),
-                            if selected { egui::Color32::from_rgb(0x11,0x18,0x27) }
-                            else { col(d::TOP_TEXT) });
-                        if resp.clicked() && !selected {
-                            item_edit.base_empty_side = Some(side.into());
-                            dirty = true;
-                        }
-                    }
-                }
                 ui.add_space(10.0);
             }
             // Socket count selector Any/0/1/2/3 for every item
@@ -3238,6 +3197,47 @@ impl App {
                     &mut dirty, &mut editing_filter,
                     &self.socketable_icons, &self.essence_icons,
                     &self.origin_icons);
+            }
+            if item_edit.base_item_enabled
+                && trade::base_empty_modifier(&item_edit).is_some() {
+                // Below the modifiers (Leonardo): label on its own
+                // line, segmented selector below it.
+                ui.add_space(10.0);
+                ui.label(txt("1 Empty Modifier", 12.0, col(d::TOP_TEXT)));
+                ui.add_space(6.0);
+                let (track, _) = ui.allocate_exact_size(
+                    egui::vec2(300.0, 34.0), egui::Sense::hover());
+                ui.painter().rect_filled(track, 6.0,
+                    egui::Color32::from_rgb(0x1b, 0x22, 0x30));
+                for (i, (label, side)) in [("Any", "any"),
+                    ("Prefix", "prefix"), ("Suffix", "suffix")]
+                    .into_iter().enumerate() {
+                    let selected = item_edit.base_empty_side.as_deref() == Some(side);
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(track.min.x + 4.0 + i as f32 * 97.0,
+                            track.min.y + 4.0),
+                        egui::vec2(97.0, 26.0));
+                    let resp = ui.interact(rect,
+                        ui.id().with(("empty-side-segment", label)),
+                        egui::Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if selected {
+                        ui.painter().rect_filled(rect, d::BUTTON_RADIUS, SOFT_GOLD);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
+                            egui::Color32::from_rgb(0x2a, 0x35, 0x48));
+                    }
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label,
+                        inter_bold(11.0),
+                        if selected { egui::Color32::from_rgb(0x11,0x18,0x27) }
+                        else { col(d::TOP_TEXT) });
+                    if resp.clicked() && !selected {
+                        item_edit.base_empty_side = Some(side.into());
+                        dirty = true;
+                    }
+                }
             }
             if dirty { edited_item = Some(item_edit); }
         }); }
