@@ -422,6 +422,39 @@ pub fn exchange_body_multi(currency_ids: &[String]) -> Value {
         "sort": { "have": "asc" }, "engine": "new" })
 }
 
+/// Cheapest substantial offer cluster inside the sanity band
+/// around the poe.ninja reference. Bulk listings are full of
+/// minimum-denomination bait (Medved's Saga: ten 1-Chaos offers,
+/// then twenty real 5-Chaos offers, in-game 66 Exalted while
+/// poe.ninja read 85, Leonardo 2026-12-25). Third-cheapest
+/// picked the bait, the sanity band rejected it, and stale
+/// poe.ninja stayed. A cluster needs 5+ offers at one price
+/// (within 3%) to override; without one, None and poe.ninja
+/// stays. No reference (alloys) keeps third-cheapest fallback.
+pub fn pick_cluster_price(mut offers: Vec<(f64, f64)>,
+    reference: Option<f64>) -> Option<f64> {
+    offers.retain(|(price, stock)| *price > 0.0 && *stock >= 1.0);
+    if let Some(base) = reference.filter(|b| *b > 0.0) {
+        offers.retain(|(price, _)| *price >= 0.5 * base && *price <= 2.0 * base);
+    }
+    offers.sort_by(|a, b| a.0.partial_cmp(&b.0)
+        .unwrap_or(std::cmp::Ordering::Equal));
+    let mut i = 0;
+    while i < offers.len() {
+        let start = offers[i].0;
+        let mut j = i;
+        while j < offers.len() && offers[j].0 <= start * 1.03 { j += 1; }
+        if j - i >= 5 { return Some(start); }
+        i = j;
+    }
+    if reference.is_some() { return None; }
+    let mut prices: Vec<f64> = offers.iter().map(|o| o.0).collect();
+    while prices.len() >= 3 && prices[0] < 0.35 * prices[2] {
+        prices.remove(0);
+    }
+    prices.get(2).or_else(|| prices.first()).copied()
+}
+
 /// Live unit prices from a multi-want exchange response:
 /// item id -> Divine per unit. Same bait rule as currency
 /// fallback, isolated cheap offers drop, third cheapest exact
@@ -429,7 +462,7 @@ pub fn exchange_body_multi(currency_ids: &[String]) -> Value {
 pub fn parse_exchange_unit_prices(v: &Value, divine_in_exalted: f64,
     chaos_per_divine: f64, rates: &CurrencyRates)
     -> std::collections::HashMap<String, f64> {
-    let mut by_id: std::collections::HashMap<String, Vec<f64>> =
+    let mut by_id: std::collections::HashMap<String, Vec<(f64, f64)>> =
         std::collections::HashMap::new();
     let rows: Vec<&Value> = match &v["result"] {
         Value::Object(map) => map.values().collect(),
@@ -450,19 +483,14 @@ pub fn parse_exchange_unit_prices(v: &Value, divine_in_exalted: f64,
             if let Some(per) = currency_price_divine(ex_cur, ex_amt / item_amt,
                 divine_in_exalted, chaos_per_divine, rates)
                 .filter(|p| *p > 0.0) {
-                by_id.entry(item_id.to_string()).or_default().push(per);
+                by_id.entry(item_id.to_string()).or_default().push((per, stock / item_amt));
             }
         }
     }
     let mut out = std::collections::HashMap::new();
-    for (id, mut prices) in by_id {
-        prices.sort_by(|a, b| a.partial_cmp(b)
-            .unwrap_or(std::cmp::Ordering::Equal));
-        while prices.len() >= 3 && prices[0] < 0.35 * prices[2] {
-            prices.remove(0);
-        }
-        if let Some(pick) = prices.get(2).or_else(|| prices.first()) {
-            out.insert(id, *pick);
+    for (id, offers) in by_id {
+        if let Some(pick) = pick_cluster_price(offers, rates.get(&id).copied()) {
+            out.insert(id, pick);
         }
     }
     out
@@ -1598,6 +1626,15 @@ pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>,
     // poe.ninja primaryValue is Divine per unit at every magnitude:
     // Omen 0.218 Divine displays as ~66 Exalted, never 1 Divine.
     if let Some(per) = ninja_divine.filter(|p| *p > 0.0) {
+        // Official cluster wins inside the sanity band
+        // (Medved's Saga 5 Chaos x20 = 65 Exalted, in-game 66,
+        // poe.ninja stale at 85). No cluster, poe.ninja stays.
+        let offers: Vec<(f64, f64)> = listings.iter()
+            .filter(|l| l.price_divine > 0.0 && l.stock >= l.bulk_want.max(1.0))
+            .map(|l| (l.price_divine, l.stock)).collect();
+        if let Some(cluster) = pick_cluster_price(offers, Some(per)) {
+            return currency_display_price(cluster, divine_in_exalted);
+        }
         return currency_display_price(per, divine_in_exalted);
     }
     // No ninja value: third cheapest exact per-unit offer after
@@ -1632,7 +1669,14 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
             crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
             if !listings.is_empty() {
                 let ninja = rates.get(&id).copied();
-                let price = currency_unit_price(&listings, ninja, divine_in_exalted);
+                // Full response cluster first: listings truncate
+                // to 20 Divine-first rows, which would hide the
+                // real 5-Chaos Medved's Saga cluster entirely.
+                let cluster = parse_exchange_unit_prices(v, divine_in_exalted,
+                    chaos_per_divine, &rates).get(&id).copied();
+                let price = cluster
+                    .and_then(|per| currency_display_price(per, divine_in_exalted))
+                    .or_else(|| currency_unit_price(&listings, ninja, divine_in_exalted));
                 // No data/static fetch here: it blocked currency
                 // checks for seconds. Icon thread resolves art.
                 let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
@@ -2281,6 +2325,29 @@ mod waystone_currency_tests {
             &CurrencyRates::new());
         let exalted = prices["prismatic-alloy"] * 312.0;
         assert!((exalted - 12.73).abs() < 0.05, "{exalted}");
+    }
+
+    #[test] fn medveds_saga_cluster_beats_stale_ninja() {
+        // Live 2026-12-25: in-game 66 Exalted, app 85 from
+        // poe.ninja 0.2702 Divine x 314.6. Official bulk offers:
+        // ten 1-Chaos baits, exalted 50/55/60 few, twenty real
+        // 5-Chaos offers. 5 Chaos = 5/24.26 Divine = 64.8
+        // Exalted, the cluster prices it, never bait, never 85.
+        let offer = |amt: f64, cur: &str| json!({"listing":{"offers":[
+            {"exchange":{"currency":cur,"amount":amt},
+             "item":{"currency":"medveds-saga","amount":1,"stock":2}}]}});
+        let mut result = serde_json::Map::new();
+        for i in 0..10 { result.insert(format!("bait{i}"), offer(1.0, "chaos")); }
+        for (i, amt) in [50.0, 50.0, 55.0, 60.0].iter().enumerate() {
+            result.insert(format!("ex{i}"), offer(*amt, "exalted"));
+        }
+        for i in 0..20 { result.insert(format!("real{i}"), offer(5.0, "chaos")); }
+        for i in 0..10 { result.insert(format!("div{i}"), offer(1.0, "divine")); }
+        let v = json!({"result": result});
+        let rates = CurrencyRates::from([("medveds-saga".to_string(), 0.2702)]);
+        let prices = parse_exchange_unit_prices(&v, 314.6, 24.26, &rates);
+        let exalted = prices["medveds-saga"] * 314.6;
+        assert!((exalted - 64.8).abs() < 0.5, "{exalted}");
     }
     #[test] fn uncut_gems_route_exchange_by_level() {
         for (name, level, id) in [
