@@ -3252,7 +3252,7 @@ impl App {
             // at the edge, one row whenever everything fits.
             ui.add_space(8.0);
             enum HeaderLabel {
-                Chip(String, egui::Color32),
+                Chip(Option<String>, String, egui::Color32),
                 Sockets,
                 Rune(Option<usize>, Option<egui::TextureHandle>, bool),
             }
@@ -3262,7 +3262,7 @@ impl App {
                 // item name (Leonardo screenshot: Magic name
                 // blue, Magic label still yellow).
                 header_labels.push(HeaderLabel::Chip(
-                    item.rarity.clone(),
+                    None, item.rarity.clone(),
                     col(d::rarity_name_color(&item.rarity))));
             }
             if item.unidentified {
@@ -3271,20 +3271,20 @@ impl App {
                     None => "Unidentified".into(),
                 };
                 header_labels.push(HeaderLabel::Chip(
-                    v, col(d::CHIP_CORRUPT_COLOR)));
+                    None, v, col(d::CHIP_CORRUPT_COLOR)));
             } else {
                 header_labels.push(HeaderLabel::Chip(
-                    "Identified".into(), col(d::CHIP_COLOR)));
+                    None, "Identified".into(), col(d::CHIP_COLOR)));
             }
             if item.twice_corrupted {
                 header_labels.push(HeaderLabel::Chip(
-                    "Twice Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
+                    None, "Twice Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
             } else if item.corrupted {
                 header_labels.push(HeaderLabel::Chip(
-                    "Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
+                    None, "Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
             } else {
                 header_labels.push(HeaderLabel::Chip(
-                    "Not Corrupted".into(), col(d::CHIP_COLOR)));
+                    None, "Not Corrupted".into(), col(d::CHIP_COLOR)));
             }
             if item.veiled_count > 0 {
                 // Unrevealed desecrated placeholder, green
@@ -3292,7 +3292,7 @@ impl App {
                 // search filter is desecrated=true, so the
                 // label says Desecrated, not Veiled).
                 header_labels.push(HeaderLabel::Chip(
-                    format!("Desecrated {}", item.veiled_count),
+                    None, format!("Desecrated {}", item.veiled_count),
                     egui::Color32::from_rgb(0x7e, 0xe2, 0xa0)));
             }
             if supports_sockets {
@@ -3328,10 +3328,46 @@ impl App {
                     shown += 1;
                 }
             }
+            // Property tags (Spirit, defences, waystone tier,
+            // desecrated/mirrored/sanctified state) live in the
+            // same header label packing, never a separate band
+            // with an HR above it eating vertical space
+            // (Leonardo: Spirit tag had a line over it and
+            // pushed listings down). Same chip design, wraps
+            // whole to the next row when it does not fit.
+            if let Some(t) = item.waystone_tier {
+                header_labels.push(HeaderLabel::Chip(
+                    Some("Waystone Tier: ".into()), t.to_string(),
+                    col(d::CHIP_HOT_COLOR)));
+            }
+            if item.desecrated_item && item.veiled_count == 0 {
+                header_labels.push(HeaderLabel::Chip(
+                    None, "Desecrated".into(), col(d::CHIP_COLOR)));
+            }
+            if item.mirrored {
+                header_labels.push(HeaderLabel::Chip(
+                    None, "Mirrored".into(), col(d::CHIP_COLOR)));
+            }
+            if item.sanctified {
+                header_labels.push(HeaderLabel::Chip(
+                    None, "Sanctified".into(), col(d::CHIP_COLOR)));
+            }
+            for prop in &item.properties {
+                if is_waystone && !prop.name.contains("Revives") { continue; }
+                let q20 = prop.at_quality_20_from(item.quality);
+                let text = if is_waystone || item.quality.unwrap_or(0) >= 20 {
+                    format!("{:.0}", prop.value)
+                } else {
+                    format!("{:.0} (Q20% {:.0})", prop.value, q20)
+                };
+                header_labels.push(HeaderLabel::Chip(
+                    Some(format!("{}: ", prop.name)), text,
+                    col(d::CHIP_COLOR)));
+            }
             let labels_avail = total - d::ITEM_PADDING * 2.0;
             let label_widths: Vec<f32> = header_labels.iter().map(|l| match l {
-                HeaderLabel::Chip(text, color) =>
-                    chip_width(ui, None, text, *color),
+                HeaderLabel::Chip(label, text, color) =>
+                    chip_width(ui, label.as_deref(), text, *color),
                 HeaderLabel::Sockets => ui.painter().layout(
                     "Sockets:".to_string(), inter(d::CHIP_FONT_SIZE),
                     col(d::CHIP_COLOR), f32::INFINITY).size().x
@@ -3352,8 +3388,8 @@ impl App {
                     ui.set_min_height(d::HEADER_LABEL_ROW_H);
                     for &i in row {
                         match &header_labels[i] {
-                            HeaderLabel::Chip(text, color) =>
-                                chip(ui, None, text, *color),
+                            HeaderLabel::Chip(label, text, color) =>
+                                chip(ui, label.as_deref(), text, *color),
                             HeaderLabel::Sockets => {
                                 // Click the number and type the
                                 // minimum, like EE2 Sockets: 2.
@@ -3488,63 +3524,6 @@ impl App {
             lock_state(&self.state).item = Some(edited);
             self.filters_dirty = true;
         }
-        // .props chips only for extra properties; category line
-        // covers the rest. Chips are measured and packed into
-        // rows first: the last chip that would overflow wraps
-        // whole to the next row, never clips (Evasion Rating).
-        // Waystone compact (approved preview): one chip row,
-        // tier, corrupted and revives only. Item level already
-        // sits in the subtitle and the pseudo stats below carry
-        // rarity/effectiveness/drop chance, so repeating them
-        // as Q20 chips only pushed the prices off screen.
-        if !item.properties.is_empty() || item.waystone_tier.is_some()
-            || (item.desecrated_item && item.veiled_count == 0)
-            || item.mirrored || item.sanctified {
-            band(ui, col(d::PROPS_BG), d::PROPS_PADDING_X, d::PROPS_PADDING_Y,
-             Some(col(d::PROPS_BORDER_TOP)), |ui| {
-            let avail = total - d::PROPS_PADDING_X * 2.0;
-            ui.set_width(avail);
-            let mut chips: Vec<(Option<String>, String, egui::Color32)> = Vec::new();
-            if let Some(t) = item.waystone_tier {
-                chips.push((Some("Waystone Tier: ".into()), t.to_string(), col(d::CHIP_HOT_COLOR)));
-            }
-            // Forgemark/Bloodmark/fractured are not labels
-            // (EE2, Leonardo): source shows as mod color/icon.
-            // Header already says Desecrated N for an
-            // unrevealed placeholder, never duplicated here.
-            if item.desecrated_item && item.veiled_count == 0 { chips.push((None, "Desecrated".into(), col(d::CHIP_COLOR))); }
-            if item.mirrored { chips.push((None, "Mirrored".into(), col(d::CHIP_COLOR))); }
-            if item.sanctified { chips.push((None, "Sanctified".into(), col(d::CHIP_COLOR))); }
-            // Rarity, identified/unidentified and corrupted
-            // labels live in the header, never duplicated here.
-            for prop in &item.properties {
-                if is_waystone && !prop.name.contains("Revives") { continue; }
-                // Already Q20: the value IS the Q20 value, never
-                // 841 (Q20% 1009) on an ES841 Q20 body. Waystone
-                // revives never show a Q20 projection.
-                let q20 = prop.at_quality_20_from(item.quality);
-                let text = if is_waystone || item.quality.unwrap_or(0) >= 20 {
-                    format!("{:.0}", prop.value)
-                } else {
-                    format!("{:.0} (Q20% {:.0})", prop.value, q20)
-                };
-                chips.push((Some(format!("{}: ", prop.name)), text,
-                    col(d::CHIP_COLOR)));
-            }
-            let widths: Vec<f32> = chips.iter()
-                .map(|(l, v, c)| chip_width(ui, l.as_deref(), v, *c)).collect();
-            let rows = vaal_core::overlay::pack_chip_rows(&widths, avail, d::PROPS_GAP);
-            for (ri, row) in rows.iter().enumerate() {
-                if ri > 0 { ui.add_space(d::PROPS_GAP); }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(d::PROPS_GAP, 0.0);
-                    for &i in row {
-                        let (l, v, c) = &chips[i];
-                        chip(ui, l.as_deref(), v, *c);
-                    }
-                });
-            }
-        }); }
         // .panel Item modifiers, single column full width.
         let mut editing_filter = false;
         let item_ptr = Arc::as_ptr(item) as usize;

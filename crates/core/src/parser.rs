@@ -573,7 +573,12 @@ pub fn parse_item(text: &str) -> Item {
                 continue;
             }
             if let Some(v) = line.strip_prefix("Sockets:") {
-                item.sockets = v.matches('S').count() as u32; continue;
+                // "Sockets: S S" identified, "Sockets: 1" on an
+                // unidentified sceptre (EE2 chip Sockets: 1,
+                // ours read 0, Leonardo 2026-12-25).
+                item.sockets = v.trim().parse::<u32>()
+                    .unwrap_or_else(|_| v.matches('S').count() as u32);
+                continue;
             }
             if line == "Unidentified" || (line.starts_with("Unidentified (Tier ")
                 && line.ends_with(')')) {
@@ -1081,6 +1086,15 @@ pub fn parse_item(text: &str) -> Item {
                 item.name = item.base.clone();
             }
         }
+    }
+    // Unidentified non-unique: the granted skill is the one
+    // known stat EE2 checks (Rattling Sceptre tier 2, Level 19
+    // Skeletal Warrior Minion checked, 5687 matched; ours left
+    // it unchecked and exact-base tier search matched 1).
+    // Identified items keep the differential unchecked rule.
+    if item.unidentified && item.rarity != "Unique"
+        && item.grants_skill.is_some() {
+        item.grants_skill_enabled = true;
     }
     if item.base.is_empty() { item.base = item.item_class.clone(); }
     if item.waystone_tier.is_none() {
