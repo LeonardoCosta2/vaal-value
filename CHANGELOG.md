@@ -1,3 +1,6 @@
+## 0.4.44
+- Verisium black screen fixed (Leonardo screenshot 2026-12-25, Alt+E panel all black). PC log proof: 19:48:01Z win32 show rect 1074,0,1674,1432, OCR read the pillar, 6 rewards recognized at 19:48:02Z, no panic, yet nothing painted. Race: the temporary capture hide used the real close path, whose OVERLAY_FORCE_HIDE could land in a UI frame after the Alt+E event set overlay.visible=true; the after-capture show then revealed the HWND while app_surface_visible() stayed false, so update() returned early forever. Capture hide is now SW_HIDE only, never a close, and the expedition worker wakes the UI when intermediate/final rewards and icons land.
+
 ## 0.4.40
 - Unrevealed desecrated label renamed (Leonardo: the search filter is desecrated=true, so calling it Veiled made no sense). The green header label now reads Desecrated N with the placeholder count, and the lower Desecrated chip no longer duplicates it on the same item.
 

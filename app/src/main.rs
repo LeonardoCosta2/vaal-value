@@ -755,13 +755,21 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             };
             let finish = |state: &Arc<Mutex<CheckState>>, rewards: Vec<vaal_core::expedition::PillarReward>, status: String| {
                 if !is_current(state, generation) { return; }
-                let mut s = lock_state(state);
-                s.checking = false;
-                s.checked_at_unix = now_unix();
-                s.expedition = Some(Arc::new(ExpeditionState {
-                    rewards, checking: false, status: status.clone(),
-                }));
-                s.status = status;
+                {
+                    let mut s = lock_state(state);
+                    s.checking = false;
+                    s.checked_at_unix = now_unix();
+                    s.expedition = Some(Arc::new(ExpeditionState {
+                        rewards, checking: false, status: status.clone(),
+                    }));
+                    s.status = status;
+                }
+                // Worker state alone never paints: if the
+                // checking repaint chain ended while the HWND
+                // was capture-hidden, the shown window stayed
+                // black with rewards already in state
+                // (Leonardo Verisium screenshot 2026-12-25).
+                wake_ui();
             };
             // Capture with only the game on screen. Our own
             // overlay from the previous scan covered the pillar
@@ -776,7 +784,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // hide, settle, capture, always show path.
             let capture_ocr = || -> Result<String, String> {
                 #[cfg(windows)]
-                if win32_hide("expedition before capture") {
+                if win32_hide_for_capture("expedition before capture") {
                     std::thread::sleep(std::time::Duration::from_millis(70));
                 }
                 let shot = capture_foreground_bmp();
@@ -830,6 +838,8 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                     status: "Checking live prices...".into(),
                 }));
                 s.status = "Checking live prices...".into();
+                drop(s);
+                wake_ui();
             }
             // Alloys and other stackables poe.ninja does not
             // carry showed price unavailable (Leonardo pillar
@@ -909,6 +919,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                             });
                         if let Some(bytes) = bytes {
                             insert_bounded(&mut lock_state(&st).currency_images, id, bytes);
+                            wake_ui();
                         }
                     });
                 }
@@ -926,12 +937,15 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         }));
         if result.is_err() {
             log("expedition thread panicked, recovered");
-            let mut s = lock_state(&state2);
-            s.checking = false;
-            s.expedition = Some(Arc::new(ExpeditionState {
-                rewards: Vec::new(), checking: false,
-                status: "Expedition scan failed internally, see log. Press Alt+E again.".into(),
-            }));
+            {
+                let mut s = lock_state(&state2);
+                s.checking = false;
+                s.expedition = Some(Arc::new(ExpeditionState {
+                    rewards: Vec::new(), checking: false,
+                    status: "Expedition scan failed internally, see log. Press Alt+E again.".into(),
+                }));
+            }
+            wake_ui();
         }
     });
 }
@@ -7458,6 +7472,55 @@ fn win32_hide(reason: &str) -> bool {
 #[cfg(not(windows))]
 fn win32_hide(_reason: &str) -> bool { false }
 
+/// Wake the UI from a worker thread after it lands new
+/// state. Checking frames repaint at 4fps, but that chain
+/// only exists while a frame ran with checking=true; a
+/// result landing after it ended must paint by itself.
+#[cfg(windows)]
+fn wake_ui() {
+    if let Ok(st) = hook_state().lock() {
+        if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+    }
+}
+#[cfg(not(windows))]
+fn wake_ui() {}
+
+/// Temporary HWND hide for the Alt+E screenshot only.
+/// This is NOT a close: it must not set OVERLAY_FORCE_HIDE
+/// or sync the eframe viewport invisible. Leonardo log
+/// 2026-12-25 19:48:01Z: show rect 1074,0,1674,1432 and
+/// 6 rewards recognized, yet the panel was a black screen.
+/// Race: the UI event set overlay.visible=true, then the
+/// capture hide's FORCE_HIDE landed in a later frame and
+/// hid the overlay in UI state, then win32_show revealed
+/// the HWND while app_surface_visible() stayed false, so
+/// update() returned early forever and nothing painted.
+/// SW_HIDE alone keeps the panel out of the screenshot
+/// while UI visibility state survives to the show.
+#[cfg(windows)]
+fn win32_hide_for_capture(reason: &str) -> bool {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+    }
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() {
+        log(&format!("win32 hide for capture ({reason}): no HWND"));
+        return false;
+    }
+    unsafe {
+        let was_visible = IsWindowVisible(hwnd) != 0;
+        ShowWindow(hwnd, 0); // SW_HIDE, capture only
+        log(&format!("win32 hide for capture ({reason}): was_visible={was_visible}"));
+        was_visible
+    }
+}
+#[cfg(not(windows))]
+fn win32_hide_for_capture(_reason: &str) -> bool { false }
+
 /// Action dispatch from the input thread. Showing the window and
 /// starting work must not wait for the hidden UI to wake: shared
 /// state is set first, Win32 show second, UI sync event last.
@@ -8573,6 +8636,26 @@ mod embedded_icon_tests {
         // stopped the reveal frame; off-screen visible only.
         assert!(src.contains("win32_offscreen_for_settings(\"settings open clear stale frame\")"));
         assert!(!src.contains(concat!("win32_hide(\"settings open", " clear stale frame\")")));
+    }
+
+    #[test] fn expedition_capture_hide_never_closes_ui_surface() {
+        // Leonardo Verisium black screen 2026-12-25: log
+        // 19:48:01Z show rect 1074,0,1674,1432, 6 rewards
+        // recognized, panel black. The capture hide used
+        // win32_hide, whose OVERLAY_FORCE_HIDE could land
+        // in a UI frame after the Alt+E event set
+        // overlay.visible=true; win32_show then revealed
+        // the HWND while app_surface_visible() was false,
+        // so update() returned early and nothing painted.
+        // Capture hide is SW_HIDE only, and the worker
+        // wakes the UI when rewards land.
+        let src = include_str!("main.rs");
+        assert!(src.contains(
+            "win32_hide_for_capture(\"expedition before capture\")"));
+        assert!(!src.contains(concat!(
+            "win32_hide(\"expedition", " before capture\")")));
+        assert!(src.contains("fn win32_hide_for_capture"));
+        assert!(src.contains("wake_ui();"));
     }
 
     #[test] fn scroll_snapshot_is_pointer_clone_and_list_virtualized() {
