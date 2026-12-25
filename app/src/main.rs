@@ -3272,9 +3272,12 @@ impl App {
                     "Not Corrupted".into(), col(d::CHIP_COLOR)));
             }
             if item.veiled_count > 0 {
-                // EE2 Veiled: 1 chip, green like desecrated.
+                // Unrevealed desecrated placeholder, green
+                // Desecrated N label (Leonardo rename: the
+                // search filter is desecrated=true, so the
+                // label says Desecrated, not Veiled).
                 header_labels.push(HeaderLabel::Chip(
-                    format!("Veiled {}", item.veiled_count),
+                    format!("Desecrated {}", item.veiled_count),
                     egui::Color32::from_rgb(0x7e, 0xe2, 0xa0)));
             }
             if supports_sockets {
@@ -3476,7 +3479,8 @@ impl App {
         // rarity/effectiveness/drop chance, so repeating them
         // as Q20 chips only pushed the prices off screen.
         if !item.properties.is_empty() || item.waystone_tier.is_some()
-            || item.desecrated_item || item.mirrored || item.sanctified {
+            || (item.desecrated_item && item.veiled_count == 0)
+            || item.mirrored || item.sanctified {
             band(ui, col(d::PROPS_BG), d::PROPS_PADDING_X, d::PROPS_PADDING_Y,
              Some(col(d::PROPS_BORDER_TOP)), |ui| {
             let avail = total - d::PROPS_PADDING_X * 2.0;
@@ -3487,7 +3491,9 @@ impl App {
             }
             // Forgemark/Bloodmark/fractured are not labels
             // (EE2, Leonardo): source shows as mod color/icon.
-            if item.desecrated_item { chips.push((None, "Desecrated".into(), col(d::CHIP_COLOR))); }
+            // Header already says Desecrated N for an
+            // unrevealed placeholder, never duplicated here.
+            if item.desecrated_item && item.veiled_count == 0 { chips.push((None, "Desecrated".into(), col(d::CHIP_COLOR))); }
             if item.mirrored { chips.push((None, "Mirrored".into(), col(d::CHIP_COLOR))); }
             if item.sanctified { chips.push((None, "Sanctified".into(), col(d::CHIP_COLOR))); }
             // Rarity, identified/unidentified and corrupted
@@ -8606,6 +8612,12 @@ mod embedded_icon_tests {
         assert!(src.contains("rune_toggle = Some(idx);"));
         assert!(!src.contains(concat!("Runes: one row ", "side by side")));
         assert!(!src.contains(concat!("\"Sockets ", "min\"")));
+        // Unrevealed placeholder label renamed Desecrated N
+        // (search filter is desecrated=true), never Veiled,
+        // and the lower Desecrated chip never duplicates it.
+        assert!(src.contains("format!(\"Desecrated {}\", item.veiled_count)"));
+        assert!(!src.contains(concat!("format!(\"Veiled ", "{}\", item.veiled_count)")));
+        assert!(src.contains("item.desecrated_item && item.veiled_count == 0"));
     }
 
     #[test] fn money_text_centers_visible_glyphs_not_line_box() {

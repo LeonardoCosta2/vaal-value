@@ -1,3 +1,6 @@
+## 0.4.40
+- Unrevealed desecrated label renamed (Leonardo: the search filter is desecrated=true, so calling it Veiled made no sense). The green header label now reads Desecrated N with the placeholder count, and the lower Desecrated chip no longer duplicates it on the same item.
+
 ## 0.4.39
 - Veiled search filter corrected (Leonardo screenshot: Ghoul Cry still 0 matched on v0.4.38 against EE2 matched 2). Live official trade proof with the same 5 stats: misc veiled=true matched 0 and pseudo unrevealed matched 0, misc desecrated=true matched exactly the 2 EE2 listings. The unrevealed desecrated placeholder now searches desecrated=true; the green Veiled N label stays.
 
