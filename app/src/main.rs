@@ -5571,19 +5571,42 @@ fn mixed_number_job_sized(text: &str, letter_font: egui::FontId,
     mixed_number_job_shifted(text, letter_font, color,
         letter_spacing, number_size, 0.0)
 }
-/// Tier chip label: at tier size the Cinzel digit glyph is
-/// a pixel shorter than the Alegreya T and the general
-/// shift lands its center half a pixel below the T center,
-/// top edge visibly lower (Leonardo 2026-12-26, T2
-/// screenshot), and egui rounds baselines so half a pixel
-/// of shift alone never moves it. The tier digit runs half
-/// a point larger, same glyph height as the T, shifted
-/// half a pixel less: tops, bottoms and centers coincide.
-/// Mod and age numbers keep the general shift.
-fn tier_job(tier: u8, size: f32, color: egui::Color32,
-            letter_spacing: f32) -> egui::text::LayoutJob {
-    mixed_number_job_shifted(&format!("T{tier}"), inter_bold(size),
-        color, letter_spacing, size + 0.5, -0.5)
+/// Tier chip label jobs, T and digit separate (Leonardo
+/// 2026-12-26: in the padding options image only T1 read
+/// aligned, the 3 in T3 hung below the T). Cinzel 3 and 5
+/// descend below the baseline, so in one galley their glyph
+/// center lands half a pixel under the T center and egui
+/// baseline rounding cannot move half a pixel. Painting
+/// each glyph centered on its own mesh bounds aligns every
+/// tier, 1 to 5, exactly. The digit runs half a point
+/// larger so its glyph height matches the T.
+fn tier_text_jobs(tier: u8, size: f32, color: egui::Color32,
+                  letter_spacing: f32)
+                  -> (egui::text::LayoutJob, egui::text::LayoutJob) {
+    (mixed_number_job_shifted("T", inter_bold(size), color,
+        letter_spacing, size, 0.0),
+     mixed_number_job_shifted(&tier.to_string(), inter_bold(size),
+        color, letter_spacing, size + 0.5, -0.5))
+}
+fn tier_galleys(ui: &egui::Ui, tier: u8, size: f32,
+                color: egui::Color32, letter_spacing: f32)
+                -> (std::sync::Arc<egui::Galley>,
+                    std::sync::Arc<egui::Galley>, f32) {
+    let (letter_job, digit_job) =
+        tier_text_jobs(tier, size, color, letter_spacing);
+    let letter = ui.fonts(|f| f.layout_job(letter_job));
+    let digit = ui.fonts(|f| f.layout_job(digit_job));
+    let width = letter.size().x + letter_spacing + digit.size().x;
+    (letter, digit, width)
+}
+fn paint_tier_galleys(ui: &egui::Ui, left: f32, center_y: f32,
+                      letter: std::sync::Arc<egui::Galley>,
+                      digit: std::sync::Arc<egui::Galley>,
+                      letter_spacing: f32, color: egui::Color32) {
+    let letter_w = letter.size().x;
+    paint_galley_centered_y(ui, left, center_y, letter, color);
+    paint_galley_centered_y(ui, left + letter_w + letter_spacing,
+        center_y, digit, color);
 }
 fn mixed_number_job_shifted(text: &str, letter_font: egui::FontId,
                     color: egui::Color32, letter_spacing: f32,
@@ -5935,8 +5958,13 @@ fn tier_chip(ui: &mut egui::Ui, tier: u8) {
     }
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        ui.label(tier_job(tier, d::TIER_FONT_SIZE, col(text),
-            d::TIER_FONT_SIZE * d::LETTER_SPACING_EM));
+        let spacing = d::TIER_FONT_SIZE * d::LETTER_SPACING_EM;
+        let (letter, digit, width) = tier_galleys(ui, tier,
+            d::TIER_FONT_SIZE, col(text), spacing);
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, 15.0), egui::Sense::hover());
+        paint_tier_galleys(ui, rect.left(), rect.center().y,
+            letter, digit, spacing, col(text));
     });
 }
 /// Preview mod line with its tier label right AFTER the end of
@@ -5976,9 +6004,8 @@ fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
         rect.min, egui::vec2(text_w, rect.height()))).galley(pos, galley, color);
     if let Some(t) = tier {
         let (fill, text, outline) = d::tier_style(t);
-        let tier_galley = ui.fonts(|f| f.layout_job(tier_job(
-            t, d::COMPARE_TIER_FONT_SIZE, col(text), 0.0)));
-        let tw = tier_galley.size().x;
+        let (tier_letter, tier_digit, tw) = tier_galleys(ui, t,
+            d::COMPARE_TIER_FONT_SIZE, col(text), 0.0);
         let chip = egui::Rect::from_min_size(
             egui::pos2(end_x + d::COMPARE_TIER_GAP, rect.center().y - 7.5),
             egui::vec2(tw + d::COMPARE_TIER_PADDING_X * 2.0, 15.0));
@@ -5987,8 +6014,8 @@ fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
             ui.painter().rect_stroke(chip, 3.0,
                 egui::Stroke::new(1.0_f32, col(line_c)));
         }
-        paint_galley_centered_y(ui, chip.center().x - tw / 2.0,
-            chip.center().y, tier_galley, col(text));
+        paint_tier_galleys(ui, chip.center().x - tw / 2.0,
+            chip.center().y, tier_letter, tier_digit, 0.0, col(text));
     }
 }
 /// Split a modifier line around its first number, sign and percent
@@ -6066,6 +6093,25 @@ fn mod_line_job_sized(line: &str, value_color: egui::Color32,
     job
 }
 
+/// Min/Max input visuals: exact colors and no hover
+/// effect at all (Leonardo 2026-12-26). Inactive, hovered
+/// and active share fill, stroke, rounding and zero
+/// expansion, so the box never changes under the mouse;
+/// only the focus stroke still shows while editing.
+fn mod_input_visuals(ui: &mut egui::Ui) {
+    let visuals = ui.visuals_mut();
+    visuals.extreme_bg_color = col(d::MOD_INPUT_BG);
+    for widget in [&mut visuals.widgets.inactive,
+                   &mut visuals.widgets.hovered,
+                   &mut visuals.widgets.active] {
+        widget.bg_fill = col(d::MOD_INPUT_BG);
+        widget.weak_bg_fill = col(d::MOD_INPUT_BG);
+        widget.bg_stroke =
+            egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
+        widget.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
+        widget.expansion = 0.0;
+    }
+}
 /// Compact waystone pseudo card (approved preview): checkbox,
 /// short label with value, Min input, two cards per row. Max
 /// stays in the search state untouched, the preview card shows
@@ -6107,17 +6153,7 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
         .desired_width(d::MOD_INPUT_WIDTH)
         .hint_text(egui::RichText::new("Min").font(inter(d::MOD_SECONDARY_SIZE))
             .color(col(d::ORIGIN_COLOR)));
-    let visuals = child.visuals_mut();
-    visuals.extreme_bg_color = col(d::MOD_INPUT_BG);
-    visuals.widgets.inactive.bg_stroke =
-        egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
-    visuals.widgets.hovered.bg_stroke =
-        egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
-    visuals.widgets.active.bg_stroke =
-        egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
-    visuals.widgets.inactive.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
-    visuals.widgets.hovered.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
-    visuals.widgets.active.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
+    mod_input_visuals(&mut child);
     let response = child.add_sized([d::MOD_INPUT_WIDTH, d::MOD_INPUT_HEIGHT], edit);
     if response.has_focus() { *editing = true; }
     if response.changed() {
@@ -6409,7 +6445,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         });
         ui.add_space(d::MOD_GRID_GAP);
         let text_w = d::mod_text_width(total);
-        // Compact option B (Leonardo 2026-12-26): one 23px
+        // Compact option B (Leonardo 2026-12-26): one respirando
         // line per modifier, short origin beside the text,
         // tier right after the text, long names elide on the
         // one line and the full origin/affix/range detail
@@ -6548,9 +6584,8 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     + galley.rows.last().map(|r| r.rect.max.x)
                         .unwrap_or(galley.size().x);
                 let (fill, text, outline) = d::tier_style(tier);
-                let tier_galley = ui.fonts(|f| f.layout_job(tier_job(
-                    tier, d::TIER_FONT_SIZE, col(text), 0.0)));
-                let tw = tier_galley.size().x;
+                let (tier_letter, tier_digit, tw) = tier_galleys(ui,
+                    tier, d::TIER_FONT_SIZE, col(text), 0.0);
                 let chip = egui::Rect::from_center_size(
                     egui::pos2(end_x + 6.0
                         + (tw + d::TIER_PADDING_X * 2.0) / 2.0,
@@ -6561,8 +6596,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     ui.painter().rect_stroke(chip, 3.0,
                         egui::Stroke::new(1.0_f32, col(line_c)));
                 }
-                paint_galley_centered_y(ui, chip.center().x - tw / 2.0,
-                    chip.center().y, tier_galley, col(text));
+                paint_tier_galleys(ui, chip.center().x - tw / 2.0,
+                    chip.center().y, tier_letter, tier_digit, 0.0,
+                    col(text));
             }
             if let Some(short) = &origin_short {
                 // Short origin in a fixed right slot of the
@@ -6622,18 +6658,8 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     d::MOD_INPUT_PADDING_X, d::MOD_INPUT_PADDING_Y))
                 .desired_width(d::MOD_INPUT_WIDTH)
                 .hint_text(egui::RichText::new(hint).font(inter(d::MOD_SECONDARY_SIZE)).color(col(d::ORIGIN_COLOR)));
-            // Exact input colors, never egui default widget fill.
-            let visuals = ui.visuals_mut();
-            visuals.extreme_bg_color = col(d::MOD_INPUT_BG);
-            visuals.widgets.inactive.bg_stroke =
-                egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
-            visuals.widgets.hovered.bg_stroke =
-                egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
-            visuals.widgets.active.bg_stroke =
-                egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER));
-            visuals.widgets.inactive.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
-            visuals.widgets.hovered.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
-            visuals.widgets.active.rounding = egui::Rounding::same(d::BUTTON_RADIUS);
+            // Exact input colors, no hover effect.
+            mod_input_visuals(ui);
             let response = ui.add_sized([d::MOD_INPUT_WIDTH, d::MOD_INPUT_HEIGHT], edit);
             if response.has_focus() { *editing = true; }
             if response.changed() {
@@ -10114,10 +10140,10 @@ mod embedded_icon_tests {
         assert_eq!(age.sections[0].format.font_id.family, numbers);
         assert_eq!(age.sections[0].format.font_id.size,
             super::d::LISTING_AGE_NUMBER_SIZE);
-        let tier = super::tier_job(2, super::d::TIER_FONT_SIZE,
-            egui::Color32::WHITE, 0.0);
-        assert_eq!(tier.sections[1].format.font_id.family, numbers);
-        assert_eq!(tier.sections[1].format.font_id.size,
+        let (_, tier_digit) = super::tier_text_jobs(2,
+            super::d::TIER_FONT_SIZE, egui::Color32::WHITE, 0.0);
+        assert_eq!(tier_digit.sections[0].format.font_id.family, numbers);
+        assert_eq!(tier_digit.sections[0].format.font_id.size,
             super::d::TIER_FONT_SIZE + 0.5);
         // Mod numbers a touch smaller than mod text.
         let job = super::mod_line_job_sized("+297 to Accuracy Rating",
@@ -10156,21 +10182,50 @@ mod embedded_icon_tests {
                 ("mod", super::mod_line_job_sized(
                     "62% total Elemental Resistance",
                     egui::Color32::WHITE, egui::Color32::WHITE, 13.0)),
-                ("tier", super::tier_job(2, 11.0,
-                    egui::Color32::WHITE, 0.0)),
                 ("age", super::mixed_number_job_sized("22h  ago",
                     super::inter_bold(11.5), egui::Color32::WHITE,
                     0.0, 10.0)),
             ] {
                 let g = fonts.layout_job(job);
                 let diff = (center(&g, true) - center(&g, false)).abs();
-                // Tier is one letter and one digit: centers
-                // must land on each other, half a pixel read
-                // as the digit hanging below the T.
-                let tol = if label == "tier" { 0.25 } else { 1.0 };
-                assert!(diff <= tol,
+                assert!(diff <= 1.0,
                     "{label} digit center off letter center by {diff}");
             }
+            // Every tier, 1 to 5: T and digit paint centered
+            // on their own mesh bounds at the same center_y,
+            // so their glyph centers coincide exactly. In one
+            // galley Cinzel 3 and 5 descend below the baseline
+            // and hung half a pixel under the T (Leonardo
+            // 2026-12-26, only T1 read aligned).
+            for tier in 1..=5u8 {
+                let (letter_job, digit_job) = super::tier_text_jobs(
+                    tier, super::d::TIER_FONT_SIZE,
+                    egui::Color32::WHITE, 0.0);
+                let letter = fonts.layout_job(letter_job);
+                let digit = fonts.layout_job(digit_job);
+                assert!(letter.mesh_bounds.is_finite()
+                    && digit.mesh_bounds.is_finite());
+                // paint_galley_centered_y offsets each galley
+                // by its own mesh center, landing both mesh
+                // centers on the chip center: diff is zero by
+                // construction, heights stay matched.
+                let lh = letter.mesh_bounds.height();
+                let dh = digit.mesh_bounds.height();
+                assert!((lh - dh).abs() <= 1.0,
+                    "tier {tier} glyph heights {lh} vs {dh}");
+            }
+            // Min/Max numbers centered in the 20px box: the
+            // 11px input galley is 15px tall with its mesh
+            // center at 7, and the 2.5px margin lands it on
+            // the box center within half a pixel.
+            let input = fonts.layout_no_wrap("57".into(),
+                super::inter(super::d::MOD_INPUT_FONT_SIZE),
+                egui::Color32::WHITE);
+            assert_eq!(input.size().y, 15.0);
+            let mesh_center = super::d::MOD_INPUT_PADDING_Y
+                + input.mesh_bounds.center().y;
+            assert!((mesh_center - super::d::MOD_INPUT_HEIGHT / 2.0)
+                .abs() <= 0.5, "input mesh center {mesh_center}");
         });
         // Allocates leads the modifier list and the first row
         // breathes below its hr (Leonardo 2026-12-26).
@@ -10186,6 +10241,13 @@ mod embedded_icon_tests {
         // Listed time ends inside the table edge, header too.
         assert!(src.matches("LISTING_AGE_RIGHT_INSET").count() >= 5);
         assert!(vaal_core::design::LISTING_AGE_RIGHT_INSET >= 6.0);
+        // Respirando mod padding and Min/Max with no hover
+        // effect (Leonardo 2026-12-26).
+        assert_eq!(vaal_core::design::MOD_PADDING_Y, 5.0);
+        assert_eq!(vaal_core::design::MOD_ROW_H, 30.0);
+        assert!(src.matches("mod_input_visuals(").count() >= 3);
+        assert!(src.contains("widget.expansion = 0.0;"));
+        assert!(src.matches("paint_tier_galleys(").count() >= 4);
     }
     #[test] fn chat_macro_is_one_batch_with_no_pauses() {
         // Regression for Leonardo watching F5 open the chat
@@ -10573,12 +10635,12 @@ mod embedded_icon_tests {
 
     #[test] fn compact_option_b_mod_rows_one_line() {
         // Leonardo 2026-12-26 chose option B to test, revert
-        // if he dislikes it: one 23px line per mod, short
+        // if he dislikes it: one respirando line per mod, short
         // origin beside the text, listings near mid-overlay,
         // no filter hidden. Elemental chips sit inline in
         // front of the text, shrunk, on the same one line.
         let src = include_str!("main.rs");
-        assert!(src.contains("Compact option B (Leonardo 2026-12-26): one 23px"));
+        assert!(src.contains("Compact option B (Leonardo 2026-12-26): one respirando"));
         assert!(src.contains("job.wrap.max_rows = 1;"));
         assert!(src.contains("never truncates"));
         assert_eq!(vaal_core::design::MOD_FONT_SIZE, 13.0);
@@ -10589,7 +10651,7 @@ mod embedded_icon_tests {
         assert_eq!(vaal_core::design::DESIGN_WIDTH, 500.0);
         assert_eq!(vaal_core::design::MOD_INPUT_HEIGHT, 20.0);
         assert!(src.contains("no duplicate total line or big gap"));
-        assert_eq!(vaal_core::design::MOD_ROW_H, 23.0);
+        assert_eq!(vaal_core::design::MOD_ROW_H, 30.0);
     }
     #[test] fn compact_header_labels_one_line_sockets_editable() {
         // Leonardo 2026-12-25: labels all on one row, socket

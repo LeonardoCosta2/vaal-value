@@ -282,7 +282,10 @@ pub const MOD_GRID_INPUT_COL: f32 = 30.0;
 pub const MOD_GRID_GAP: f32 = 6.0;
 /// Fixed roomy tier column, long mod names never squeeze T1.
 pub const MOD_TIER_COL: f32 = 0.0;
-pub const MOD_PADDING_Y: f32 = 1.5;
+/// Respirando padding (Leonardo 2026-12-26 chose it over
+/// the tighter options): 5px above and below every mod, so
+/// neighbouring mods sit 10px apart and never read glued.
+pub const MOD_PADDING_Y: f32 = 5.0;
 /// Extra breathing room below the first modifier hr, so the
 /// first mod is not glued to the divider (Leonardo
 /// 2026-12-26). First row only, listings move down just this.
@@ -292,8 +295,9 @@ pub const FIRST_MOD_TOP_GAP: f32 = 6.0;
 pub const MOD_MARGIN_BOTTOM: f32 = 0.0;
 /// Compact option B (Leonardo 2026-12-26): one short line
 /// per modifier, short origin beside the text, so listings
-/// start near the middle of the overlay. Padding above and
-/// below plus the low Min/Max inputs sum to this height;
+/// start near the middle of the overlay, with the respirando
+/// padding he chose after seeing the options. Padding above
+/// and below plus the low Min/Max inputs sum to this height;
 /// the inputs were too tall at 24px (Leonardo screenshot).
 pub const MOD_ROW_H: f32 = MOD_PADDING_Y * 2.0 + MOD_INPUT_HEIGHT;
 /// Range text ("range 33 to 40") sits after Prefix/Suffix, whose
@@ -364,7 +368,11 @@ pub const MOD_INPUT_HEIGHT: f32 = 20.0; // low Min/Max boxes (Leonardo)
 pub const MOD_INPUT_BG: Rgb = (0x15, 0x1d, 0x2b);
 pub const MOD_INPUT_BORDER: Rgb = (0x50, 0x52, 0x5e);
 pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
-pub const MOD_INPUT_PADDING_Y: f32 = 1.0;
+/// Centers the 15px input galley in the 20px box: egui
+/// TextEdit top-aligns its galley inside the margin, so at
+/// 1px the numbers sat 2px above the box center (Leonardo
+/// 2026-12-26). (20 - 15) / 2 lands them centered.
+pub const MOD_INPUT_PADDING_Y: f32 = 2.5;
 pub const MOD_INPUT_PADDING_X: f32 = 3.0;
 pub const MOD_INPUT_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
 /// Elemental DPS Any/Fire/Cold/Lightning chips sit inline in
@@ -676,19 +684,22 @@ mod tests {
         assert_eq!(ELEMENTAL_CHIP_FONT_SIZE, 9.0);
     }
     #[test] fn compact_option_b_rows() {
-        // One 23px line per mod (low 20px Min/Max boxes),
-        // listings row 28px, header chips one 22px row:
-        // listings start near mid-screen.
+        // One respirando line per mod: 5px padding above and
+        // below the low 20px Min/Max boxes, mods 10px apart,
+        // listings row 28px, header chips one 22px row.
         assert_eq!(MOD_INPUT_HEIGHT, 20.0);
-        assert_eq!(MOD_ROW_H, 23.0);
+        assert_eq!(MOD_PADDING_Y, 5.0);
+        assert_eq!(MOD_ROW_H, 30.0);
+        // Input galley centered in its box, never top-glued.
+        assert_eq!(MOD_INPUT_PADDING_Y * 2.0 + 15.0, MOD_INPUT_HEIGHT);
         assert_eq!(TIER_FONT_SIZE, 11.0);
         assert!(TOOLTIP_PADDING_X >= 12.0 && TOOLTIP_PADDING_Y >= 10.0);
         assert_eq!(LISTING_PADDING_Y * 2.0 + LISTING_ICON_SIZE, 28.0);
         assert_eq!(HEADER_LABEL_ROW_H, 22.0);
         assert!(TOP_PADDING_Y * 2.0 + TOP_ORB_SIZE <= 40.0);
-        // Eight mods save over 180px against the old two-line
-        // ~50px rows, enough to pull listings to mid-overlay.
-        assert!(8.0 * (50.0 - MOD_ROW_H) > 180.0);
+        // Eight mods still save 160px against the old
+        // two-line ~50px rows, listings near mid-overlay.
+        assert!(8.0 * (50.0 - MOD_ROW_H) >= 160.0);
     }
     #[test] fn default_mod_text_is_f5f5f5() {
         assert_eq!(MOD_LINE_COLOR, (0xf5, 0xf5, 0xf5));
