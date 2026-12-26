@@ -1838,7 +1838,7 @@ fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Respo
         p.add(egui::Shape::line(pts, stroke));
     }
     p.circle_stroke(c, 3.0 * k, stroke);
-    resp
+    pointer(resp)
 }
 
 /// Chat macro (Leonardo 2026-12-25): in Exiled Exchange the
@@ -4032,8 +4032,8 @@ impl App {
         // Search sits in the listings header row, aligned with
         // Trade on the same baseline and in the same button
         // colors (Leonardo screenshot: Search floated in its
-        // own band above). Entering Search with the mouse
-        // searches at once, edge only, click still works.
+        // own band above). Hovering Search disables it and
+        // searches after a 250ms dwell (Leonardo 2026-12-25).
         let mut search_trigger: Option<&str> = None;
         // Search shows before the first search (overlay opens
         // with only pseudo resistance/Life checked, user marks
@@ -4078,10 +4078,21 @@ impl App {
                     }
                     if search_visible {
                         ui.add_space(8.0);
-                        let resp = trade_link_enabled(ui, "Search", true);
-                        let entered = self.search_hover.on_hover(resp.hovered());
-                        if resp.clicked() { search_trigger = Some("click"); }
-                        else if entered { search_trigger = Some("hover"); }
+                        // Hover dwell (Leonardo): stopping over
+                        // Search disables it for 250ms, then the
+                        // search runs. Disabled still senses hover
+                        // so leaving cancels and the timer frame
+                        // can fire; click cannot bypass the dwell.
+                        let pending = self.search_hover.pending();
+                        let resp = trade_link_enabled(ui, "Search", !pending);
+                        let entered = self.search_hover
+                            .on_hover_at(resp.hovered(), now_ms());
+                        if let Some(ms) = self.search_hover
+                            .remaining_ms(now_ms()) {
+                            ui.ctx().request_repaint_after(
+                                std::time::Duration::from_millis(ms.max(1)));
+                        }
+                        if entered { search_trigger = Some("hover"); }
                     }
                 });
             });
@@ -5281,7 +5292,7 @@ fn settings_check(ui: &mut egui::Ui, enabled: &mut bool, label: &str) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
         clicked |= mod_check(ui, enabled);
-        if ui.add(egui::Label::new(txt(label, 12.0, TEXT)).sense(egui::Sense::click())).clicked() {
+        if pointer(ui.add(egui::Label::new(txt(label, 12.0, TEXT)).sense(egui::Sense::click()))).clicked() {
             *enabled = !*enabled; clicked = true;
         }
     });

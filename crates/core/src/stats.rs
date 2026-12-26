@@ -44,7 +44,13 @@ fn preferred_kinds(origin: &Origin) -> &'static [&'static str] {
         Origin::Desecrated => &["explicit", "desecrated"],
         Origin::Crafted | Origin::Essence | Origin::Breach =>
             &["crafted", "fractured", "explicit"],
-        Origin::Enchant | Origin::Corrupted => &["enchant", "explicit"],
+        // Jewel enchant cast speed (Oblivion Essence Sapphire):
+        // EE2 searches explicit cast speed and matched 217;
+        // enchant.stat_2891184298 matched 0. Search contents,
+        // exact enchant family only when no explicit equivalent
+        // exists (Allocates notable).
+        Origin::Enchant => &["explicit", "enchant"],
+        Origin::Corrupted => &["enchant", "explicit"],
         Origin::Unique => &["explicit"],
         Origin::Rune => &["rune", "augment", "explicit"],
         _ => &["explicit", "implicit", "fractured", "desecrated", "crafted", "enchant", "augment"],
@@ -580,6 +586,23 @@ mod tests {
         assert_eq!(idx.map_modifier(&item.modifiers[0]).as_deref(), Some("rune.stat_4220027924"));
         assert_eq!(idx.map_modifier(&item.modifiers[1]).as_deref(), Some("explicit.stat_2891184298"), "fractured searches explicit equivalent");
         assert_eq!(idx.map_modifier(&item.modifiers[2]).as_deref(), Some("explicit.stat_3372524247"), "desecrated searches explicit equivalent");
+    }
+
+    #[test] fn jewel_enchant_cast_speed_searches_explicit_like_ee2() {
+        // Oblivion Essence Sapphire: pseudo ES min 16, enchant
+        // cast speed min 2, stun threshold min 9. Ours sent
+        // enchant.stat_2891184298 and matched 0; EE2 explicit
+        // cast speed matched 217, verified live 2026-12-25.
+        let v = json!({"result":[
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_2891184298","text":"#% increased Cast Speed","type":"explicit"}]},
+            {"id":"enchant","entries":[
+                {"id":"enchant.stat_2891184298","text":"#% increased Cast Speed","type":"enchant"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Jewels\nRarity: Rare\nOblivion Essence\nSapphire\n--------\nItem Level: 80\n--------\n{ Enchant Modifier \"of Enchanting\" (Tier: 1) }\n3(2-4)% increased Cast Speed";
+        let item = parse_item(t);
+        assert_eq!(idx.map_modifier(&item.modifiers[0]).as_deref(),
+            Some("explicit.stat_2891184298"));
     }
 
     #[test] fn unknown_mod_unmapped_not_dropped() {

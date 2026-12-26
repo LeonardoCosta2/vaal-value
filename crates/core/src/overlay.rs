@@ -281,14 +281,19 @@ pub fn surface_visible(overlay_visible: bool, settings: bool,
     overlay_visible || settings || toast || toast_pending
 }
 
-/// Hover-to-activate edge detector for the Search button
-/// (Leonardo: entering Search with the mouse searches, no click
-/// needed). Fires once on the entering edge only: staying
-/// hovered never repeats, and a button that appears already
-/// under a stationary cursor does not fire until the cursor
-/// leaves and enters again. Click stays available regardless.
+/// Hover-to-activate dwell for the Search button (Leonardo
+/// 2026-12-25: stopping the mouse over Search disables the
+/// button and waits about 250ms before searching). Fires once
+/// after a continuous 250ms hover, never repeats while parked,
+/// leaving cancels, and a button appearing under a stationary
+/// cursor does not start until leave and re-enter.
+pub const SEARCH_HOVER_DWELL_MS: u64 = 250;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct HoverTrigger { prev: Option<bool> }
+pub struct HoverTrigger {
+    prev: Option<bool>,
+    entered_at_ms: Option<u64>,
+    fired: bool,
+}
 
 /// Search button visibility (Leonardo 2026-12-25): visible
 /// before the first search and after a filter edit, hidden
@@ -305,13 +310,35 @@ pub fn search_button_visible(checking: bool, filters_dirty: bool,
 }
 
 impl HoverTrigger {
-    pub fn reset(&mut self) { self.prev = None; }
-    /// Feed the button hover state every frame it is visible.
-    /// Returns true only on the frame the cursor enters.
-    pub fn on_hover(&mut self, hovered: bool) -> bool {
-        let entered = self.prev == Some(false) && hovered;
-        self.prev = Some(hovered);
-        entered
+    pub fn reset(&mut self) { *self = Self::default(); }
+    pub fn pending(&self) -> bool {
+        self.entered_at_ms.is_some() && !self.fired
+    }
+    pub fn remaining_ms(&self, now_ms: u64) -> Option<u64> {
+        self.entered_at_ms.filter(|_| !self.fired).map(|since|
+            SEARCH_HOVER_DWELL_MS.saturating_sub(
+                now_ms.saturating_sub(since)))
+    }
+    /// Feed hover state and time every frame it is visible.
+    /// Returns true once, after the full dwell.
+    pub fn on_hover_at(&mut self, hovered: bool, now_ms: u64) -> bool {
+        if !hovered {
+            self.prev = Some(false);
+            self.entered_at_ms = None;
+            self.fired = false;
+            return false;
+        }
+        if self.prev == Some(false) && self.entered_at_ms.is_none() {
+            self.entered_at_ms = Some(now_ms);
+        }
+        self.prev = Some(true);
+        if !self.fired && self.entered_at_ms
+            .map(|since| now_ms.saturating_sub(since)
+                >= SEARCH_HOVER_DWELL_MS).unwrap_or(false) {
+            self.fired = true;
+            return true;
+        }
+        false
     }
 }
 
@@ -420,24 +447,31 @@ mod tests {
         assert_eq!(toast_position(work, 304, 72), (-1112, 944));
     }
     use super::*;
-    #[test] fn hover_search_fires_once_on_entering_only() {
+    #[test] fn hover_search_waits_250ms_disabled_then_fires_once() {
         let mut h = HoverTrigger::default();
-        // Button appears away from the cursor, cursor enters: fire.
-        assert!(!h.on_hover(false));
-        assert!(h.on_hover(true));
-        // Staying hovered never repeats.
-        assert!(!h.on_hover(true));
-        assert!(!h.on_hover(true));
-        // Leave and enter again: fires again.
-        assert!(!h.on_hover(false));
-        assert!(h.on_hover(true));
-        // Button spawning under a stationary cursor: no fire
-        // until leave + re-enter (click still works in the UI).
+        assert!(!h.on_hover_at(false, 0));
+        assert!(!h.on_hover_at(true, 100));
+        assert!(h.pending());
+        assert_eq!(h.remaining_ms(100), Some(250));
+        assert!(!h.on_hover_at(true, 349));
+        assert!(h.on_hover_at(true, 350));
+        assert!(!h.pending());
+        assert!(!h.on_hover_at(true, 900));
+        // Leaving before dwell cancels; re-enter starts over.
+        assert!(!h.on_hover_at(false, 1000));
+        assert!(!h.on_hover_at(true, 1100));
+        assert!(!h.on_hover_at(false, 1200));
+        assert!(!h.pending());
+        assert!(!h.on_hover_at(true, 1300));
+        assert!(h.on_hover_at(true, 1550));
+        // Button spawning under stationary cursor never starts.
         h.reset();
-        assert!(!h.on_hover(true));
-        assert!(!h.on_hover(true));
-        assert!(!h.on_hover(false));
-        assert!(h.on_hover(true));
+        assert!(!h.on_hover_at(true, 2000));
+        assert!(!h.pending());
+        assert!(!h.on_hover_at(true, 3000));
+        assert!(!h.on_hover_at(false, 3100));
+        assert!(!h.on_hover_at(true, 3200));
+        assert!(h.on_hover_at(true, 3450));
     }
     #[test] fn search_button_never_loops_after_failed_search() {
         // Entry, waiting for filters: visible.
