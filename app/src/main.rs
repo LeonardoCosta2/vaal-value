@@ -6331,7 +6331,17 @@ impl eframe::App for App {
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
                 || INTERACTION_WAKE
                     .swap(false, std::sync::atomic::Ordering::SeqCst);
-            let min_period_ms = if self.settings_show_pending > 0 || self.clear_frame_pending > 0 { 0 }
+            // A pending external close (Esc hook, mouse leave,
+            // click outside) must never sleep out the pacing:
+            // the Esc wake carries no egui input, so it read as
+            // an input-less wake and slept up to 250ms before
+            // OVERLAY_FORCE_HIDE was even consumed, and the
+            // off-screen SetWindowPos from the hook thread
+            // queued behind that sleeping UI frame, so the
+            // overlay visibly lingered after Esc (Leonardo
+            // 2026-12-25). Close wakes are interaction wakes.
+            let min_period_ms = if self.settings_show_pending > 0 || self.clear_frame_pending > 0
+                || OVERLAY_FORCE_HIDE.load(std::sync::atomic::Ordering::SeqCst) { 0 }
                 else { frame_pacing_ms(
                     scroll_or_drag_or_key, pointer_moved, ctrl_transition) };
             let now = now_ms();
@@ -7756,6 +7766,7 @@ fn win32_hide(_reason: &str) -> bool { false }
 fn win32_hide_clearing(reason: &str) {
     win32_offscreen_for_settings(reason);
     OVERLAY_FORCE_HIDE.store(true, std::sync::atomic::Ordering::SeqCst);
+    INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);
     log(&format!("win32 hide clearing ({reason}): offscreen, UI clears drawing"));
     // Wake after the flag is set, never before: the Esc hook
     // requests a repaint before spawning this thread, and a
@@ -8074,19 +8085,28 @@ unsafe extern "system" fn keyboard_hook_proc(
     if vk == 0x1B { // Esc: overlay is no-activate, PoE has keyboard
         #[link(name = "user32")] extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
         let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void;
+        // Fast path first: no surface on screen means Esc is
+        // the game's, untouched. No foreground snapshot and
+        // no log file write in the hook callback on this
+        // path, so a closed overlay can never delay or trap
+        // the game's Esc (Leonardo 2026-12-25, twice).
+        // Off-screen visible is the clear-frame park (or a
+        // Settings reveal in flight): Esc belongs to the game.
+        if hwnd.is_null() || IsWindowVisible(hwnd) == 0
+            || !win32_window_on_screen(hwnd) {
+            return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+        }
         let (process, _t, pid) = foreground_snapshot();
         let in_poe = process.as_deref().map(|p| p.contains("PathOfExile")).unwrap_or(false)
             || pid == Some(std::process::id());
         // Swallow Esc only for a surface really on screen.
-        // Off-screen visible is the clear-frame park (or a
-        // Settings reveal in flight): Esc belongs to the game.
-        if in_poe && !hwnd.is_null() && IsWindowVisible(hwnd) != 0
-            && win32_window_on_screen(hwnd) {
-            log("escape hide via hook (no-activate overlay)");
+        if in_poe {
+            INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);
             static ESCAPE_HIDE_RUNNING: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
             if !ESCAPE_HIDE_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 std::thread::spawn(|| {
+                    log("escape hide via hook (no-activate overlay)");
                     win32_hide_clearing("escape hook");
                     ESCAPE_HIDE_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
                 });
@@ -9002,6 +9022,34 @@ mod embedded_icon_tests {
         // Esc is swallowed only for an on-screen surface.
         assert!(src.contains("win32_window_on_screen(hwnd)"));
         assert!(src.contains("rect.right > -5000"));
+    }
+
+    #[test] fn escape_close_never_sleeps_in_frame_pacing() {
+        // Leonardo 2026-12-25: Esc with the overlay open took
+        // a beat to close, and the game's Esc must never be
+        // trapped again. The Esc wake carries no egui input,
+        // so pacing read it as input-less and slept up to
+        // 250ms before consuming OVERLAY_FORCE_HIDE, with the
+        // hook thread's off-screen move queued behind the
+        // sleeping UI frame. A pending external close is an
+        // interaction wake and never paces. With no surface
+        // on screen, Esc passes through before any foreground
+        // snapshot or log write in the hook callback.
+        let src = include_str!("main.rs");
+        assert!(src.contains(
+            "OVERLAY_FORCE_HIDE.load(std::sync::atomic::Ordering::SeqCst) { 0 }"));
+        let clearing = src.split("fn win32_hide_clearing(reason: &str) {")
+            .nth(1).unwrap().split("fn win32_window_on_screen").next().unwrap();
+        assert!(clearing.contains(
+            "INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);"));
+        let esc = src.split("if vk == 0x1B {").nth(1).unwrap()
+            .split("let Some(key) = vk_key_name(vk)").next().unwrap();
+        let on_screen = esc.find("win32_window_on_screen(hwnd)").unwrap();
+        let snapshot = esc.find("foreground_snapshot()").unwrap();
+        assert!(on_screen < snapshot,
+            "closed overlay Esc must pass before any snapshot");
+        assert!(esc.contains(
+            "INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);"));
     }
 
     #[test] fn tray_settings_wakes_invisible_viewport_and_stale_event_dropped() {
