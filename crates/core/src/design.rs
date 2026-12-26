@@ -388,10 +388,11 @@ pub const TOOLTIP_PADDING_Y: f32 = 10.0;
 pub const LISTING_GRID_AGE_COL: f32 = 36.0; // Lvl column
 pub const LISTING_GRID_STATUS_COL: f32 = 140.0;
 /// Fixed status slot (dot / in demand / gone) right-aligned and
-/// fixed age slot ("20h ago") so every dot and label lines up in
-/// one column regardless of age text width (Leonardo v0.1.91).
+/// fixed age slot ("20h ago") right-aligned to the panel edge,
+/// so every listed time ends on one straight line regardless
+/// of age text width (Leonardo 2026-12-26).
 pub const LISTING_STATUS_SLOT: f32 = 64.0;
-pub const LISTING_AGE_SLOT: f32 = 64.0;
+pub const LISTING_AGE_SLOT: f32 = 70.0;
 pub const LISTING_GRID_GAP: f32 = 7.0;
 pub const LISTING_PADDING_Y: f32 = 5.0;
 pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
@@ -640,6 +641,11 @@ mod tests {
         assert_eq!(PANEL_PADDING_X * 2.0 + listing_price_width(w)
             + LISTING_GRID_AGE_COL + LISTING_GRID_STATUS_COL
             + LISTING_GRID_GAP * 2.0, w);
+        // Status slot + gap + age slot fill the status column
+        // exactly, so right-aligned age text ends flush with
+        // the Listed header and the panel edge.
+        assert_eq!(LISTING_STATUS_SLOT + 6.0 + LISTING_AGE_SLOT,
+            LISTING_GRID_STATUS_COL);
         // Footer groups + gaps + Ready budget fit the padded width.
         let groups: f32 = FOOT_GROUP_WIDTHS.iter().sum();
         assert!(groups + FOOT_GAP * 4.0 + 110.0 <= w - FOOT_PADDING_X * 2.0,

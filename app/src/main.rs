@@ -552,6 +552,11 @@ struct App {
     socket_input: String,
     socket_input_for: usize,
     socket_editing: bool,
+    /// EE2 gem Level filter input: blank is Any, a typed
+    /// level is exact. Keyed by item Arc like sockets.
+    gem_level_input: String,
+    gem_level_input_for: usize,
+    gem_level_editing: bool,
     frame_count: u64,
     frame_window_start_ms: u64,
     last_frame_start_ms: u64,
@@ -1572,7 +1577,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
         match trade::search(&settings.league, &item, settings.divine_rate_exalted, settings.chaos_per_divine) {
             Ok(result) if is_current(&state, generation) => {
                 // Generic no-stat listings never price the item.
-                let est = if result.generic || result.listings.is_empty() || result.currency_price.is_some() { None } else { estimate_comparable(&item, &result.listings) };
+                let est = if result.generic || result.listings.is_empty()
+                    || (result.currency_price.is_some() && !trade::is_gem_item(&item)) { None }
+                    else { estimate_comparable(&item, &result.listings) };
                 let mut s = lock_state(&state);
                 s.search_id = result.id;
                 s.unmapped = result.unmapped;
@@ -1608,7 +1615,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.checked_at_unix = now_unix();
                 s.last_known = None;
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
-                s.status = if s.currency_price.is_some() {
+                s.status = if trade::is_gem_item(&item) && result_total == 0 {
+                    if s.currency_price.is_some() {
+                        "No instant listings. Exchange price above.".into()
+                    } else {
+                        "No instant listings for this gem.".into()
+                    }
+                } else if s.currency_price.is_some() && !trade::is_gem_item(&item) {
                     String::new()
                 } else if trade::is_currency_item(&item) {
                     "Price unavailable right now. No price invented.".into()
@@ -2365,7 +2378,10 @@ impl App {
         self.texture_failures.shrink_to_fit();
         self.filters_dirty = false; self.editing_filter = false;
         self.socket_input.clear(); self.socket_input_for = 0;
-        self.socket_editing = false; self.search_hover.reset();
+        self.socket_editing = false;
+        self.gem_level_input.clear(); self.gem_level_input_for = 0;
+        self.gem_level_editing = false;
+        self.search_hover.reset();
         self.waystone_mods_expanded = false; self.waystone_mods_key.clear();
         self.travel_status.clear(); self.travel_listing_id.clear();
         self.travel_rx = None;
@@ -3037,11 +3053,15 @@ impl App {
                     inter(11.0), col(d::TOP_TEXT),
                     11.0 * d::LETTER_SPACING_EM));
                 ui.add_space(8.0);
-                let cols = [170.0, 80.0, 70.0, 90.0];
+                let cols = [avail - 240.0, 80.0, 70.0, 90.0];
                 ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     for (i, h) in ["Price", "Bulk", "Stock", "Listed"].iter().enumerate() {
-                        cell(ui, cols[i], 14.0,
-                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let layout = if i == 3 {
+                            egui::Layout::right_to_left(egui::Align::Center)
+                        } else {
+                            egui::Layout::left_to_right(egui::Align::Center)
+                        };
+                        cell(ui, cols[i], 14.0, layout, |ui| {
                             ui.label(small_caps(h, 11.0, col(d::TOP_TEXT), 0.0, false)); });
                     } });
                 for l in state.listings.iter().take(5) {
@@ -3062,14 +3082,278 @@ impl App {
                             centered_label(ui, &format!("{:.0}", l.stock),
                                 inter(11.0), col(d::TOP_TEXT), 22.0); });
                         cell(ui, cols[3], 22.0,
-                            egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            centered_label(ui, &age_text(l.age_minutes),
-                                inter(11.0), col(d::TOP_TEXT), 22.0); });
+                            egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            age_label_right(ui, l.age_minutes, 22.0); });
                     });
                 }
             });
         }
     }
+
+    /// EE2 gem page (Leonardo 2026-12-26, Lundara's Gale,
+    /// Rakiata's Flow, Garukhan's Resolve, Atalui's
+    /// Bloodletting): lineage supports price on the Currency
+    /// Exchange like currency, with the instant table below
+    /// in EE2 columns Price, Level, Gem Sockets, Quality,
+    /// Listed. No descriptive effect line is a modifier row.
+    /// Level starts blank (Any) exactly like EE2; typing a
+    /// level marks dirty and hover Search re-searches exact.
+    fn gem_ui(&mut self, ui: &mut egui::Ui, state: &CheckState,
+              item: &Item, item_ptr: usize, total: f32) {
+        if self.gem_level_input_for != item_ptr {
+            self.gem_level_input_for = item_ptr;
+            self.gem_level_input = item.gem_level_filter
+                .map(|n| n.to_string()).unwrap_or_default();
+        }
+        let mut level_input = std::mem::take(&mut self.gem_level_input);
+        let mut level_editing = false;
+        let mut level_change: Option<Option<u32>> = None;
+        band(ui, col(d::ITEM_BG), d::ITEM_PADDING, 18.0, None, |ui| {
+            ui.set_width(total - d::ITEM_PADDING * 2.0);
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(112.0, 112.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 8.0,
+                    egui::Color32::from_rgb(0x1b,0x22,0x30));
+                if let Some((_, tex)) = &self.item_tex {
+                    draw_image_fit(ui, egui::Rect::from_center_size(
+                        rect.center(), egui::vec2(96.0, 96.0)), tex);
+                }
+                ui.add_space(14.0);
+                ui.label(bold(&item.name, 26.0, col(d::ITEM_NAME_COLOR)));
+                ui.add_space(4.0);
+                let category = item.item_class.trim()
+                    .trim_end_matches('s');
+                let category = if category.is_empty() { "Gem" } else { category };
+                ui.label(txt(&format!("{} · {}", category,
+                    if item.twice_corrupted { "Twice Corrupted" }
+                    else if item.corrupted { "Corrupted" }
+                    else { "Not Corrupted" }),
+                    13.0, col(d::ITEM_SUB_COLOR)));
+                ui.add_space(16.0);
+                if let Some((amount, cur)) = &state.currency_price {
+                    self.money(ui, *amount, cur, 34.0, 38.0,
+                        col(d::PRICE_MAIN_COLOR), 10.0);
+                } else if let Some(est) = &state.estimate {
+                    self.money(ui, est.suggested_amount, &est.currency,
+                        34.0, 38.0, col(d::PRICE_MAIN_COLOR), 10.0);
+                } else if state.checking {
+                    ui.label(txt("Waiting for trade response...",
+                        14.0, col(d::TOP_TEXT)));
+                } else {
+                    ui.label(txt(&state.status, 14.0, col(d::TOP_TEXT)));
+                }
+                if let Some(trend) = &state.unique_trend {
+                    ui.add_space(10.0);
+                    let rising = trend.total_change >= 0.0;
+                    let color = if rising { GREEN }
+                        else { egui::Color32::from_rgb(240, 120, 110) };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(15.0, 15.0), egui::Sense::hover());
+                        lucide_icon_at(ui,
+                            if rising { "chevrons-up" } else { "chevrons-down" },
+                            rect.center(), 15.0, color);
+                        ui.add_space(1.0);
+                        ui.label(bold(&format!("{:.0} %",
+                            trend.total_change.abs()), 13.0, color));
+                        if let Some(volume) = trend.volume_per_hour {
+                            ui.add_space(8.0);
+                            ui.label(bold(&format!("Volume {} / hour",
+                                uniques::format_volume_per_hour(volume)),
+                                13.0, color));
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(txt("Last 7 days", 11.0, col(d::TOP_TEXT)));
+                }
+                if let Some(est) = &state.estimate {
+                    ui.add_space(10.0);
+                    ui.label(mixed_number_job(&format!(
+                        "Quick {} · Fair {}",
+                        format_amount(est.quick_amount),
+                        format_amount(est.fair_amount)),
+                        inter(12.0), col(d::TOP_TEXT),
+                        12.0 * d::LETTER_SPACING_EM));
+                }
+            });
+        });
+        self.editing_filter = self.gem_level_editing;
+        // Level filter row, EE2 shape: label plus blank box.
+        let mut search_trigger = false;
+        let search_visible = search_button_visible(
+            state.checking, self.filters_dirty,
+            state.checked_at_unix, state.search_attempted);
+        if !search_visible { self.search_hover.reset(); }
+        band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y,
+             Some(col(d::PANEL_BORDER)), |ui| {
+            ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                centered_label(ui, "Level", inter_bold(12.0),
+                    col(d::APP_TEXT), 24.0);
+                ui.add_space(8.0);
+                let before = level_input.clone();
+                let output = egui::TextEdit::singleline(&mut level_input)
+                    .id_salt("gem-level-input")
+                    .hint_text("Any")
+                    .font(inter_bold(12.0))
+                    .horizontal_align(egui::Align::Center)
+                    .margin(egui::Margin::symmetric(4.0, 2.0))
+                    .desired_width(48.0)
+                    .show(ui);
+                let resp = output.response;
+                if resp.has_focus() { level_editing = true; }
+                if resp.gained_focus() && !level_input.is_empty() {
+                    let mut st = output.state;
+                    st.cursor.set_char_range(Some(
+                        egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(
+                                level_input.chars().count()))));
+                    st.store(ui.ctx(), resp.id);
+                }
+                if resp.has_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    resp.surrender_focus();
+                    level_editing = false;
+                }
+                if resp.changed() {
+                    level_input = normalize_gem_level_input(
+                        &level_input, &before);
+                    if level_input != before {
+                        level_change = Some(
+                            level_input.parse::<u32>().ok());
+                    }
+                }
+                ui.add_space(16.0);
+                centered_label(ui, &format!("{} matched{}",
+                    state.search_total,
+                    if state.listings.iter().any(|l| l.instant_buyout) {
+                        " · Instant" } else { "" }),
+                    inter(12.0), col(d::APP_TEXT), 24.0);
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let buttons_w = trade_link_width("Trade")
+                    + if search_visible {
+                        8.0 + trade_link_width("Search")
+                    } else { 0.0 };
+                cell(ui, total - d::PANEL_PADDING_X * 2.0 - buttons_w,
+                    d::PANEL_HEAD_MIN_HEIGHT,
+                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if state.listings.is_empty() && !state.checking {
+                        ui.label(txt("No live listings.", 11.0,
+                            col(d::TOP_TEXT)));
+                    }
+                });
+                cell(ui, buttons_w, d::PANEL_HEAD_MIN_HEIGHT,
+                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    if trade_link(ui, "Trade").clicked()
+                        && !state.search_id.is_empty() {
+                        self.trade_hold.start();
+                        log("open in trade: overlay held until PoE foreground");
+                        open_url(&trade::open_in_trade_url(
+                            &self.settings.league, &state.search_id));
+                    }
+                    if search_visible {
+                        ui.add_space(8.0);
+                        let pending = self.search_hover.pending();
+                        let resp = trade_link_enabled(ui, "Search", !pending);
+                        let entered = self.search_hover
+                            .on_hover_at(resp.hovered(), now_ms());
+                        if let Some(ms) = self.search_hover
+                            .remaining_ms(now_ms()) {
+                            ui.ctx().request_repaint_after(
+                                std::time::Duration::from_millis(ms.max(1)));
+                        }
+                        if entered { search_trigger = true; }
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            let avail = total - d::PANEL_PADDING_X * 2.0;
+            let cols = [avail - 330.0, 70.0, 100.0, 70.0, 90.0];
+            ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                for (i, h) in ["Price", "Level", "Gem Sockets",
+                               "Quality", "Listed"].iter().enumerate() {
+                    let layout = if i == 4 {
+                        egui::Layout::right_to_left(egui::Align::Center)
+                    } else {
+                        egui::Layout::left_to_right(egui::Align::Center)
+                    };
+                    cell(ui, cols[i], 14.0, layout, |ui| {
+                        ui.label(small_caps(h, 11.0, col(d::TOP_TEXT), 0.0, false)); });
+                } });
+            ui.add_space(4.0);
+            for (idx, l) in state.listings.iter().take(10).enumerate() {
+                if idx % 2 == 0 {
+                    let r = egui::Rect::from_min_size(ui.cursor().min,
+                        egui::vec2(avail, 28.0));
+                    ui.painter().rect_filled(r, 0.0,
+                        egui::Color32::from_rgb(0x28,0x34,0x49));
+                }
+                ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    cell(ui, cols[0], 28.0,
+                        egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        self.listing_money(ui, l); });
+                    cell(ui, cols[1], 28.0,
+                        egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        centered_label(ui,
+                            &l.item.gem_level().map(|v| v.to_string())
+                                .unwrap_or_default(),
+                            inter_bold(d::LISTING_FONT_SIZE),
+                            col(d::LISTING_LEVEL_COLOR), 28.0); });
+                    cell(ui, cols[2], 28.0,
+                        egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        centered_label(ui,
+                            &l.item.gem_sockets().map(|v| v.to_string())
+                                .unwrap_or_default(),
+                            inter_bold(d::LISTING_FONT_SIZE),
+                            col(d::LISTING_LEVEL_COLOR), 28.0); });
+                    cell(ui, cols[3], 28.0,
+                        egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        centered_label(ui,
+                            &l.item.gem_quality()
+                                .map(|v| format!("+{v}%"))
+                                .unwrap_or_default(),
+                            inter_bold(d::LISTING_FONT_SIZE),
+                            col(d::LISTING_LEVEL_COLOR), 28.0); });
+                    cell(ui, cols[4], 28.0,
+                        egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        age_label_right(ui, l.age_minutes, 28.0); });
+                });
+            }
+        });
+        self.gem_level_input = level_input;
+        self.gem_level_editing = level_editing;
+        self.editing_filter = level_editing;
+        if let Some(level) = level_change {
+            let mut edited = item.clone();
+            edited.gem_level_filter = level;
+            let edited = Arc::new(edited);
+            self.gem_level_input_for = Arc::as_ptr(&edited) as usize;
+            log(&format!("gem level filter edit input={:?} level={:?}",
+                self.gem_level_input, edited.gem_level_filter));
+            lock_state(&self.state).item = Some(edited);
+            self.filters_dirty = true;
+            wake_interaction(ui);
+        }
+        if search_trigger {
+            let item = { lock_state(&self.state).item.clone() };
+            if let Some(it) = item {
+                log("search triggered by hover");
+                self.filters_dirty = false;
+                run_research(self.state.clone(),
+                    self.settings.clone(), (*it).clone());
+            }
+        }
+    }
+
     fn overlay_body(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let total = ui.available_width();
@@ -3227,6 +3511,10 @@ impl App {
         }
         if trade::is_currency_item(item) {
             self.currency_ui(ui, &state, item, total);
+            return;
+        }
+        if trade::is_gem_item(item) {
+            self.gem_ui(ui, &state, item, Arc::as_ptr(item) as usize, total);
             return;
         }
         let is_waystone = item.waystone_tier.is_some()
@@ -4226,8 +4514,7 @@ impl App {
                     ui.label(small_caps("Lvl", 11.0, col(d::TOP_TEXT), 0.0, false));
                 });
                 ui.add_space(d::LISTING_GRID_GAP);
-                cell(ui, d::LISTING_GRID_STATUS_COL, 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add_space(d::LISTING_STATUS_SLOT + 6.0);
+                cell(ui, d::LISTING_GRID_STATUS_COL, 14.0, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(small_caps("Listed", 11.0, col(d::TOP_TEXT), 0.0, false));
                 });
             });
@@ -4385,12 +4672,8 @@ impl App {
                 });
                 ui.add_space(6.0);
                 cell(ui, d::LISTING_AGE_SLOT, d::LISTING_ICON_SIZE,
-                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(mixed_number_job_sized(&age_text(l.age_minutes),
-                        inter_bold(d::LISTING_FONT_SIZE),
-                        col(d::LISTING_AGE_COLOR),
-                        d::LISTING_FONT_SIZE * d::LETTER_SPACING_EM,
-                        d::LISTING_AGE_NUMBER_SIZE));
+                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    age_label_right(ui, l.age_minutes, d::LISTING_ICON_SIZE);
                 });
             });
         }).response.rect;
@@ -5365,6 +5648,22 @@ fn panel_head(ui: &mut egui::Ui, total: f32, title: &str, _right: Option<()>) {
 /// kept the old digit, Leonardo: typing behaved strangely).
 /// Non-digits never dirty the filter, values clamp to 3 in
 /// the display itself, never 9 shown while searching 3.
+/// Gem Level box: digits only, 1 to 40, blank is Any.
+/// Typing over a selected level replaces it, same as the
+/// socket box; an out of range level clamps to 40.
+fn normalize_gem_level_input(raw: &str, before: &str) -> String {
+    if raw.is_empty() { return String::new(); }
+    if !raw.chars().all(|c| c.is_ascii_digit()) {
+        return before.to_string();
+    }
+    let digits = raw.trim_start_matches('0');
+    if digits.is_empty() { return String::new(); }
+    match digits.parse::<u32>() {
+        Ok(n) if n > 40 => "40".into(),
+        Ok(_) => digits.to_string(),
+        Err(_) => before.to_string(),
+    }
+}
 fn normalize_socket_input(raw: &str, before: &str) -> String {
     let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
     if digits.is_empty() {
@@ -6332,6 +6631,24 @@ fn centered_label(ui: &mut egui::Ui, text: &str, font: egui::FontId,
         egui::vec2(width, height.max(galley.mesh_bounds.height())),
         egui::Sense::hover());
     paint_galley_centered_y(ui, rect.left(), rect.center().y, galley, color);
+}
+/// Listed time painted flush to the right edge of its cell,
+/// vertically centered on the row: every age ends on one
+/// straight line under the Listed header, whatever its text
+/// width (Leonardo 2026-12-26). Digits stay Cinzel SemiBold
+/// a step smaller than the letters.
+fn age_label_right(ui: &mut egui::Ui, age_minutes: f64, height: f32) {
+    let galley = ui.fonts(|f| f.layout_job(mixed_number_job_sized(
+        &age_text(age_minutes), inter_bold(d::LISTING_FONT_SIZE),
+        col(d::LISTING_AGE_COLOR),
+        d::LISTING_FONT_SIZE * d::LETTER_SPACING_EM,
+        d::LISTING_AGE_NUMBER_SIZE)));
+    let width = galley.size().x;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, height.max(galley.mesh_bounds.height())),
+        egui::Sense::hover());
+    paint_galley_centered_y(ui, rect.right() - width,
+        rect.center().y, galley, col(d::LISTING_AGE_COLOR));
 }
 /// Icon, amount, non-Divine currency name, exact flex gap.
 fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
@@ -9539,7 +9856,7 @@ fn main() -> eframe::Result {
         compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], edit_cache: None,
         mouse_leave: MouseLeaveTracker::default(),
-        dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: 0, socket_editing: false, trade_hold: Default::default(),
+        dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: 0, socket_editing: false, gem_level_input: String::new(), gem_level_input_for: 0, gem_level_editing: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(),
         login_rx: None, login_status: String::new(), login_paste: String::new() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
@@ -10098,6 +10415,23 @@ mod embedded_icon_tests {
         assert_eq!(super::normalize_socket_input("9", "2"), "3");
         assert_eq!(super::normalize_socket_input("x", "2"), "2");
         assert_eq!(super::normalize_socket_input("0", ""), "0");
+    }
+
+    #[test] fn gem_level_input_blank_any_exact_level() {
+        // EE2 gem page: Level starts blank, typed level exact.
+        assert_eq!(super::normalize_gem_level_input("", "1"), "");
+        assert_eq!(super::normalize_gem_level_input("1", ""), "1");
+        assert_eq!(super::normalize_gem_level_input("20", ""), "20");
+        assert_eq!(super::normalize_gem_level_input("41", ""), "40");
+        assert_eq!(super::normalize_gem_level_input("x", "1"), "1");
+        assert_eq!(super::normalize_gem_level_input("0", ""), "");
+        let src = include_str!("main.rs");
+        assert!(src.contains("fn gem_ui("));
+        assert!(src.contains("\"Gem Sockets\""));
+        // Listed time ends flush right in gear, currency
+        // and gem tables, one straight line.
+        assert!(src.matches("age_label_right(ui, l.age_minutes")
+            .count() >= 3);
     }
 
     #[test] fn search_hover_never_holds_state_guard_into_research() {

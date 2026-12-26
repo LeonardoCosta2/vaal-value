@@ -111,6 +111,38 @@ impl ListingItem {
             .collect();
         crate::parser::total_info_from_properties(&props, item_class)
     }
+    fn property_number(&self, names: &[&str]) -> Option<u32> {
+        self.properties.iter().find_map(|prop| {
+            let (name, value) = prop.split_once(':')?;
+            if !names.iter().any(|n| name.trim().eq_ignore_ascii_case(n)) {
+                return None;
+            }
+            let digits: String = value.chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<u32>().ok()
+        })
+    }
+    /// EE2 gem table columns from the fetch item properties.
+    pub fn gem_level(&self) -> Option<u32> {
+        self.property_number(&["Level", "Gem Level"])
+    }
+    pub fn gem_quality(&self) -> Option<u32> {
+        self.property_number(&["Quality"])
+    }
+    pub fn gem_sockets(&self) -> Option<u32> {
+        if let Some(n) = self.property_number(&["Gem Sockets"]) {
+            return Some(n);
+        }
+        if let Some(prop) = self.properties.iter()
+            .find(|p| p.to_lowercase().starts_with("sockets:")) {
+            let value = prop.split_once(':').map(|(_, v)| v).unwrap_or("");
+            let count = value.matches('S').count() as u32;
+            if count > 0 { return Some(count); }
+            return self.property_number(&["Sockets"]);
+        }
+        (self.sockets > 0).then_some(self.sockets)
+    }
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.base.is_empty()
             && self.implicit_mods.is_empty() && self.explicit_all().is_empty()

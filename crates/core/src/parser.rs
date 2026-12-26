@@ -144,6 +144,14 @@ pub struct Item {
     pub item_level: Option<u32>,
     pub quality: Option<u32>,
     pub quality_kind: Option<String>,
+    /// Gem level from the clipboard "Level: 1" property.
+    /// Support/skill/meta gems price like currency in EE2,
+    /// never by their descriptive effect lines.
+    #[serde(default)] pub gem_level: Option<u32>,
+    /// User typed EE2 Level filter. Blank is Any, exactly
+    /// like the EE2 gem page; typing a level searches that
+    /// exact gem level only.
+    #[serde(default)] pub gem_level_filter: Option<u32>,
     pub sockets: u32,
     pub corrupted: bool,
     pub twice_corrupted: bool,
@@ -227,7 +235,8 @@ pub struct Item {
 impl Default for Item {
     fn default() -> Self { Self { name: String::new(), base: String::new(),
         item_class: String::new(), unidentified: false, unidentified_tier: None, rarity: String::new(),
-        item_level: None, quality: None, quality_kind: None, sockets: 0,
+        item_level: None, quality: None, quality_kind: None,
+        gem_level: None, gem_level_filter: None, sockets: 0,
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false, veiled_count: 0,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None,
@@ -249,6 +258,25 @@ impl Item {
         let needle = format!("{} Resistance", kind);
         self.modifiers.iter().filter(|m| m.name.contains(&needle))
             .filter_map(|m| m.value).sum()
+    }
+    /// Identified skill/support/meta gem. Uncut gems are a
+    /// stackable currency item and keep the currency page.
+    pub fn is_gem(&self) -> bool {
+        (self.rarity.eq_ignore_ascii_case("Gem")
+            || matches!(self.item_class.trim(),
+                "Skill Gems" | "Support Gems" | "Meta Gems"))
+            && !self.name.trim().to_lowercase().starts_with("uncut ")
+            && !self.base.trim().to_lowercase().starts_with("uncut ")
+    }
+    /// Lineage support tag when the clipboard carries it.
+    /// Some 1.0 lineage gems omit the tag in the copied tag
+    /// line (Lundara's Gale), so exchange pricing also
+    /// resolves by the poe.ninja LineageSupportGems id.
+    pub fn is_lineage_gem(&self) -> bool {
+        self.is_gem() && self.raw_text.lines().any(|line| {
+            let line = line.trim();
+            line.split(',').any(|tag| tag.trim() == "Lineage")
+        })
     }
     pub fn resistances(&self) -> [(&'static str, f64); 4] {
         [("Fire", self.resistance("Fire")), ("Cold", self.resistance("Cold")),
@@ -681,6 +709,13 @@ pub fn parse_item(text: &str) -> Item {
             if let Some(v) = line.strip_prefix("Waystone Tier:") { item.waystone_tier = v.trim().parse().ok(); continue; }
             if line.starts_with("Tier:") && (item.base.contains("Waystone") || item.name.contains("Waystone")) {
                 item.waystone_tier = first_number(line).map(|n| n as u32); continue;
+            }
+            if (line.starts_with("Level:") || line.starts_with("Gem Level:"))
+                && (item.rarity.eq_ignore_ascii_case("Gem")
+                    || item.item_class.contains("Gems")) {
+                item.gem_level = first_number(line).map(|n| n as u32)
+                    .filter(|n| (1..=40).contains(n));
+                pending = None; continue;
             }
             if line.starts_with("Quality") && line.contains(':') {
                 // Quality only exists when the item text carries a
@@ -1388,7 +1423,29 @@ pub fn parse_item(text: &str) -> Item {
             });
         }
     }
-    item.property_filters = build_property_filters(&item);
+    if item.is_gem() {
+        // EE2 gem page (Lundara's Gale, Rakiata's Flow,
+        // Garukhan's Resolve, Atalui's Bloodletting): exact
+        // gem identity, Level filter, Price / Level / Gem
+        // Sockets / Quality / Listed. Tags, effect text and
+        // flavour are description, never New modifier rows
+        // ANDed into the search until it matched 0.
+        item.modifiers.clear();
+        item.modifiers.shrink_to_fit();
+        item.property_filters.clear();
+        item.grants_skill = None;
+        item.grants_skill_level = None;
+        item.grants_skill_enabled = false;
+        item.pseudo_resistance_enabled = false;
+        item.pseudo_mana_enabled = false;
+        item.pseudo_es_enabled = false;
+        item.pseudo_life_enabled = false;
+        item.pseudo_strength_enabled = false;
+        item.pseudo_dexterity_enabled = false;
+        item.pseudo_intelligence_enabled = false;
+    } else {
+        item.property_filters = build_property_filters(&item);
+    }
     item
 }
 
@@ -1690,6 +1747,10 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
 /// are harmless when the item has no such row: no row
 /// renders and no pseudo filter is built.
 pub fn apply_entry_filter_defaults(item: &mut Item) {
+    if item.is_gem() {
+        item.gem_level_filter = None;
+        return;
+    }
     for w in &mut item.waystone_stats { w.enabled = false; }
     item.grants_skill_enabled = false;
     if item.rarity == "Unique" && !item.unidentified {
@@ -1722,9 +1783,9 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
 /// so entry waits for the user to mark and hover Search.
 /// Currency and other checkbox-less items search at once.
 pub fn has_filter_checkboxes(item: &Item) -> bool {
-    !item.modifiers.is_empty() || !item.waystone_stats.is_empty()
+    !item.is_gem() && (!item.modifiers.is_empty() || !item.waystone_stats.is_empty()
         || !item.property_filters.is_empty()
-        || item.grants_skill.is_some()
+        || item.grants_skill.is_some())
 }
 
 /// True only for real PoE item clipboard text. A stray number like
@@ -1970,13 +2031,12 @@ mod tests {
     #[test] fn phrases_properties_grants_socketables_not_modifiers() {
         let t = "Item Class: Skill Gems\nRarity: Gem\nSpark\n--------\nCast Time: 0.70 sec\nCritical Hit Chance: 9.00%\nMana Cost: 42\n--------\nRequires: Level 70, 98 Int\n--------\nGrants Skill: Level 20 Spark\n--------\nRight click this item then left click a socket to place it.\nShift click to unstack.\nSupports any skill that hits enemies.\n(Flavour explanation in parentheses.)\nGreater Glacial Rune\n+18% to Cold Resistance (rune)\n--------\nCorrupted";
         let it = parse_item(t);
-        assert_eq!(it.grants_skill.as_deref(), Some("Spark"));
-        let names: Vec<&str> = it.modifiers.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert_eq!(it.modifiers[0].socketable.as_deref(), Some("Greater Glacial Rune"));
-        assert!(!it.modifiers[0].enabled);
-        assert_eq!(it.modifiers[1].name, "+18% to Cold Resistance");
-        assert_eq!(it.modifiers[1].origin, Origin::Rune);
+        // EE2 gem page: descriptive lines, grants text and
+        // stray socketable text are never modifier rows.
+        assert!(it.is_gem());
+        assert_eq!(it.grants_skill, None);
+        assert!(it.modifiers.is_empty(), "{:?}", it.modifiers);
+        assert!(it.corrupted);
     }
 
     #[test] fn dire_crown_advanced_description() {

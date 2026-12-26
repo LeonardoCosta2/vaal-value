@@ -448,6 +448,18 @@ pub fn uncut_gem_id(item: &Item) -> Option<String> {
 pub fn currency_id_for_item(item: &Item) -> Option<String> {
     uncut_gem_id(item).or_else(|| currency_id_for_name(&item.name))
 }
+/// Identified skill/support/meta gem: EE2 currency-like gem
+/// page, exact type instant listings plus the Currency
+/// Exchange price for lineage supports. Never bulk exchange
+/// listings and never gear modifier rows.
+pub fn is_gem_item(item: &Item) -> bool { item.is_gem() }
+/// poe.ninja LineageSupportGems exchange id is the name slug:
+/// lundaras-gale, rakiatas-flow, garukhans-resolve,
+/// ataluis-bloodletting.
+pub fn gem_exchange_id(item: &Item) -> Option<String> {
+    if !item.is_gem() { return None; }
+    currency_id_for_name(&item.name)
+}
 pub fn is_currency_item(item: &Item) -> bool {
     // Uncut spirit/skill/support gems price by level through
     // exchange + poe.ninja UncutGems, never a level-mixed
@@ -1567,8 +1579,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 json!({ "min": il });
         }
     }
-    if item.rarity == "Gem" || item.item_class.contains("Gems") {
+    if item.is_gem() {
         // Gems search by exact gem type + category, securable.
+        // No descriptive effect line is a stat filter.
         if !item.name.is_empty() { query["type"] = json!(item.name); }
         if let Some(cat) = category {
             query["filters"]["type_filters"] = json!({ "filters": {
@@ -1676,6 +1689,29 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         if item.mirrored { misc["mirrored"] = json!({ "option": "true" }); }
         if item.sanctified { misc["sanctified"] = json!({ "option": "true" }); }
     }
+    if item.is_gem() {
+        // EE2 gem header is Not Corrupted (or Corrupted):
+        // exact corrupted state, no mirrored/sanctified
+        // gear state, and the typed Level is exact.
+        misc.as_object_mut().map(|o| {
+            o.remove("mirrored");
+            o.remove("sanctified");
+            o.remove("ilvl");
+            o.remove("identified");
+            o.remove("unidentified_tier");
+        });
+        if item.twice_corrupted {
+            misc["corrupted"] = json!({ "option": "true" });
+            misc["twice_corrupted"] = json!({ "option": "true" });
+        } else {
+            misc["corrupted"] = json!({
+                "option": if item.corrupted { "true" } else { "false" } });
+            misc.as_object_mut().map(|o| o.remove("twice_corrupted"));
+        }
+        if let Some(level) = item.gem_level_filter {
+            misc["gem_level"] = json!({ "min": level, "max": level });
+        }
+    }
     // Fractured is chip only: trade misc_filters has no
     // fractured key, sending fractured=true returned HTTP 400
     // "Invalid filter: fractured" on Ghoul Chant (v0.1.36).
@@ -1782,7 +1818,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
     let mut stat_filters: Vec<Value> = Vec::new();
-    if let Some(idx) = stats {
+    if let Some(idx) = stats.filter(|_| !item.is_gem()) {
         // Base mode: normal target carries no stat filters at
         // all (base name + item level only). Magic target
         // carries the checked implicit plus at most one checked
@@ -2015,6 +2051,19 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // auto-relax, no silently dropping key mods, no broad pool.
     // Zero means zero and no price; the user unchecks a modifier
     // and presses Search, like Exiled Exchange.
+    // Lineage supports trade on the Currency Exchange:
+    // Lundara's Gale, Rakiata's Flow, Garukhan's Resolve and
+    // Atalui's Bloodletting price from the poe.ninja
+    // LineageSupportGems exchange overview (rates map),
+    // while the table below stays instant gem listings like
+    // EE2. A normal gem has no exchange row and no price is
+    // invented for it.
+    let gem_exchange_price = if item.is_gem() {
+        gem_exchange_id(item)
+            .and_then(|id| rates.get(&id).copied())
+            .filter(|per| *per > 0.0)
+            .and_then(|per| currency_display_price(per, divine_in_exalted))
+    } else { None };
     let (body, unmapped) = search_body_with_stats(item, stats.as_deref());
     crate::log::log(&format!("trade search single query path=/api/trade2/search/poe2/{} {} query_json={}",
         urlencode(league), body_summary(&body), body["query"].to_string()));
@@ -2036,7 +2085,8 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         // zero until filters change and Search is pressed.
         crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
         return Ok(SearchResult { id, listings: vec![], total, unmapped,
-            relaxed: 0, similar: false, currency_price: None, currency_icon_url: None, generic: is_generic_body(item, &body) });
+            relaxed: 0, similar: false, currency_price: gem_exchange_price,
+            currency_icon_url: None, generic: is_generic_body(item, &body) });
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -2063,7 +2113,8 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // noncomparable from price only, never hides every item.
     crate::log::log(&format!("trade search done listings={} comparable={} skipped_currency={skipped}", listings.len(), comparable_usable(item,&listings)));
     Ok(SearchResult { id, listings, total, unmapped, relaxed: 0,
-        similar: false, currency_price: None, currency_icon_url: None,
+        similar: false, currency_price: gem_exchange_price,
+        currency_icon_url: None,
         generic: is_generic_body(item, &body) })
 }
 
@@ -3017,6 +3068,53 @@ mod waystone_currency_tests {
         }
         assert!(NINJA_TYPES.contains(&"UncutGems"));
         assert!(NINJA_TYPES.contains(&"LineageSupportGems"));
+    }
+    #[test] fn lineage_support_gems_are_currency_exchange_gem_page() {
+        // Leonardo 2026-12-26: Lundara's Gale showed every
+        // effect line as a New gear modifier and matched 0,
+        // while EE2 shows the currency-like gem page. Rakiata,
+        // Garukhan and Atalui are the same lineage shape.
+        for (name, id) in [
+            ("Lundara's Gale", "lundaras-gale"),
+            ("Rakiata's Flow", "rakiatas-flow"),
+            ("Garukhan's Resolve", "garukhans-resolve"),
+            ("Atalui's Bloodletting", "ataluis-bloodletting"),
+        ] {
+            let text = format!("Item Class: Support Gems\nRarity: Gem\n{name}\n--------\nSupport, Lineage, Spell\nLevel: 1\nCost Multiplier: 140%\n--------\nRequires: Level 65\nSupport Requirements: +5 Int\n--------\nSupports Storm Skills\n--------\nSupported Skills Trigger Gale every 2.5 seconds\nFires 5 Projectiles\n--------\nPlace into a Skill's Support Gem socket");
+            let mut it = parse_item(&text);
+            assert!(it.is_gem() && it.is_lineage_gem(), "{name}");
+            assert_eq!(it.gem_level, Some(1), "{name}");
+            assert!(it.modifiers.is_empty(), "{name}: {:?}", it.modifiers);
+            assert!(!crate::parser::has_filter_checkboxes(&it), "{name}");
+            assert!(!is_currency_item(&it), "{name} instant table, not bulk");
+            assert_eq!(gem_exchange_id(&it).as_deref(), Some(id), "{name}");
+            let (body, unmapped) = search_body_with_stats(&it, None);
+            assert!(unmapped.is_empty(), "{name}");
+            assert_eq!(body["query"]["type"], name, "{name}");
+            assert_eq!(body["query"]["status"]["option"], "securable");
+            assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "gem.supportgem");
+            assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "false");
+            assert!(body["query"]["filters"]["misc_filters"]["filters"].get("gem_level").is_none(),
+                "EE2 Level starts blank: {name}");
+            assert_eq!(body["query"]["stats"][0]["filters"], json!([]), "{name}");
+            it.gem_level_filter = Some(1);
+            let body = search_body(&it);
+            assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["gem_level"],
+                json!({"min": 1, "max": 1}), "{name}");
+        }
+        // EE2 table columns from fetch properties.
+        let li = parse_listing_item(&json!({
+            "typeLine": "Lundara's Gale",
+            "properties": [
+                {"name": "Level", "values": [["1", 0]]},
+                {"name": "Quality", "values": [["+20%", 1]]},
+                {"name": "Gem Sockets", "values": [["3", 0]]}
+            ],
+            "sockets": [{}, {}, {}]
+        }));
+        assert_eq!(li.gem_level(), Some(1));
+        assert_eq!(li.gem_quality(), Some(20));
+        assert_eq!(li.gem_sockets(), Some(3));
     }
     #[test] fn verisium_gem_items_price_by_instant_listings_not_exchange() {
         // Leonardo: Verisium specific skills are items, not
