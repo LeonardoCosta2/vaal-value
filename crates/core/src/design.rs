@@ -46,8 +46,8 @@ pub const LETTER_SPACING_EM: f32 = 0.04;
 pub const BUTTON_RADIUS: f32 = 4.0;
 /// Suggested price: currency image plus number only, no currency
 /// name, number sized proportionally to the image (Leonardo).
-pub const SUGGESTED_ICON_SIZE: f32 = 28.0;
-pub const SUGGESTED_FONT_SIZE: f32 = 28.0;
+pub const SUGGESTED_ICON_SIZE: f32 = 25.0;
+pub const SUGGESTED_FONT_SIZE: f32 = 25.0;
 /// Suggested column is one fixed slot beside the item text
 /// (Leonardo 2026-12-25): big price, Quick/Fair below it on
 /// one line, and the item name/info can never break into it.
@@ -110,7 +110,7 @@ pub const LINE_HEIGHT_NORMAL: f32 = 1.21;
 pub const DESIGN_WIDTH: f32 = 480.0;
 
 // .top
-pub const TOP_PADDING_Y: f32 = 10.0;
+pub const TOP_PADDING_Y: f32 = 6.0;
 pub const TOP_PADDING_X: f32 = 12.0;
 pub const TOP_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const TOP_BORDER_BOTTOM: Rgb = (0x48, 0x4a, 0x54);
@@ -118,7 +118,7 @@ pub const TOP_FONT_SIZE: f32 = 11.0;
 pub const TOP_TEXT: Rgb = (0x93, 0xa5, 0xbb);
 pub const TOP_GAP: f32 = 14.0;
 pub const TOP_LEFT_GAP: f32 = 9.0;
-pub const TOP_ORB_SIZE: f32 = 32.0; // logo slightly bigger (v0.1.46)
+pub const TOP_ORB_SIZE: f32 = 28.0; // compact option B header (Leonardo 2026-12-26)
 pub const LEAGUE_COLOR: Rgb = (0xd8, 0xb4, 0x5a);
 pub const LEAGUE_FONT_SIZE: f32 = 12.0; // weight 800
 pub const RATE_GAP: f32 = 6.0;
@@ -144,18 +144,18 @@ pub const ITEM_GRID_GAP: f32 = 10.0;
 /// game (Runeseeker 6 = 2 columns, staff 3 stacked), never
 /// as circles in the header labels (Leonardo 2026-12-25).
 pub const ITEM_IMG_BOX: f32 = 48.0;
-pub const ITEM_IMG_H: f32 = 72.0;
+pub const ITEM_IMG_H: f32 = 60.0;
 pub const ITEM_IMG_MAX: f32 = 48.0;
 /// Small balls only (Leonardo screenshot 2026-12-25: 24px
 /// circles swallowed the whole 48x72 art). 15px keeps the
 /// rune readable without covering the item; the click
 /// target stays larger than the drawing.
 pub const RUNE_CIRCLE_SIZE: f32 = 15.0;
-pub const HEADER_LABEL_ROW_H: f32 = 26.0;
+pub const HEADER_LABEL_ROW_H: f32 = 22.0;
 pub const SOCKET_INPUT_WIDTH: f32 = 16.0;
 pub const ITEM_IMG_BG: Rgb = (0x23, 0x24, 0x2a);
 pub const ITEM_IMG_BORDER: Rgb = (0x48, 0x4c, 0x58);
-pub const ITEM_NAME_SIZE: f32 = 22.0; // h2, weight 700
+pub const ITEM_NAME_SIZE: f32 = 20.0; // compact option B header
 pub const ITEM_NAME_COLOR: Rgb = (0xf0, 0xd4, 0x8a);
 /// Rarity name colors (Leonardo 2026-12-25): magic darkish
 /// blue, normal gray, unique orange-red, rare keeps gold.
@@ -170,12 +170,12 @@ pub fn rarity_name_color(rarity: &str) -> Rgb {
         _ => ITEM_NAME_COLOR,
     }
 }
-pub const GRANTS_MARGIN_TOP: f32 = 4.0;
+pub const GRANTS_MARGIN_TOP: f32 = 2.0;
 pub const GRANTS_FONT_SIZE: f32 = 11.5;
 pub const GRANTS_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const GRANTS_GAP: f32 = 6.0;
-pub const GRANTS_ICON_SIZE: f32 = 22.0;
-pub const ITEM_SUB_MARGIN_TOP: f32 = 3.0;
+pub const GRANTS_ICON_SIZE: f32 = 18.0;
+pub const ITEM_SUB_MARGIN_TOP: f32 = 2.0;
 pub const ITEM_SUB_FONT_SIZE: f32 = 11.0;
 pub const ITEM_SUB_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 pub const META_FONT_SIZE: f32 = 11.0;
@@ -186,15 +186,15 @@ pub const META_LINE_HEIGHT: f32 = 1.5;
 pub const META_WIDTH: f32 = 154.0;
 
 // .props / .chip
-pub const PROPS_GAP: f32 = 7.0;
+pub const PROPS_GAP: f32 = 6.0;
 pub const PROPS_PADDING_Y: f32 = 9.0;
 pub const PROPS_PADDING_X: f32 = 12.0;
 pub const PROPS_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const PROPS_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
 pub const CHIP_BG: Rgb = (0x15, 0x1d, 0x2b);
 pub const CHIP_RADIUS: f32 = 4.0;
-pub const CHIP_PADDING_Y: f32 = 4.0;
-pub const CHIP_PADDING_X: f32 = 8.0;
+pub const CHIP_PADDING_Y: f32 = 3.0;
+pub const CHIP_PADDING_X: f32 = 7.0;
 pub const CHIP_FONT_SIZE: f32 = 11.0;
 pub const CHIP_COLOR: Rgb = (0xd8, 0xd2, 0xc2);
 pub const CHIP_VALUE_COLOR: Rgb = (0xff, 0xff, 0xff); // .chip b
@@ -258,12 +258,12 @@ pub const SWITCH_KNOB_OFFSET: f32 = 2.0; // top 2, left 2
 pub const SWITCH_KNOB_COLOR: Rgb = (0xd8, 0xd2, 0xc2);
 
 // .panel (single column per Leonardo later rule, listings below)
-pub const PANEL_PADDING_Y: f32 = 11.0;
+pub const PANEL_PADDING_Y: f32 = 7.0;
 pub const PANEL_PADDING_X: f32 = 12.0;
 pub const PANEL_BG: Rgb = (0x23, 0x2b, 0x3a);
 pub const PANEL_BORDER: Rgb = (0x41, 0x43, 0x4d);
-pub const PANEL_HEAD_MIN_HEIGHT: f32 = 26.0;
-pub const PANEL_HEAD_MARGIN_BOTTOM: f32 = 6.0;
+pub const PANEL_HEAD_MIN_HEIGHT: f32 = 24.0;
+pub const PANEL_HEAD_MARGIN_BOTTOM: f32 = 4.0;
 pub const PANEL_H3_SIZE: f32 = 10.0;
 pub const PANEL_H3_LETTER_SPACING_EM: f32 = 0.11;
 pub const PANEL_H3_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
@@ -280,17 +280,22 @@ pub const MOD_GRID_INPUT_COL: f32 = 30.0;
 pub const MOD_GRID_GAP: f32 = 6.0;
 /// Fixed roomy tier column, long mod names never squeeze T1.
 pub const MOD_TIER_COL: f32 = 0.0;
-pub const MOD_PADDING_Y: f32 = 7.0;
+pub const MOD_PADDING_Y: f32 = 1.5;
 /// Light margin-bottom between modifier items (Leonardo v0.1.15),
 /// on top of the row padding, so mods breathe without gaps.
-pub const MOD_MARGIN_BOTTOM: f32 = 4.0;
+pub const MOD_MARGIN_BOTTOM: f32 = 0.0;
+/// Compact option B (Leonardo 2026-12-26): one 27px line
+/// per modifier, short origin beside the text, so listings
+/// start near the middle of the overlay. Padding above and
+/// below plus the 24px Min/Max inputs sum to this height.
+pub const MOD_ROW_H: f32 = MOD_PADDING_Y * 2.0 + MOD_INPUT_HEIGHT;
 /// Range text ("range 33 to 40") sits after Prefix/Suffix, whose
 /// colors stay as agreed; the range itself is white-ish, never
 /// yellow (Leonardo v0.1.23, Divine value area).
 pub const RANGE_COLOR: Rgb = (0xe9, 0xe5, 0xda);
 pub const MOD_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
 pub const CHECK_SIZE: f32 = 15.0; // about font size, slightly bigger (Leonardo)
-pub const CHECK_MARGIN_TOP: f32 = 2.0;
+pub const CHECK_MARGIN_TOP: f32 = 4.5;
 pub const CHECK_BG: Rgb = (0x2c, 0x36, 0x48);
 pub const CHECK_COLOR: Rgb = (0xe8, 0xc1, 0x5a);
 pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
@@ -374,7 +379,7 @@ pub const LISTING_GRID_STATUS_COL: f32 = 140.0;
 pub const LISTING_STATUS_SLOT: f32 = 64.0;
 pub const LISTING_AGE_SLOT: f32 = 64.0;
 pub const LISTING_GRID_GAP: f32 = 7.0;
-pub const LISTING_PADDING_Y: f32 = 7.0;
+pub const LISTING_PADDING_Y: f32 = 5.0;
 pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
 pub const LISTING_FONT_SIZE: f32 = 11.5;
 pub const LISTING_PRICE_COLOR: Rgb = (0xff, 0xff, 0xff); // weight 900
@@ -630,6 +635,17 @@ mod tests {
             "pseudo line {line}");
         assert_eq!(elemental_chips_width(), 260.0);
     }
+    #[test] fn compact_option_b_rows() {
+        // One 27px line per mod, listings row 28px, header
+        // chips one 22px row: listings start near mid-screen.
+        assert_eq!(MOD_ROW_H, 27.0);
+        assert_eq!(LISTING_PADDING_Y * 2.0 + LISTING_ICON_SIZE, 28.0);
+        assert_eq!(HEADER_LABEL_ROW_H, 22.0);
+        assert!(TOP_PADDING_Y * 2.0 + TOP_ORB_SIZE <= 40.0);
+        // Eight mods save over 180px against the old two-line
+        // ~50px rows, enough to pull listings to mid-overlay.
+        assert!(8.0 * (50.0 - MOD_ROW_H) > 180.0);
+    }
     #[test] fn default_mod_text_is_f5f5f5() {
         assert_eq!(MOD_LINE_COLOR, (0xf5, 0xf5, 0xf5));
     }
@@ -748,7 +764,7 @@ mod tests {
         assert_eq!(META_LINE_HEIGHT, 1.5);
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
         // Smaller header art, standardized mod type scale.
-        assert_eq!(ITEM_IMG_BOX, 48.0); assert_eq!(ITEM_IMG_H, 72.0);
+        assert_eq!(ITEM_IMG_BOX, 48.0); assert_eq!(ITEM_IMG_H, 60.0);
         assert_eq!(RUNE_CIRCLE_SIZE, 15.0);
         assert!(SOCKET_INPUT_WIDTH <= 16.0);
         assert_eq!(SUGGESTED_WIDTH, 118.0);

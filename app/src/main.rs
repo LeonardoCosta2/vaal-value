@@ -2648,7 +2648,7 @@ impl App {
         // Wiki/PoEDB/Why fixed at the bottom with padding, never
         // glued to the edge and never scrolling away; the old
         // hotkey footer text under them is gone (Leonardo).
-        let bottom_h = 58.0;
+        let bottom_h = 46.0; // compact option B bottom bar
         let body_h = (ui.available_height() - bottom_h).max(120.0);
         // No scrollbar on the overlay itself (Leonardo): header,
         // item, mods and bottom bar stay fixed; only the price
@@ -2681,7 +2681,7 @@ impl App {
         } else {
             &["Wiki", "PoEDB", "Craft of Exile", "Why this price?"]
         };
-        band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 12.0,
+        band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 8.0,
              Some(col(d::PANEL_BORDER)), |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             let bw = (total - d::PANEL_PADDING_X * 2.0
@@ -2690,7 +2690,7 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for (i, label) in labels.iter().enumerate() {
                     if i > 0 { ui.add_space(8.0); }
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 30.0), egui::Sense::click());
                     let resp = pointer(resp);
                     ui.painter().rect_filled(rect, d::BUTTON_RADIUS, egui::Color32::from_rgb(0x3a,0x4a,0x63));
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
@@ -3257,7 +3257,7 @@ impl App {
         let text_h = name_h
             + if item.grants_skill.is_some() {
                 d::GRANTS_MARGIN_TOP + d::GRANTS_ICON_SIZE } else { 0.0 }
-            + d::ITEM_SUB_MARGIN_TOP + 16.0 + 4.0 + 16.0;
+            + d::ITEM_SUB_MARGIN_TOP + 14.0 + 2.0 + 14.0;
         let meta_lines = 1.0 + if state.estimate.is_some() { 1.0 } else { 0.0 }
             + if state.checked_at_unix > 0 || state.checking { 1.0 } else { 0.0 };
         // Trend block is fixed height: 18 row + 4 margin +
@@ -3317,10 +3317,10 @@ impl App {
                 shown += 1;
             }
         }
-        band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
+        band(ui, col(d::ITEM_BG), d::ITEM_PADDING, 8.0, None, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                // .itemimg 64x64, image max 60, centered in the row.
+                // Compact option B header art, centered in the row.
                 let (cell_rect, _) = ui.allocate_exact_size(
                     egui::vec2(d::ITEM_IMG_BOX, item_row_h), egui::Sense::hover());
                 // Exact compact art area, never a tall empty
@@ -3411,7 +3411,7 @@ impl App {
                     ui.add(egui::Label::new(txt(&sub,
                         d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
                         .wrap_mode(egui::TextWrapMode::Wrap));
-                    ui.add_space(4.0);
+                    ui.add_space(2.0);
                     let cat = trade::category_label(&item.item_class);
                     // Tablet header like EE2: exact base and
                     // corrupted state, never generic Category.
@@ -3520,11 +3520,13 @@ impl App {
                     }
                 });
             });
+            // Header chips on one compact row whenever they
+            // fit, wrapping whole only when they cannot.
             // Header labels wrap whole to the next row when
             // more follows Sockets/runes than fits (Leonardo
             // asked): measured and packed first, never clipped
             // at the edge, one row whenever everything fits.
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             enum HeaderLabel {
                 Chip(Option<String>, String, egui::Color32),
                 Sockets,
@@ -3791,7 +3793,7 @@ impl App {
                     // its own segment. One dark track, equal
                     // segments, selected soft gold with dark text.
                     let (track, _) = ui.allocate_exact_size(
-                        egui::vec2(220.0, 34.0), egui::Sense::hover());
+                        egui::vec2(220.0, 28.0), egui::Sense::hover());
                     ui.painter().rect_filled(track, 6.0,
                         egui::Color32::from_rgb(0x1b, 0x22, 0x30));
                     for (i, (label, base_tab)) in [("Pseudo", false),
@@ -3799,8 +3801,8 @@ impl App {
                         let selected = item_edit.base_item_enabled == base_tab;
                         let rect = egui::Rect::from_min_size(
                             egui::pos2(track.min.x + 4.0 + i as f32 * 106.0,
-                                track.min.y + 4.0),
-                            egui::vec2(106.0, 26.0));
+                                track.min.y + 3.0),
+                            egui::vec2(106.0, 22.0));
                         let resp = ui.interact(rect,
                             ui.id().with(("pseudo-base-segment", label)),
                             egui::Sense::click());
@@ -3831,7 +3833,7 @@ impl App {
                     }
                     // No exact-base text beside tabs: it clipped (Leonardo).
                 });
-                ui.add_space(10.0);
+                ui.add_space(6.0);
             }
             // Sockets minimum is typed in the header label
             // row now (EE2 style), no selector row pushing
@@ -4097,7 +4099,7 @@ impl App {
                 ui.label(txt("1 Empty Modifier", 12.0, col(d::TOP_TEXT)));
                 ui.add_space(6.0);
                 let (track, _) = ui.allocate_exact_size(
-                    egui::vec2(300.0, 34.0), egui::Sense::hover());
+                    egui::vec2(300.0, 28.0), egui::Sense::hover());
                 ui.painter().rect_filled(track, 6.0,
                     egui::Color32::from_rgb(0x1b, 0x22, 0x30));
                 for (i, (label, side)) in [("Any", "any"),
@@ -4209,13 +4211,10 @@ impl App {
                     }
                 });
             });
-            ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
-            if state.search_total > 0 {
-                ui.label(txt(&trade::total_label(state.search_total,
-                    state.listings.len().min(10)), 11.0, col(d::TOP_TEXT)));
-                ui.add_space(4.0);
-            }
-            ui.add_space(16.0);
+            // Compact option B: matched header above is the
+            // count, no duplicate total line or big gap
+            // pushing listings down.
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 cell(ui, d::listing_price_width(total), 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -5653,7 +5652,7 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
 fn waystone_mods_header(ui: &mut egui::Ui, width: f32, count: usize,
                         expanded: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(width, 40.0), egui::Sense::click());
+        egui::vec2(width, 32.0), egui::Sense::click());
     let resp = pointer(resp);
     ui.painter().rect_filled(rect, 6.0, col(d::PANEL_BG));
     ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32,
@@ -5916,19 +5915,19 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         row_left = ui.cursor().left();
-        cell(ui, d::MOD_GRID_CHECK_COL, d::CHECK_SIZE + d::CHECK_MARGIN_TOP,
+        cell(ui, d::MOD_GRID_CHECK_COL, d::MOD_INPUT_HEIGHT,
             egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.add_space(d::CHECK_MARGIN_TOP);
             if mod_check(ui, &mut m.enabled) { *dirty = true; }
         });
         ui.add_space(d::MOD_GRID_GAP);
         let text_w = d::mod_text_width(total);
-        // Tier label immediately after the END of the mod text
-        // (Leonardo v0.1.49), same painter method as preview:
-        // text wraps reserving chip room, chip painted after the
-        // last galley row, row height is the real galley height
-        // so a wrapped second line never overlaps the origin
-        // line below (Remnant suffix overlapped its Suffix row).
+        // Compact option B (Leonardo 2026-12-26): one 27px
+        // line per modifier, short origin beside the text,
+        // tier right after the text, long names elide on the
+        // one line and the full origin/affix/range detail
+        // stays on hover. Listings start near mid-overlay
+        // instead of below two-line mod rows.
         let special = m.all_origins().iter().any(|o| matches!(o,
             Origin::Fractured | Origin::Forgemark | Origin::Bloodmark | Origin::Breach | Origin::Desecrated | Origin::Essence
             | Origin::Corrupted | Origin::Rune | Origin::Crafted
@@ -5949,56 +5948,108 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             col(d::origin_color(priority_origin.as_ref()
                 .map(|o| o.label()).unwrap_or(m.origin.label())))
         } else { col(d::MOD_LINE_COLOR) };
-        let reserve = if m.tier.is_some() { 42.0 } else { 0.0 };
-        // Granted skill: icon on the SAME line as the name and
-        // no origin line below, saving a full row of height
-        // (Leonardo). Other origins keep icon + label below.
         let is_grants = m.all_origins().iter()
             .any(|o| *o == Origin::GrantsSkill);
-        let icon_w = if is_grants && !origin_texes.is_empty() { 24.0 } else { 0.0 };
-        let mut job = mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest);
-        job.wrap.max_width = (text_w - reserve - icon_w).max(40.0);
-        let galley = ui.fonts(|f| f.layout_job(job));
-        let name_h = galley.size().y.max(20.0);
-        // Elemental chips share the Pseudo line and are
-        // taller than the label, so that line grows to chip
-        // height and the next row never overlaps them.
-        let origin_h = if elemental.is_some() {
-            d::ELEMENTAL_CHIP_HEIGHT
-        } else { d::ORIGIN_SIZE * d::LINE_HEIGHT_NORMAL };
-        let mod_h = if is_grants { name_h } else {
-            name_h + d::ORIGIN_MARGIN_TOP + origin_h
+        let is_pseudo = m.affix.as_deref() == Some("Pseudo")
+            || m.affix.as_deref().is_some_and(|a|
+                a.starts_with("Explicit x"));
+        // Short origin beside the text. Elemental DPS keeps
+        // its Pseudo label on the chips line below instead,
+        // chips cannot share the name line at this width.
+        let origin_short: Option<String> = if is_grants
+            || elemental.is_some() {
+            None
+        } else if is_pseudo {
+            m.affix.clone()
+        } else if m.socketable.is_some() {
+            Some("Rune".into())
+        } else {
+            Some(priority_origin.as_ref()
+                .map(|o| o.label()).unwrap_or(m.origin.label())
+                .to_string())
         };
+        let origin_color = match &m.socketable {
+            Some(name) => col(socketables::socketable_color(name)),
+            None => col(d::origin_color(priority_origin.as_ref()
+                .map(|o| o.label()).unwrap_or(m.origin.label()))),
+        };
+        // Full detail the old second line carried, on hover:
+        // every origin, essence/socketable name, affix name
+        // and roll range, plus the unelided mod text.
+        let detail = {
+            let mut parts: Vec<String> = Vec::new();
+            if !is_pseudo && !is_grants {
+                for o in m.all_origins() {
+                    parts.push(if o == Origin::Essence {
+                        m.essence.clone().unwrap_or_else(|| o.label().into())
+                    } else { o.label().into() });
+                }
+            }
+            if let Some(name) = &m.socketable {
+                parts.push(name.clone());
+            } else if let Some(a) = &m.affix {
+                if !is_pseudo { parts.push(a.clone()); }
+            }
+            if let Some((lo, hi)) = m.range {
+                parts.push(format!("range {lo:.0} to {hi:.0}"));
+            }
+            if parts.is_empty() { m.name.clone() }
+            else { format!("{}\n{}", m.name, parts.join(" \u{b7} ")) }
+        };
+        let grants_icon_w = if is_grants && !origin_texes.is_empty() {
+            22.0 } else { 0.0 };
+        let origin_icon_w = if origin_short.is_some()
+            && !origin_texes.is_empty() { 18.0 } else { 0.0 };
+        let origin_w = origin_short.as_ref().map(|s| {
+            ui.painter().layout_no_wrap(s.clone(),
+                inter(d::ORIGIN_SIZE), origin_color).size().x
+                + origin_icon_w + 8.0
+        }).unwrap_or(0.0);
+        let tier_reserve = if m.tier.is_some() { 38.0 } else { 0.0 };
+        let mut job = mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest);
+        job.wrap.max_width = (text_w - tier_reserve - origin_w
+            - grants_icon_w).max(40.0);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = ui.fonts(|f| f.layout_job(job));
+        let name_h = d::MOD_INPUT_HEIGHT;
+        // Only the Elemental DPS row keeps a second line,
+        // for its Any/Fire/Cold/Lightning chips.
+        let mod_h = if elemental.is_some() {
+            name_h + 2.0 + d::ELEMENTAL_CHIP_HEIGHT
+        } else { name_h };
         // Clicking the mod name toggles its checkbox, no need
         // to aim at the small box (Leonardo 2026-12-25).
-        let name_clicked = cell(ui, text_w, mod_h.max(d::MOD_INPUT_HEIGHT),
+        let name_clicked = cell(ui, text_w, mod_h,
             egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             let (rect, name_resp) = ui.allocate_exact_size(
                 egui::vec2(text_w, name_h), egui::Sense::click());
             let name_resp = pointer(name_resp);
-            if icon_w > 0.0 {
+            let name_resp = name_resp.on_hover_text(detail);
+            if grants_icon_w > 0.0 {
                 if let Some(tex) = origin_texes.first() {
-                    draw_image_fit(ui, egui::Rect::from_min_size(
-                        rect.min, egui::vec2(18.0, 18.0)), tex);
+                    draw_image_fit(ui, egui::Rect::from_center_size(
+                        egui::pos2(rect.min.x + 9.0, rect.center().y),
+                        egui::vec2(18.0, 18.0)), tex);
                 }
             }
             ui.painter().galley(
-                egui::pos2(rect.min.x + icon_w, rect.min.y),
+                egui::pos2(rect.min.x + grants_icon_w,
+                    rect.center().y - galley.size().y / 2.0),
                 galley.clone(), rest);
             if let Some(tier) = m.tier {
-                let last = galley.rows.last();
-                let (end_x, row_y) = match last {
-                    Some(r) => (rect.min.x + icon_w + r.rect.max.x,
-                                rect.min.y + r.rect.min.y),
-                    None => (rect.min.x, rect.min.y),
-                };
+                let end_x = rect.min.x + grants_icon_w
+                    + galley.rows.last().map(|r| r.rect.max.x)
+                        .unwrap_or(galley.size().x);
                 let (fill, text, outline) = d::tier_style(tier);
                 let label = format!("T{tier}");
                 let tw = ui.painter().layout(label.clone(),
                     inter_bold(d::TIER_FONT_SIZE), col(text), 100.0).size().x;
-                let chip = egui::Rect::from_min_size(
-                    egui::pos2(end_x + 6.0, row_y + 1.0),
+                let chip = egui::Rect::from_center_size(
+                    egui::pos2(end_x + 6.0
+                        + (tw + d::TIER_PADDING_X * 2.0) / 2.0,
+                        rect.center().y),
                     egui::vec2(tw + d::TIER_PADDING_X * 2.0, 15.0));
                 if let Some(bg) = fill { ui.painter().rect_filled(chip, 3.0, col(bg)); }
                 if let Some(line_c) = outline {
@@ -6008,55 +6059,44 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 ui.painter().text(chip.center(), egui::Align2::CENTER_CENTER,
                     label, inter_bold(d::TIER_FONT_SIZE), col(text));
             }
-            if !is_grants {
-            ui.add_space(d::ORIGIN_MARGIN_TOP);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                for tex in origin_texes {
-                    image_fit(ui, 18.0, tex);
-                    ui.add_space(4.0);
-                }
-                // Pseudo row is not a New mod: only its Pseudo
-                // label shows (Victory Tether screenshot).
-                let is_pseudo = m.affix.as_deref() == Some("Pseudo")
-                    || m.affix.as_deref().is_some_and(|a|
-                        a.starts_with("Explicit x"));
-                if !is_pseudo {
-                    for (i, o) in m.all_origins().iter().enumerate() {
-                        if i > 0 { ui.label(txt(" \u{b7} ", d::ORIGIN_SIZE, col(d::ORIGIN_COLOR))); }
-                        let c = match &m.socketable {
-                            Some(name) => col(socketables::socketable_color(name)),
-                            None => col(d::origin_color(o.label())),
-                        };
-                        let label = if *o == Origin::Essence {
-                            m.essence.as_deref().unwrap_or(o.label())
-                        } else { o.label() };
-                        ui.label(txt(label, d::ORIGIN_SIZE, c));
+            if let Some(short) = &origin_short {
+                // Short origin in a fixed right slot of the
+                // text column, icon before it when the mod
+                // carries origin art, all on the name line.
+                let mut x = rect.max.x - origin_w + 8.0;
+                if origin_icon_w > 0.0 {
+                    if let Some(tex) = origin_texes.first() {
+                        draw_image_fit(ui, egui::Rect::from_center_size(
+                            egui::pos2(x + 7.0, rect.center().y),
+                            egui::vec2(14.0, 14.0)), tex);
                     }
+                    x += origin_icon_w;
                 }
-                if let Some(name) = &m.socketable {
-                    ui.label(txt(&format!(" \u{b7} {name}"), d::ORIGIN_SIZE,
-                        col(socketables::socketable_color(name))));
-                } else if let Some(a) = &m.affix {
-                    let prefix = if is_pseudo { "" } else { " \u{b7} " };
-                    ui.label(txt(&format!("{prefix}{a}"), d::ORIGIN_SIZE,
-                        col(d::origin_color(priority_origin.as_ref()
-                            .map(|o| o.label()).unwrap_or(m.origin.label())))));
-                }
-                if let Some((lo, hi)) = m.range {
-                    ui.label(txt(&format!(" \u{b7} range {lo:.0} to {hi:.0}"),
-                        d::ORIGIN_SIZE, col(d::RANGE_COLOR)));
-                }
-                // Chips on the Pseudo line itself, with clear
-                // space after the label (Leonardo 2026-12-26),
-                // never a separate row under it.
-                if let Some(pf) = elemental.as_deref_mut() {
+                let og = ui.painter().layout_no_wrap(short.clone(),
+                    inter(d::ORIGIN_SIZE), origin_color);
+                ui.painter().galley(
+                    egui::pos2(x, rect.center().y - og.size().y / 2.0),
+                    og, origin_color);
+            }
+            if let Some(pf) = elemental.as_deref_mut() {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    // Chips on the Pseudo line itself, with
+                    // clear space after the label (Leonardo
+                    // 2026-12-26), never a separate row under
+                    // the label.
+                    cell(ui, 48.0, d::ELEMENTAL_CHIP_HEIGHT,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                        ui.label(txt("Pseudo", d::ORIGIN_SIZE,
+                            col(d::ORIGIN_COLOR)));
+                    });
                     ui.add_space(d::ELEMENTAL_CHIPS_GAP_AFTER_PSEUDO);
                     if elemental_dps_chips(ui, pf, dirty, editing) {
                         elemental_clicked = true;
                     }
-                }
-            });
+                });
             }
             pressed_down(ui, &name_resp)
         });
@@ -6065,8 +6105,6 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         if m.value.is_none() {
             // No numeric roll: no Min/Max boxes (Leonardo).
             ui.add_space(d::MOD_INPUT_WIDTH * 2.0 + d::MOD_GRID_GAP);
-            ui.add_space(d::MOD_PADDING_Y);
-            ui.add_space(d::MOD_MARGIN_BOTTOM);
             return;
         }
         for (value, hint) in [(&mut m.min, "Min"), (&mut m.max, "Max")] {
@@ -6108,8 +6146,6 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         }
     });
     ui.add_space(d::MOD_PADDING_Y);
-    // Light margin-bottom between modifier items (Leonardo).
-    ui.add_space(d::MOD_MARGIN_BOTTOM);
     ui.painter().hline(
         egui::Rangef::new(row_left, row_left + total - d::PANEL_PADDING_X * 2.0),
         row_top - d::MOD_PADDING_Y + 0.5,
@@ -9842,6 +9878,20 @@ mod embedded_icon_tests {
         assert!(src.contains("format_volume_per_hour(volume)"));
     }
 
+    #[test] fn compact_option_b_mod_rows_one_line() {
+        // Leonardo 2026-12-26 chose option B to test, revert
+        // if he dislikes it: one 27px line per mod, short
+        // origin beside the text, listings near mid-overlay,
+        // no filter hidden. Elemental chips keep their
+        // Pseudo line as the only two-line row.
+        let src = include_str!("main.rs");
+        assert!(src.contains("Compact option B (Leonardo 2026-12-26): one 27px"));
+        assert!(src.contains("job.wrap.max_rows = 1;"));
+        assert!(src.contains("Short origin in a fixed right slot"));
+        assert!(src.contains("on_hover_text(detail)"));
+        assert!(src.contains("no duplicate total line or big gap"));
+        assert_eq!(vaal_core::design::MOD_ROW_H, 27.0);
+    }
     #[test] fn compact_header_labels_one_line_sockets_editable() {
         // Leonardo 2026-12-25: labels all on one row, socket
         // number typed like EE2, Suggested in a fixed slot,
