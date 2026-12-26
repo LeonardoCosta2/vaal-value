@@ -3032,9 +3032,10 @@ impl App {
                 for l in state.listings.iter() {
                     if !curs.contains(&l.currency) { curs.push(l.currency.clone()); }
                 }
-                ui.label(txt(&format!("{} matched · {}",
+                ui.label(mixed_number_job(&format!("{} matched · {}",
                     state.search_total, curs.join(" / ")),
-                    11.0, col(d::TOP_TEXT)));
+                    inter(11.0), col(d::TOP_TEXT),
+                    11.0 * d::LETTER_SPACING_EM));
                 ui.add_space(8.0);
                 let cols = [170.0, 80.0, 70.0, 90.0];
                 ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -4179,7 +4180,7 @@ impl App {
                 cell(ui, total - d::PANEL_PADDING_X * 2.0 - buttons_w,
                     d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(txt(&format!("{} matched{}", state.search_total, if state.listings.iter().any(|l| l.instant_buyout) { " · Instant" } else { "" }), 12.0, col(d::APP_TEXT))); });
+                    ui.label(mixed_number_job(&format!("{} matched{}", state.search_total, if state.listings.iter().any(|l| l.instant_buyout) { " · Instant" } else { "" }), inter(12.0), col(d::APP_TEXT), 12.0 * d::LETTER_SPACING_EM)); });
                 cell(ui, buttons_w, d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -4385,7 +4386,10 @@ impl App {
                 ui.add_space(6.0);
                 cell(ui, d::LISTING_AGE_SLOT, d::LISTING_ICON_SIZE,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(bold(&age_text(l.age_minutes), d::LISTING_FONT_SIZE, col(d::LISTING_AGE_COLOR)));
+                    ui.label(mixed_number_job(&age_text(l.age_minutes),
+                        inter_bold(d::LISTING_FONT_SIZE),
+                        col(d::LISTING_AGE_COLOR),
+                        d::LISTING_FONT_SIZE * d::LETTER_SPACING_EM));
                 });
             });
         }).response.rect;
@@ -5206,6 +5210,56 @@ fn xbold(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
         .line_height(Some(size * d::LINE_HEIGHT_NORMAL))
         .extra_letter_spacing(size * d::LETTER_SPACING_EM)
 }
+/// Cinzel SemiBold numeral font, explicit family.
+fn numbers_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(d::FONT_NUMBERS.into()))
+}
+/// Mixed text with Cinzel numbers: listing age digits read
+/// as the old style to Leonardo (2026-12-26), so numeric
+/// runs get their own explicit Cinzel section instead of
+/// relying on fallback inside a mixed RichText. Covers
+/// age, tier, sockets, matched and quick view labels.
+fn mixed_number_job(text: &str, letter_font: egui::FontId,
+                    color: egui::Color32, letter_spacing: f32)
+                    -> egui::text::LayoutJob {
+    let size = letter_font.size;
+    let chars: Vec<char> = text.chars().collect();
+    let mut job = egui::text::LayoutJob::default();
+    let mut i = 0;
+    while i < chars.len() {
+        let sign = (chars[i] == '+' || chars[i] == '-')
+            && chars.get(i + 1).map(|c| c.is_ascii_digit()).unwrap_or(false);
+        if chars[i].is_ascii_digit() || sign {
+            let start = i;
+            if sign { i += 1; }
+            while i < chars.len()
+                && (chars[i].is_ascii_digit() || chars[i] == '.'
+                    || chars[i] == ',') { i += 1; }
+            if i < chars.len() && chars[i] == '%' { i += 1; }
+            let value: String = chars[start..i].iter().collect();
+            job.append(&value, 0.0, egui::TextFormat {
+                font_id: numbers_font(size), color,
+                line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+                extra_letter_spacing: letter_spacing,
+                ..Default::default() });
+        } else {
+            let start = i;
+            while i < chars.len() && !chars[i].is_ascii_digit()
+                && !((chars[i] == '+' || chars[i] == '-')
+                    && chars.get(i + 1)
+                        .map(|c| c.is_ascii_digit()).unwrap_or(false)) {
+                i += 1;
+            }
+            let rest: String = chars[start..i].iter().collect();
+            job.append(&rest, 0.0, egui::TextFormat {
+                font_id: letter_font.clone(), color,
+                line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+                extra_letter_spacing: letter_spacing,
+                ..Default::default() });
+        }
+    }
+    job
+}
 /// Uppercase label with CSS letter-spacing .11em, exact.
 fn small_caps(text: &str, size: f32, color: egui::Color32,
               letter_spacing_em: f32, is_bold: bool) -> egui::RichText {
@@ -5242,20 +5296,23 @@ fn truncated_label(ui: &mut egui::Ui, width: f32, height: f32,
     let width = width.max(20.0);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, height), egui::Sense::hover());
-    let full = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
+    let full = ui.fonts(|f| f.layout_job(mixed_number_job(
+        text, font.clone(), color, 0.0)));
     let shown = if full.size().x <= width { text.to_string() } else {
         let chars: Vec<char> = text.chars().collect();
         let (mut lo, mut hi) = (0usize, chars.len());
         while lo < hi {
             let mid = (lo + hi + 1) / 2;
             let cand: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
-            if ui.painter().layout_no_wrap(cand, font.clone(), color).size().x <= width {
+            if ui.fonts(|f| f.layout_job(mixed_number_job(
+                &cand, font.clone(), color, 0.0))).size().x <= width {
                 lo = mid;
             } else { hi = mid - 1; }
         }
         chars[..lo].iter().collect::<String>() + "\u{2026}"
     };
-    let galley = ui.painter().layout_no_wrap(shown, font, color);
+    let galley = ui.fonts(|f| f.layout_job(mod_line_job_sized(
+        &shown, color, color, d::COMPARE_MOD_SIZE)));
     let pos = egui::pos2(rect.left(),
         rect.center().y - galley.size().y / 2.0);
     ui.painter().with_clip_rect(rect).galley(pos, galley, color);
@@ -5491,7 +5548,9 @@ fn tier_chip(ui: &mut egui::Ui, tier: u8) {
     }
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        ui.label(bold(&format!("T{tier}"), d::TIER_FONT_SIZE, col(text)));
+        ui.label(mixed_number_job(&format!("T{tier}"),
+            inter_bold(d::TIER_FONT_SIZE), col(text),
+            d::TIER_FONT_SIZE * d::LETTER_SPACING_EM));
     });
 }
 /// Preview mod line with its tier label right AFTER the end of
@@ -5507,21 +5566,23 @@ fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
     let text_w = (width - reserve).max(40.0);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, 20.0), egui::Sense::hover());
-    let font = inter(d::COMPARE_MOD_SIZE);
-    let full = ui.painter().layout_no_wrap(line.to_string(), font.clone(), color);
+    let full = ui.fonts(|f| f.layout_job(mod_line_job_sized(
+        line, color, color, d::COMPARE_MOD_SIZE)));
     let shown = if full.size().x <= text_w { line.to_string() } else {
         let chars: Vec<char> = line.chars().collect();
         let (mut lo, mut hi) = (0usize, chars.len());
         while lo < hi {
             let mid = (lo + hi + 1) / 2;
             let cand: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
-            if ui.painter().layout_no_wrap(cand, font.clone(), color).size().x <= text_w {
+            if ui.fonts(|f| f.layout_job(mod_line_job_sized(
+                &cand, color, color, d::COMPARE_MOD_SIZE))).size().x <= text_w {
                 lo = mid;
             } else { hi = mid - 1; }
         }
         chars[..lo].iter().collect::<String>() + "\u{2026}"
     };
-    let galley = ui.painter().layout_no_wrap(shown, font, color);
+    let galley = ui.fonts(|f| f.layout_job(mod_line_job_sized(
+        &shown, color, color, d::COMPARE_MOD_SIZE)));
     let pos = egui::pos2(rect.left(),
         rect.center().y - galley.size().y / 2.0);
     let end_x = rect.left() + galley.size().x;
@@ -5530,8 +5591,9 @@ fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
     if let Some(t) = tier {
         let (fill, text, outline) = d::tier_style(t);
         let label = format!("T{t}");
-        let tw = ui.painter().layout_no_wrap(label.clone(),
-            inter_bold(d::COMPARE_TIER_FONT_SIZE), col(text)).size().x;
+        let tier_galley = ui.fonts(|f| f.layout_job(mixed_number_job(
+            &label, inter_bold(d::COMPARE_TIER_FONT_SIZE), col(text), 0.0)));
+        let tw = tier_galley.size().x;
         let chip = egui::Rect::from_min_size(
             egui::pos2(end_x + d::COMPARE_TIER_GAP, rect.center().y - 7.5),
             egui::vec2(tw + d::COMPARE_TIER_PADDING_X * 2.0, 15.0));
@@ -5540,8 +5602,8 @@ fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
             ui.painter().rect_stroke(chip, 3.0,
                 egui::Stroke::new(1.0_f32, col(line_c)));
         }
-        ui.painter().text(chip.center(), egui::Align2::CENTER_CENTER,
-            label, inter_bold(d::COMPARE_TIER_FONT_SIZE), col(text));
+        paint_galley_centered_y(ui, chip.center().x - tw / 2.0,
+            chip.center().y, tier_galley, col(text));
     }
 }
 /// Split a modifier line around its first number, sign and percent
@@ -5588,8 +5650,12 @@ fn mod_line_job_sized(line: &str, value_color: egui::Color32,
                     || chars[i] == ',') { i += 1; }
             if i < chars.len() && chars[i] == '%' { i += 1; }
             let value: String = chars[start..i].iter().collect();
+            // Mod numbers a touch smaller than the mod text
+            // (Leonardo 2026-12-26), proportion kept when a
+            // long name shrinks to fit its line.
+            let number_size = size * d::MOD_VAL_SIZE / d::MOD_FONT_SIZE;
             job.append(&value, 0.0, egui::TextFormat {
-                font_id: inter_xbold(size), color: value_color,
+                font_id: numbers_font(number_size), color: value_color,
                 line_height: Some(size * d::LINE_HEIGHT_NORMAL),
                 extra_letter_spacing: size * d::LETTER_SPACING_EM,
                 ..Default::default() });
@@ -6084,8 +6150,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                         .unwrap_or(galley.size().x);
                 let (fill, text, outline) = d::tier_style(tier);
                 let label = format!("T{tier}");
-                let tw = ui.painter().layout(label.clone(),
-                    inter_bold(d::TIER_FONT_SIZE), col(text), 100.0).size().x;
+                let tier_galley = ui.fonts(|f| f.layout_job(mixed_number_job(
+                    &label, inter_bold(d::TIER_FONT_SIZE), col(text), 0.0)));
+                let tw = tier_galley.size().x;
                 let chip = egui::Rect::from_center_size(
                     egui::pos2(end_x + 6.0
                         + (tw + d::TIER_PADDING_X * 2.0) / 2.0,
@@ -6096,8 +6163,8 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     ui.painter().rect_stroke(chip, 3.0,
                         egui::Stroke::new(1.0_f32, col(line_c)));
                 }
-                ui.painter().text(chip.center(), egui::Align2::CENTER_CENTER,
-                    label, inter_bold(d::TIER_FONT_SIZE), col(text));
+                paint_galley_centered_y(ui, chip.center().x - tw / 2.0,
+                    chip.center().y, tier_galley, col(text));
             }
             if let Some(short) = &origin_short {
                 // Short origin in a fixed right slot of the
@@ -6245,7 +6312,8 @@ fn paint_galley_centered_y(ui: &egui::Ui, x: f32, center_y: f32,
 /// for text sitting beside a currency image.
 fn centered_label(ui: &mut egui::Ui, text: &str, font: egui::FontId,
                   color: egui::Color32, height: f32) {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
+        text, font, color, 0.0)));
     let width = galley.size().x;
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, height.max(galley.mesh_bounds.height())),
@@ -9537,7 +9605,29 @@ mod embedded_icon_tests {
             }
             let a = fonts.glyph_width(&super::inter(20.0), 'A');
             assert!(a > 11.0 && a < 12.5, "letter A width {a}");
+            // Listing age digits read as the old style to
+            // Leonardo (2026-12-26), so mixed labels now split
+            // numeric runs into an explicit Cinzel section.
+            // The split job must lay "22" out at Cinzel width.
+            let mixed = fonts.layout_job(super::mixed_number_job(
+                "22h  ago", super::inter_bold(20.0),
+                egui::Color32::WHITE, 0.0));
+            let plain = fonts.layout_no_wrap("22h  ago".into(),
+                super::inter_bold(20.0), egui::Color32::WHITE);
+            let adv = |g: &egui::Galley| g.rows[0].glyphs[0].advance_width;
+            assert!(adv(&mixed) > 11.0,
+                "age digits not Cinzel: mixed {} plain {} widths {} {}",
+                adv(&mixed), adv(&plain),
+                mixed.size().x, plain.size().x);
         });
+        // Mod numbers a touch smaller than mod text.
+        let job = super::mod_line_job_sized("+297 to Accuracy Rating",
+            egui::Color32::WHITE, egui::Color32::WHITE,
+            vaal_core::design::MOD_FONT_SIZE);
+        assert_eq!(job.sections[0].format.font_id.size,
+            vaal_core::design::MOD_VAL_SIZE);
+        assert!(vaal_core::design::MOD_VAL_SIZE
+            < vaal_core::design::MOD_FONT_SIZE);
     }
 
     #[test] fn chat_macro_is_one_batch_with_no_pauses() {

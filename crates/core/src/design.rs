@@ -312,7 +312,7 @@ pub const MOD_LINE_SIZE: f32 = MOD_FONT_SIZE;
 /// replacing the old grayish white. Special origins keep
 /// their own colors.
 pub const MOD_LINE_COLOR: Rgb = (0xf5, 0xf5, 0xf5);
-pub const MOD_VAL_SIZE: f32 = MOD_FONT_SIZE; // Cinzel SemiBold, same size as text
+pub const MOD_VAL_SIZE: f32 = 12.0; // Cinzel SemiBold, a touch smaller than the 13px mod text (Leonardo 2026-12-26)
 /// Long mod names shrink just enough to read whole on the one
 /// compact line, never truncate (Leonardo 2026-12-26).
 pub const MOD_FONT_MIN_SIZE: f32 = 8.5;
@@ -794,7 +794,7 @@ mod tests {
         assert!(SOCKET_INPUT_WIDTH <= 16.0);
         assert_eq!(SUGGESTED_WIDTH, 118.0);
         assert!(SUGGESTED_FONT_SIZE > PRICE_SUB_SIZE * 2.0);
-        assert_eq!(MOD_LINE_SIZE, MOD_VAL_SIZE);
+        assert_eq!(MOD_VAL_SIZE, MOD_LINE_SIZE - 1.0); // mod numbers a touch smaller
         assert_eq!(COMPARE_MOD_SIZE, MOD_FONT_SIZE);
         // Tier digit one step up so Cinzel reads (Leonardo).
         assert_eq!(TIER_FONT_SIZE, ORIGIN_SIZE + 1.0);
