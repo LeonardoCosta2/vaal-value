@@ -10039,6 +10039,25 @@ mod embedded_icon_tests {
                 adv(&mixed), adv(&plain),
                 mixed.size().x, plain.size().x);
         });
+        // Listing age and tier digits specifically (Leonardo
+        // 2026-12-26 screenshot doubted both): the numeric
+        // section of each job must name the Cinzel SemiBold
+        // family explicitly, at the real overlay sizes, never
+        // the Alegreya letter family.
+        let numbers = egui::FontFamily::Name(
+            super::d::FONT_NUMBERS.into());
+        let age = super::mixed_number_job_sized("23h  ago",
+            super::inter_bold(super::d::LISTING_FONT_SIZE),
+            egui::Color32::WHITE, 0.0,
+            super::d::LISTING_AGE_NUMBER_SIZE);
+        assert_eq!(age.sections[0].format.font_id.family, numbers);
+        assert_eq!(age.sections[0].format.font_id.size,
+            super::d::LISTING_AGE_NUMBER_SIZE);
+        let tier = super::tier_job(2, super::d::TIER_FONT_SIZE,
+            egui::Color32::WHITE, 0.0);
+        assert_eq!(tier.sections[1].format.font_id.family, numbers);
+        assert_eq!(tier.sections[1].format.font_id.size,
+            super::d::TIER_FONT_SIZE + 0.5);
         // Mod numbers a touch smaller than mod text.
         let job = super::mod_line_job_sized("+297 to Accuracy Rating",
             egui::Color32::WHITE, egui::Color32::WHITE,
