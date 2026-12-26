@@ -681,11 +681,29 @@ static LAST_CTRL_D_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 static CTRL_D_CURSOR_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
 static CTRL_D_CURSOR_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static CTRL_D_CURSOR_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Merchant/stash left panel open at the Ctrl+D press, sampled
+/// from the screen before our overlay shows. Cursor side alone
+/// opened beside the inventory while the merchant was open and
+/// the item sat in the inventory (Leonardo 2026-12-25, log
+/// cursor x=1823, chosen x=1074). Panel open wins: overlay
+/// beside the left panel like EE2.
+static CTRL_D_LEFT_PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
 fn capture_ctrl_d_cursor() {
     use std::sync::atomic::Ordering;
+    use std::ffi::c_void;
+    #[repr(C)] #[derive(Default, Clone, Copy)]
+    struct WinRect { left: i32, top: i32, right: i32, bottom: i32 }
     #[link(name = "user32")]
-    extern "system" { fn GetCursorPos(pt: *mut [i32; 2]) -> i32; }
+    extern "system" {
+        fn GetCursorPos(pt: *mut [i32; 2]) -> i32;
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, dc: *mut c_void) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" { fn GetPixel(dc: *mut c_void, x: i32, y: i32) -> u32; }
     let mut pt = [0i32; 2];
     if unsafe { GetCursorPos(&mut pt) } != 0 {
         CTRL_D_CURSOR_X.store(pt[0], Ordering::SeqCst);
@@ -693,6 +711,47 @@ fn capture_ctrl_d_cursor() {
         CTRL_D_CURSOR_MS.store(now_ms(), Ordering::SeqCst);
         log(&format!("ctrl+d cursor captured at press: {},{}", pt[0], pt[1]));
     }
+    // Sample the left panel title plaque and body from the
+    // foreground game window, before the overlay covers the
+    // middle. A few hundred GetPixel calls, no capture file.
+    let mut left_panel = false;
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut rect = WinRect::default();
+        if !fg.is_null() && GetWindowRect(fg, &mut rect) != 0 {
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            if w >= 1000 && h >= 600 {
+                let dc = GetDC(std::ptr::null_mut());
+                if !dc.is_null() {
+                    let sample = |fx0: f64, fx1: f64, fy0: f64, fy1: f64,
+                                  nx: i32, ny: i32| -> Vec<(u8, u8, u8)> {
+                        let mut out = Vec::new();
+                        for iy in 0..ny {
+                            let y = rect.top + ((fy0 + (fy1 - fy0) * iy as f64 / (ny - 1).max(1) as f64)
+                                * h as f64) as i32;
+                            for ix in 0..nx {
+                                let x = rect.left + ((fx0 + (fx1 - fx0) * ix as f64 / (nx - 1).max(1) as f64)
+                                    * w as f64) as i32;
+                                let c = GetPixel(dc, x, y);
+                                if c != u32::MAX {
+                                    out.push(((c & 0xff) as u8,
+                                              ((c >> 8) & 0xff) as u8,
+                                              ((c >> 16) & 0xff) as u8));
+                                }
+                            }
+                        }
+                        out
+                    };
+                    let title = sample(0.05, 0.30, 0.03, 0.07, 32, 5);
+                    let body = sample(0.01, 0.33, 0.10, 0.90, 16, 16);
+                    left_panel = vaal_core::overlay::left_panel_open(&title, &body);
+                    ReleaseDC(std::ptr::null_mut(), dc);
+                }
+            }
+        }
+    }
+    CTRL_D_LEFT_PANEL.store(left_panel, Ordering::SeqCst);
+    log(&format!("ctrl+d left panel open at press: {left_panel}"));
 }
 #[cfg(not(windows))]
 fn capture_ctrl_d_cursor() {}
@@ -7694,8 +7753,18 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         // press, never the live cursor after the copy delay.
         // Settings, expedition, pin and toast keep their fixed
         // spot wherever the cursor is.
+        // Merchant/stash open on the left wins over cursor
+        // side: item in the inventory with the merchant open
+        // still opens beside the merchant, like EE2 (Leonardo
+        // 2026-12-25). Sentinel cursor just inside the left
+        // half selects the left-panel position.
+        let left_panel = reason == "ctrl+d after copy"
+            && CTRL_D_LEFT_PANEL.load(Ordering::SeqCst);
         let pos_cursor = if reason == "ctrl+d after copy" {
-            ctrl_d_cursor().or(cursor)
+            if left_panel {
+                anchor.map(|a| (a.left + 1, a.top + 1))
+                    .or_else(|| ctrl_d_cursor()).or(cursor)
+            } else { ctrl_d_cursor().or(cursor) }
         } else { None };
         let (mut x, mut y) = if logical_size == TOAST_SIZE {
             // Bottom center of the work area (Leonardo).
@@ -7720,7 +7789,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
                 x = cur.left; y = cur.top;
             }
         }
-        log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} pos_cursor={pos_cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} centered_settings={}",
+        log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} pos_cursor={pos_cursor:?} left_panel={left_panel} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} centered_settings={}",
             if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
             else { "none".into() },
             work.left, work.top, work.right, work.bottom, x + w, y + h,
@@ -9198,6 +9267,11 @@ mod embedded_icon_tests {
             < run.find("copy_hovered_item()").unwrap());
         assert!(src.contains("ctrl_d_cursor().or(cursor)"));
         assert!(src.contains("pos_cursor={pos_cursor:?}"));
+        // Merchant open, item in inventory: panel detection at
+        // press wins over cursor side (Leonardo 2026-12-25).
+        assert!(src.contains("left_panel_open(&title, &body)"));
+        assert!(src.contains("CTRL_D_LEFT_PANEL.load"));
+        assert!(src.contains("left_panel={left_panel}"));
     }
 
     #[test] fn close_clears_overlay_drawing_before_next_item() {

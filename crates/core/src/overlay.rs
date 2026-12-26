@@ -788,6 +788,26 @@ pub fn toast_position(work: RectI, width: i32, height: i32) -> (i32, i32) {
     ((work.left + ((work.right - work.left - width) / 2)).max(work.left + 4),
      (work.bottom - height - 24).max(work.top + 4))
 }
+/// Merchant/stash left panel open, from screen samples taken at
+/// the Ctrl+D press. Cursor side alone failed Leonardo
+/// 2026-12-25: merchant open on the left, item hovered in the
+/// inventory (cursor x=1823 in his log), overlay still opened
+/// beside the inventory instead of beside the merchant like
+/// EE2. The left panel has a bright gold title plaque across
+/// the top and a near-black body; game world behind an
+/// inventory-only screen has neither together. Samples are
+/// RGB triples: title rows across the plaque, body grid over
+/// the panel interior. His merchant screenshot measured gold
+/// 5-16% and bright 11-43% on title rows, 84% dark body.
+pub fn left_panel_open(title: &[(u8, u8, u8)], body: &[(u8, u8, u8)]) -> bool {
+    if title.len() < 32 || body.len() < 32 { return false; }
+    let gold = title.iter().filter(|&&(r, g, b)| r > 120 && g > 90 && b < 110).count();
+    let bright = title.iter().filter(|&&(r, g, b)| (r as u32 + g as u32 + b as u32) > 300).count();
+    let dark = body.iter().filter(|&&(r, g, b)| (r as u32 + g as u32 + b as u32) < 180).count();
+    gold * 100 >= title.len() * 3
+        && bright * 100 >= title.len() * 10
+        && dark * 100 >= body.len() * 65
+}
 pub fn overlay_position(anchor: Option<RectI>, work: RectI, width: i32, height: i32) -> (i32, i32) {
     overlay_position_beside_panel(anchor, work, width, height, None)
 }
@@ -836,6 +856,24 @@ mod position_tests {
         // panel (-1920 + 643 + 28), still on the same monitor
         assert_eq!(overlay_position_beside_panel(Some(poe), work, 720, 760,
             Some((-1700, 500))), (-1249, 4));
+    }
+    #[test] fn left_panel_open_from_screen_samples() {
+        // Leonardo merchant screenshot proportions: gold plaque
+        // title rows, dark panel body.
+        let mut title = vec![(20u8, 16u8, 12u8); 160];
+        for s in title.iter_mut().take(16) { *s = (190, 150, 70); }
+        for s in title.iter_mut().skip(16).take(24) { *s = (150, 130, 90); }
+        let mut body = vec![(18u8, 14u8, 16u8); 260];
+        for s in body.iter_mut().take(40) { *s = (120, 90, 60); }
+        assert!(left_panel_open(&title, &body));
+        // Inventory only: bright game world on the left.
+        let world_title = vec![(90u8, 130u8, 160u8); 160];
+        let world_body = vec![(80u8, 110u8, 70u8); 260];
+        assert!(!left_panel_open(&world_title, &world_body));
+        // Dark hideout without the gold plaque is not a panel.
+        assert!(!left_panel_open(&vec![(15u8, 12u8, 10u8); 160], &body));
+        // Too few samples never guesses.
+        assert!(!left_panel_open(&title[..8], &body));
     }
     #[test] fn settings_centered_on_screen() {
         // Leonardo 2560x1440 at 125%: Settings 860x640 logical
