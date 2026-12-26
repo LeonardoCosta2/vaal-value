@@ -70,7 +70,34 @@ const TOAST_SIZE: [f32; 2] = [344.0, 72.0];
 /// overlay header fragment Leonardo saw (v0.2.0 screenshot).
 const HIDDEN_START_POSITION: [f32; 2] = [-10_000.0, -10_000.0];
 fn startup_position(open_settings_first: bool) -> [f32; 2] {
-    if open_settings_first { [280.0, 140.0] } else { HIDDEN_START_POSITION }
+    if !open_settings_first { return HIDDEN_START_POSITION; }
+    // First-run Settings/Welcome opens centered on the
+    // user's screen (Leonardo 2026-12-25), not at a fixed
+    // offset. Primary monitor work area, logical points.
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32,
+                out: *mut WinRect, win_ini: u32) -> i32;
+            fn GetDpiForSystem() -> u32;
+        }
+        let mut work = WinRect::default();
+        // SPI_GETWORKAREA = 0x0030, primary monitor work area.
+        if SystemParametersInfoW(0x0030, 0, &mut work, 0) != 0
+            && work.right > work.left && work.bottom > work.top {
+            let dpi = GetDpiForSystem();
+            let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+            let work_i = vaal_core::overlay::RectI {
+                left: work.left, top: work.top,
+                right: work.right, bottom: work.bottom };
+            let (w, h) = ((SETTINGS_SIZE[0] * scale) as i32,
+                          (SETTINGS_SIZE[1] * scale) as i32);
+            let (x, y) = vaal_core::overlay::centered_position(work_i, w, h);
+            return [x as f32 / scale, y as f32 / scale];
+        }
+    }
+    [280.0, 140.0]
 }
 /// While the ready toast waits for PoE2 foreground the shared
 /// window renders blank, never the overlay header, so even a
@@ -7581,6 +7608,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
         fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
         fn GetCursorPos(pt: *mut [i32; 2]) -> i32;
+        fn MonitorFromPoint(pt: [i32; 2], flags: u32) -> *mut c_void;
     }
     #[link(name = "kernel32")]
     extern "system" { fn GetLastError() -> u32; }
@@ -7634,8 +7662,14 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         }
         let mut cursor_pt = [0i32; 2];
         let have_cursor = GetCursorPos(&mut cursor_pt) != 0;
+        // Settings centers on the user's screen: game monitor
+        // when known, else the cursor monitor (tray click).
+        // The HWND sits off-screen at x=-10000 while warming,
+        // so MonitorFromWindow would pick the leftmost monitor.
         let monitor = if have_fg { MonitorFromRect(&fg_rect, 2) }
-            else { MonitorFromWindow(hwnd, 2) };
+            else if logical_size == SETTINGS_SIZE && have_cursor {
+                MonitorFromPoint(cursor_pt, 2)
+            } else { MonitorFromWindow(hwnd, 2) };
         let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32,
             rc_monitor: WinRect::default(), rc_work: WinRect::default(), flags: 0 };
         let have_info = !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0;
@@ -7666,6 +7700,11 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let (mut x, mut y) = if logical_size == TOAST_SIZE {
             // Bottom center of the work area (Leonardo).
             vaal_core::overlay::toast_position(work_i, w, h)
+        } else if logical_size == SETTINGS_SIZE {
+            // Settings opens centered on the user's screen
+            // (Leonardo 2026-12-25), never beside the inventory
+            // like the price check overlay.
+            vaal_core::overlay::centered_position(work_i, w, h)
         } else {
             vaal_core::overlay::overlay_position_beside_panel(anchor, work_i, w, h, pos_cursor)
         };
@@ -7681,10 +7720,11 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
                 x = cur.left; y = cur.top;
             }
         }
-        log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} pos_cursor={pos_cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} beside_panel=true",
+        log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} pos_cursor={pos_cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} centered_settings={}",
             if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
             else { "none".into() },
-            work.left, work.top, work.right, work.bottom, x + w, y + h));
+            work.left, work.top, work.right, work.bottom, x + w, y + h,
+            logical_size == SETTINGS_SIZE));
         // Dedupe: already visible at exactly this rect = no-op.
         // Repeated SetWindowPos/BringToTop/SetForeground is flicker.
         let mut cur = WinRect::default();
@@ -9039,6 +9079,9 @@ mod embedded_icon_tests {
         // window's first frame at [1500, 900] rendering the
         // overlay while the toast was still pending.
         assert_eq!(super::startup_position(false), [-10_000.0, -10_000.0]);
+        // First-run Settings centers on the primary work area;
+        // on non-Windows test hosts it is the fixed fallback.
+        #[cfg(not(windows))]
         assert_eq!(super::startup_position(true), [280.0, 140.0]);
         assert!(super::toast_pending_renders_blank(true, false));
         assert!(!super::toast_pending_renders_blank(true, true));

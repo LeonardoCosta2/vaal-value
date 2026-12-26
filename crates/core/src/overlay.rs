@@ -773,6 +773,17 @@ pub const PANEL_FRACTION: f64 = 0.335;
 /// the hovered item. Cursor elsewhere defaults to beside inventory.
 /// Ready toast: bottom center of the work area (Leonardo), exact
 /// window size, 24px above the taskbar edge.
+/// Settings opens centered on the user's screen (Leonardo
+/// 2026-12-25), centered in the monitor work area so the
+/// taskbar never shifts it, clamped when the window is
+/// larger than the work area. Negative monitor origins
+/// (second monitor left of primary) center correctly.
+pub fn centered_position(work: RectI, width: i32, height: i32) -> (i32, i32) {
+    let max_x = (work.right - width).max(work.left);
+    let max_y = (work.bottom - height).max(work.top);
+    ((work.left + (work.right - work.left - width) / 2).clamp(work.left, max_x),
+     (work.top + (work.bottom - work.top - height) / 2).clamp(work.top, max_y))
+}
 pub fn toast_position(work: RectI, width: i32, height: i32) -> (i32, i32) {
     ((work.left + ((work.right - work.left - width) / 2)).max(work.left + 4),
      (work.bottom - height - 24).max(work.top + 4))
@@ -825,6 +836,18 @@ mod position_tests {
         // panel (-1920 + 643 + 28), still on the same monitor
         assert_eq!(overlay_position_beside_panel(Some(poe), work, 720, 760,
             Some((-1700, 500))), (-1249, 4));
+    }
+    #[test] fn settings_centered_on_screen() {
+        // Leonardo 2560x1440 at 125%: Settings 860x640 logical
+        // is 1075x800 physical, work height 1390 with taskbar.
+        let work = RectI { left: 0, top: 0, right: 2560, bottom: 1390 };
+        assert_eq!(centered_position(work, 1075, 800), (742, 295));
+        // second monitor left of primary centers on itself
+        let left = RectI { left: -1920, top: 0, right: 0, bottom: 1040 };
+        assert_eq!(centered_position(left, 860, 640), (-1390, 200));
+        // window larger than work area clamps to its origin
+        let small = RectI { left: 100, top: 50, right: 700, bottom: 450 };
+        assert_eq!(centered_position(small, 860, 640), (100, 50));
     }
     #[test] fn clamped_inside_work_area() {
         let work = RectI { left: 0, top: 0, right: 1920, bottom: 1040 };
