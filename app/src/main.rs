@@ -703,7 +703,21 @@ fn capture_ctrl_d_cursor() {
         fn ReleaseDC(hwnd: *mut c_void, dc: *mut c_void) -> i32;
     }
     #[link(name = "gdi32")]
-    extern "system" { fn GetPixel(dc: *mut c_void, x: i32, y: i32) -> u32; }
+    extern "system" {
+        fn CreateCompatibleDC(dc: *mut c_void) -> *mut c_void;
+        fn CreateCompatibleBitmap(dc: *mut c_void, w: i32, h: i32) -> *mut c_void;
+        fn SelectObject(dc: *mut c_void, obj: *mut c_void) -> *mut c_void;
+        fn StretchBlt(dst: *mut c_void, dx: i32, dy: i32, dw: i32, dh: i32,
+                      src: *mut c_void, sx: i32, sy: i32, sw: i32, sh: i32,
+                      rop: u32) -> i32;
+        fn SetStretchBltMode(dc: *mut c_void, mode: i32) -> i32;
+        fn GetDIBits(dc: *mut c_void, bmp: *mut c_void, start: u32, lines: u32,
+                     bits: *mut c_void, info: *mut c_void, usage: u32) -> i32;
+        fn DeleteObject(obj: *mut c_void) -> i32;
+        fn DeleteDC(dc: *mut c_void) -> i32;
+    }
+    let started = std::time::Instant::now();
+    CTRL_D_LEFT_PANEL.store(false, Ordering::SeqCst);
     let mut pt = [0i32; 2];
     if unsafe { GetCursorPos(&mut pt) } != 0 {
         CTRL_D_CURSOR_X.store(pt[0], Ordering::SeqCst);
@@ -713,45 +727,76 @@ fn capture_ctrl_d_cursor() {
     }
     // Sample the left panel title plaque and body from the
     // foreground game window, before the overlay covers the
-    // middle. A few hundred GetPixel calls, no capture file.
+    // middle. NEVER GetPixel in a loop: 416 calls took ~4s on
+    // Leonardo's PC (log 2026-12-25 01:23:15Z press, 01:23:19Z
+    // panel result), so Ctrl+D felt stuck, the panel state was
+    // stale by show time and the side looked inverted, and the
+    // captured cursor expired so the live cursor on the other
+    // monitor took over. StretchBlt downscales each region in
+    // one GDI call, GetDIBits reads the tiny bitmap back.
+    // Only sample when PoE2 is foreground: sampling another
+    // app's window on the second monitor is never a panel.
+    let (exe, title, pid) = foreground_snapshot();
+    let in_poe = hotkeys::classify_foreground(exe.as_deref(), title.as_deref(),
+        pid, std::process::id()) == hotkeys::Foreground::Poe2;
     let mut left_panel = false;
-    unsafe {
+    if in_poe { unsafe {
         let fg = GetForegroundWindow();
         let mut rect = WinRect::default();
         if !fg.is_null() && GetWindowRect(fg, &mut rect) != 0 {
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
             if w >= 1000 && h >= 600 {
-                let dc = GetDC(std::ptr::null_mut());
-                if !dc.is_null() {
+                let screen = GetDC(std::ptr::null_mut());
+                if !screen.is_null() {
+                    // Downscale one screen region to ow x oh RGB.
                     let sample = |fx0: f64, fx1: f64, fy0: f64, fy1: f64,
-                                  nx: i32, ny: i32| -> Vec<(u8, u8, u8)> {
+                                  ow: i32, oh: i32| -> Vec<(u8, u8, u8)> {
+                        let sx = rect.left + (fx0 * w as f64) as i32;
+                        let sy = rect.top + (fy0 * h as f64) as i32;
+                        let sw = ((fx1 - fx0) * w as f64) as i32;
+                        let sh = ((fy1 - fy0) * h as f64) as i32;
+                        let dc = CreateCompatibleDC(screen);
+                        if dc.is_null() { return Vec::new(); }
+                        let bmp = CreateCompatibleBitmap(screen, ow, oh);
+                        if bmp.is_null() { DeleteDC(dc); return Vec::new(); }
+                        let old = SelectObject(dc, bmp);
+                        SetStretchBltMode(dc, 4); // HALFTONE
+                        let ok = StretchBlt(dc, 0, 0, ow, oh,
+                            screen, sx, sy, sw, sh, 0x00CC0020); // SRCCOPY
                         let mut out = Vec::new();
-                        for iy in 0..ny {
-                            let y = rect.top + ((fy0 + (fy1 - fy0) * iy as f64 / (ny - 1).max(1) as f64)
-                                * h as f64) as i32;
-                            for ix in 0..nx {
-                                let x = rect.left + ((fx0 + (fx1 - fx0) * ix as f64 / (nx - 1).max(1) as f64)
-                                    * w as f64) as i32;
-                                let c = GetPixel(dc, x, y);
-                                if c != u32::MAX {
-                                    out.push(((c & 0xff) as u8,
-                                              ((c >> 8) & 0xff) as u8,
-                                              ((c >> 16) & 0xff) as u8));
-                                }
+                        if ok != 0 {
+                            // BITMAPINFOHEADER, 32bpp top-down.
+                            let mut info = [0u8; 40];
+                            info[0..4].copy_from_slice(&40u32.to_le_bytes());
+                            info[4..8].copy_from_slice(&ow.to_le_bytes());
+                            info[8..12].copy_from_slice(&(-oh).to_le_bytes());
+                            info[12..14].copy_from_slice(&1u16.to_le_bytes());
+                            info[14..16].copy_from_slice(&32u16.to_le_bytes());
+                            let mut bits = vec![0u8; (ow * oh * 4) as usize];
+                            let lines = GetDIBits(dc, bmp, 0, oh as u32,
+                                bits.as_mut_ptr() as *mut c_void,
+                                info.as_mut_ptr() as *mut c_void, 0);
+                            if lines != 0 {
+                                out = bits.chunks_exact(4)
+                                    .map(|px| (px[2], px[1], px[0])).collect();
                             }
                         }
+                        SelectObject(dc, old);
+                        DeleteObject(bmp);
+                        DeleteDC(dc);
                         out
                     };
                     let title = sample(0.05, 0.30, 0.03, 0.07, 32, 5);
                     let body = sample(0.01, 0.33, 0.10, 0.90, 16, 16);
                     left_panel = vaal_core::overlay::left_panel_open(&title, &body);
-                    ReleaseDC(std::ptr::null_mut(), dc);
+                    ReleaseDC(std::ptr::null_mut(), screen);
                 }
             }
         }
-    }
+    } }
     CTRL_D_LEFT_PANEL.store(left_panel, Ordering::SeqCst);
-    log(&format!("ctrl+d left panel open at press: {left_panel}"));
+    log(&format!("ctrl+d left panel open at press: {left_panel} in_poe={in_poe} sample_ms={}",
+        started.elapsed().as_millis()));
 }
 #[cfg(not(windows))]
 fn capture_ctrl_d_cursor() {}
@@ -849,12 +894,14 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
     // A close queued just before this press must never land
     // in a UI frame now and clear the fresh check.
     OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst);
-    capture_ctrl_d_cursor();
     let generation = begin_fresh_check(&state);
     std::thread::spawn(move || {
         let _permit = permit;
         let state2 = state.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            // In the worker, never blocking the hotkey dispatch:
+            // cursor and panel state at the press, then copy.
+            capture_ctrl_d_cursor();
             let copied = copy_hovered_item();
             // Only now take foreground: copy needed PoE2 in front.
             #[cfg(windows)] win32_show("ctrl+d after copy", OVERLAY_SIZE, true);
@@ -7698,7 +7745,19 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
     unsafe {
         let fg = GetForegroundWindow();
         let mut fg_rect = WinRect::default();
-        let mut have_fg = anchor_to_foreground && !fg.is_null() && fg != hwnd
+        // Anchor is the PoE2 window only. Any large foreground
+        // window used to count, so moving the mouse to the
+        // second monitor made Muse the anchor, overwrote
+        // LAST_POE_RECT with its rect and the overlay opened
+        // on the other monitor (Leonardo 2026-12-25, log
+        // poe_rect=-1726,96,-526,896). Non-PoE foreground falls
+        // back to the last real PoE rect below.
+        let fg_is_poe = if anchor_to_foreground {
+            let (exe, title, pid) = foreground_snapshot();
+            hotkeys::classify_foreground(exe.as_deref(), title.as_deref(),
+                pid, std::process::id()) == hotkeys::Foreground::Poe2
+        } else { false };
+        let mut have_fg = anchor_to_foreground && fg_is_poe && !fg.is_null() && fg != hwnd
             && GetWindowRect(fg, &mut fg_rect) != 0;
         if have_fg && (fg_rect.right - fg_rect.left < 1000 || fg_rect.bottom - fg_rect.top < 600) {
             // Tray click foreground is taskbar/tray popup, never an
@@ -7763,8 +7822,8 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let pos_cursor = if reason == "ctrl+d after copy" {
             if left_panel {
                 anchor.map(|a| (a.left + 1, a.top + 1))
-                    .or_else(|| ctrl_d_cursor()).or(cursor)
-            } else { ctrl_d_cursor().or(cursor) }
+                    .or_else(|| ctrl_d_cursor())
+            } else { ctrl_d_cursor() }
         } else { None };
         let (mut x, mut y) = if logical_size == TOAST_SIZE {
             // Bottom center of the work area (Leonardo).
@@ -9265,7 +9324,14 @@ mod embedded_icon_tests {
             .split("fn icon_cache_path").next().unwrap();
         assert!(run.find("capture_ctrl_d_cursor();").unwrap()
             < run.find("copy_hovered_item()").unwrap());
-        assert!(src.contains("ctrl_d_cursor().or(cursor)"));
+        assert!(!src.contains(concat!("ctrl_d_cursor()", ".or(cursor)")));
+        // Slow/inverted/other-monitor (Leonardo 2026-12-25):
+        // GetPixel loop took ~4s, any large foreground window
+        // became the anchor. StretchBlt sample, PoE-only anchor.
+        assert!(!src.contains(concat!("fn Get", "Pixel")));
+        assert!(src.contains("StretchBlt"));
+        assert!(src.contains("sample_ms="));
+        assert!(src.contains("fg_is_poe"));
         assert!(src.contains("pos_cursor={pos_cursor:?}"));
         // Merchant open, item in inventory: panel detection at
         // press wins over cursor side (Leonardo 2026-12-25).
