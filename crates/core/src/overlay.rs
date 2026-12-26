@@ -208,6 +208,21 @@ impl OverlayState {
         if self.pinned { self.show(now_ms); }
         self.pinned
     }
+    /// Pin command (Ctrl+Alt+D) always pins, never unpins
+    /// (Leonardo 2026-12-26: pin command was not pinning).
+    /// Holding Ctrl already auto-pins at 2s, so a toggle
+    /// pressed after that silently unpinned and releasing
+    /// Ctrl closed the overlay, reading as a broken pin.
+    /// Unpinning stays X or click outside, like the hold pin.
+    pub fn pin(&mut self, now_ms: u64) -> bool {
+        self.pinned = true;
+        self.show(now_ms);
+        // show() disarms the Ctrl hold; re-arm so the state
+        // stays consistent while Ctrl is still physically
+        // down. Release checks pinned first, so it stays up.
+        self.ctrl_hold_armed = true;
+        true
+    }
 }
 
 /// Mouse-leave auto hide, like Exiled Exchange (Leonardo
@@ -622,6 +637,12 @@ mod tests {
         assert!(s.toggle_pin(10));
         assert!(!s.on_ctrl(true, false, 0));
         assert!(!s.on_ctrl(false, false, 0));
+        assert!(s.visible && s.pinned);
+        // Pin command after the 2s hold auto-pin keeps the
+        // pin, never toggles it off (Leonardo 2026-12-26).
+        assert!(s.pin(20));
+        assert!(s.visible && s.pinned);
+        assert!(!s.on_ctrl(false, false, 30));
         assert!(s.visible && s.pinned);
         // Unpin while holding Ctrl re-arms: release closes.
         assert!(!s.on_ctrl(true, false, 0));

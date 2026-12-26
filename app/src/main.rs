@@ -59,7 +59,7 @@ const SOFT_GOLD: egui::Color32 = egui::Color32::from_rgb(0xd8, 0xb4, 0x5a);
 const SETTINGS_BORDER: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x4a, 0x66);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
-const OVERLAY_SIZE: [f32; 2] = [480.0, 1100.0]; // narrower overlay/currency/Verisium (Leonardo 2026-12-25)
+const OVERLAY_SIZE: [f32; 2] = [500.0, 1100.0]; // slightly wider, long mods fit one line (Leonardo 2026-12-26)
 const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
 // Wide enough that the ready line never wraps/clips
 // (Leonardo: toast text looked broken at 304).
@@ -2627,13 +2627,13 @@ impl App {
                 l.price_divine, self.settings.divine_rate_exalted,
                 self.settings.chaos_per_divine) {
             ui.add_space(10.0);
-            centered_label(ui, "(", inter(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
+            centered_label(ui, "(", inter_bold(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
             ui.add_space(5.0);
-            centered_label(ui, &format_amount(amt), inter(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
+            centered_label(ui, &format_amount(amt), inter_bold(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
             ui.add_space(8.0);
             centered_label(ui, conversion_name(cur), inter(11.0), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
             ui.add_space(5.0);
-            centered_label(ui, ")", inter(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
+            centered_label(ui, ")", inter_bold(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
         }
     }
 
@@ -4354,8 +4354,12 @@ impl App {
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_AGE_COL, d::LISTING_ICON_SIZE,
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // Bold Cinzel numerals (Leonardo 2026-12-26:
+                // listing level, price and age numbers must
+                // read as Cinzel, regular weight looked like
+                // the old Alegreya digits at this size).
                 centered_label(ui, &l.item.item_level.map(|v| v.to_string()).unwrap_or_default(),
-                    inter(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
+                    inter_bold(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
             });
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_STATUS_COL, d::LISTING_ICON_SIZE,
@@ -4383,7 +4387,7 @@ impl App {
                 ui.add_space(6.0);
                 cell(ui, d::LISTING_AGE_SLOT, d::LISTING_ICON_SIZE,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(txt(&age_text(l.age_minutes), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+                    ui.label(bold(&age_text(l.age_minutes), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
                 });
             });
         }).response.rect;
@@ -5569,25 +5573,44 @@ fn mod_line_job(line: &str, value_color: egui::Color32,
 }
 fn mod_line_job_sized(line: &str, value_color: egui::Color32,
                 rest_color: egui::Color32, size: f32) -> egui::text::LayoutJob {
-    let (prefix, value, suffix) = split_mod_value(line);
+    // Every numeric run is extra-bold Cinzel, not only the
+    // first value (Leonardo 2026-12-26: numbers after the
+    // first, like Level 18, still read as the old digits).
+    let chars: Vec<char> = line.chars().collect();
     let mut job = egui::text::LayoutJob::default();
-    job.append(&prefix, 0.0, egui::TextFormat {
-        font_id: inter(size), color: rest_color,
-        line_height: Some(size * d::LINE_HEIGHT_NORMAL),
-        extra_letter_spacing: size * d::LETTER_SPACING_EM,
-        ..Default::default() });
-    if !value.is_empty() {
-        job.append(&value, 0.0, egui::TextFormat {
-            font_id: inter_xbold(size), color: value_color,
-            line_height: Some(size * d::LINE_HEIGHT_NORMAL),
-            extra_letter_spacing: size * d::LETTER_SPACING_EM,
-            ..Default::default() });
+    let mut i = 0;
+    while i < chars.len() {
+        let sign = (chars[i] == '+' || chars[i] == '-')
+            && chars.get(i + 1).map(|c| c.is_ascii_digit()).unwrap_or(false);
+        if chars[i].is_ascii_digit() || sign {
+            let start = i;
+            if sign { i += 1; }
+            while i < chars.len()
+                && (chars[i].is_ascii_digit() || chars[i] == '.'
+                    || chars[i] == ',') { i += 1; }
+            if i < chars.len() && chars[i] == '%' { i += 1; }
+            let value: String = chars[start..i].iter().collect();
+            job.append(&value, 0.0, egui::TextFormat {
+                font_id: inter_xbold(size), color: value_color,
+                line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+                extra_letter_spacing: size * d::LETTER_SPACING_EM,
+                ..Default::default() });
+        } else {
+            let start = i;
+            while i < chars.len() && !chars[i].is_ascii_digit()
+                && !((chars[i] == '+' || chars[i] == '-')
+                    && chars.get(i + 1)
+                        .map(|c| c.is_ascii_digit()).unwrap_or(false)) {
+                i += 1;
+            }
+            let text: String = chars[start..i].iter().collect();
+            job.append(&text, 0.0, egui::TextFormat {
+                font_id: inter(size), color: rest_color,
+                line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+                extra_letter_spacing: size * d::LETTER_SPACING_EM,
+                ..Default::default() });
+        }
     }
-    job.append(&suffix, 0.0, egui::TextFormat {
-        font_id: inter(size), color: rest_color,
-        line_height: Some(size * d::LINE_HEIGHT_NORMAL),
-        extra_letter_spacing: size * d::LETTER_SPACING_EM,
-        ..Default::default() });
     job
 }
 
@@ -5926,7 +5949,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         });
         ui.add_space(d::MOD_GRID_GAP);
         let text_w = d::mod_text_width(total);
-        // Compact option B (Leonardo 2026-12-26): one 27px
+        // Compact option B (Leonardo 2026-12-26): one 23px
         // line per modifier, short origin beside the text,
         // tier right after the text, long names elide on the
         // one line and the full origin/affix/range detail
@@ -6041,7 +6064,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             let (rect, name_resp) = ui.allocate_exact_size(
                 egui::vec2(text_w, name_h), egui::Sense::click());
             let name_resp = pointer(name_resp);
-            let name_resp = name_resp.on_hover_text(detail);
+            let name_resp = name_resp.on_hover_ui(|ui| {
+                ui.label(txt(&detail, 12.0, col(d::MOD_LINE_COLOR)));
+            });
             if grants_icon_w > 0.0 {
                 if let Some(tex) = origin_texes.first() {
                     draw_image_fit(ui, egui::Rect::from_center_size(
@@ -7001,7 +7026,12 @@ impl eframe::App for App {
                 st.spacing.item_spacing = egui::Vec2::ZERO;
                 st.spacing.button_padding = egui::Vec2::ZERO;
                 st.spacing.window_margin = egui::Margin::ZERO;
-                st.spacing.menu_margin = egui::Margin::ZERO;
+                // Tooltip padding (Leonardo 2026-12-26: mod
+                // tooltip letters glued to the edge). egui
+                // tooltips use menu_margin as their frame
+                // padding, zero here meant no padding at all.
+                st.spacing.menu_margin = egui::Margin::symmetric(
+                    d::TOOLTIP_PADDING_X, d::TOOLTIP_PADDING_Y);
                 st.spacing.scroll.floating = true;
                 st.spacing.scroll.bar_width = 8.0;
                 st.spacing.scroll.floating_width = 4.0;
@@ -7294,8 +7324,12 @@ impl eframe::App for App {
                     ctx.request_repaint();
                 }
                 AppEvent::Action(Action::PinToggle) => {
-                    log("hotkey pin toggle");
-                    let pinned = self.overlay.toggle_pin(now_ms());
+                    // Pin command always pins (Leonardo
+                    // 2026-12-26): holding Ctrl auto-pins at
+                    // 2s, so toggling here unpinned it and
+                    // releasing Ctrl closed the overlay.
+                    log("hotkey pin");
+                    let pinned = self.overlay.pin(now_ms());
                     lock_state(&self.state).pinned = pinned;
                     OVERLAY_PINNED.store(pinned, std::sync::atomic::Ordering::SeqCst);
                     ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
@@ -8766,7 +8800,12 @@ unsafe extern "system" fn keyboard_hook_proc(
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     };
     let ctrl = GetAsyncKeyState(0x11) < 0;
-    let alt = GetAsyncKeyState(0x12) < 0;
+    // LLKHF_ALTDOWN (0x20) is set on the key event itself
+    // while Alt is down. GetAsyncKeyState alone can read
+    // Alt as up for a WM_SYSKEYDOWN, so Ctrl+Alt+D never
+    // matched the pin binding and nothing was logged
+    // (Leonardo 2026-12-26, pin command did nothing).
+    let alt = GetAsyncKeyState(0x12) < 0 || flags & 0x20 != 0;
     let shift = GetAsyncKeyState(0x10) < 0;
     // Plain Space is the dodge roll: never held, never matched,
     // never locked. Only Shift+Space (menu) is ours, and only
@@ -8785,6 +8824,9 @@ unsafe extern "system" fn keyboard_hook_proc(
         (action, st.tx.clone(), st.ctx.clone(), st.status.clone())
     };
     let Some(action) = action else {
+        if key == "D" && (ctrl || alt) {
+            log(&format!("hotkey unmatched ctrl={ctrl} alt={alt} shift={shift} key={key} flags={flags:#x}"));
+        }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     };
     if repeat { return 1; } // held key: swallow repeats, fire once
@@ -9895,20 +9937,23 @@ mod embedded_icon_tests {
 
     #[test] fn compact_option_b_mod_rows_one_line() {
         // Leonardo 2026-12-26 chose option B to test, revert
-        // if he dislikes it: one 27px line per mod, short
+        // if he dislikes it: one 23px line per mod, short
         // origin beside the text, listings near mid-overlay,
         // no filter hidden. Elemental chips keep their
         // Pseudo line as the only two-line row.
         let src = include_str!("main.rs");
-        assert!(src.contains("Compact option B (Leonardo 2026-12-26): one 27px"));
+        assert!(src.contains("Compact option B (Leonardo 2026-12-26): one 23px"));
         assert!(src.contains("job.wrap.max_rows = 1;"));
         assert!(src.contains("never truncates"));
         assert_eq!(vaal_core::design::MOD_FONT_SIZE, 13.0);
         assert_eq!(vaal_core::design::ELEMENTAL_CHIP_HEIGHT, 18.0);
         assert!(src.contains("Short origin in a fixed right slot"));
-        assert!(src.contains("on_hover_text(detail)"));
+        assert!(src.contains("on_hover_ui(|ui|"));
+        assert!(src.contains("d::TOOLTIP_PADDING_X"));
+        assert_eq!(vaal_core::design::DESIGN_WIDTH, 500.0);
+        assert_eq!(vaal_core::design::MOD_INPUT_HEIGHT, 20.0);
         assert!(src.contains("no duplicate total line or big gap"));
-        assert_eq!(vaal_core::design::MOD_ROW_H, 27.0);
+        assert_eq!(vaal_core::design::MOD_ROW_H, 23.0);
     }
     #[test] fn compact_header_labels_one_line_sockets_editable() {
         // Leonardo 2026-12-25: labels all on one row, socket

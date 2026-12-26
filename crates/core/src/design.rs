@@ -107,7 +107,10 @@ pub fn waystone_stat_short_label(label: &str) -> String {
 /// Every text run sets this explicitly except .meta (1.5).
 pub const LINE_HEIGHT_NORMAL: f32 = 1.21;
 /// Reference overlay logical width the fixed grids are solved at.
-pub const DESIGN_WIDTH: f32 = 480.0;
+/// Slightly wider (Leonardo 2026-12-26): 480 still truncated
+/// long mod names on the compact one-line rows, 500 gives the
+/// text column room without turning the overlay into a panel.
+pub const DESIGN_WIDTH: f32 = 500.0;
 
 // .top
 pub const TOP_PADDING_Y: f32 = 6.0;
@@ -284,10 +287,11 @@ pub const MOD_PADDING_Y: f32 = 1.5;
 /// Light margin-bottom between modifier items (Leonardo v0.1.15),
 /// on top of the row padding, so mods breathe without gaps.
 pub const MOD_MARGIN_BOTTOM: f32 = 0.0;
-/// Compact option B (Leonardo 2026-12-26): one 27px line
+/// Compact option B (Leonardo 2026-12-26): one short line
 /// per modifier, short origin beside the text, so listings
 /// start near the middle of the overlay. Padding above and
-/// below plus the 24px Min/Max inputs sum to this height.
+/// below plus the low Min/Max inputs sum to this height;
+/// the inputs were too tall at 24px (Leonardo screenshot).
 pub const MOD_ROW_H: f32 = MOD_PADDING_Y * 2.0 + MOD_INPUT_HEIGHT;
 /// Range text ("range 33 to 40") sits after Prefix/Suffix, whose
 /// colors stay as agreed; the range itself is white-ish, never
@@ -318,7 +322,7 @@ pub const ORIGIN_SIZE: f32 = 10.0;
 pub const ORIGIN_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const ORIGIN_MARGIN_TOP: f32 = 2.0;
 pub const TIER_MARGIN_LEFT: f32 = 7.0;
-pub const TIER_FONT_SIZE: f32 = 10.0; // weight 900
+pub const TIER_FONT_SIZE: f32 = 11.0; // weight 900, Cinzel digit readable
 pub const TIER_PADDING_Y: f32 = 2.0;
 pub const TIER_PADDING_X: f32 = 6.0;
 pub const TIER_BG: Rgb = (0xc9, 0x97, 0x1c);
@@ -353,11 +357,11 @@ pub fn origin_color(origin: &str) -> Rgb {
     }
 }
 pub const MOD_INPUT_WIDTH: f32 = 30.0;
-pub const MOD_INPUT_HEIGHT: f32 = 24.0;
+pub const MOD_INPUT_HEIGHT: f32 = 20.0; // low Min/Max boxes (Leonardo)
 pub const MOD_INPUT_BG: Rgb = (0x15, 0x1d, 0x2b);
 pub const MOD_INPUT_BORDER: Rgb = (0x50, 0x52, 0x5e);
 pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
-pub const MOD_INPUT_PADDING_Y: f32 = 3.0;
+pub const MOD_INPUT_PADDING_Y: f32 = 1.0;
 pub const MOD_INPUT_PADDING_X: f32 = 3.0;
 pub const MOD_INPUT_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
 /// Elemental DPS Any/Fire/Cold/Lightning chips sit on the same
@@ -372,6 +376,13 @@ pub fn elemental_chips_width() -> f32 {
     ELEMENTAL_CHIP_WIDTHS.iter().sum::<f32>()
         + ELEMENTAL_CHIP_GAP * 3.0
 }
+
+/// Mod hover tooltip padding (Leonardo 2026-12-26: letters
+/// glued to the tooltip edge). The global style zeroed
+/// menu_margin for the overlay grids, and egui tooltips use
+/// that margin, so the tooltip frame had no padding at all.
+pub const TOOLTIP_PADDING_X: f32 = 12.0;
+pub const TOOLTIP_PADDING_Y: f32 = 10.0;
 
 // .listing
 pub const LISTING_GRID_AGE_COL: f32 = 36.0; // Lvl column
@@ -608,14 +619,14 @@ mod tests {
     }
     #[test] fn grids_solve_exactly_at_design_width() {
         // Leonardo 2026-12-25: surfaces still too wide.
-        assert_eq!(DESIGN_WIDTH, 480.0);
+        assert_eq!(DESIGN_WIDTH, 500.0);
         assert_eq!(COMPARE_WIDTH, 560.0);
         let w = DESIGN_WIDTH;
         assert_eq!(ITEM_PADDING * 2.0 + ITEM_IMG_BOX + item_text_width(w)
             + SUGGESTED_WIDTH + ITEM_GRID_GAP * 2.0, w);
         // Compact header: text column wide enough that name,
-        // grants and info stay on their own lines at 480.
-        assert_eq!(item_text_width(w), 270.0);
+        // grants and info stay on their own lines at 500.
+        assert_eq!(item_text_width(w), 290.0);
         assert_eq!(PRICE_PADDING_X * 2.0 + price_main_width(w)
             + PRICE_ALT_WIDTH * 3.0 + PRICE_GRID_GAP * 3.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + MOD_GRID_CHECK_COL + mod_text_width(w)
@@ -631,7 +642,7 @@ mod tests {
     #[test] fn elemental_chips_fit_pseudo_line_at_design_width() {
         // Pseudo label budget 48px + 16px gap + chips must fit
         // the mod text column, so the chips never wrap or push
-        // into the Min/Max inputs at 480.
+        // into the Min/Max inputs at 500.
         let line = 48.0 + ELEMENTAL_CHIPS_GAP_AFTER_PSEUDO
             + elemental_chips_width();
         assert!(line <= mod_text_width(DESIGN_WIDTH - 10.0),
@@ -640,9 +651,13 @@ mod tests {
         assert_eq!(ELEMENTAL_CHIP_HEIGHT, 18.0);
     }
     #[test] fn compact_option_b_rows() {
-        // One 27px line per mod, listings row 28px, header
-        // chips one 22px row: listings start near mid-screen.
-        assert_eq!(MOD_ROW_H, 27.0);
+        // One 23px line per mod (low 20px Min/Max boxes),
+        // listings row 28px, header chips one 22px row:
+        // listings start near mid-screen.
+        assert_eq!(MOD_INPUT_HEIGHT, 20.0);
+        assert_eq!(MOD_ROW_H, 23.0);
+        assert_eq!(TIER_FONT_SIZE, 11.0);
+        assert!(TOOLTIP_PADDING_X >= 12.0 && TOOLTIP_PADDING_Y >= 10.0);
         assert_eq!(LISTING_PADDING_Y * 2.0 + LISTING_ICON_SIZE, 28.0);
         assert_eq!(HEADER_LABEL_ROW_H, 22.0);
         assert!(TOP_PADDING_Y * 2.0 + TOP_ORB_SIZE <= 40.0);
@@ -775,7 +790,8 @@ mod tests {
         assert!(SUGGESTED_FONT_SIZE > PRICE_SUB_SIZE * 2.0);
         assert_eq!(MOD_LINE_SIZE, MOD_VAL_SIZE);
         assert_eq!(COMPARE_MOD_SIZE, MOD_FONT_SIZE);
-        assert_eq!(ORIGIN_SIZE, TIER_FONT_SIZE);
+        // Tier digit one step up so Cinzel reads (Leonardo).
+        assert_eq!(TIER_FONT_SIZE, ORIGIN_SIZE + 1.0);
         assert_eq!(COMPARE_TIER_FONT_SIZE, MOD_SECONDARY_SIZE);
         assert_eq!(MOD_INPUT_FONT_SIZE, MOD_SECONDARY_SIZE);
     }
