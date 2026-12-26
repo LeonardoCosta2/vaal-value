@@ -3844,7 +3844,7 @@ impl App {
                         .filter(|(for_skill, _)| for_skill == &skill)
                         .map(|(_, tex)| tex).into_iter().collect();
                     mod_row(ui, total - 10.0, &mut gm, &mut dirty,
-                        &mut editing_filter, &texes);
+                        &mut editing_filter, &texes, None);
                     item_edit.grants_skill_enabled = gm.enabled;
                 }
             }
@@ -3890,19 +3890,25 @@ impl App {
                     enabled: pf.enabled, min: pf.min, max: pf.max,
                     affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut pm, &mut dirty,
-                    &mut editing_filter, &[]);
-                pf.enabled = pm.enabled;
-                if pf.enabled { pf.elemental_type_only = false; }
+                // EE2 Any/Fire/Cold/Lightning chips on the
+                // Pseudo line of the Elemental DPS row, after
+                // a gap (Miracle Fang, Leonardo 2026-12-26),
+                // each in its element color.
+                let elemental = if pf.key == "edps" {
+                    Some(&mut *pf)
+                } else { None };
+                let chip_clicked = mod_row(ui, total - 10.0,
+                    &mut pm, &mut dirty, &mut editing_filter, &[],
+                    elemental);
+                // A chip click already set enabled/type-only
+                // on pf; syncing the checkbox over it would
+                // undo right-click type-only and re-enable.
+                if !chip_clicked {
+                    pf.enabled = pm.enabled;
+                    if pf.enabled { pf.elemental_type_only = false; }
+                }
                 pf.min = pm.min;
                 pf.max = pm.max;
-                // EE2 Any/Fire/Cold/Lightning chips under
-                // Elemental DPS (Miracle Fang, Leonardo
-                // 2026-12-26), each in its element color.
-                if pf.key == "edps" {
-                    elemental_dps_chips(ui, pf, &mut dirty,
-                        &mut editing_filter);
-                }
             }
             // EE2 pseudo row replaces separate resistance rows.
             let pseudo = vaal_core::stats::pseudo_resistance_for(&item_edit.modifiers, &item_edit.item_class);
@@ -3916,7 +3922,7 @@ impl App {
                     min: Some(item_edit.pseudo_resistance_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[]);
+                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[], None);
                 item_edit.pseudo_resistance_enabled = pm.enabled;
                 item_edit.pseudo_resistance_min = pm.min;
             }
@@ -3933,7 +3939,7 @@ impl App {
                     min: Some(item_edit.pseudo_mana_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[]);
+                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[], None);
                 item_edit.pseudo_mana_enabled = pm.enabled;
                 item_edit.pseudo_mana_min = pm.min;
             }
@@ -3950,7 +3956,7 @@ impl App {
                     min: Some(item_edit.pseudo_es_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[]);
+                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[], None);
                 item_edit.pseudo_es_enabled = pm.enabled;
                 item_edit.pseudo_es_min = pm.min;
             }
@@ -3967,7 +3973,7 @@ impl App {
                     min: Some(item_edit.pseudo_life_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[]);
+                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[], None);
                 item_edit.pseudo_life_enabled = pm.enabled;
                 item_edit.pseudo_life_min = pm.min;
             }
@@ -5601,36 +5607,44 @@ fn waystone_mods_header(ui: &mut egui::Ui, width: f32, count: usize,
     resp.clicked()
 }
 /// EE2 Elemental DPS type chips (Miracle Fang, Leonardo
-/// 2026-12-26): Any, Fire, Cold and Lightning under the
-/// Elemental DPS row, each label in its element color,
-/// selected chip filled in a dark tint of the same color.
-/// Left click toggles an allowed type, Any clears the
-/// restriction, right click on a type keeps only that type
-/// without the DPS number, like EE2. Every change is a
-/// filter edit, so Search comes back.
+/// 2026-12-26): Any, Fire, Cold and Lightning on the same
+/// line as the Pseudo label, after a clear gap, each label
+/// in its element color, selected chip filled in a dark
+/// tint of the same color. Left click toggles an allowed
+/// type, Any clears the restriction, right click on a type
+/// keeps only that type without the DPS number, like EE2.
+/// Every change is a filter edit, so Search comes back.
+/// Returns true when a chip was clicked, so the caller keeps
+/// the chip's enabled/type-only state instead of syncing the
+/// checkbox state over it.
 fn elemental_dps_chips(ui: &mut egui::Ui,
                        pf: &mut vaal_core::parser::PropertyFilter,
-                       dirty: &mut bool, editing: &mut bool) {
+                       dirty: &mut bool, editing: &mut bool) -> bool {
     // (label, text color, selected fill, width)
     let chips: [(&str, egui::Color32, egui::Color32, f32); 4] = [
         ("Any", col(d::CHIP_COLOR),
-         egui::Color32::from_rgb(0x3a, 0x46, 0x5c), 52.0),
+         egui::Color32::from_rgb(0x3a, 0x46, 0x5c),
+         d::ELEMENTAL_CHIP_WIDTHS[0]),
         ("Fire", egui::Color32::from_rgb(0xff, 0x5a, 0x4e),
-         egui::Color32::from_rgb(0x4a, 0x20, 0x28), 52.0),
+         egui::Color32::from_rgb(0x4a, 0x20, 0x28),
+         d::ELEMENTAL_CHIP_WIDTHS[1]),
         ("Cold", egui::Color32::from_rgb(0x6f, 0xc3, 0xff),
-         egui::Color32::from_rgb(0x17, 0x34, 0x4d), 52.0),
+         egui::Color32::from_rgb(0x17, 0x34, 0x4d),
+         d::ELEMENTAL_CHIP_WIDTHS[2]),
         ("Lightning", egui::Color32::from_rgb(0xff, 0xe4, 0x5e),
-         egui::Color32::from_rgb(0x4a, 0x44, 0x20), 86.0),
+         egui::Color32::from_rgb(0x4a, 0x44, 0x20),
+         d::ELEMENTAL_CHIP_WIDTHS[3]),
     ];
-    ui.add_space(2.0);
+    let mut clicked = false;
     let (row, _) = ui.allocate_exact_size(
-        egui::vec2(26.0 + 52.0 * 3.0 + 86.0 + 6.0 * 3.0, 24.0),
+        egui::vec2(d::elemental_chips_width(), d::ELEMENTAL_CHIP_HEIGHT),
         egui::Sense::hover());
-    let mut x = row.min.x + 26.0;
+    let mut x = row.min.x;
     for (label, text_color, fill, width) in chips {
         let rect = egui::Rect::from_min_size(
-            egui::pos2(x, row.min.y), egui::vec2(width, 24.0));
-        x += width + 6.0;
+            egui::pos2(x, row.min.y),
+            egui::vec2(width, d::ELEMENTAL_CHIP_HEIGHT));
+        x += width + d::ELEMENTAL_CHIP_GAP;
         let selected = if label == "Any" { pf.elemental_any }
             else { !pf.elemental_any
                 && pf.elemental_types.iter().any(|t| t == label) };
@@ -5660,6 +5674,7 @@ fn elemental_dps_chips(ui: &mut egui::Ui,
             pf.elemental_type_only = true;
             *dirty = true;
             *editing = true;
+            clicked = true;
         } else if resp.clicked() {
             if label == "Any" {
                 pf.elemental_any = true;
@@ -5684,9 +5699,10 @@ fn elemental_dps_chips(ui: &mut egui::Ui,
             }
             *dirty = true;
             *editing = true;
+            clicked = true;
         }
     }
-    ui.add_space(4.0);
+    clicked
 }
 /// Explicit modifier rows shared by the normal panel and the
 /// expanded waystone mods scroll area, one renderer both ways.
@@ -5735,15 +5751,22 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                 } else { origin_icons.get(o.label()) }
             }).collect(),
         };
-        mod_row(ui, total - 10.0, m, dirty, editing_filter, &texes);
+        mod_row(ui, total - 10.0, m, dirty, editing_filter, &texes, None);
     }
 }
 /// .mod grid 18px 1fr 52px 52px gap 8, padding 7/0, border-top,
 /// align start. Inputs 52x28, bg #212228, border, centered 12px.
+/// One filter row. When `elemental` is set (Elemental DPS
+/// row only), the Any/Fire/Cold/Lightning chips render on
+/// the Pseudo line after a gap, and the return value tells
+/// the caller a chip was clicked.
 fn mod_row(ui: &mut egui::Ui, total: f32,
            m: &mut vaal_core::parser::Modifier, dirty: &mut bool,
            editing: &mut bool,
-           origin_texes: &[&egui::TextureHandle]) {
+           origin_texes: &[&egui::TextureHandle],
+           mut elemental: Option<&mut vaal_core::parser::PropertyFilter>)
+           -> bool {
+    let mut elemental_clicked = false;
     ui.add_space(d::MOD_PADDING_Y);
     let row_top = ui.cursor().top();
     let mut row_left = ui.cursor().left();
@@ -5794,9 +5817,14 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         job.wrap.max_width = (text_w - reserve - icon_w).max(40.0);
         let galley = ui.fonts(|f| f.layout_job(job));
         let name_h = galley.size().y.max(20.0);
+        // Elemental chips share the Pseudo line and are
+        // taller than the label, so that line grows to chip
+        // height and the next row never overlaps them.
+        let origin_h = if elemental.is_some() {
+            d::ELEMENTAL_CHIP_HEIGHT
+        } else { d::ORIGIN_SIZE * d::LINE_HEIGHT_NORMAL };
         let mod_h = if is_grants { name_h } else {
-            name_h + d::ORIGIN_MARGIN_TOP
-                + d::ORIGIN_SIZE * d::LINE_HEIGHT_NORMAL
+            name_h + d::ORIGIN_MARGIN_TOP + origin_h
         };
         // Clicking the mod name toggles its checkbox, no need
         // to aim at the small box (Leonardo 2026-12-25).
@@ -5874,6 +5902,15 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     ui.label(txt(&format!(" \u{b7} range {lo:.0} to {hi:.0}"),
                         d::ORIGIN_SIZE, col(d::RANGE_COLOR)));
                 }
+                // Chips on the Pseudo line itself, with clear
+                // space after the label (Leonardo 2026-12-26),
+                // never a separate row under it.
+                if let Some(pf) = elemental.as_deref_mut() {
+                    ui.add_space(d::ELEMENTAL_CHIPS_GAP_AFTER_PSEUDO);
+                    if elemental_dps_chips(ui, pf, dirty, editing) {
+                        elemental_clicked = true;
+                    }
+                }
             });
             }
             pressed_down(ui, &name_resp)
@@ -5932,6 +5969,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         egui::Rangef::new(row_left, row_left + total - d::PANEL_PADDING_X * 2.0),
         row_top - d::MOD_PADDING_Y + 0.5,
         egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
+    elemental_clicked
 }
 /// Approved clean update progress (Leonardo 2026-12-25):
 /// Downloading left, percent right in gold, 6px rounded track

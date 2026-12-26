@@ -342,6 +342,18 @@ pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const MOD_INPUT_PADDING_Y: f32 = 3.0;
 pub const MOD_INPUT_PADDING_X: f32 = 3.0;
 pub const MOD_INPUT_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
+/// Elemental DPS Any/Fire/Cold/Lightning chips sit on the same
+/// line as the Pseudo label, with clear space between the label
+/// and the first chip (Leonardo 2026-12-26), never a second row
+/// under it. Widths: Any/Fire/Cold 52, Lightning 86, 6px gaps.
+pub const ELEMENTAL_CHIP_HEIGHT: f32 = 24.0;
+pub const ELEMENTAL_CHIP_GAP: f32 = 6.0;
+pub const ELEMENTAL_CHIP_WIDTHS: [f32; 4] = [52.0, 52.0, 52.0, 86.0];
+pub const ELEMENTAL_CHIPS_GAP_AFTER_PSEUDO: f32 = 16.0;
+pub fn elemental_chips_width() -> f32 {
+    ELEMENTAL_CHIP_WIDTHS.iter().sum::<f32>()
+        + ELEMENTAL_CHIP_GAP * 3.0
+}
 
 // .listing
 pub const LISTING_GRID_AGE_COL: f32 = 36.0; // Lvl column
@@ -593,6 +605,16 @@ mod tests {
         let groups: f32 = FOOT_GROUP_WIDTHS.iter().sum();
         assert!(groups + FOOT_GAP * 4.0 + 110.0 <= w - FOOT_PADDING_X * 2.0,
             "footer {groups}");
+    }
+    #[test] fn elemental_chips_fit_pseudo_line_at_design_width() {
+        // Pseudo label budget 48px + 16px gap + chips must fit
+        // the mod text column, so the chips never wrap or push
+        // into the Min/Max inputs at 480.
+        let line = 48.0 + ELEMENTAL_CHIPS_GAP_AFTER_PSEUDO
+            + elemental_chips_width();
+        assert!(line <= mod_text_width(DESIGN_WIDTH - 10.0),
+            "pseudo line {line}");
+        assert_eq!(elemental_chips_width(), 260.0);
     }
     #[test] fn default_mod_text_is_f5f5f5() {
         assert_eq!(MOD_LINE_COLOR, (0xf5, 0xf5, 0xf5));

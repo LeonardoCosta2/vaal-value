@@ -91,7 +91,7 @@ pub struct PropertyFilter {
     #[serde(default)] pub min: Option<f64>,
     #[serde(default)] pub max: Option<f64>,
     /// Elemental DPS only: allowed damage types selected in
-    /// the Any/Fire/Cold/Lightning chips under the row, like
+    /// the Any/Fire/Cold/Lightning chips on the Pseudo line, like
     /// EE2 (Miracle Fang: Fire + Lightning selected, Cold is
     /// excluded with a trade NOT group). Empty on other rows.
     #[serde(default)] pub elemental_types: Vec<String>,
@@ -2077,7 +2077,7 @@ mod fresh_validation_tests {
         assert!(pf(&bow, "pdps").enabled, "bow DPS stays checked on entry");
         // Miracle Fang dagger (Leonardo 2026-12-26): EE2
         // Total DPS 197 min 177 and Elemental DPS 134 min
-        // 121 checked, Any/Fire/Lightning chips under the
+        // 121 checked, Any/Fire/Lightning chips on the Pseudo line of the
         // elemental row with Fire + Lightning selected.
         let dagger = parse_item("Item Class: Daggers\nRarity: Rare\nMiracle Fang\nCinquedea\n--------\nPhysical Damage: 15-45 (augmented)\nElemental Damage: 32-51 (fire), 1-70 (lightning) (augmented)\nCritical Hit Chance: 15.00%\nAttacks per Second: 1.75\n--------\nSockets: S\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nExtracts an additional Impale on Hit\n--------\n{ Prefix Modifier \"Arcing\" (Tier: 5) }\nAdds 1(1-4) to 70(63-82) Lightning Damage\n{ Prefix Modifier \"Amazon's\" (Tier: 1) }\n+523(451-550) to Accuracy Rating\n{ Prefix Modifier (Tier: 5) }\nAdds 32 to 51 Fire Damage\n{ Suffix Modifier \"of Siphoning\" (Tier: 3) }\nGain 27(21-27) Mana per enemy killed\n{ Suffix Modifier \"of the Apt\" (Tier: 4) }\n20% reduced Attribute Requirements\n{ Suffix Modifier \"of Legend\" (Tier: 1) }\nGain 75(69-84) Life per enemy killed");
         assert_eq!((pf(&dagger, "dps").value, pf(&dagger, "dps").min),
