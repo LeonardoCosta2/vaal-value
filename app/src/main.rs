@@ -761,8 +761,13 @@ fn icon_cache_save(key: &str, bytes: &[u8]) {
         }
     }
 }
-fn embedded_base_art(base: &str) -> Option<&'static [u8]> {
-    Some(match base {
+fn embedded_base_art(item: &Item) -> Option<&'static [u8]> {
+    // Base art only: an identified unique has its own art
+    // (Bonemeld is not a normal Gold Amulet).
+    if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
+        return None;
+    }
+    Some(match item.base.as_str() {
         "Obsidian Dagger" => include_bytes!("../../assets/base/obsidian-dagger.webp").as_slice(),
         "Voltaic Staff" => include_bytes!("../../assets/base/voltaic-staff.webp").as_slice(),
         "Pearl Ring" => include_bytes!("../../assets/base/pearl-ring.webp").as_slice(),
@@ -1364,7 +1369,8 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
         let st = state.clone();
         let base = item.base.clone();
         std::thread::spawn(move || {
-            let bytes = icon_cache_load(&candidate.name).or_else(|| {
+            let cache_key = format!("unique-v2-{}", candidate.name);
+            let bytes = icon_cache_load(&cache_key).or_else(|| {
                 let fetched = candidate.icon_url.as_deref()
                     .and_then(trade::fetch_image_bytes)
                     .or_else(|| {
@@ -1374,14 +1380,15 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
                         probe.base = base.clone();
                         trade::fetch_item_icon_fallback(&probe)
                     });
-                if let Some(b) = &fetched { icon_cache_save(&candidate.name, b); }
+                if let Some(b) = &fetched { icon_cache_save(&cache_key, b); }
                 fetched
             });
             if let Some(bytes) = bytes {
                 let mut s = lock_state(&st);
                 if s.generation == generation {
                     insert_bounded(&mut s.unique_images, candidate.name.clone(), bytes.clone());
-                    insert_bounded(&mut s.item_icon_cache, candidate.name, bytes);
+                    insert_bounded(&mut s.item_icon_cache,
+                        format!("unique-v2-{}", candidate.name), bytes);
                 }
             }
         });
@@ -1425,7 +1432,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 s.item_image = Some(bytes.to_vec());
                 insert_bounded(&mut s.item_icon_cache, icon_key.clone(), bytes.to_vec());
                 log(&format!("item icon embedded instant key={icon_key} bytes={}", bytes.len()));
-            } else if let Some(bytes) = embedded_base_art(&item.base) {
+            } else if let Some(bytes) = embedded_base_art(&item) {
                 s.item_image = Some(bytes.to_vec());
                 insert_bounded(&mut s.item_icon_cache, icon_key.clone(), bytes.to_vec());
                 log(&format!("item icon embedded base instant base={}", item.base));
@@ -1495,7 +1502,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     && lock_state(&state_icons).item_image.is_none() {
                     if let Some(bytes) = trade::fetch_item_icon_fallback(&item_icons) {
                         let mut st = lock_state(&state_icons);
-                        if st.item.as_ref().map(|i| i.base == item_icons.base).unwrap_or(false) {
+                        if st.item.as_ref().map(|i| i.base == item_icons.base
+                            && i.name == item_icons.name).unwrap_or(false) {
                             icon_cache_save(&vaal_core::waystones::item_icon_key(&item_icons), &bytes);
                             insert_bounded(&mut st.item_icon_cache,
                                 vaal_core::waystones::item_icon_key(&item_icons), bytes.clone());
@@ -1574,9 +1582,16 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 let icon_url = result.currency_icon_url.clone().filter(|u| !u.is_empty())
                     .or_else(|| result.listings.iter()
                     .find(|l| !l.icon.is_empty()
-                        && (l.item.base == item.base
-                            || (item.waystone_tier.is_some() && l.item.base.contains("Waystone"))
-                            || (item.rarity == "Unique" && l.item.name == item.name)))
+                        && if item.rarity == "Unique" && !item.name.is_empty()
+                            && item.name != item.base {
+                            // Unique art only from the same unique,
+                            // never a same-base normal/rare listing.
+                            l.item.name == item.name
+                        } else {
+                            l.item.base == item.base
+                                || (item.waystone_tier.is_some()
+                                    && l.item.base.contains("Waystone"))
+                        })
                     .map(|l| l.icon.clone()));
                 let currencies: Vec<String> = result.listings.iter().map(|l| l.currency.clone()).collect();
                 let result_total = result.total;
@@ -1615,7 +1630,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                 // Embedded instant art is final: a listing icon
                 // overwriting it left Obsidian Dagger blank.
                 let mut got_icon = vaal_core::waystones::instant_item_icon(&item).is_some()
-                    || embedded_base_art(&item.base).is_some();
+                    || embedded_base_art(&item).is_some();
                 if !got_icon { if let Some(url) = icon_url {
                     log(&format!("item icon from fetch listing url={url}"));
                     if let Some(bytes) = trade::fetch_image_bytes(&url) {
@@ -9496,7 +9511,8 @@ mod embedded_icon_tests {
         assert!(build.contains("res.set(\"FileDescription\", \"Vaal Value\")"));
         assert!(build.contains("res.set(\"OriginalFilename\", \"Vaal Value.exe\")"));
         // Obsidian Dagger art embedded: instant, no fetch.
-        let art = super::embedded_base_art("Obsidian Dagger").unwrap();
+        let dagger = vaal_core::parse_item("Item Class: Daggers\nRarity: Magic\nObsidian Dagger\n--------\nItem Level: 80");
+        let art = super::embedded_base_art(&dagger).unwrap();
         assert_eq!(&art[0..4], b"RIFF");
     }
 

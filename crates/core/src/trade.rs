@@ -2310,6 +2310,11 @@ pub fn parse_item_icon_from_data(v: &Value, item: &Item) -> Option<String> {
             }
         }
     }
+    // Identified unique: base art is the wrong item art, so
+    // no base fallback when the unique row carries no icon.
+    if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
+        return None;
+    }
     base_icon
 }
 /// poe2db page slug: Title_Case_With_Underscores. The hyphen
@@ -2334,16 +2339,20 @@ pub fn parse_og_image(html: &str) -> Option<String> {
     }
     None
 }
+/// Art page names to try, in order. Identified unique: its
+/// own name only, never the base (Bonemeld showed normal
+/// Gold Amulet art, Leonardo 2026-12-26). Rare/magic by exact
+/// base only, a rare name slug hits a generic og card.
+pub fn item_icon_fallback_names(item: &Item) -> Vec<String> {
+    if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
+        return vec![item.name.clone()];
+    }
+    vec![trade_type_base(&item.base).to_string()]
+}
 pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
     // data/items entries carry no icon in PoE2; poe2db page og:image
-    // is the official item art. Unique name first, then base.
-    let mut names = vec![];
-    // Own art: unique by name, rare/magic by exact base only.
-    // A rare name slug hits a generic og card, never the base art.
-    if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
-        names.push(item.name.clone());
-    }
-    names.push(trade_type_base(&item.base).to_string());
+    // is the official item art.
+    let names = item_icon_fallback_names(item);
     for name in names {
         // Race both art pages: serial page+image fetches took
         // over a second and the item box sat blank after the
@@ -3659,6 +3668,13 @@ mod fetch_fixture_tests {
         assert_eq!(parse_item_icon_from_data(&v,&un).as_deref(), Some("https://x/base.png"));
         let id=parse_item("Item Class: Bows\nRarity: Unique\nWidowhail\nArtillery Bow\n--------\nItem Level: 70");
         assert_eq!(parse_item_icon_from_data(&v,&id).as_deref(), Some("https://x/unique.png"));
+        // Identified unique with no unique icon row: never
+        // fall back to normal base art (Bonemeld).
+        let bonemeld=parse_item("Item Class: Amulets\nRarity: Unique\nBonemeld\nGold Amulet\n--------\nItem Level: 79");
+        assert_eq!(item_icon_fallback_names(&bonemeld), vec!["Bonemeld".to_string()]);
+        let base_only=json!({"result":[{"entries":[
+            {"type":"Gold Amulet","text":"Gold Amulet","icon":"https://x/gold.png"}]}]});
+        assert!(parse_item_icon_from_data(&base_only,&bonemeld).is_none());
     }
     #[test] fn currency_exchange_path_never_stackable_type() {
         let it = parse_item("Item Class: Stackable Currency\nRarity: Currency\nGreater Regal Orb\n--------\nStack Size: 3/20");

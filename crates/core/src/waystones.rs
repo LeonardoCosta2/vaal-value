@@ -8,6 +8,13 @@ pub fn waystone_icon(tier: u32) -> Option<&'static [u8]> {
         13=>tier!(13),14=>tier!(14),15=>tier!(15),16=>tier!(16),_=>return None })
 }
 pub fn instant_item_icon(item: &Item) -> Option<&'static [u8]> {
+    // Identified uniques have their own official art. Embedded
+    // base art must never stand in for it: Bonemeld (Gold
+    // Amulet) showed the normal Gold Amulet (Leonardo
+    // 2026-12-26). Unidentified uniques still read as base.
+    if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
+        return None;
+    }
     if let Some(icon) = item.waystone_tier.and_then(waystone_icon) { return Some(icon); }
     // Embedded official base art must actually be used. The
     // Obsidian Dagger asset existed but was never wired here,
@@ -22,7 +29,12 @@ pub fn instant_item_icon(item: &Item) -> Option<&'static [u8]> {
 }
 pub fn item_icon_key(item: &Item) -> String {
     if let Some(t) = item.waystone_tier { format!("Waystone Tier {t}") }
-    else if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base { item.name.clone() }
+    // v2: older builds cached embedded base art under the
+    // unique name (Bonemeld), so that disk entry is poisoned
+    // and must never be read again.
+    else if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
+        format!("unique-v2-{}", item.name)
+    }
     else { item.base.clone() }
 }
 #[cfg(test)] mod tests {
@@ -37,6 +49,14 @@ pub fn item_icon_key(item: &Item) -> String {
         let it = parse_item("Item Class: Daggers\nRarity: Magic\nObsidian Dagger\n--------\nItem Level: 80\n--------\nUnidentified (Tier 5)");
         let icon = instant_item_icon(&it).expect("embedded Obsidian Dagger art");
         assert_eq!(&icon[0..4], b"RIFF");
+    }
+    #[test] fn identified_unique_never_gets_embedded_base_art() {
+        let unique = parse_item("Item Class: Amulets\nRarity: Unique\nBonemeld\nGold Amulet\n--------\nItem Level: 79");
+        assert!(instant_item_icon(&unique).is_none());
+        assert_eq!(item_icon_key(&unique), "unique-v2-Bonemeld");
+        let rare = parse_item("Item Class: Amulets\nRarity: Rare\nDoom Torc\nGold Amulet\n--------\nItem Level: 79");
+        assert!(instant_item_icon(&rare).is_some());
+        assert_eq!(item_icon_key(&rare), "Gold Amulet");
     }
     #[test] fn tier15_instant_before_search() {
         let it = parse_item("Item Class: Waystones\nRarity: Rare\nX\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\n--------\nItem Level: 79");
