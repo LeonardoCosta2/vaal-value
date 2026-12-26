@@ -3861,7 +3861,7 @@ impl App {
                     let texes: Vec<&egui::TextureHandle> = self.skill_icon.as_ref()
                         .filter(|(for_skill, _)| for_skill == &skill)
                         .map(|(_, tex)| tex).into_iter().collect();
-                    mod_row(ui, total - 10.0, &mut gm, &mut dirty,
+                    mod_row(ui, total, &mut gm, &mut dirty,
                         &mut editing_filter, &texes, None);
                     item_edit.grants_skill_enabled = gm.enabled;
                 }
@@ -3915,7 +3915,7 @@ impl App {
                 let elemental = if pf.key == "edps" {
                     Some(&mut *pf)
                 } else { None };
-                let chip_clicked = mod_row(ui, total - 10.0,
+                let chip_clicked = mod_row(ui, total,
                     &mut pm, &mut dirty, &mut editing_filter, &[],
                     elemental);
                 // A chip click already set enabled/type-only
@@ -3947,7 +3947,7 @@ impl App {
                     min: Some(item_edit.pseudo_resistance_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[], None);
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None);
                 item_edit.pseudo_resistance_enabled = pm.enabled;
                 item_edit.pseudo_resistance_min = pm.min;
             }
@@ -3966,7 +3966,7 @@ impl App {
                     min: Some(item_edit.pseudo_mana_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[], None);
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None);
                 item_edit.pseudo_mana_enabled = pm.enabled;
                 item_edit.pseudo_mana_min = pm.min;
             }
@@ -3985,7 +3985,7 @@ impl App {
                     min: Some(item_edit.pseudo_es_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[], None);
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None);
                 item_edit.pseudo_es_enabled = pm.enabled;
                 item_edit.pseudo_es_min = pm.min;
             }
@@ -4004,7 +4004,7 @@ impl App {
                     min: Some(item_edit.pseudo_life_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total - 10.0, &mut pm, &mut dirty, &mut editing_filter, &[], None);
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None);
                 item_edit.pseudo_life_enabled = pm.enabled;
                 item_edit.pseudo_life_min = pm.min;
             }
@@ -4034,7 +4034,7 @@ impl App {
                         min: Some(min.unwrap_or(default_min)), max: None,
                         affix: Some("Pseudo".into()), range: None,
                         socketable: None, essence: None };
-                    mod_row(ui, total - 10.0, &mut pm, &mut dirty,
+                    mod_row(ui, total, &mut pm, &mut dirty,
                         &mut editing_filter, &[], None);
                     match attribute {
                         "Strength" => {
@@ -4386,10 +4386,11 @@ impl App {
                 ui.add_space(6.0);
                 cell(ui, d::LISTING_AGE_SLOT, d::LISTING_ICON_SIZE,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(mixed_number_job(&age_text(l.age_minutes),
+                    ui.label(mixed_number_job_sized(&age_text(l.age_minutes),
                         inter_bold(d::LISTING_FONT_SIZE),
                         col(d::LISTING_AGE_COLOR),
-                        d::LISTING_FONT_SIZE * d::LETTER_SPACING_EM));
+                        d::LISTING_FONT_SIZE * d::LETTER_SPACING_EM,
+                        d::LISTING_AGE_NUMBER_SIZE));
                 });
             });
         }).response.rect;
@@ -5223,6 +5224,18 @@ fn mixed_number_job(text: &str, letter_font: egui::FontId,
                     color: egui::Color32, letter_spacing: f32)
                     -> egui::text::LayoutJob {
     let size = letter_font.size;
+    mixed_number_job_sized(text, letter_font, color,
+        letter_spacing, size)
+}
+/// Same split, digits at their own size: listing age digits
+/// read big beside the letters at the full label size, so
+/// they sit a step smaller in Cinzel SemiBold (Leonardo
+/// 2026-12-26).
+fn mixed_number_job_sized(text: &str, letter_font: egui::FontId,
+                    color: egui::Color32, letter_spacing: f32,
+                    number_size: f32)
+                    -> egui::text::LayoutJob {
+    let size = letter_font.size;
     let chars: Vec<char> = text.chars().collect();
     let mut job = egui::text::LayoutJob::default();
     let mut i = 0;
@@ -5238,7 +5251,7 @@ fn mixed_number_job(text: &str, letter_font: egui::FontId,
             if i < chars.len() && chars[i] == '%' { i += 1; }
             let value: String = chars[start..i].iter().collect();
             job.append(&value, 0.0, egui::TextFormat {
-                font_id: numbers_font(size), color,
+                font_id: numbers_font(number_size), color,
                 line_height: Some(size * d::LINE_HEIGHT_NORMAL),
                 extra_letter_spacing: letter_spacing,
                 ..Default::default() });
@@ -5941,7 +5954,7 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                     } else { origin_icons.get(o.label()) }
                 }).collect(),
             };
-            mod_row(ui, total - 10.0, m, dirty, editing_filter, &texes, None);
+            mod_row(ui, total, m, dirty, editing_filter, &texes, None);
             continue;
         }
         let mut combined = item_edit.modifiers[i].clone();
@@ -5963,7 +5976,7 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
         combined.affix = Some(format!("Explicit x{}", group.len()));
         let before_min = combined.min;
         let before_max = combined.max;
-        mod_row(ui, total - 10.0, &mut combined, dirty,
+        mod_row(ui, total, &mut combined, dirty,
             editing_filter, &[], None);
         for &j in &group {
             item_edit.modifiers[j].enabled = combined.enabled;

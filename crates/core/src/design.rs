@@ -396,6 +396,10 @@ pub const LISTING_GRID_GAP: f32 = 7.0;
 pub const LISTING_PADDING_Y: f32 = 5.0;
 pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
 pub const LISTING_FONT_SIZE: f32 = 11.5;
+/// Age digits a step under the label, Cinzel SemiBold: at
+/// full size they read big and unchanged beside "ago"
+/// (Leonardo 2026-12-26).
+pub const LISTING_AGE_NUMBER_SIZE: f32 = 10.0;
 pub const LISTING_PRICE_COLOR: Rgb = (0xff, 0xff, 0xff); // weight 900
 pub const LISTING_PRICE_GAP: f32 = 7.0;
 pub const LISTING_ICON_SIZE: f32 = 18.0;
@@ -800,5 +804,7 @@ mod tests {
         assert_eq!(TIER_FONT_SIZE, ORIGIN_SIZE + 1.0);
         assert_eq!(COMPARE_TIER_FONT_SIZE, MOD_SECONDARY_SIZE);
         assert_eq!(MOD_INPUT_FONT_SIZE, MOD_SECONDARY_SIZE);
+        // Age digits smaller than the listing label (Leonardo).
+        assert!(LISTING_AGE_NUMBER_SIZE < LISTING_FONT_SIZE);
     }
 }
