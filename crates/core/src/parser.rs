@@ -17,6 +17,14 @@ impl Modifier {
         if self.origins.is_empty() { vec![self.origin.clone()] } else { self.origins.clone() }
     }
     pub fn has_origin(&self, o: &Origin) -> bool { self.all_origins().contains(o) }
+    /// Consecutive stat lines from one advanced-description
+    /// header are one hybrid modifier, not several affixes:
+    /// Accuracy Rating + Light Radius under one Suffix Tier 1
+    /// header. Counting lines would turn one fractured hybrid
+    /// into two fractured mods and mislabel it Forgemark.
+    pub fn same_modifier_group(&self, other: &Modifier) -> bool {
+        self.group != 0 && self.group == other.group
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Modifier {
@@ -28,6 +36,11 @@ pub struct Modifier {
     /// later fractured: [Desecrated, Fractured]. Empty in old data
     /// means just `origin`. UI shows every icon/label side by side.
     #[serde(default)] pub origins: Vec<Origin>,
+    /// Advanced-description header identity. Every stat line
+    /// of one hybrid modifier shares a group; two distinct
+    /// headers never do, even with the same tier and no affix
+    /// name. Zero means plain copy or a synthetic UI row.
+    #[serde(default)] pub group: u32,
     pub tier: Option<u8>,
     pub enabled: bool,
     /// Search bounds wired into the trade query. Min defaults to the roll,
@@ -392,7 +405,7 @@ fn origins_of(line: &str) -> Vec<Origin> {
 const KNOWN: &[&str] = &["Resistance","Cast Speed","Spell Damage","Chaos Damage","Mana","Energy Shield",
     "Intelligence","Strength","Dexterity","Life","Spirit","Critical","Movement Speed","Armour","Evasion",
     "Level of all","Freeze Buildup","Arcane Surge","Rarity","Attack Speed","Damage","Regeneration","Accuracy",
-    "Stun Threshold","Physical Damage Reduction","Block chance"];
+    "Stun Threshold","Physical Damage Reduction","Block chance","Light Radius"];
 
 /// Item properties/defences shown as chips, never as suffix modifiers.
 const PROPERTIES: &[&str] = &["Armour", "Evasion Rating", "Energy Shield", "Ward", "Runic Ward",
@@ -402,14 +415,15 @@ const PROPERTIES: &[&str] = &["Armour", "Evasion Rating", "Energy Shield", "Ward
     "Physical Damage", "Elemental Damage", "Chaos Damage", "Fire Damage", "Cold Damage",
     "Lightning Damage", "Critical Hit Chance", "Attacks per Second", "Spirit"];
 
-struct BraceHeader { origins: Vec<Origin>, affix: Option<String>, tier: Option<u8>, veiled: bool }
+#[derive(Clone)]
+struct BraceHeader { origins: Vec<Origin>, affix: Option<String>, tier: Option<u8>, veiled: bool, group: u32 }
 
 /// Advanced description header line, e.g.
 /// { Prefix Modifier "Aggressor's" (Tier: 2) — Life, Armour, Evasion }
 /// { Suffix Modifier "of Magma" (Tier: 2) — Elemental, Fire, Resistance }
 /// { Implicit Modifier ... } / { Fractured Prefix Modifier ... }
 /// { Enhancement } / { Corruption Enhancement \u{2014} Evasion, Energy Shield }
-fn parse_brace_header(line: &str) -> Option<BraceHeader> {
+fn parse_brace_header(line: &str, group: u32) -> Option<BraceHeader> {
     // EVERY brace line is advanced-description metadata for the next
     // line, never a modifier row. Not all contain "Modifier":
     // { Corruption Enhancement \u{2014} Evasion, Energy Shield } (The Vertex,
@@ -455,7 +469,7 @@ fn parse_brace_header(line: &str) -> Option<BraceHeader> {
     let tier = inner.split("Tier:").nth(1)
         .and_then(|rest| first_number(rest)).map(|n| n as u8);
     let veiled = lower.contains("veiled") || affix.as_deref() == Some("Veiled");
-    Some(BraceHeader { origins, affix, tier, veiled })
+    Some(BraceHeader { origins, affix, tier, veiled, group })
 }
 
 /// Strip roll ranges and origin tags from a mod line:
@@ -561,7 +575,8 @@ pub fn parse_item(text: &str) -> Item {
     let mut item = Item { raw_text: text.to_string(), ..Default::default() };
     let sections: Vec<&str> = text.split("--------").collect();
     let mut header_lines: Vec<&str> = Vec::new();
-    let mut pending: Option<BraceHeader> = None;
+    let mut pending: Option<BraceHeader>;
+    let mut next_group = 1u32;
     let mut after_corrupted = false;
     let mut fractured_state_source: Option<Origin> = None;
     // Unusable item (Beira's Anguish charm, Leonardo 2026-12-25):
@@ -579,6 +594,13 @@ pub fn parse_item(text: &str) -> Item {
     let mut header_displaced = false;
     let mut displaced_taken = 0usize;
     for (si, sec) in sections.iter().enumerate() {
+        // A brace header belongs to one modifier group in one
+        // section. Hybrid mods print several stat lines under
+        // that one header (of Radiance: Accuracy Rating, then
+        // Light Radius), so it persists across those lines
+        // below, but never across a separator into the next
+        // section (implicit group, then explicit group).
+        pending = None;
         // Unique flavour prose is its own separator section of
         // numberless sentences after the mods (Windscream: "The
         // mocking wind..." / "The haunting screams..."). It must
@@ -687,7 +709,7 @@ pub fn parse_item(text: &str) -> Item {
                     item.grants_skill_level = it.next().and_then(|n| n.parse().ok());
                     item.grants_skill = it.next().map(|s| s.trim().into());
                 } else { item.grants_skill = Some(v.into()); }
-                if let Some(h) = pending.take() {
+                if let Some(h) = pending.clone() {
                     item.grants_skill_origin = if h.affix.as_deref() == Some("of Blood")
                         || h.origins.contains(&Origin::Bloodmark) {
                         Some("Bloodmark".into())
@@ -724,7 +746,7 @@ pub fn parse_item(text: &str) -> Item {
                 }
             }
             if si == 0 { header_lines.push(line); continue; }
-            if flavour_section { continue; }
+            if flavour_section { pending = None; continue; }
             if line.starts_with('"') || line.starts_with('\u{201c}') {
                 // Flavour text section: the quote and everything
                 // after it in this section is prose, not modifiers.
@@ -733,17 +755,18 @@ pub fn parse_item(text: &str) -> Item {
             if is_phrase_line(line) { pending = None; continue; }
             // Bare granted skill name (Sigil of Power) is a skill,
             // never a rune socket or modifier.
-            if pending.is_none() && crate::skills::is_granted_skill_name(line) {
+            if crate::skills::is_granted_skill_name(line) {
                 if item.grants_skill.is_none() {
                     item.grants_skill = Some(line.to_string());
                 }
                 continue;
             }
-            if pending.is_none() {
+            {
                 if let Some(name) = bare_socketable_name(line) {
+                    pending = None;
                     item.modifiers.push(Modifier {
                         raw: line.to_string(), value: None, name: line.to_string(),
-                        origin: Origin::Rune, origins: vec![Origin::Rune], tier: None, enabled: false,
+                        origin: Origin::Rune, origins: vec![Origin::Rune], group: 0, tier: None, enabled: false,
                         min: None, max: None, affix: None, range: None,
                         socketable: Some(name), essence: None,
                     });
@@ -758,13 +781,14 @@ pub fn parse_item(text: &str) -> Item {
                 pending = None;
                 item.modifiers.push(Modifier {
                     raw: line.to_string(), value: None, name: line.to_string(),
-                    origin: Origin::Rune, origins: vec![Origin::Rune], tier: None, enabled: false,
+                    origin: Origin::Rune, origins: vec![Origin::Rune], group: 0, tier: None, enabled: false,
                     min: None, max: None, affix: None, range: None,
                     socketable: Some(socketable), essence: None,
                 });
                 continue;
             }
-            if let Some(header) = parse_brace_header(line) {
+            if let Some(header) = parse_brace_header(line, next_group) {
+                next_group += 1;
                 pending = Some(header);
                 continue;
             }
@@ -772,11 +796,12 @@ pub fn parse_item(text: &str) -> Item {
             // Cast Time, Mana Cost, Stack Size, Revives Available),
             // never modifiers. Grants Skill handled above; no real
             // modifier line carries a colon label.
-            if pending.is_none() {
+            {
                 if let Some((name, rest)) = line.split_once(':') {
                     let name = name.trim();
                     if !name.is_empty() && name.chars().count() <= 40
                         && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                        pending = None;
                         if PROPERTIES.contains(&name) {
                             if let Some(value) = first_number(rest) {
                                 item.properties.push(Property {
@@ -794,13 +819,35 @@ pub fn parse_item(text: &str) -> Item {
                     }
                 }
             }
-            let header = pending.take();
+            // Clone, never take: one advanced-description header
+            // covers every stat line of a hybrid modifier. Taking
+            // it on Accuracy Rating left the next line, 15%
+            // increased Light Radius, with no origin or tier, so
+            // it showed as New while EE2 showed Suffix Tier 1
+            // (Rage Ward helmet and Bramble Strike bow,
+            // Leonardo 2026-12-26). The next brace header, a
+            // separator, a state/property/provenance line or
+            // flavour ends the group.
+            let mut header = pending.clone();
+            // A trailing (rune) line after an explicit group is
+            // a separate socketable mod with no brace header of
+            // its own (Ghoul Chant: fractured cast speed, then
+            // Gain Chaos Damage (rune), then provenance). It
+            // must never inherit the fractured header, or one
+            // fractured mod counts as two and turns Forgemark.
+            let line_origins = origins_of(line);
+            if line_origins.contains(&Origin::Rune)
+                && !header.as_ref().is_some_and(|h|
+                    h.origins.contains(&Origin::Rune)) {
+                header = None;
+                pending = None;
+            }
             let (clean, range) = clean_mod_line(line);
             if clean.is_empty() { continue; }
             let mut origins = header.as_ref().map(|h| h.origins.clone())
-                .unwrap_or_else(|| origins_of(line));
+                .unwrap_or_else(|| line_origins.clone());
             // Header plus trailing tags can each carry one origin.
-            for o in origins_of(line) {
+            for o in line_origins {
                 if o != Origin::Unknown && !origins.contains(&o)
                     && !matches!(o, Origin::Prefix | Origin::Suffix | Origin::Implicit) {
                     origins.push(o);
@@ -818,6 +865,7 @@ pub fn parse_item(text: &str) -> Item {
                     | "veiled prefix" | "veiled suffix"
                     | "unrevealed prefix" | "unrevealed suffix");
             if veiled_placeholder {
+                pending = None;
                 item.veiled_count += 1;
                 if clean.to_lowercase().contains("desecrated")
                     || origins.contains(&Origin::Desecrated) {
@@ -1026,7 +1074,10 @@ pub fn parse_item(text: &str) -> Item {
             let tablet_uses = tablet_mod
                 && clean.to_lowercase().contains("uses remaining");
             let enabled = if tablet_mod {
-                !origins.contains(&Origin::Implicit)
+                // Uses remaining prints under the implicit
+                // header beside Adds Ritual Altars, but it is
+                // the checked pseudo row, never an implicit stat.
+                tablet_uses || !origins.contains(&Origin::Implicit)
             } else { !waystone_mod
                 && !(origin == Origin::Unique && value.is_none())
                 && !special_off && !weak_off && !defence_component
@@ -1073,6 +1124,7 @@ pub fn parse_item(text: &str) -> Item {
             item.modifiers.push(Modifier {
                 raw: line.to_string(), value, name: display_name,
                 origin, origins,
+                group: header.as_ref().map(|h| h.group).unwrap_or(0),
                 tier,
                 enabled,
                 // Tablet stats search at the exact roll, never
@@ -1083,7 +1135,13 @@ pub fn parse_item(text: &str) -> Item {
                 // Modifier(s) allowed is a discrete count:
                 // exact roll, never 90% (+2 -> 1 pulls +1
                 // bases in, +1 -> 0 matches everything).
+                // A tiered advanced line with no roll range is
+                // fixed at that tier, so its tier floor is the
+                // roll itself: Light Radius 15 min 15 and
+                // additional Physical Damage Reduction 6 min 6
+                // in EE2, never 90% mins 13 and 5.
                 min: if tablet_mod
+                    || (tier.is_some() && range.is_none())
                     || clean.to_lowercase().contains("maximum quality")
                     || clean.contains("to Level of all")
                     || clean.contains("Modifier allowed")
@@ -1094,7 +1152,7 @@ pub fn parse_item(text: &str) -> Item {
                     default_min(value, range, clean.starts_with("Gain "))
                 }, max: None,
                 affix: if tablet_uses { Some("Pseudo".into()) }
-                    else { header.and_then(|h| h.affix) }, range,
+                    else { header.as_ref().and_then(|h| h.affix.clone()) }, range,
                 socketable,
                 essence,
             });
@@ -1119,11 +1177,20 @@ pub fn parse_item(text: &str) -> Item {
     // source. Plain fractured lines beside another fractured
     // source are therefore Forgemark results, red, never the
     // yellow Fracturing Orb (Leonardo).
-    let fractured_count = item.modifiers.iter().filter(|m|
-        m.all_origins().iter().any(|o| matches!(o,
+    // Distinct modifier groups, never stat lines: one
+    // fractured hybrid prints two lines under one header and
+    // is still one fractured modifier.
+    let mut fractured_count = usize::from(item.grants_skill_origin.is_some());
+    let mut previous: Option<&Modifier> = None;
+    for m in &item.modifiers {
+        let fractured = m.all_origins().iter().any(|o| matches!(o,
             Origin::Fractured | Origin::Forgemark | Origin::Bloodmark
-            | Origin::Breach))).count()
-        + usize::from(item.grants_skill_origin.is_some());
+            | Origin::Breach));
+        if fractured && !previous.is_some_and(|p| p.same_modifier_group(m)) {
+            fractured_count += 1;
+        }
+        previous = Some(m);
+    }
     if fractured_count > 1 {
         for m in &mut item.modifiers {
             if m.has_origin(&Origin::Fractured) {
@@ -1242,9 +1309,16 @@ pub fn parse_item(text: &str) -> Item {
         }
         // Affix count includes no-number mods (Ignited Ground,
         // Enfeeble): Dark Route is 4 prefix + 4 suffix = 8.
-        let affixes = item.modifiers.iter().filter(|m|
-            m.has_origin(&Origin::Prefix) || m.has_origin(&Origin::Suffix))
-            .count();
+        // Hybrid stat lines under one header count once.
+        let mut affixes = 0usize;
+        let mut previous: Option<&Modifier> = None;
+        for m in &item.modifiers {
+            if (m.has_origin(&Origin::Prefix) || m.has_origin(&Origin::Suffix))
+                && !previous.is_some_and(|p| p.same_modifier_group(m)) {
+                affixes += 1;
+            }
+            previous = Some(m);
+        }
         if affixes > 0 {
             item.waystone_stats.push(WaystoneStat {
                 key: "pseudo.pseudo_number_of_affix_mods".into(),
@@ -2093,6 +2167,48 @@ mod fresh_validation_tests {
             .filter(|m| m.name.starts_with("Adds "))
             .all(|m| is_property_component(m, &dagger.property_filters)),
             "flat elemental rows hide behind Elemental DPS");
+    }
+
+    #[test] fn hybrid_second_line_keeps_header_not_new() {
+        // Rage Ward helmet and Bramble Strike bow (Leonardo
+        // 2026-12-26): of Radiance is one Suffix Tier 1 hybrid
+        // printing Accuracy Rating first and Light Radius
+        // second under one header. Ours consumed the header on
+        // Accuracy and showed Light Radius as New with min 13;
+        // EE2 shows Explicit Tier 1, min 15.
+        for (class, name, base, accuracy) in [
+            ("Helmets", "Rage Ward", "Warmonger Greathelm", 54),
+            ("Bows", "Bramble Strike", "Ironwood Shortbow", 49),
+        ] {
+            let it = parse_item(&format!(
+                "Item Class: {class}\nRarity: Rare\n{name}\n{base}\n--------\nItem Level: 80\n--------\n{{ Suffix Modifier \"of Radiance\" (Tier: 1) }}\n+{accuracy}(41-60) to Accuracy Rating\n15% increased Light Radius\n{{ Suffix Modifier \"of the Goliath\" (Tier: 3) }}\n+25(25-27) to Strength"));
+            let acc = &it.modifiers[0];
+            let light = &it.modifiers[1];
+            assert_eq!(acc.origin, Origin::Suffix);
+            assert_eq!(light.origin, Origin::Suffix, "{name}: {light:?}");
+            assert_eq!(light.tier, Some(1));
+            assert_eq!(light.affix.as_deref(), Some("of Radiance"));
+            assert_eq!(light.min, Some(15.0), "fixed tier roll, EE2 min");
+            assert!(acc.same_modifier_group(light), "one hybrid affix");
+            assert_eq!(it.modifiers[2].tier, Some(3),
+                "next header replaces the group");
+            assert!(!it.modifiers.iter().any(|m| m.origin == Origin::Unknown));
+        }
+        // One fractured hybrid is one fractured modifier, never
+        // two lines reclassified as a Forgemark batch.
+        let fractured = parse_item("Item Class: Helmets\nRarity: Rare\nX\nWarmonger Greathelm\n--------\nItem Level: 80\n--------\n{ Fractured Suffix Modifier \"of Radiance\" (Tier: 1) }\n+54(41-60) to Accuracy Rating\n15% increased Light Radius\n--------\nFractured Item");
+        assert!(fractured.modifiers.iter()
+            .all(|m| m.has_origin(&Origin::Fractured)
+                && !m.has_origin(&Origin::Forgemark)),
+            "{:?}", fractured.modifiers);
+        // The header never leaks across a separator: a plain
+        // unknown line in the next section stays New.
+        let leaked = parse_item("Item Class: Helmets\nRarity: Rare\nX\nWarmonger Greathelm\n--------\nItem Level: 80\n--------\n{ Suffix Modifier \"of Radiance\" (Tier: 1) }\n+54(41-60) to Accuracy Rating\n15% increased Light Radius\n--------\n15% increased Something Entirely New");
+        assert_eq!(leaked.modifiers[2].origin, Origin::Unknown);
+        // Plain copy without advanced headers: Light Radius is
+        // a known suffix stat, never New.
+        let plain = parse_item("Item Class: Helmets\nRarity: Rare\nX\nWarmonger Greathelm\n--------\nItem Level: 80\n--------\n15% increased Light Radius");
+        assert_eq!(plain.modifiers[0].origin, Origin::Suffix);
     }
 
 }

@@ -622,6 +622,28 @@ mod tests {
         assert_eq!(idx.map_modifier(&item.modifiers[2]).as_deref(), Some("explicit.stat_3372524247"), "desecrated searches explicit equivalent");
     }
 
+    #[test] fn light_radius_hybrid_line_maps_official_explicit_stat() {
+        // Official data/stats, verified 2026-12-26:
+        // explicit.stat_1263695895 "#% increased Light Radius".
+        // It only looked New because the hybrid header was
+        // consumed by Accuracy Rating, the line before it.
+        let v = json!({"result":[
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_691932474","text":"# to Accuracy Rating (Local)","type":"explicit"},
+                {"id":"explicit.stat_1263695895","text":"#% increased Light Radius","type":"explicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let item = parse_item("Item Class: Helmets\nRarity: Rare\nRage Ward\nWarmonger Greathelm\n--------\nItem Level: 80\n--------\n{ Suffix Modifier \"of Radiance\" (Tier: 1) }\n+54(41-60) to Accuracy Rating\n15% increased Light Radius");
+        assert_eq!(idx.map_modifier_for(&item.modifiers[0], "Helmets").as_deref(),
+            Some("explicit.stat_691932474"), "local accuracy");
+        let (filters, unmapped) = idx.stat_filters_pseudo_for(
+            &item.modifiers, true, None, true, None, true, None,
+            true, None, "Helmets");
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let light = filters.iter()
+            .find(|f| f["id"] == "explicit.stat_1263695895").unwrap();
+        assert_eq!(light["value"]["min"], 15.0);
+    }
+
     #[test] fn jewel_enchant_cast_speed_searches_explicit_like_ee2() {
         // Oblivion Essence Sapphire: pseudo ES min 16, enchant
         // cast speed min 2, stun threshold min 9. Ours sent

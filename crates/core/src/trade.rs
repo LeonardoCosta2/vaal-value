@@ -1279,6 +1279,7 @@ pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 
 fn base_checked_explicit(item: &Item) -> Vec<crate::parser::Modifier> {
     use crate::parser::Origin;
     let mut out: Vec<crate::parser::Modifier> = Vec::new();
+    let mut groups = 0usize;
     let mut prefix_taken = false;
     let mut suffix_taken = false;
     for m in item.modifiers.iter().filter(|m| m.enabled) {
@@ -1287,18 +1288,38 @@ fn base_checked_explicit(item: &Item) -> Vec<crate::parser::Modifier> {
             | Origin::Corrupted | Origin::GrantsSkill | Origin::Unique)) {
             continue;
         }
+        // Hybrid lines under one header are one affix with
+        // several searchable stats (Accuracy + Light Radius):
+        // both lines enter, the group counts once.
+        let same_group = out.last().is_some_and(|p| p.same_modifier_group(m));
         let is_prefix = m.has_origin(&Origin::Prefix);
         let is_suffix = m.has_origin(&Origin::Suffix);
-        if out.len() >= 2
+        if !same_group && (groups >= 2
             || (is_prefix && prefix_taken)
-            || (is_suffix && suffix_taken) {
+            || (is_suffix && suffix_taken)) {
             continue;
         }
-        prefix_taken |= is_prefix;
-        suffix_taken |= is_suffix;
+        if !same_group {
+            groups += 1;
+            prefix_taken |= is_prefix;
+            suffix_taken |= is_suffix;
+        }
         out.push(m.clone());
     }
     out
+}
+
+/// Distinct affix groups among checked explicit lines.
+fn explicit_group_count(mods: &[crate::parser::Modifier]) -> usize {
+    let mut groups = 0usize;
+    let mut previous: Option<&crate::parser::Modifier> = None;
+    for m in mods {
+        if !previous.is_some_and(|p| p.same_modifier_group(m)) {
+            groups += 1;
+        }
+        previous = Some(m);
+    }
+    groups
 }
 
 /// Rarity the Base item search actually targets. Base item is for
@@ -1338,7 +1359,7 @@ pub fn base_item_applies(item: &Item) -> bool {
 pub fn base_empty_modifier(item: &Item) -> Option<(&'static str, u32, &'static str)> {
     if base_item_target_rarity(item) != Some("magic") { return None; }
     let explicit = base_checked_explicit(item);
-    if explicit.is_empty() || explicit.len() >= 2 { return None; }
+    if explicit.is_empty() || explicit_group_count(&explicit) >= 2 { return None; }
     let has_prefix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Prefix));
     let has_suffix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Suffix));
     match item.base_empty_side.as_deref() {

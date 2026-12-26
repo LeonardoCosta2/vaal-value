@@ -3836,7 +3836,7 @@ impl App {
                     let mut gm = vaal_core::parser::Modifier {
                         raw: label.clone(), value: None, name: label,
                         origin: Origin::GrantsSkill,
-                        origins: vec![Origin::GrantsSkill], tier: None,
+                        origins: vec![Origin::GrantsSkill], group: 0, tier: None,
                         enabled: item_edit.grants_skill_enabled,
                         min: None, max: None, affix: None, range: None,
                         socketable: None, essence: None };
@@ -3886,7 +3886,7 @@ impl App {
                 let mut pm = vaal_core::parser::Modifier {
                     raw: pf.label.clone(), value: Some(pf.value),
                     name: pf.label.clone(),
-                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    origin: Origin::Unknown, origins: vec![], group: 0, tier: None,
                     enabled: pf.enabled, min: pf.min, max: pf.max,
                     affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
@@ -3917,7 +3917,7 @@ impl App {
                     raw: format!("{total_res:.0}% total Elemental Resistance"),
                     value: Some(total_res),
                     name: format!("{total_res:.0}% total Elemental Resistance"),
-                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    origin: Origin::Unknown, origins: vec![], group: 0, tier: None,
                     enabled: item_edit.pseudo_resistance_enabled,
                     min: Some(item_edit.pseudo_resistance_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
@@ -3934,7 +3934,7 @@ impl App {
                     raw: format!("{total_mana:.0} total Maximum Mana"),
                     value: Some(total_mana),
                     name: format!("{total_mana:.0} total Maximum Mana"),
-                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    origin: Origin::Unknown, origins: vec![], group: 0, tier: None,
                     enabled: item_edit.pseudo_mana_enabled,
                     min: Some(item_edit.pseudo_mana_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
@@ -3951,7 +3951,7 @@ impl App {
                     raw: format!("{total_es:.0}% total increased maximum Energy Shield"),
                     value: Some(total_es),
                     name: format!("{total_es:.0}% total increased maximum Energy Shield"),
-                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    origin: Origin::Unknown, origins: vec![], group: 0, tier: None,
                     enabled: item_edit.pseudo_es_enabled,
                     min: Some(item_edit.pseudo_es_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
@@ -3968,7 +3968,7 @@ impl App {
                     raw: format!("{total_life:.0} total Maximum Life"),
                     value: Some(total_life),
                     name: format!("{total_life:.0} total Maximum Life"),
-                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    origin: Origin::Unknown, origins: vec![], group: 0, tier: None,
                     enabled: item_edit.pseudo_life_enabled,
                     min: Some(item_edit.pseudo_life_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
