@@ -72,6 +72,38 @@ impl Property {
 /// Monster Rarity, Monster Effectiveness and the pseudo
 /// modifier count. `key` is the official trade map_filters key,
 /// or the pseudo stat id for the modifier count.
+/// EE2 item-property filter row (Armour, Evasion, Energy
+/// Shield, Block, Physical/Elemental/Total DPS, APS, Crit,
+/// Spirit). Defence and DPS values are Q20-normalized like
+/// EE2; `key` is the official equipment_filters key (ar, ev,
+/// es, block, pdps...). Defence totals and bow Physical DPS
+/// start checked (Leonardo 2026-12-26 screenshots: Eagle
+/// Barrier Armour 516 min 505, Grim Keep Evasion 272 min 261
+/// and ES 85 min 82, Bramble Strike Physical DPS 126 min
+/// 118, all checked on entry in EE2 while ours hid the
+/// defence filter or had no DPS row at all).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PropertyFilter {
+    pub key: String,
+    pub label: String,
+    pub value: f64,
+    pub enabled: bool,
+    #[serde(default)] pub min: Option<f64>,
+    #[serde(default)] pub max: Option<f64>,
+    /// Elemental DPS only: allowed damage types selected in
+    /// the Any/Fire/Cold/Lightning chips under the row, like
+    /// EE2 (Miracle Fang: Fire + Lightning selected, Cold is
+    /// excluded with a trade NOT group). Empty on other rows.
+    #[serde(default)] pub elemental_types: Vec<String>,
+    /// Elemental DPS only: Any selected, no type restriction.
+    #[serde(default)] pub elemental_any: bool,
+    /// Elemental DPS only: right-clicking a type in EE2
+    /// applies the NOT type restriction without the DPS
+    /// number, so the restriction stays live while the row
+    /// itself is unchecked.
+    #[serde(default)] pub elemental_type_only: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WaystoneStat {
     pub key: String,
@@ -166,6 +198,7 @@ pub struct Item {
     #[serde(default)] pub waystone_stats: Vec<WaystoneStat>,
     pub modifiers: Vec<Modifier>,
     #[serde(default)] pub properties: Vec<Property>,
+    #[serde(default)] pub property_filters: Vec<PropertyFilter>,
     pub raw_text: String,
 }
 impl Default for Item {
@@ -180,7 +213,8 @@ impl Default for Item {
         pseudo_life_enabled: true, pseudo_life_min: None, socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_origin: None, grants_skill_enabled: false,
         base_item_enabled: false, base_empty_side: None, waystone_tier: None, waystone_stats: Vec::new(),
-        modifiers: Vec::new(), properties: Vec::new(), raw_text: String::new() } }
+        modifiers: Vec::new(), properties: Vec::new(), property_filters: Vec::new(),
+        raw_text: String::new() } }
 }
 impl Item {
     /// Exact elemental resistance by type, never only the total.
@@ -357,10 +391,12 @@ fn origins_of(line: &str) -> Vec<Origin> {
 
 const KNOWN: &[&str] = &["Resistance","Cast Speed","Spell Damage","Chaos Damage","Mana","Energy Shield",
     "Intelligence","Strength","Dexterity","Life","Spirit","Critical","Movement Speed","Armour","Evasion",
-    "Level of all","Freeze Buildup","Arcane Surge","Rarity","Attack Speed","Damage","Regeneration","Accuracy"];
+    "Level of all","Freeze Buildup","Arcane Surge","Rarity","Attack Speed","Damage","Regeneration","Accuracy",
+    "Stun Threshold","Physical Damage Reduction","Block chance"];
 
 /// Item properties/defences shown as chips, never as suffix modifiers.
-const PROPERTIES: &[&str] = &["Armour", "Evasion Rating", "Energy Shield", "Ward", "Block",
+const PROPERTIES: &[&str] = &["Armour", "Evasion Rating", "Energy Shield", "Ward", "Runic Ward",
+    "Block", "Block chance",
     "Item Rarity", "Monster Pack Size", "Waystone Drop Chance", "Monster Rarity",
     "Monster Effectiveness", "Revives Available",
     "Physical Damage", "Elemental Damage", "Chaos Damage", "Fire Damage", "Cold Damage",
@@ -744,7 +780,9 @@ pub fn parse_item(text: &str) -> Item {
                         if PROPERTIES.contains(&name) {
                             if let Some(value) = first_number(rest) {
                                 item.properties.push(Property {
-                                    name: name.into(), value,
+                                    name: if name == "Block chance" {
+                                        "Block".into()
+                                    } else { name.into() }, value,
                                     augmented: rest.contains("(augmented)"),
                                     text: rest.trim()
                                         .trim_end_matches("(augmented)").trim()
@@ -958,17 +996,20 @@ pub fn parse_item(text: &str) -> Item {
             // is already inside the 841 total, never a separate
             // filter. Gloves keep the proven Bramble shape.
             let defence_total_class = matches!(item.item_class.as_str(),
-                "Body Armours" | "Helmets" | "Boots")
-                && item.rarity != "Unique"
+                "Body Armours" | "Helmets" | "Boots" | "Gloves"
+                | "Shields" | "Tower Shields" | "Crest Shields"
+                | "Targes" | "Bucklers" | "Foci")
                 && item.properties.iter().any(|p| matches!(p.name.as_str(),
-                    "Armour" | "Evasion Rating" | "Energy Shield"));
+                    "Armour" | "Evasion Rating" | "Energy Shield" | "Block"));
             let defence_component = defence_total_class && (
                 clean.contains("to maximum Energy Shield")
                 || clean.contains("to Armour")
                 || clean.contains("to Evasion Rating")
                 || (clean.contains("increased") && (clean.contains("Energy Shield")
-                    || clean.contains("Armour") || clean.contains("Evasion"))
-                    && !clean.contains("Recharge")));
+                    || clean.contains("Armour") || clean.contains("Evasion")
+                    || clean.contains("Block chance") || clean.contains("Ward"))
+                    && !clean.contains("Recharge")
+                    && !clean.contains("maximum Energy Shield")));
             // Waystone explicit mods start unchecked (EE2 Dark
             // Route: ANDing all 8 explicit mods matched 1 listing
             // while EE2 matched 4 by the pseudo map stats).
@@ -1213,17 +1254,298 @@ pub fn parse_item(text: &str) -> Item {
             });
         }
     }
+    item.property_filters = build_property_filters(&item);
     item
 }
 
-/// Overlay entry state (Leonardo 2026-12-25): only the pseudo
-/// total Elemental Resistance and pseudo total maximum Life
-/// rows start checked, like EE2. Every other checkbox starts
-/// unchecked; the user marks what they want, then hovers
-/// Search. Parser defaults stay as the EE2 recommended set for
-/// query building/tests; the app applies this on Ctrl+D entry.
-/// The two pseudo flags are harmless when the item has no such
-/// row: no row renders and no pseudo filter is built.
+/// One component family of a property total: (flat value,
+/// flat tier-low sum, increased value, increased tier-low
+/// sum). EE2 calc-q20 recomputes the total with every
+/// component at its tier low; that bound, never below 90%
+/// of the Q20 value, is the default search min (Armour 516
+/// min 505 from 58/35% inc at tier lows 56/33, Evasion 272
+/// min 261, ES 85 min 82, Physical DPS 126 min 118).
+fn component_sums(item: &Item, kind: &str) -> (f64, f64, f64, f64) {
+    let (mut flat, mut flat_min, mut inc, mut inc_min) = (0.0, 0.0, 0.0, 0.0);
+    for m in &item.modifiers {
+        let n = m.name.as_str();
+        let Some(v) = m.value else { continue };
+        let lo = m.range.map(|(lo, _)| lo).unwrap_or(v);
+        let is_flat = match kind {
+            "armour" => n.contains("to Armour"),
+            "evasion" => n.contains("to Evasion Rating"),
+            "es" => n.contains("to maximum Energy Shield"),
+            "ward" => n.contains("to maximum Runic Ward") || n.contains("to Ward"),
+            "phys" => n.starts_with("Adds ") && n.contains("Physical Damage"),
+            "ele" => n.starts_with("Adds ") && (n.contains("Fire Damage")
+                || n.contains("Cold Damage") || n.contains("Lightning Damage")),
+            "crit" => n.contains("to Critical Hit Chance"),
+            "spirit" => n.contains("to Spirit"),
+            _ => false,
+        };
+        let is_inc = n.contains("increased") && match kind {
+            "armour" => n.contains("Armour"),
+            "evasion" => n.contains("Evasion"),
+            "es" => n.contains("Energy Shield")
+                && !n.contains("maximum Energy Shield")
+                && !n.contains("Recharge") && !n.contains("from Equipped"),
+            "ward" => n.contains("Ward"),
+            "block" => n.contains("Block chance"),
+            "phys" => n.contains("Physical Damage"),
+            "aps" => n.contains("Attack Speed"),
+            "crit" => n.contains("Critical Hit Chance")
+                || n.contains("Critical Strike Chance"),
+            "spirit" => n.contains("Spirit"),
+            _ => false,
+        };
+        if is_flat {
+            // Adds X to Y: the component is the average hit.
+            let avg = if kind == "phys" || kind == "ele" {
+                let nums: Vec<f64> = n.split_whitespace()
+                    .filter_map(|w| w.parse::<f64>().ok()).collect();
+                if nums.len() >= 2 { (nums[0] + nums[1]) / 2.0 } else { v }
+            } else { v };
+            flat += avg;
+            flat_min += if kind == "phys" || kind == "ele" {
+                avg * 0.9
+            } else { lo };
+        } else if is_inc {
+            inc += v;
+            inc_min += lo;
+        }
+    }
+    (flat, flat_min, inc, inc_min)
+}
+
+fn property_row(key: &str, label: String, value: f64, bound_min: f64,
+                enabled: bool, decimals: bool) -> PropertyFilter {
+    let floor = |x: f64| if decimals {
+        (x * 100.0).floor() / 100.0
+    } else { x.floor() };
+    let value = floor(value);
+    let min = floor(value * 0.9).max(floor(bound_min)).min(value);
+    PropertyFilter { key: key.into(), label, value, enabled,
+        min: Some(min), max: None, elemental_types: Vec::new(),
+        elemental_any: false, elemental_type_only: false }
+}
+
+/// True when a modifier is a component of a property total
+/// row (flat/inc defence, phys/ele damage, attack speed,
+/// crit, spirit): EE2 removes those rows, the total row is
+/// the comparable (shield increased Armour rows and bow
+/// increased Physical Damage row never show beside Armour /
+/// Physical DPS).
+pub fn is_property_component(m: &Modifier, property_filters: &[PropertyFilter]) -> bool {
+    if property_filters.is_empty() { return false; }
+    let has = |key: &str| property_filters.iter().any(|p| p.key == key);
+    let n = m.name.as_str();
+    let defence = (has("ar") || has("ev") || has("es") || has("ward")
+        || has("block")) && (
+        n.contains("to Armour") || n.contains("to Evasion Rating")
+        || n.contains("to maximum Energy Shield")
+        || n.contains("to maximum Runic Ward")
+        || (n.contains("increased") && (n.contains("Armour")
+            || n.contains("Evasion") || n.contains("Block chance")
+            || n.contains("Ward")
+            || (n.contains("Energy Shield")
+                && !n.contains("maximum Energy Shield")
+                && !n.contains("Recharge")
+                && !n.contains("from Equipped")))));
+    let weapon = (has("pdps") || has("edps") || has("dps")
+        || has("aps") || has("crit") || has("spirit")) && (
+        (n.starts_with("Adds ") && (n.contains("Physical Damage")
+            || n.contains("Fire Damage") || n.contains("Cold Damage")
+            || n.contains("Lightning Damage")))
+        || n.contains("increased Physical Damage")
+        || n.contains("increased Attack Speed")
+        || n.contains("to Critical Hit Chance")
+        || n.contains("increased Critical Hit Chance")
+        || n.contains("increased Critical Strike Chance")
+        || n.contains("increased Spirit"));
+    defence || weapon
+}
+
+fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
+    let mut out = Vec::new();
+    let prop = |name: &str| item.properties.iter().find(|p| p.name == name);
+    let quality = item.quality.unwrap_or(0) as f64;
+    let modifiable = !item.corrupted && !item.mirrored && !item.sanctified;
+    let target_q = if modifiable { quality.max(20.0) } else { quality };
+    let armour_class = matches!(item.item_class.as_str(),
+        "Body Armours" | "Helmets" | "Gloves" | "Boots" | "Shields"
+        | "Tower Shields" | "Crest Shields" | "Targes" | "Bucklers"
+        | "Foci");
+    if armour_class {
+        for (name, key, kind, label) in [
+            ("Armour", "ar", "armour", "Armour"),
+            ("Evasion Rating", "ev", "evasion", "Evasion Rating"),
+            ("Energy Shield", "es", "es", "Energy Shield"),
+            ("Runic Ward", "ward", "ward", "Runic Ward"),
+            ("Ward", "ward", "ward", "Ward"),
+        ] {
+            if let Some(p) = prop(name) {
+                if p.value <= 0.0 { continue; }
+                let (flat, flat_min, inc, inc_min) = component_sums(item, kind);
+                let base = p.value / (1.0 + quality / 100.0)
+                    / (1.0 + inc / 100.0) - flat;
+                let value = (base + flat) * (1.0 + inc / 100.0)
+                    * (1.0 + target_q / 100.0);
+                let bound = (base + flat_min) * (1.0 + inc_min / 100.0)
+                    * (1.0 + target_q / 100.0);
+                out.push(property_row(key,
+                    format!("{label}: {:.0}", value.floor()), value, bound,
+                    key != "ward", false));
+            }
+        }
+        if let Some(p) = prop("Block") {
+            if p.value > 0.0 {
+                let (_, _, inc, inc_min) = component_sums(item, "block");
+                let base = p.value / (1.0 + inc / 100.0);
+                let bound = base * (1.0 + inc_min / 100.0);
+                out.push(property_row("block",
+                    format!("Block: {:.0}%", p.value), p.value, bound,
+                    true, false));
+            }
+        }
+    }
+    let weapon_class = matches!(item.item_class.as_str(),
+        "Bows" | "Claws" | "Daggers" | "Rune Daggers" | "Sceptres"
+        | "Staves" | "Warstaves" | "Wands" | "Crossbows" | "Spears"
+        | "Flails" | "Talismans" | "Traps" | "One Hand Axes"
+        | "One Hand Maces" | "One Hand Swords" | "Two Hand Axes"
+        | "Two Hand Maces" | "Two Hand Swords");
+    if weapon_class {
+        let range_avg = |p: &Property| -> f64 {
+            let mut it = p.text.split('-');
+            let lo: f64 = it.next().and_then(|t| t.trim().parse().ok())
+                .unwrap_or(p.value);
+            let hi: f64 = it.next().and_then(|t| t.trim().parse().ok())
+                .unwrap_or(lo);
+            (lo + hi) / 2.0
+        };
+        let aps = prop("Attacks per Second").map(|p| p.value).unwrap_or(0.0);
+        let (_, _, aps_inc, aps_inc_min) = component_sums(item, "aps");
+        let aps_base = if aps > 0.0 { aps / (1.0 + aps_inc / 100.0) } else { 0.0 };
+        let aps_bound = aps_base * (1.0 + aps_inc_min / 100.0);
+        let phys_avg = prop("Physical Damage").map(range_avg).unwrap_or(0.0);
+        let (phys_flat, phys_flat_min, phys_inc, phys_inc_min) =
+            component_sums(item, "phys");
+        let phys_base = if phys_avg > 0.0 {
+            phys_avg / (1.0 + quality / 100.0) / (1.0 + phys_inc / 100.0)
+                - phys_flat
+        } else { 0.0 };
+        let phys_q20 = (phys_base + phys_flat) * (1.0 + phys_inc / 100.0)
+            * (1.0 + target_q / 100.0);
+        let phys_bound = (phys_base + phys_flat_min)
+            * (1.0 + phys_inc_min / 100.0) * (1.0 + target_q / 100.0);
+        let pdps = phys_q20 * aps;
+        let pdps_bound = phys_bound * aps_bound;
+        // Elemental Damage property aggregates every type:
+        // "32-51 (fire), 1-70 (lightning)" on Miracle Fang.
+        // Reading only the first range priced Elemental DPS
+        // from the fire roll alone; EE2 shows 134 from both.
+        let ranges_avg_sum = |text: &str| -> f64 {
+            let nums: Vec<f64> = text.split(|c: char|
+                !(c.is_ascii_digit() || c == '.'))
+                .filter_map(|t| t.parse::<f64>().ok()).collect();
+            nums.chunks(2).filter(|p| p.len() == 2)
+                .map(|p| (p[0] + p[1]) / 2.0).sum()
+        };
+        let ele_prop_avg = prop("Elemental Damage")
+            .map(|p| ranges_avg_sum(&p.text)).unwrap_or(0.0);
+        let ele_split_avg: f64 = ["Fire Damage", "Cold Damage",
+            "Lightning Damage"].iter().filter_map(|n| prop(n))
+            .map(range_avg).sum();
+        let (ele_flat, ele_flat_min, _, _) = component_sums(item, "ele");
+        let ele_avg = ele_prop_avg.max(ele_split_avg).max(ele_flat);
+        // Types actually on the weapon start selected in the
+        // Any/Fire/Cold/Lightning chips, like EE2: Miracle
+        // Fang enters Fire + Lightning, so Cold comparables
+        // are excluded until the user picks Any.
+        let ele_text = prop("Elemental Damage")
+            .map(|p| p.text.to_lowercase()).unwrap_or_default();
+        let elemental_types: Vec<String> = ["Fire", "Cold", "Lightning"]
+            .iter().filter(|element| {
+                ele_text.contains(&format!("({})", element.to_lowercase()))
+                    || prop(&format!("{element} Damage")).is_some()
+                    || item.modifiers.iter().any(|m|
+                        m.name.starts_with("Adds ")
+                        && m.name.contains(&format!("{element} Damage"))
+                        && !m.name.contains("to Attacks")
+                        && !m.name.contains("to Spells"))
+            }).map(|element| element.to_string()).collect();
+        let ele_base = (ele_avg - ele_flat).max(0.0);
+        let edps = ele_avg * aps;
+        let edps_bound = (ele_base + ele_flat_min) * aps_bound;
+        let total_dps = pdps + edps;
+        if ele_avg > 0.0 && aps > 0.0 {
+            // EE2 Total DPS min is plain 90% (197 -> 177 on
+            // Miracle Fang): the tier-low bound of the parts
+            // would pin it at 184 and starve other bases.
+            out.push(property_row("dps",
+                format!("Total DPS: {:.0}", total_dps.floor()),
+                total_dps, total_dps * 0.9, true, false));
+            let mut edps_row = property_row("edps",
+                format!("Elemental DPS: {:.0}", edps.floor()),
+                edps, edps_bound,
+                total_dps > 0.0 && edps / total_dps >= 0.15, false);
+            edps_row.elemental_any = elemental_types.is_empty()
+                || elemental_types.len() >= 3;
+            edps_row.elemental_types = elemental_types;
+            out.push(edps_row);
+        }
+        if phys_avg > 0.0 && aps > 0.0 {
+            let important = matches!(item.item_class.as_str(),
+                "Bows" | "Crossbows" | "Spears" | "Flails" | "Traps"
+                | "Warstaves" | "One Hand Axes" | "One Hand Maces"
+                | "One Hand Swords" | "Two Hand Axes" | "Two Hand Maces"
+                | "Two Hand Swords");
+            out.push(property_row("pdps",
+                format!("Physical DPS: {:.0}", pdps.floor()),
+                pdps, pdps_bound,
+                important && (total_dps <= 0.0
+                    || pdps / total_dps >= 0.67), false));
+        }
+        if aps > 0.0 {
+            out.push(property_row("aps",
+                format!("Attacks per Second: {aps:.2}"),
+                aps, aps_bound, false, true));
+        }
+        if let Some(p) = prop("Critical Hit Chance") {
+            if p.value > 0.0 {
+                let (flat, flat_min, inc, inc_min) = component_sums(item, "crit");
+                let base = (p.value - flat) / (1.0 + inc / 100.0);
+                let bound = (base + flat_min) * (1.0 + inc_min / 100.0);
+                out.push(property_row("crit",
+                    format!("Critical Hit Chance: {:.0}%", p.value),
+                    p.value, bound, false, true));
+            }
+        }
+        if let Some(p) = prop("Spirit") {
+            if p.value > 0.0 {
+                let (flat, flat_min, inc, inc_min) =
+                    component_sums(item, "spirit");
+                let base = p.value / (1.0 + inc / 100.0) - flat;
+                let bound = (base + flat_min) * (1.0 + inc_min / 100.0);
+                out.push(property_row("spirit",
+                    format!("Spirit: {:.0}", p.value),
+                    p.value, bound, true, false));
+            }
+        }
+    }
+    out
+}
+
+/// Overlay entry state (Leonardo 2026-12-25, property rows
+/// 2026-12-26): pseudo total Elemental Resistance, pseudo
+/// total maximum Life and the EE2 property rows (defence
+/// totals, Block, Physical/Total DPS, Spirit) start checked.
+/// Every other checkbox starts unchecked; the user marks
+/// what they want, then hovers Search. Parser defaults stay
+/// as the EE2 recommended set for query building/tests; the
+/// app applies this on Ctrl+D entry. The two pseudo flags
+/// are harmless when the item has no such row: no row
+/// renders and no pseudo filter is built.
 pub fn apply_entry_filter_defaults(item: &mut Item) {
     for m in &mut item.modifiers { m.enabled = false; }
     for w in &mut item.waystone_stats { w.enabled = false; }
@@ -1239,6 +1561,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
 /// Currency and other checkbox-less items search at once.
 pub fn has_filter_checkboxes(item: &Item) -> bool {
     !item.modifiers.is_empty() || !item.waystone_stats.is_empty()
+        || !item.property_filters.is_empty()
         || item.grants_skill.is_some()
 }
 
@@ -1703,6 +2026,73 @@ mod fresh_validation_tests {
         assert!(it.waystone_stats.iter().all(|w| !w.enabled));
         let bare = Item::default();
         assert!(!has_filter_checkboxes(&bare));
+    }
+
+    #[test] fn property_defaults_armour_defence_bow_dps_like_ee2() {
+        // Leonardo 2026-12-26 screenshots. Eagle Barrier tower
+        // shield: EE2 Armour 516 min 505 and Block 26 checked;
+        // ours had no Armour row, increased Armour rows
+        // checked and +2 Maximum Lightning Resistance folded
+        // into a fake pseudo elemental row, matched 122 vs 7.
+        let mut shield = parse_item("Item Class: Tower Shields\nRarity: Rare\nEagle Barrier\nFortress Tower Shield\n--------\nBlock chance: 26%\nArmour: 430 (augmented)\n--------\nSockets: S\n--------\nItem Level: 80\n--------\nGrants Skill: Raise Shield\n--------\n{ Prefix Modifier \"Buttressed\" (Tier: 5) }\n58(56-67)% increased Armour\n{ Prefix Modifier \"Elephant's\" (Tier: 2) }\n35(33-38)% increased Armour\n{ Suffix Modifier (Tier: 2) }\n+93(64-94) to Stun Threshold\n{ Suffix Modifier \"of the Sentry\" (Tier: 3) }\n6% additional Physical Damage Reduction\n{ Suffix Modifier \"of the Gorilla\" (Tier: 4) }\n+22(21-24) to Strength\n{ Suffix Modifier (Tier: 2) }\n+2% to Maximum Lightning Resistance");
+        let pf = |it: &Item, key: &str| it.property_filters.iter()
+            .find(|p| p.key == key).unwrap().clone();
+        assert_eq!((pf(&shield, "ar").value, pf(&shield, "ar").min),
+            (516.0, Some(505.0)));
+        assert!(pf(&shield, "ar").enabled);
+        assert_eq!((pf(&shield, "block").value, pf(&shield, "block").min),
+            (26.0, Some(26.0)));
+        assert!(pf(&shield, "block").enabled);
+        assert!(crate::stats::pseudo_resistance(&shield.modifiers).is_none(),
+            "maximum resistance is never pseudo elemental");
+        assert!(shield.modifiers.iter()
+            .filter(|m| m.name.contains("increased Armour"))
+            .all(|m| is_property_component(m, &shield.property_filters)));
+        apply_entry_filter_defaults(&mut shield);
+        assert!(shield.property_filters.iter().all(|p| p.enabled),
+            "defence rows stay checked on entry");
+        assert!(shield.modifiers.iter().all(|m| !m.enabled));
+        // Grim Keep helmet: EE2 Evasion 272 min 261 and ES 85
+        // min 82 checked beside pseudo resistance/Life.
+        let helmet = parse_item("Item Class: Helmets\nRarity: Rare\nGrim Keep\nDeath Mask\n--------\nEvasion Rating: 227 (augmented)\nEnergy Shield: 71 (augmented)\n--------\nSockets: S\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) }\n+169 to maximum Life\n{ Prefix Modifier \"Cherub's\" (Tier: 2) }\n+74(65-78) to Evasion Rating\n{ Suffix Modifier (Tier: 2) }\n+24(22-25) to maximum Energy Shield\n{ Suffix Modifier (Tier: 2) }\n+22% to Fire Resistance");
+        assert_eq!((pf(&helmet, "ev").value, pf(&helmet, "ev").min),
+            (272.0, Some(261.0)));
+        assert_eq!((pf(&helmet, "es").value, pf(&helmet, "es").min),
+            (85.0, Some(82.0)));
+        assert!(pf(&helmet, "ev").enabled && pf(&helmet, "es").enabled);
+        // Bramble Strike bow: EE2 Physical DPS 126 min 118
+        // checked, APS 1.25 and Crit 5% rows unchecked; ours
+        // had no DPS row and the increased Physical Damage
+        // component showing instead.
+        let mut bow = parse_item("Item Class: Bows\nRarity: Rare\nBramble Strike\nIronwood Shortbow\n--------\nPhysical Damage: 56-112 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.25\n--------\nSockets: S S\n--------\nItem Level: 80\n--------\n{ Prefix Modifier \"Mercenary's\" (Tier: 5) }\n43(35-44)% increased Physical Damage\n{ Suffix Modifier (Tier: 1) }\n+32(31-33) to Dexterity");
+        assert_eq!((pf(&bow, "pdps").value, pf(&bow, "pdps").min),
+            (126.0, Some(118.0)));
+        assert!(pf(&bow, "pdps").enabled);
+        assert!(!pf(&bow, "aps").enabled && !pf(&bow, "crit").enabled);
+        assert_eq!(pf(&bow, "aps").min, Some(1.25));
+        assert!(bow.modifiers.iter()
+            .filter(|m| m.name.contains("increased Physical Damage"))
+            .all(|m| is_property_component(m, &bow.property_filters)));
+        apply_entry_filter_defaults(&mut bow);
+        assert!(pf(&bow, "pdps").enabled, "bow DPS stays checked on entry");
+        // Miracle Fang dagger (Leonardo 2026-12-26): EE2
+        // Total DPS 197 min 177 and Elemental DPS 134 min
+        // 121 checked, Any/Fire/Lightning chips under the
+        // elemental row with Fire + Lightning selected.
+        let dagger = parse_item("Item Class: Daggers\nRarity: Rare\nMiracle Fang\nCinquedea\n--------\nPhysical Damage: 15-45 (augmented)\nElemental Damage: 32-51 (fire), 1-70 (lightning) (augmented)\nCritical Hit Chance: 15.00%\nAttacks per Second: 1.75\n--------\nSockets: S\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nExtracts an additional Impale on Hit\n--------\n{ Prefix Modifier \"Arcing\" (Tier: 5) }\nAdds 1(1-4) to 70(63-82) Lightning Damage\n{ Prefix Modifier \"Amazon's\" (Tier: 1) }\n+523(451-550) to Accuracy Rating\n{ Prefix Modifier (Tier: 5) }\nAdds 32 to 51 Fire Damage\n{ Suffix Modifier \"of Siphoning\" (Tier: 3) }\nGain 27(21-27) Mana per enemy killed\n{ Suffix Modifier \"of the Apt\" (Tier: 4) }\n20% reduced Attribute Requirements\n{ Suffix Modifier \"of Legend\" (Tier: 1) }\nGain 75(69-84) Life per enemy killed");
+        assert_eq!((pf(&dagger, "dps").value, pf(&dagger, "dps").min),
+            (197.0, Some(177.0)));
+        assert!(pf(&dagger, "dps").enabled);
+        assert_eq!((pf(&dagger, "edps").value, pf(&dagger, "edps").min),
+            (134.0, Some(121.0)));
+        assert!(pf(&dagger, "edps").enabled);
+        assert_eq!(pf(&dagger, "edps").elemental_types,
+            vec!["Fire".to_string(), "Lightning".to_string()]);
+        assert!(!pf(&dagger, "edps").elemental_any);
+        assert!(dagger.modifiers.iter()
+            .filter(|m| m.name.starts_with("Adds "))
+            .all(|m| is_property_component(m, &dagger.property_filters)),
+            "flat elemental rows hide behind Elemental DPS");
     }
 
 }

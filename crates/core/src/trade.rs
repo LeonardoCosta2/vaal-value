@@ -1697,18 +1697,20 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         }
     }
     // Equipment filters: user-chosen minimum rune sockets
-    // (Any/0/1/2/3) plus total defence for body/helmet/boots.
-    // Total defence is the comparable, not the split flat/inc
-    // components (parser defaults those unchecked): Apocalypse
-    // Suit ES841 Q20, pseudo 48, chaos 19. Live official trade
-    // 2026-12-24: es>=757 + pseudo>=43 + chaos>=17 matched 292
-    // instant, cheapest 2,2,2,4,4,4,4,4,4,5 Divine; the exact
-    // split shape (flat>=104, inc>=33, crafted inc>=68, chaos)
-    // matched 7 at 2,14,15,18,20,20,355 and suggested 15.
-    // Trade ar/ev/es mins are Q20-normalized (es>=757 returned
-    // ES649 at no quality, 778 at Q20), so min is 90% of the
-    // Q20 value. Keys ar/ev/es proven live; armour/evasion/
-    // energy_shield keys return HTTP 400 Invalid filter.
+    // (Any/0/1/2/3) plus the checked EE2 property rows
+    // (defence totals ar/ev/es, block, pdps/edps/dps, aps,
+    // crit, spirit). Total defence/DPS is the comparable,
+    // not the split flat/inc components: Apocalypse Suit
+    // ES841 Q20 min 789 from component tier lows, Eagle
+    // Barrier Armour 516 min 505, Grim Keep Evasion 272 min
+    // 261 and ES 85 min 82, Bramble Strike Physical DPS 126
+    // min 118 (Leonardo 2026-12-26). The old hidden
+    // body/helmet/boots defence filter is gone: the row is
+    // visible, checked by default and editable, and shield,
+    // gloves and bow DPS filter the same way EE2 does.
+    // Trade ar/ev/es/pdps mins are Q20-normalized. Keys
+    // proven live / EE2 pathofexile-trade mapping; long
+    // armour/evasion/energy_shield keys return HTTP 400.
     let mut equipment = json!({});
     // Sockets chip is information by default, never a
     // filter; only the user's typed number filters.
@@ -1742,19 +1744,13 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             equipment["total_augment_sockets"] = json!({ "min": min });
         }
     }
-    if !base_mode
-        && matches!(item.item_class.as_str(), "Body Armours" | "Helmets" | "Boots")
-        && item.rarity != "Unique" {
-        for prop in &item.properties {
-            let key = match prop.name.as_str() {
-                "Armour" => "ar", "Evasion Rating" => "ev",
-                "Energy Shield" => "es", _ => continue,
-            };
-            let q20 = prop.at_quality_20_from(item.quality);
-            if q20 > 0.0 {
-                // EE body search: ES841 min 789 (about 6.2%
-                // slack, not our old 90% = 756).
-                equipment[key] = json!({ "min": (q20 * 0.938).ceil() });
+    if !base_mode {
+        for pf in item.property_filters.iter().filter(|p| p.enabled) {
+            let mut value = json!({});
+            if let Some(min) = pf.min { value["min"] = json!(min); }
+            if let Some(max) = pf.max { value["max"] = json!(max); }
+            if value.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+                equipment[&pf.key] = value;
             }
         }
     }
@@ -2983,7 +2979,13 @@ mod waystone_currency_tests {
         assert!(it.corrupted && it.sockets==2);
         assert!(!it.modifiers.iter().any(|m| m.name.contains("mocking") || m.name.contains("haunting")), "{:?}", it.modifiers.iter().map(|m|&m.name).collect::<Vec<_>>());
         assert!(!it.modifiers.iter().any(|m| m.origin==crate::parser::Origin::Unknown), "unique mods not New");
-        assert!(it.modifiers.iter().filter(|m| m.origin==crate::parser::Origin::Unique && m.value.is_some()).all(|m| m.enabled));
+        // Unique rolls checked, except the increased ES
+        // component: the checked Energy Shield total row is
+        // the comparable (EE2 property rows, 2026-12-26).
+        assert!(it.modifiers.iter().filter(|m| m.origin==crate::parser::Origin::Unique
+            && m.value.is_some() && !m.name.contains("increased Energy Shield"))
+            .all(|m| m.enabled));
+        assert!(it.property_filters.iter().any(|p| p.key=="es" && p.enabled));
         assert!(it.modifiers.iter().filter(|m| m.origin==crate::parser::Origin::Unique && m.value.is_none()).all(|m| !m.enabled));
         let body=search_body(&it);
         assert_eq!(body["query"]["name"],"Windscream");
@@ -3094,6 +3096,24 @@ mod waystone_currency_tests {
         assert_eq!(got, vec![
             ("pseudo.pseudo_total_elemental_resistance",47.0),
             ("explicit.stat_2923486259",17.0)], "{body}");
+    }
+    #[test] fn property_rows_search_equipment_filters_like_ee2() {
+        // Leonardo 2026-12-26: shield Armour/Block, helmet
+        // Evasion/ES and bow Physical DPS are checked property
+        // rows searching equipment_filters ar/block/ev/es/pdps
+        // at EE2 Q20 tier-low mins, never hidden filters and
+        // never split components.
+        let shield=parse_item("Item Class: Tower Shields\nRarity: Rare\nEagle Barrier\nFortress Tower Shield\n--------\nBlock chance: 26%\nArmour: 430 (augmented)\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 5) }\n58(56-67)% increased Armour\n{ Prefix Modifier (Tier: 2) }\n35(33-38)% increased Armour\n{ Suffix Modifier (Tier: 2) }\n+2% to Maximum Lightning Resistance");
+        let (body,_)=search_body_with_stats(&shield,None);
+        let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
+        assert_eq!(eq["ar"]["min"],505.0,"{body}");
+        assert_eq!(eq["block"]["min"],26.0,"{body}");
+        let bow=parse_item("Item Class: Bows\nRarity: Rare\nBramble Strike\nIronwood Shortbow\n--------\nPhysical Damage: 56-112 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.25\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 5) }\n43(35-44)% increased Physical Damage");
+        let (body,_)=search_body_with_stats(&bow,None);
+        let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
+        assert_eq!(eq["pdps"]["min"],118.0,"{body}");
+        assert!(eq["aps"].is_null() && eq["crit"].is_null(),
+            "APS/Crit rows start unchecked {body}");
     }
     #[test] fn unidentified_tier_exact_base_like_ee2() {
         // Leonardo Obsidian Dagger: EE2 exact base, Magic,

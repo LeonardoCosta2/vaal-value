@@ -76,7 +76,12 @@ pub fn pseudo_resistance(mods: &[Modifier]) -> Option<(f64, f64)> {
 /// showed one pseudo row 67 = 31 + 12x3 and matched 1 ring
 /// where our split query matched 0 (Leonardo 2026-12-25).
 pub fn is_elemental_resistance(m: &Modifier) -> bool {
-    (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
+    // "+2% to Maximum Lightning Resistance" is a cap roll,
+    // never a pseudo component: Eagle Barrier showed a fake
+    // 2% total Elemental Resistance row and hid the max roll
+    // EE2 searches separately (Leonardo 2026-12-26).
+    !m.name.contains("Maximum")
+    && (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
      || m.name.contains("Lightning Resistance")
      || m.name.contains("all Elemental Resistances"))
     && !m.all_origins().contains(&Origin::Rune)
@@ -318,6 +323,35 @@ impl StatIndex {
             return Some(json!({ "id": hit.id, "value": value, "disabled": false }));
         }
         None
+    }
+
+    /// EE2 Elemental DPS type chips: selecting Fire +
+    /// Lightning searches the edps number plus a trade NOT
+    /// group excluding every other element's flat weapon
+    /// damage, in every origin family it can arrive by
+    /// (explicit, implicit, crafted, desecrated, fractured,
+    /// enchant, rune). Any, or all three types, excludes
+    /// nothing. Global "to Attacks"/"to Spells" rolls never
+    /// enter: they do not feed weapon Elemental DPS.
+    pub fn elemental_damage_not_filters(&self,
+        selected: &[String]) -> Vec<Value> {
+        let mut out: Vec<Value> = Vec::new();
+        for element in ["Fire", "Cold", "Lightning"] {
+            if selected.iter().any(|s| s == element) { continue; }
+            let template = normalize_template(
+                &format!("Adds # to # {element} Damage"));
+            let Some(candidates) = self.by_template.get(&template)
+                else { continue };
+            for c in candidates {
+                if matches!(c.kind.as_str(), "pseudo" | "sanctum") {
+                    continue;
+                }
+                if out.iter().any(|f| f["id"] == c.id) { continue; }
+                out.push(json!({ "id": c.id, "value": {},
+                    "disabled": false }));
+            }
+        }
+        out
     }
 
     /// Trade stat filters for enabled modifiers only, with Min/Max wired.
@@ -652,8 +686,11 @@ mod tests {
         // +40 Fire, leech, +50 ES, gain mana on kill, 71% inc ES.
         // Browser proof: category Gloves pseudo>=35 mana>=65
         // fire>=35 ES(local)>=40 incES>=55 matched 222. Our query
-        // must be that shape: pseudo, mana, LOCAL flat ES, inc ES;
-        // withered/leech/gain unchecked, never global ES.
+        // must be that shape: pseudo, mana, plus the checked
+        // Energy Shield total property row (EE2, Leonardo
+        // 2026-12-26: split flat/inc ES components hide behind
+        // the total, gloves included); withered/leech/gain
+        // unchecked, never global ES.
         let v = json!({"result":[
             {"id":"pseudo","entries":[{"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"}]},
             {"id":"explicit","entries":[
@@ -688,10 +725,12 @@ mod tests {
         let ids: Vec<(&str, f64)> = filters.iter().map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 36.0)), "{ids:?}");
         assert!(ids.contains(&("pseudo.pseudo_total_mana", 70.0)), "mana 78 pseudo min 70 {ids:?}");
-        assert!(ids.contains(&("explicit.stat_4052037485", 45.0)), "LOCAL flat ES {ids:?}");
-        assert!(!ids.iter().any(|(i,_)| *i=="explicit.stat_3489782002"), "never global ES {ids:?}");
-        assert!(ids.contains(&("explicit.stat_4015621042", 63.0)), "inc ES EE2 floor min {ids:?}");
-        assert_eq!(ids.len(), 4, "only strong comparable set {ids:?}");
+        assert!(!ids.iter().any(|(i,_)| *i=="explicit.stat_4052037485"
+            || *i=="explicit.stat_3489782002" || *i=="explicit.stat_4015621042"),
+            "split ES components hide behind the total row {ids:?}");
+        assert_eq!(ids.len(), 2, "pseudo + mana stats only {ids:?}");
+        let es = item.property_filters.iter().find(|p| p.key == "es").unwrap();
+        assert!(es.enabled && es.value == 213.0, "ES total row checked {es:?}");
     }
     #[test] fn pain_hold_pseudo_mana_and_all_res_ee2() {
         // Leonardo 2026-12-25: EE2 matched 1 ring at 20 Divine

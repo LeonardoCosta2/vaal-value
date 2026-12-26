@@ -3582,6 +3582,17 @@ impl App {
             }
             for prop in &item.properties {
                 if is_waystone && !prop.name.contains("Revives") { continue; }
+                // Property totals live as checked filter rows
+                // in the panel now (Armour/Evasion/ES/Block/DPS,
+                // Leonardo 2026-12-26), never duplicated as a
+                // header chip pushing listings down.
+                if !item.property_filters.is_empty() && matches!(
+                    prop.name.as_str(), "Armour" | "Evasion Rating"
+                    | "Energy Shield" | "Ward" | "Runic Ward" | "Block"
+                    | "Physical Damage" | "Elemental Damage"
+                    | "Fire Damage" | "Cold Damage" | "Lightning Damage"
+                    | "Chaos Damage" | "Critical Hit Chance"
+                    | "Attacks per Second" | "Spirit") { continue; }
                 let q20 = prop.at_quality_20_from(item.quality);
                 let text = if is_waystone || item.quality.unwrap_or(0) >= 20 {
                     format!("{:.0}", prop.value)
@@ -3866,6 +3877,25 @@ impl App {
                 }
                 ui.add_space(10.0);
             }
+            // EE2 property rows first (Leonardo 2026-12-26):
+            // Armour/Evasion/ES/Block and bow Physical DPS
+            // enter checked with Q20 values and tier-low mins,
+            // editable like any filter row. Component mods
+            // stay hidden below, the total is the comparable.
+            for pf in item_edit.property_filters.iter_mut() {
+                let mut pm = vaal_core::parser::Modifier {
+                    raw: pf.label.clone(), value: Some(pf.value),
+                    name: pf.label.clone(),
+                    origin: Origin::Unknown, origins: vec![], tier: None,
+                    enabled: pf.enabled, min: pf.min, max: pf.max,
+                    affix: Some("Pseudo".into()), range: None,
+                    socketable: None, essence: None };
+                mod_row(ui, total - 10.0, &mut pm, &mut dirty,
+                    &mut editing_filter, &[]);
+                pf.enabled = pm.enabled;
+                pf.min = pm.min;
+                pf.max = pm.max;
+            }
             // EE2 pseudo row replaces separate resistance rows.
             let pseudo = vaal_core::stats::pseudo_resistance_for(&item_edit.modifiers, &item_edit.item_class);
             if let Some((total_res, default_min)) = pseudo {
@@ -4033,7 +4063,7 @@ impl App {
         // Trade on the same baseline and in the same button
         // colors (Leonardo screenshot: Search floated in its
         // own band above). Hovering Search disables it and
-        // searches after a 250ms dwell (Leonardo 2026-12-25).
+        // searches after a 20ms dwell (Leonardo 2026-12-26).
         let mut search_trigger: Option<&str> = None;
         // Search shows before the first search (overlay opens
         // with only pseudo resistance/Life checked, user marks
@@ -4079,7 +4109,7 @@ impl App {
                     if search_visible {
                         ui.add_space(8.0);
                         // Hover dwell (Leonardo): stopping over
-                        // Search disables it for 250ms, then the
+                        // Search disables it for 20ms, then the
                         // search runs. Disabled still senses hover
                         // so leaving cancels and the timer frame
                         // can fire; click cannot bypass the dwell.
@@ -5577,8 +5607,13 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
     // Tablet implicit is base identity, hidden like EE2's
     // 5-stat list; uses remaining pseudo row stays.
     let hide_tablet_implicit = vaal_core::trade::is_tablet(item_edit);
+    // Property component mods (increased Armour, flat ES,
+    // increased Physical Damage...) hide behind their total
+    // row, like EE2 removeUsedStats.
+    let property_filters = item_edit.property_filters.clone();
     for m in item_edit.modifiers.iter_mut()
         .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune))
+        .filter(|m| !vaal_core::parser::is_property_component(m, &property_filters))
         .filter(|m| !(hide_tablet_implicit
             && m.has_origin(&Origin::Implicit)))
         .filter(|m| pseudo.is_none()
@@ -5757,7 +5792,14 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             return;
         }
         for (value, hint) in [(&mut m.min, "Min"), (&mut m.max, "Max")] {
-            let mut text = value.map(|v| format!("{v:.0}")).unwrap_or_default();
+            // APS/Crit property mins carry decimals (1.25),
+            // integer rolls stay clean (505).
+            let mut text = value.map(|v| if v.fract() == 0.0 {
+                format!("{v:.0}")
+            } else {
+                format!("{v:.2}").trim_end_matches('0')
+                    .trim_end_matches('.').to_string()
+            }).unwrap_or_default();
             let edit = egui::TextEdit::singleline(&mut text)
                 .font(inter(d::MOD_INPUT_FONT_SIZE))
                 .text_color(col(d::MOD_INPUT_COLOR))

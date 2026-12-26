@@ -283,11 +283,11 @@ pub fn surface_visible(overlay_visible: bool, settings: bool,
 
 /// Hover-to-activate dwell for the Search button (Leonardo
 /// 2026-12-25: stopping the mouse over Search disables the
-/// button and waits about 250ms before searching). Fires once
-/// after a continuous 250ms hover, never repeats while parked,
+/// button before searching; 2026-12-26: delay minimal, 20ms).
+/// Fires once after a continuous 20ms hover, never repeats while parked,
 /// leaving cancels, and a button appearing under a stationary
 /// cursor does not start until leave and re-enter.
-pub const SEARCH_HOVER_DWELL_MS: u64 = 250;
+pub const SEARCH_HOVER_DWELL_MS: u64 = 20;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HoverTrigger {
     prev: Option<bool>,
@@ -447,14 +447,14 @@ mod tests {
         assert_eq!(toast_position(work, 304, 72), (-1112, 944));
     }
     use super::*;
-    #[test] fn hover_search_waits_250ms_disabled_then_fires_once() {
+    #[test] fn hover_search_waits_20ms_disabled_then_fires_once() {
         let mut h = HoverTrigger::default();
         assert!(!h.on_hover_at(false, 0));
         assert!(!h.on_hover_at(true, 100));
         assert!(h.pending());
-        assert_eq!(h.remaining_ms(100), Some(250));
-        assert!(!h.on_hover_at(true, 349));
-        assert!(h.on_hover_at(true, 350));
+        assert_eq!(h.remaining_ms(100), Some(20));
+        assert!(!h.on_hover_at(true, 119));
+        assert!(h.on_hover_at(true, 120));
         assert!(!h.pending());
         assert!(!h.on_hover_at(true, 900));
         // Leaving before dwell cancels; re-enter starts over.
@@ -463,7 +463,7 @@ mod tests {
         assert!(!h.on_hover_at(false, 1200));
         assert!(!h.pending());
         assert!(!h.on_hover_at(true, 1300));
-        assert!(h.on_hover_at(true, 1550));
+        assert!(h.on_hover_at(true, 1320));
         // Button spawning under stationary cursor never starts.
         h.reset();
         assert!(!h.on_hover_at(true, 2000));
@@ -471,7 +471,7 @@ mod tests {
         assert!(!h.on_hover_at(true, 3000));
         assert!(!h.on_hover_at(false, 3100));
         assert!(!h.on_hover_at(true, 3200));
-        assert!(h.on_hover_at(true, 3450));
+        assert!(h.on_hover_at(true, 3220));
     }
     #[test] fn search_button_never_loops_after_failed_search() {
         // Entry, waiting for filters: visible.
