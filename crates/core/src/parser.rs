@@ -528,6 +528,20 @@ pub fn parse_item(text: &str) -> Item {
     let mut pending: Option<BraceHeader> = None;
     let mut after_corrupted = false;
     let mut fractured_state_source: Option<Origin> = None;
+    // Unusable item (Beira's Anguish charm, Leonardo 2026-12-25):
+    // the copy puts "You cannot use this item. Its stats will be
+    // ignored" alone in the header section and pushes name/base
+    // into the next section. Taking the warning as the base made
+    // name/base New modifier rows, marked the identified unique
+    // unidentified and sent the warning as trade type (HTTP 400
+    // Unknown item base type) while EE2 matched 7760. The
+    // warning is never name/base/mod; when it displaces the
+    // header, the next section's first plain lines are name/base.
+    let explicit_unidentified = text.lines().map(|l| l.trim()).any(|l|
+        l == "Unidentified"
+        || (l.starts_with("Unidentified (Tier ") && l.ends_with(')')));
+    let mut header_displaced = false;
+    let mut displaced_taken = 0usize;
     for (si, sec) in sections.iter().enumerate() {
         // Unique flavour prose is its own separator section of
         // numberless sentences after the mods (Windscream: "The
@@ -547,6 +561,10 @@ pub fn parse_item(text: &str) -> Item {
                 && !l.starts_with('{') && !is_state_line(l)
                 && (item.rarity == "Unique" || l.ends_with('.')));
         for line in sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+            if line.starts_with("You cannot use this item") {
+                if si == 0 && header_lines.is_empty() { header_displaced = true; }
+                pending = None; continue;
+            }
             if let Some(v) = line.strip_prefix("Item Class:") {
                 // Clipboard class is singular "Tablet" (Godless
                 // Dictate screenshot); every other rule keys on
@@ -649,6 +667,25 @@ pub fn parse_item(text: &str) -> Item {
                     }
                 }
                 continue;
+            }
+            if header_displaced && si == 1 {
+                // Identified rare/unique carry name + base;
+                // unidentified, magic and normal carry one line.
+                let wanted = if matches!(item.rarity.as_str(), "Rare" | "Unique")
+                    && !explicit_unidentified { 2 } else { 1 };
+                if displaced_taken < wanted {
+                    let plain = !line.starts_with('{') && !line.contains(':')
+                        && first_number(line).is_none() && !is_state_line(line)
+                        && !is_phrase_line(line)
+                        && !line.starts_with("Grants ") && !line.starts_with("Has ")
+                        && !line.starts_with("Cannot ") && !line.starts_with("Allocates ");
+                    if plain {
+                        header_lines.push(line);
+                        displaced_taken += 1;
+                        continue;
+                    }
+                    displaced_taken = wanted;
+                }
             }
             if si == 0 { header_lines.push(line); continue; }
             if flavour_section { continue; }
@@ -1568,6 +1605,38 @@ mod fresh_validation_tests {
         let it=parse_item(t);
         assert_eq!(it.name,"Widowhail"); assert_eq!(it.base,"Artillery Bow");
         assert_eq!(it.item_class,"Bows"); assert!(!it.unidentified);
+    }
+    #[test] fn cannot_use_warning_never_name_or_base() {
+        // Beira's Anguish (Leonardo 2026-12-25): warning alone
+        // in the header, name/base pushed to the next section.
+        // Ours searched the warning as base type (400, 0 matched)
+        // and showed name/base as New mods; EE2 matched 7760.
+        let t="Item Class: Charms\nRarity: Unique\nYou cannot use this item. Its stats will be ignored\n--------\nBeira's Anguish\nDousing Charm\n--------\nItem Level: 79\n--------\nGrants Immunity to Ignite\n--------\n{ Unique Modifier }\n20(20-25)% Chance to gain a charge when you kill an enemy\n{ Unique Modifier }\nCreates Ignited Ground for 4 seconds when used, Igniting enemies as though dealing Fire damage equal to 500% of your maximum Life";
+        let it=parse_item(t);
+        assert_eq!(it.name,"Beira's Anguish");
+        assert_eq!(it.base,"Dousing Charm");
+        assert!(!it.unidentified, "identified unique, warning is not unidentified");
+        assert_eq!(it.item_level,Some(79));
+        let names: Vec<&str> = it.modifiers.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names.len(),3,"{names:?}");
+        assert!(!names.iter().any(|n| n.contains("cannot use")
+            || *n=="Beira's Anguish" || *n=="Dousing Charm"),"{names:?}");
+        let chance=it.modifiers.iter().find(|m| m.name.contains("Chance to gain"))
+            .expect("charge mod");
+        assert_eq!(chance.value,Some(20.0));
+        assert_eq!(chance.min,Some(20.0), "EE2 min 20");
+        // Warning after a normal header is dropped the same way.
+        let t2="Item Class: Charms\nRarity: Unique\nBeira's Anguish\nDousing Charm\n--------\nYou cannot use this item. Its stats will be ignored\n--------\nItem Level: 79\n--------\nGrants Immunity to Ignite";
+        let it2=parse_item(t2);
+        assert_eq!((it2.name.as_str(),it2.base.as_str()),("Beira's Anguish","Dousing Charm"));
+        assert!(!it2.unidentified);
+        assert_eq!(it2.modifiers.len(),1);
+        // Unidentified displaced header keeps base only.
+        let t3="Item Class: Charms\nRarity: Unique\nYou cannot use this item. Its stats will be ignored\n--------\nDousing Charm\n--------\nItem Level: 79\n--------\nGrants Immunity to Ignite\n--------\nUnidentified";
+        let it3=parse_item(t3);
+        assert_eq!(it3.base,"Dousing Charm");
+        assert!(it3.unidentified);
+        assert_eq!(it3.modifiers.len(),1);
     }
     #[test] fn normal_magic_rare_headers() {
         let n=parse_item("Item Class: Bows\nRarity: Normal\nArtillery Bow\n--------\nItem Level: 70");
