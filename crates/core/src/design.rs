@@ -302,7 +302,7 @@ pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
 /// Standardized modifier type scale (Leonardo 2026-12-25):
 /// one size for mod text and its value in overlay and quick
 /// view, one secondary size for origin, tier and inputs.
-pub const MOD_FONT_SIZE: f32 = 14.0;
+pub const MOD_FONT_SIZE: f32 = 13.0;
 pub const MOD_SECONDARY_SIZE: f32 = 11.0;
 pub const MOD_LINE_SIZE: f32 = MOD_FONT_SIZE;
 /// Default modifier text (Leonardo 2026-12-25): #F5F5F5,
@@ -310,12 +310,15 @@ pub const MOD_LINE_SIZE: f32 = MOD_FONT_SIZE;
 /// their own colors.
 pub const MOD_LINE_COLOR: Rgb = (0xf5, 0xf5, 0xf5);
 pub const MOD_VAL_SIZE: f32 = MOD_FONT_SIZE; // weight 800, same size as text
+/// Long mod names shrink just enough to read whole on the one
+/// compact line, never truncate (Leonardo 2026-12-26).
+pub const MOD_FONT_MIN_SIZE: f32 = 8.5;
 pub const MOD_VAL_COLOR: Rgb = (0xff, 0xff, 0xff);
-pub const ORIGIN_SIZE: f32 = MOD_SECONDARY_SIZE;
+pub const ORIGIN_SIZE: f32 = 10.0;
 pub const ORIGIN_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const ORIGIN_MARGIN_TOP: f32 = 2.0;
 pub const TIER_MARGIN_LEFT: f32 = 7.0;
-pub const TIER_FONT_SIZE: f32 = MOD_SECONDARY_SIZE; // weight 900
+pub const TIER_FONT_SIZE: f32 = 10.0; // weight 900
 pub const TIER_PADDING_Y: f32 = 2.0;
 pub const TIER_PADDING_X: f32 = 6.0;
 pub const TIER_BG: Rgb = (0xc9, 0x97, 0x1c);
@@ -360,10 +363,10 @@ pub const MOD_INPUT_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
 /// Elemental DPS Any/Fire/Cold/Lightning chips sit on the same
 /// line as the Pseudo label, with clear space between the label
 /// and the first chip (Leonardo 2026-12-26), never a second row
-/// under it. Widths: Any/Fire/Cold 52, Lightning 86, 6px gaps.
-pub const ELEMENTAL_CHIP_HEIGHT: f32 = 24.0;
-pub const ELEMENTAL_CHIP_GAP: f32 = 6.0;
-pub const ELEMENTAL_CHIP_WIDTHS: [f32; 4] = [52.0, 52.0, 52.0, 86.0];
+/// under it. Low 18px chips, never a tall second band.
+pub const ELEMENTAL_CHIP_HEIGHT: f32 = 18.0;
+pub const ELEMENTAL_CHIP_GAP: f32 = 5.0;
+pub const ELEMENTAL_CHIP_WIDTHS: [f32; 4] = [46.0, 46.0, 46.0, 78.0];
 pub const ELEMENTAL_CHIPS_GAP_AFTER_PSEUDO: f32 = 16.0;
 pub fn elemental_chips_width() -> f32 {
     ELEMENTAL_CHIP_WIDTHS.iter().sum::<f32>()
@@ -633,7 +636,8 @@ mod tests {
             + elemental_chips_width();
         assert!(line <= mod_text_width(DESIGN_WIDTH - 10.0),
             "pseudo line {line}");
-        assert_eq!(elemental_chips_width(), 260.0);
+        assert_eq!(elemental_chips_width(), 231.0);
+        assert_eq!(ELEMENTAL_CHIP_HEIGHT, 18.0);
     }
     #[test] fn compact_option_b_rows() {
         // One 27px line per mod, listings row 28px, header

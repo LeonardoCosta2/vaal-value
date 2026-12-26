@@ -5565,24 +5565,28 @@ fn split_mod_value(line: &str) -> (String, String, String) {
 /// Modifier line with .val number: 12.5px 800 white, rest 11px.
 fn mod_line_job(line: &str, value_color: egui::Color32,
                 rest_color: egui::Color32) -> egui::text::LayoutJob {
+    mod_line_job_sized(line, value_color, rest_color, d::MOD_LINE_SIZE)
+}
+fn mod_line_job_sized(line: &str, value_color: egui::Color32,
+                rest_color: egui::Color32, size: f32) -> egui::text::LayoutJob {
     let (prefix, value, suffix) = split_mod_value(line);
     let mut job = egui::text::LayoutJob::default();
     job.append(&prefix, 0.0, egui::TextFormat {
-        font_id: inter(d::MOD_LINE_SIZE), color: rest_color,
-        line_height: Some(d::MOD_LINE_SIZE * d::LINE_HEIGHT_NORMAL),
-        extra_letter_spacing: d::MOD_LINE_SIZE * d::LETTER_SPACING_EM,
+        font_id: inter(size), color: rest_color,
+        line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+        extra_letter_spacing: size * d::LETTER_SPACING_EM,
         ..Default::default() });
     if !value.is_empty() {
         job.append(&value, 0.0, egui::TextFormat {
-            font_id: inter_xbold(d::MOD_VAL_SIZE), color: value_color,
-            line_height: Some(d::MOD_VAL_SIZE * d::LINE_HEIGHT_NORMAL),
-            extra_letter_spacing: d::MOD_VAL_SIZE * d::LETTER_SPACING_EM,
+            font_id: inter_xbold(size), color: value_color,
+            line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+            extra_letter_spacing: size * d::LETTER_SPACING_EM,
             ..Default::default() });
     }
     job.append(&suffix, 0.0, egui::TextFormat {
-        font_id: inter(d::MOD_LINE_SIZE), color: rest_color,
-        line_height: Some(d::MOD_LINE_SIZE * d::LINE_HEIGHT_NORMAL),
-        extra_letter_spacing: d::MOD_LINE_SIZE * d::LETTER_SPACING_EM,
+        font_id: inter(size), color: rest_color,
+        line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+        extra_letter_spacing: size * d::LETTER_SPACING_EM,
         ..Default::default() });
     job
 }
@@ -5732,7 +5736,7 @@ fn elemental_dps_chips(ui: &mut egui::Ui,
                 if selected { text_color }
                 else { col(d::TRADE_LINK_BORDER) }));
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER,
-            label, inter_bold(11.0),
+            label, inter_bold(10.0),
             if selected || resp.hovered() { text_color }
             else { text_color.gamma_multiply(0.75) });
         if resp.secondary_clicked() && label != "Any" {
@@ -6005,12 +6009,23 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 inter(d::ORIGIN_SIZE), origin_color).size().x
                 + origin_icon_w + 8.0
         }).unwrap_or(0.0);
-        let tier_reserve = if m.tier.is_some() { 38.0 } else { 0.0 };
-        let mut job = mod_line_job(&m.name, col(d::MOD_VAL_COLOR), rest);
-        job.wrap.max_width = (text_w - tier_reserve - origin_w
+        let tier_reserve = if m.tier.is_some() { 34.0 } else { 0.0 };
+        let name_avail = (text_w - tier_reserve - origin_w
             - grants_icon_w).max(40.0);
+        // Smaller base font, and a long name shrinks just
+        // enough to read whole on one line, never truncates
+        // (Leonardo 2026-12-26).
+        let probe = ui.fonts(|f| f.layout_job(mod_line_job(
+            &m.name, col(d::MOD_VAL_COLOR), rest)));
+        let fit_size = if probe.size().x > name_avail {
+            (d::MOD_FONT_SIZE * name_avail / probe.size().x)
+                .clamp(d::MOD_FONT_MIN_SIZE, d::MOD_FONT_SIZE)
+        } else { d::MOD_FONT_SIZE };
+        let mut job = mod_line_job_sized(&m.name,
+            col(d::MOD_VAL_COLOR), rest, fit_size);
+        job.wrap.max_width = name_avail;
         job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
+        job.wrap.break_anywhere = false;
         let galley = ui.fonts(|f| f.layout_job(job));
         let name_h = d::MOD_INPUT_HEIGHT;
         // Only the Elemental DPS row keeps a second line,
@@ -9887,6 +9902,9 @@ mod embedded_icon_tests {
         let src = include_str!("main.rs");
         assert!(src.contains("Compact option B (Leonardo 2026-12-26): one 27px"));
         assert!(src.contains("job.wrap.max_rows = 1;"));
+        assert!(src.contains("never truncates"));
+        assert_eq!(vaal_core::design::MOD_FONT_SIZE, 13.0);
+        assert_eq!(vaal_core::design::ELEMENTAL_CHIP_HEIGHT, 18.0);
         assert!(src.contains("Short origin in a fixed right slot"));
         assert!(src.contains("on_hover_text(detail)"));
         assert!(src.contains("no duplicate total line or big gap"));
