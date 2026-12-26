@@ -4,7 +4,7 @@
 
 A native Rust price checker for Path of Exile 2. No Electron, no embedded browser. The app lives in the system tray, works in the background, never shows a taskbar button, and only appears when you call it.
 
-The app font is Alegreya SC, a free small caps font under the OFL, very close to Path of Exile's Fontin SmallCaps. Fontin's redistribution license is not clear enough to embed in the installer, so it does not ship with the app. The banner above uses the same embedded Alegreya SC.
+The app font is Alegreya SC, a free small caps font under the OFL, very close to Path of Exile's Fontin SmallCaps. Fontin's redistribution license is not clear enough to embed in the installer, so it does not ship with the app. Numbers use Cinzel, also under the OFL, so values line up beside the small caps instead of sitting low like Alegreya SC old style figures. The banner above uses the same embedded Alegreya SC.
 
 ## Install
 

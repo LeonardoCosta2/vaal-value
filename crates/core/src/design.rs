@@ -29,6 +29,16 @@ pub const FONT_FAMILY: &str = "AlegreyaSCRegular";
 pub const FONT_BOLD: &str = "AlegreyaSCBold";
 /// Extra-bold role at ExtraBold 800 again.
 pub const FONT_XBOLD: &str = "AlegreyaSCExtraBold";
+/// Cinzel numerals (Leonardo 2026-12-26): Alegreya SC digits
+/// are old style and read fallen beside the small caps. These
+/// embedded subsets carry only digits and numeric signs, and
+/// sit first in every font family chain, so every number in
+/// overlay, settings, quick view, currency and Verisium uses
+/// Cinzel while letters stay Alegreya SC. Weights match the
+/// three Alegreya roles above.
+pub const FONT_NUMBERS: &str = "VaalNumeralsRegular";
+pub const FONT_NUMBERS_BOLD: &str = "VaalNumeralsBold";
+pub const FONT_NUMBERS_XBOLD: &str = "VaalNumeralsExtraBold";
 /// Letter spacing for readable small-caps text (Leonardo
 /// v0.1.78): the Dark Route screenshot read cramped at zero.
 pub const LETTER_SPACING_EM: f32 = 0.04;
@@ -560,6 +570,10 @@ mod tests {
         assert_eq!(FONT_FAMILY, "AlegreyaSCRegular");
         assert_eq!(FONT_BOLD, "AlegreyaSCBold");
         assert_eq!(FONT_XBOLD, "AlegreyaSCExtraBold");
+        // Cinzel numerals in every surface (Leonardo).
+        assert_eq!(FONT_NUMBERS, "VaalNumeralsRegular");
+        assert_eq!(FONT_NUMBERS_BOLD, "VaalNumeralsBold");
+        assert_eq!(FONT_NUMBERS_XBOLD, "VaalNumeralsExtraBold");
         assert_eq!(BUTTON_RADIUS, 4.0);
         assert!(LETTER_SPACING_EM > 0.0);
         // Suggested number proportional to its currency image.

@@ -6683,21 +6683,44 @@ fn install_fonts(ctx: &egui::Context) {
     // is not clear, so embed Alegreya SC (OFL 1.1, licence in
     // assets/fonts/AlegreyaSC-OFL.txt), the closest free small
     // caps. Inter stays as glyph fallback for symbols.
+    // Numbers are Cinzel (Leonardo 2026-12-26, licence in
+    // assets/fonts/Cinzel-OFL.txt): the VaalNumerals subsets
+    // hold only digits and numeric signs, so putting each one
+    // first in its weight chain makes egui pick Cinzel for
+    // every number and Alegreya SC for every letter, in every
+    // surface and input, with no per call site font split.
     for (name, bytes) in [
         (d::FONT_FAMILY, include_bytes!("../../assets/fonts/AlegreyaSC-Regular.ttf").as_slice()),
         (d::FONT_BOLD, include_bytes!("../../assets/fonts/AlegreyaSC-Bold.ttf").as_slice()),
         (d::FONT_XBOLD, include_bytes!("../../assets/fonts/AlegreyaSC-ExtraBold.ttf").as_slice()),
+        (d::FONT_NUMBERS, include_bytes!("../../assets/fonts/VaalNumerals-Regular.ttf").as_slice()),
+        (d::FONT_NUMBERS_BOLD, include_bytes!("../../assets/fonts/VaalNumerals-Bold.ttf").as_slice()),
+        (d::FONT_NUMBERS_XBOLD, include_bytes!("../../assets/fonts/VaalNumerals-ExtraBold.ttf").as_slice()),
         ("InterFallback", include_bytes!("../../assets/fonts/Inter-Regular.ttf").as_slice()),
     ] {
         fonts.font_data.insert(name.to_string(),
             egui::FontData::from_static(bytes));
-        fonts.families.insert(egui::FontFamily::Name(name.into()),
-            vec![name.to_string(), "InterFallback".to_string()]);
     }
+    let chain = |numbers: &str, letters: &str| vec![
+        numbers.to_string(), letters.to_string(),
+        "InterFallback".to_string()];
+    for (family, numbers, letters) in [
+        (d::FONT_FAMILY, d::FONT_NUMBERS, d::FONT_FAMILY),
+        (d::FONT_BOLD, d::FONT_NUMBERS_BOLD, d::FONT_BOLD),
+        (d::FONT_XBOLD, d::FONT_NUMBERS_XBOLD, d::FONT_XBOLD),
+        (d::FONT_NUMBERS, d::FONT_NUMBERS, d::FONT_FAMILY),
+        (d::FONT_NUMBERS_BOLD, d::FONT_NUMBERS_BOLD, d::FONT_BOLD),
+        (d::FONT_NUMBERS_XBOLD, d::FONT_NUMBERS_XBOLD, d::FONT_XBOLD),
+    ] {
+        fonts.families.insert(egui::FontFamily::Name(family.into()),
+            chain(numbers, letters));
+    }
+    // Default egui text and inputs (settings fields, plain
+    // labels) get the same numerals, never Alegreya digits.
     fonts.families.insert(egui::FontFamily::Proportional,
-        vec![d::FONT_FAMILY.to_string()]);
+        chain(d::FONT_NUMBERS, d::FONT_FAMILY));
     fonts.families.insert(egui::FontFamily::Monospace,
-        vec![d::FONT_FAMILY.to_string()]);
+        chain(d::FONT_NUMBERS, d::FONT_FAMILY));
     ctx.set_fonts(fonts);
 }
 
@@ -9408,6 +9431,33 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod embedded_icon_tests {
+    #[test] fn cinzel_numerals_everywhere_letters_stay_alegreya() {
+        // Leonardo 2026-12-26: Cinzel numbers in overlay,
+        // settings, quick view, currency and Verisium, values
+        // included, not only mod rolls. Every family chain
+        // starts with the Cinzel numeral subset, so egui picks
+        // it for digits and numeric signs and falls through to
+        // Alegreya SC for letters. Cinzel 8 is wider than the
+        // Alegreya old style 8 at the same size, and the
+        // letter A keeps the exact Alegreya width.
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        ctx.fonts(|fonts| {
+            for font in [super::inter(20.0), super::inter_bold(20.0),
+                         super::inter_xbold(20.0),
+                         egui::FontId::proportional(20.0),
+                         egui::FontId::monospace(20.0)] {
+                assert!(fonts.glyph_width(&font, '8') > 10.5,
+                    "{font:?} digit 8 not Cinzel width");
+                assert!(fonts.glyph_width(&font, '%') > 12.0);
+                assert!(fonts.has_glyphs(&font, "841 Chaos 48% +19 -3.5 / 1,240"));
+            }
+            let a = fonts.glyph_width(&super::inter(20.0), 'A');
+            assert!(a > 11.0 && a < 12.5, "letter A width {a}");
+        });
+    }
+
     #[test] fn chat_macro_is_one_batch_with_no_pauses() {
         // Regression for Leonardo watching F5 open the chat
         // while Exiled Exchange never shows it: any pause
