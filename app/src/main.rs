@@ -6533,15 +6533,10 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         } else { 0.0 };
         let name_avail = (text_w - tier_reserve - origin_w
             - grants_icon_w - elemental_w).max(40.0);
-        // Smaller base font, and a long name shrinks just
-        // enough to read whole on one line, never truncates
+        // Fixed 11px mod font on one line, never truncates
+        // and never shrinks a long name below its neighbours
         // (Leonardo 2026-12-26).
-        let probe = ui.fonts(|f| f.layout_job(mod_line_job(
-            &m.name, col(d::MOD_VAL_COLOR), rest)));
-        let fit_size = if probe.size().x > name_avail {
-            (d::MOD_FONT_SIZE * name_avail / probe.size().x)
-                .clamp(d::MOD_FONT_MIN_SIZE, d::MOD_FONT_SIZE)
-        } else { d::MOD_FONT_SIZE };
+        let fit_size = d::MOD_FONT_SIZE;
         let mut job = mod_line_job_sized(&m.name,
             col(d::MOD_VAL_COLOR), rest, fit_size);
         job.wrap.max_width = name_avail;
@@ -10643,7 +10638,10 @@ mod embedded_icon_tests {
         assert!(src.contains("Compact option B (Leonardo 2026-12-26): one respirando"));
         assert!(src.contains("job.wrap.max_rows = 1;"));
         assert!(src.contains("never truncates"));
-        assert_eq!(vaal_core::design::MOD_FONT_SIZE, 13.0);
+        assert_eq!(vaal_core::design::MOD_FONT_SIZE, 11.0);
+        assert_eq!(vaal_core::design::MOD_FONT_MIN_SIZE, 11.0);
+        assert_eq!(vaal_core::design::MOD_VAL_SIZE, 10.0);
+        assert!(src.contains("Fixed 11px mod font"));
         assert_eq!(vaal_core::design::ELEMENTAL_CHIP_HEIGHT, 16.0);
         assert!(src.contains("Short origin in a fixed right slot"));
         assert!(src.contains("on_hover_ui(|ui|"));
