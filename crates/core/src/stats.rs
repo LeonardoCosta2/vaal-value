@@ -160,10 +160,17 @@ pub fn is_increased_max_es(m: &Modifier) -> bool {
 }
 /// EE2 pseudo total attribute row: Strength, Dexterity and
 /// Intelligence always collapse to one total row, unchecked
-/// on entry (Bramble Strike 32 total Dexterity min 31).
+/// on entry (Bramble Strike 32 total Dexterity min 31,
+/// Rage Ward 25 total Strength min 25). Hybrid rolls count
+/// for both sides ("+20 to Strength and Dexterity") and
+/// "+# to all Attributes" counts for every total, matching
+/// what the official pseudo_total_* stats sum on trade.
 pub fn is_attribute(m: &Modifier, attribute: &str) -> bool {
-    m.name.contains(&format!("to {attribute}"))
-        && !m.all_origins().contains(&Origin::Rune)
+    if m.all_origins().contains(&Origin::Rune) { return false; }
+    m.name.contains("to all Attributes")
+        || m.name.contains(&format!("to {attribute}"))
+        || (m.name.contains(" to ")
+            && m.name.contains(&format!("and {attribute}")))
 }
 pub fn pseudo_attribute(mods: &[Modifier], attribute: &str)
     -> Option<(f64, f64)> {
@@ -1095,5 +1102,20 @@ mod tests {
             "Accuracy 85 + 44 merged like EE2 Explicit x2: {ids:?}");
         assert!(!ids.iter().any(|(i, _)| *i == "explicit.stat_dex"),
             "no explicit Dexterity beside pseudo: {ids:?}");
+    }
+
+    #[test] fn attribute_pseudo_hybrid_and_all_attributes() {
+        // Rage Ward helmet: 25 total Strength min 25 unchecked.
+        // Neighbours: hybrid "+20 to Strength and Dexterity"
+        // counts for both totals and "+10 to all Attributes"
+        // for all three, like the official pseudo sums.
+        let t = "Item Class: Helmets\nRarity: Rare\nRage Ward\nWarmonger Greathelm\n--------\nItem Level: 80\n--------\n{ Suffix Modifier \"of the Goliath\" (Tier: 3) }\n+25(25-27) to Strength\n{ Suffix Modifier (Tier: 2) }\n+20(18-22) to Strength and Dexterity\n{ Suffix Modifier (Tier: 1) }\n+10(9-11) to all Attributes";
+        let item = parse_item(t);
+        assert_eq!(pseudo_attribute(&item.modifiers, "Strength"),
+            Some((55.0, 52.0)), "25 + 20 hybrid + 10 all, tier lows 25+18+9");
+        assert_eq!(pseudo_attribute(&item.modifiers, "Dexterity"),
+            Some((30.0, 27.0)), "20 hybrid + 10 all, tier lows 18+9");
+        assert_eq!(pseudo_attribute(&item.modifiers, "Intelligence"),
+            Some((10.0, 9.0)), "all Attributes alone still totals");
     }
 }
