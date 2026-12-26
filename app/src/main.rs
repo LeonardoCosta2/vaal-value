@@ -615,6 +615,37 @@ fn is_current(state: &Arc<Mutex<CheckState>>, generation: u64) -> bool {
 
 
 static LAST_CTRL_D_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Cursor at the Ctrl+D press, captured in dispatch before the
+/// clipboard copy. win32_show used to read GetCursorPos after
+/// copy_hovered_item (70ms minimum, up to ~1s on retries), so
+/// moving the mouse toward where the overlay was expected
+/// flipped the stash/merchant side intermittently (Leonardo
+/// 2026-12-25). The press position is the hovered item.
+static CTRL_D_CURSOR_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
+static CTRL_D_CURSOR_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static CTRL_D_CURSOR_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(windows)]
+fn capture_ctrl_d_cursor() {
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" { fn GetCursorPos(pt: *mut [i32; 2]) -> i32; }
+    let mut pt = [0i32; 2];
+    if unsafe { GetCursorPos(&mut pt) } != 0 {
+        CTRL_D_CURSOR_X.store(pt[0], Ordering::SeqCst);
+        CTRL_D_CURSOR_Y.store(pt[1], Ordering::SeqCst);
+        CTRL_D_CURSOR_MS.store(now_ms(), Ordering::SeqCst);
+        log(&format!("ctrl+d cursor captured at press: {},{}", pt[0], pt[1]));
+    }
+}
+#[cfg(not(windows))]
+fn capture_ctrl_d_cursor() {}
+fn ctrl_d_cursor() -> Option<(i32, i32)> {
+    use std::sync::atomic::Ordering;
+    let x = CTRL_D_CURSOR_X.load(Ordering::SeqCst);
+    let at = CTRL_D_CURSOR_MS.load(Ordering::SeqCst);
+    if x == i32::MIN || at == 0 || now_ms().saturating_sub(at) > 5_000 { return None; }
+    Some((x, CTRL_D_CURSOR_Y.load(Ordering::SeqCst)))
+}
 /// Persistent item-art cache: art shows instant on repeat checks,
 /// before any search/fetch (Leonardo v0.1.26).
 fn icon_cache_path(key: &str) -> Option<std::path::PathBuf> {
@@ -702,6 +733,7 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
     // A close queued just before this press must never land
     // in a UI frame now and clear the fresh check.
     OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst);
+    capture_ctrl_d_cursor();
     let generation = begin_fresh_check(&state);
     std::thread::spawn(move || {
         let _permit = permit;
@@ -7489,11 +7521,15 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let work_i = vaal_core::overlay::RectI {
             left: work.left, top: work.top, right: work.right, bottom: work.bottom };
         let cursor = if have_cursor { Some((cursor_pt[0], cursor_pt[1])) } else { None };
-        // Cursor side positions the overlay (merchant/stash left
-        // panel vs inventory right panel, like EE2). Settings
-        // keeps its fixed spot wherever the cursor is.
-        let pos_cursor = if reason.starts_with("tray")
-            || logical_size == SETTINGS_SIZE { None } else { cursor };
+        // Cursor side positions the price check only
+        // (merchant/stash left panel vs inventory right panel,
+        // like EE2), from the cursor captured at the Ctrl+D
+        // press, never the live cursor after the copy delay.
+        // Settings, expedition, pin and toast keep their fixed
+        // spot wherever the cursor is.
+        let pos_cursor = if reason == "ctrl+d after copy" {
+            ctrl_d_cursor().or(cursor)
+        } else { None };
         let (mut x, mut y) = if logical_size == TOAST_SIZE {
             // Bottom center of the work area (Leonardo).
             vaal_core::overlay::toast_position(work_i, w, h)
@@ -7512,7 +7548,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
                 x = cur.left; y = cur.top;
             }
         }
-        log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} beside_panel=true",
+        log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} pos_cursor={pos_cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} beside_panel=true",
             if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
             else { "none".into() },
             work.left, work.top, work.right, work.bottom, x + w, y + h));
@@ -8972,6 +9008,20 @@ mod embedded_icon_tests {
         assert!(!src.contains(concat!("win32_show(\"tray menu settings\"")));
         assert!(!src.contains(concat!("win32_show(\"menu\", SETTINGS_SIZE")));
         assert!(src.contains("settings reveal after hidden settings frame"));
+    }
+
+    #[test] fn ctrl_d_side_uses_cursor_at_press_not_after_copy() {
+        // Leonardo 2026-12-25: stash side worked sometimes and
+        // sometimes not. The cursor was read in win32_show
+        // after copy_hovered_item (70ms+), so mouse movement
+        // during the copy flipped the side. Capture at press.
+        let src = include_str!("main.rs");
+        let run = src.split("fn run_check(").nth(1).unwrap()
+            .split("fn icon_cache_path").next().unwrap();
+        assert!(run.find("capture_ctrl_d_cursor();").unwrap()
+            < run.find("copy_hovered_item()").unwrap());
+        assert!(src.contains("ctrl_d_cursor().or(cursor)"));
+        assert!(src.contains("pos_cursor={pos_cursor:?}"));
     }
 
     #[test] fn close_clears_overlay_drawing_before_next_item() {

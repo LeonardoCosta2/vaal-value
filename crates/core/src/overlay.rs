@@ -792,10 +792,15 @@ pub fn overlay_position_beside_panel(anchor: Option<RectI>, work: RectI, width: 
             // overlay immediately right of that panel, item in the
             // inventory (right panel) puts it immediately left of
             // the inventory, so it never covers the hovered panel.
-            // Cursor in the middle (ground item, pillar) or absent
-            // defaults to beside the inventory.
+            // The side threshold is the window centre, not the
+            // panel edge: a stash with its tab list open is wider
+            // than PANEL_FRACTION, so items in its right columns
+            // sat past the old threshold and intermittently opened
+            // beside the inventory (Leonardo 2026-12-25). Cursor
+            // at/after centre (inventory, ground, pillar) or
+            // absent defaults to beside the inventory.
             match cursor {
-                Some((cx, _)) if cx >= a.left && cx < a.left + panel =>
+                Some((cx, _)) if cx >= a.left && cx < a.left + poe_w / 2 =>
                     (a.left + panel + 28, a.top + 4),
                 _ => (a.right - panel - width - 28, a.top + 4),
             }
@@ -852,7 +857,12 @@ mod beside_inventory_tests {
         // merchant/stash cursor left panel (ends 858): overlay
         // immediately right of that panel, like EE2, never over it
         assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((300,500))),(886,4));
-        // cursor in the middle defaults beside inventory
+        // wide stash (tab list open): right-column item past the
+        // panel edge (858) but left of centre still opens right
+        // of the left panel, never beside the inventory
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((1000,500))),(886,4));
+        assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((1279,500))),(886,4));
+        // cursor at centre defaults beside inventory
         assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((1280,500))),(954,4));
         // cursor outside the PoE window defaults beside inventory
         assert_eq!(overlay_position_beside_panel(Some(poe),work,720,760,Some((-400,500))),(954,4));
