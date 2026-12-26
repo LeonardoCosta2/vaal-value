@@ -311,19 +311,19 @@ pub const CHECK_BG: Rgb = (0x2c, 0x36, 0x48);
 pub const CHECK_COLOR: Rgb = (0xe8, 0xc1, 0x5a);
 pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
 /// Standardized modifier type scale (Leonardo 2026-12-26):
-/// fixed 11px mod text in overlay and quick view, so every
-/// mod reads at the same size and long names no longer make
-/// one row look smaller than its neighbours.
-pub const MOD_FONT_SIZE: f32 = 11.0;
+/// 13px mod text in overlay and quick view. The 11px trial
+/// read too small, so the size went back to 13.
+pub const MOD_FONT_SIZE: f32 = 13.0;
 pub const MOD_SECONDARY_SIZE: f32 = 11.0;
 pub const MOD_LINE_SIZE: f32 = MOD_FONT_SIZE;
 /// Default modifier text (Leonardo 2026-12-25): #F5F5F5,
 /// replacing the old grayish white. Special origins keep
 /// their own colors.
 pub const MOD_LINE_COLOR: Rgb = (0xf5, 0xf5, 0xf5);
-pub const MOD_VAL_SIZE: f32 = 10.0; // Cinzel SemiBold, a touch smaller than the 11px mod text (Leonardo 2026-12-26)
-/// The mod size is fixed: long names stay at 11px instead of
-/// shrinking below the neighbouring rows (Leonardo 2026-12-26).
+pub const MOD_VAL_SIZE: f32 = 12.0; // Cinzel SemiBold, a touch smaller than the 13px mod text (Leonardo 2026-12-26)
+/// Every mod stays at 13px, long names truncate on overflow
+/// instead of shrinking below their neighbours
+/// (Leonardo 2026-12-26).
 pub const MOD_FONT_MIN_SIZE: f32 = MOD_FONT_SIZE;
 pub const MOD_VAL_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const ORIGIN_SIZE: f32 = 10.0;
@@ -828,8 +828,8 @@ mod tests {
         assert!(SOCKET_INPUT_WIDTH <= 16.0);
         assert_eq!(SUGGESTED_WIDTH, 118.0);
         assert!(SUGGESTED_FONT_SIZE > PRICE_SUB_SIZE * 2.0);
-        assert_eq!(MOD_FONT_SIZE, 11.0); // fixed mod size (Leonardo)
-        assert_eq!(MOD_FONT_MIN_SIZE, MOD_FONT_SIZE); // never shrinks
+        assert_eq!(MOD_FONT_SIZE, 13.0); // back to 13, 11 read too small (Leonardo)
+        assert_eq!(MOD_FONT_MIN_SIZE, MOD_FONT_SIZE); // all 13, overflow truncates
         assert_eq!(MOD_VAL_SIZE, MOD_LINE_SIZE - 1.0); // mod numbers a touch smaller
         assert_eq!(COMPARE_MOD_SIZE, MOD_FONT_SIZE);
         // Tier digit one step up so Cinzel reads (Leonardo).
