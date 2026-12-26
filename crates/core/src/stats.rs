@@ -222,7 +222,16 @@ impl StatIndex {
             // negative roll. Unaliased it stayed New/unmapped
             // and out of the search: 61 matched vs EE2 5.
             .replace("#% reduced attribute requirements",
-                     "#% increased attribute requirements");
+                     "#% increased attribute requirements")
+            // Blood Clasp Lament Amulet: item prints "-1 Prefix
+            // Modifier allowed", official stat text is "# Prefix
+            // Modifier allowed" with a negative roll. Unaliased
+            // the checked implicit stayed New/unmapped and out
+            // of the search: 2185 matched vs EE2 31.
+            .replace("-# prefix modifier allowed",
+                     "# prefix modifier allowed")
+            .replace("-# suffix modifier allowed",
+                     "# suffix modifier allowed");
         let armour = matches!(item_class, "Helmets" | "Body Armours" | "Gloves"
             | "Boots" | "Shields" | "Tower Shields" | "Crest Shields"
             | "Targes" | "Bucklers" | "Foci" | "Quivers");
@@ -761,6 +770,38 @@ mod tests {
         assert_eq!(get("explicit.stat_2891184298")["value"]["min"], 34.0);
         assert_eq!(get("explicit.stat_1368271171")["value"]["min"], 37.0);
         assert_eq!(filters.len(), 5, "EE2 5 of 7 stats: {filters:?}");
+    }
+
+    #[test] fn blood_clasp_negative_prefix_allowed_implicit_ee2() {
+        // Leonardo 2026-12-25: EE2 matched 31 checking the
+        // implicit -1 Prefix Modifier allowed min -1, evasion
+        // 33, spell damage 29 and life regen 18. Ours matched
+        // 2185: the implicit stayed New/unmapped (official
+        // text "# Prefix Modifier allowed", negative roll)
+        // and never entered the query. Live check with the
+        // implicit filter matched 30, market drift from 31.
+        let v = json!({"result":[
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_3182714256","text":"# Prefix Modifier allowed","type":"implicit"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_2106365538","text":"#% increased Evasion Rating","type":"explicit"},
+                {"id":"explicit.stat_2974417149","text":"#% increased Spell Damage","type":"explicit"},
+                {"id":"explicit.stat_3325883026","text":"# Life Regeneration per second","type":"explicit"},
+                {"id":"explicit.stat_dex","text":"# to Dexterity","type":"explicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Amulets\nRarity: Rare\nBlood Clasp\nLament Amulet\n--------\nItem Level: 79\n--------\n{ Implicit Modifier }\n-1 Prefix Modifier allowed\n{ Prefix Modifier \"Phantasm's\" (Tier: 3) }\n37(33-38)% increased Evasion Rating\n{ Prefix Modifier \"Professor's\" (Tier: 3) }\n31(29-34)% increased Spell Damage\n{ Suffix Modifier \"of Recuperation\" (Tier: 3) }\n21(18-23) Life Regeneration per second\n{ Suffix Modifier \"of the Jaguar\" (Tier: 2) }\n+30(28-30) to Dexterity";
+        let mut item = parse_item(t);
+        for m in item.modifiers.iter_mut() {
+            m.enabled = !m.name.contains("Dexterity");
+        }
+        let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let get = |id: &str| filters.iter()
+            .find(|f| f["id"] == id).unwrap_or_else(|| panic!("{id} in {filters:?}"));
+        assert_eq!(get("implicit.stat_3182714256")["value"]["min"], -1.0);
+        assert_eq!(get("explicit.stat_2106365538")["value"]["min"], 33.0);
+        assert_eq!(get("explicit.stat_2974417149")["value"]["min"], 29.0);
+        assert_eq!(filters.len(), 4, "EE2 4 of 7 stats: {filters:?}");
     }
 
     #[test] fn woe_beads_pseudo_es_desecrated_body_off_ee2() {
