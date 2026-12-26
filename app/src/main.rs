@@ -78,6 +78,31 @@ fn startup_position(open_settings_first: bool) -> [f32; 2] {
 fn toast_pending_renders_blank(toast_pending: bool, show_ready_toast: bool) -> bool {
     toast_pending && !show_ready_toast
 }
+/// Settings reveal state machine (Leonardo 2026-12-25: Settings
+/// opened as a black screen, then rendered). The shared window
+/// still had the overlay or toast size when the old code moved
+/// it on screen, so the reveal itself resized the GL surface
+/// and DWM showed the freshly cleared, near black backbuffer
+/// until the next frame painted Settings at the final size.
+/// Now: 1 = final size requested off-screen, this frame still
+/// renders at the old size unseen; 2 = warm frame renders
+/// Settings at the final size off-screen and presents it;
+/// 3 = reveal is move only, the presented frame already holds
+/// Settings at the exact size, so nothing black can show.
+fn settings_pending_next(pending: u8) -> u8 {
+    match pending { 1 => 2, 2 => 3, 3 => 3, _ => 0 }
+}
+/// Reveal only once a warm frame has presented at the final
+/// logical size. The timeout never strands Settings hidden if
+/// a clamped work area or a DPI rounding keeps the reported
+/// size a hair off the expected one: by then several warm
+/// frames have presented anyway, still move only.
+fn settings_reveal_ready(pending: u8, screen: [f32; 2],
+                         expected: [f32; 2], waited_ms: u64) -> bool {
+    pending == 3 && ((screen[0] - expected[0]).abs() <= 1.5
+        && (screen[1] - expected[1]).abs() <= 1.5
+        || waited_ms > 600)
+}
 /// Shared settings-open truth for the input thread: Shift+Space
 /// dispatch must resize to overlay when closing and to settings
 /// when opening. Blindly win32_show(SETTINGS) on every Menu press
@@ -418,11 +443,16 @@ struct App {
     toast_until_ms: u64,
     toast_placed: bool,
     /// Settings show deferred until Settings itself has
-    /// rendered one hidden frame: 1 = render first, 2 = the
-    /// next frame may reveal the window. Revealing earlier
-    /// flashed the previous item search still in the shared
-    /// window framebuffer (Leonardo 2026-12-25).
+    /// presented a warm frame at the final size off-screen:
+    /// see settings_pending_next. Revealing earlier flashed
+    /// the previous item search still in the shared window
+    /// framebuffer, and resizing on screen flashed black
+    /// (Leonardo 2026-12-25).
     settings_show_pending: u8,
+    /// Final logical size the warm frame must present at,
+    /// and when the open started, for the reveal gate.
+    settings_expected_size: [f32; 2],
+    settings_pending_since_ms: u64,
     /// Close clears the drawing itself (Leonardo 2026-12-25:
     /// researching another item first pulled the previous
     /// item image with its marked mods, then updated). The
@@ -2325,9 +2355,22 @@ impl App {
         self.clear_last_search();
         self.clear_frame_pending = 0;
         self.settings_show_pending = 1;
+        self.settings_pending_since_ms = now_ms();
+        self.settings_expected_size = SETTINGS_SIZE;
+        // Resize to the final Settings size while still
+        // off-screen, never during the on-screen reveal:
+        // a resize on screen clears the GL surface to the
+        // near black clear color until the next frame
+        // paints, which is the black screen Leonardo saw.
         #[cfg(windows)]
-        { win32_offscreen_for_settings("settings open clear stale frame");
+        { if let Some(expected) =
+              win32_offscreen_resize_for_settings("settings open warm frame") {
+              self.settings_expected_size = expected;
+          }
           OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst); }
+        #[cfg(not(windows))]
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+            egui::vec2(SETTINGS_SIZE[0], SETTINGS_SIZE[1])));
         // Viewport must be visible to eframe or the pending
         // reveal frame never runs (v0.4.20 tray Settings dead:
         // Visible(false) on hide stopped update() entirely).
@@ -6325,6 +6368,13 @@ fn open_path(target: &str) {
 fn open_url(url: &str) { open_path(url); }
 
 impl eframe::App for App {
+    /// Never the eframe default near black (12,12,12): any
+    /// frame DWM shows before egui paints, first launch or a
+    /// resize, clears to the app background instead of a
+    /// black screen (Leonardo 2026-12-25).
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        BG.to_normalized_gamma_f32()
+    }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Frame pacing by input kind (Leonardo 2026-12-25, log
         // on his PC: overlay 9-13fps, frame_ms ~1000/s, scroll
@@ -6429,17 +6479,22 @@ impl eframe::App for App {
             lock_state(&self.state).pinned = false;
             self.mouse_leave.reset();
         }
-        if self.settings_show_pending == 2 && self.show_settings {
-            // Last frame rendered Settings while hidden and
-            // has presented by now: safe to reveal, no stale
-            // item frame can flash.
+        if self.show_settings && settings_reveal_ready(
+            self.settings_show_pending,
+            ctx.screen_rect().size().into(),
+            self.settings_expected_size,
+            now_ms().saturating_sub(self.settings_pending_since_ms)) {
+            // Warm frames presented Settings at the final
+            // size off-screen: reveal is move only, no resize
+            // on screen, so no black clear and no stale item
+            // frame can flash.
             self.settings_show_pending = 0;
-            log("settings reveal after hidden settings frame");
+            log(&format!("settings reveal after hidden settings frame screen={:?} expected={:?} waited_ms={}",
+                ctx.screen_rect().size(), self.settings_expected_size,
+                now_ms().saturating_sub(self.settings_pending_since_ms)));
             #[cfg(windows)] win32_show("settings", SETTINGS_SIZE, true);
             #[cfg(not(windows))]
             {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                    egui::vec2(SETTINGS_SIZE[0], SETTINGS_SIZE[1])));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
@@ -7070,8 +7125,13 @@ impl eframe::App for App {
                 self.overlay(ui);
             }
         });
-        if self.settings_show_pending == 1 && self.show_settings {
-            self.settings_show_pending = 2;
+        if self.settings_show_pending > 0 && self.show_settings {
+            // Advance 1 to 2 to 3, then hold at 3 rendering
+            // warm frames until the reveal gate passes. No
+            // pacing sleep while pending, so this is two
+            // vsync frames, never a visible delay.
+            self.settings_show_pending =
+                settings_pending_next(self.settings_show_pending);
             ctx.request_repaint();
         }
         if !self.show_settings && !self.show_ready_toast && self.overlay.visible {
@@ -7427,6 +7487,79 @@ fn win32_offscreen_for_settings(reason: &str) {
 #[cfg(not(windows))]
 #[allow(dead_code)]
 fn win32_offscreen_for_settings(_reason: &str) {}
+/// Move the shared HWND off every monitor AND resize it to
+/// the final Settings size in the same SetWindowPos, so the
+/// warm frames render and present at that exact size before
+/// the reveal. The reveal then only moves the window, DWM
+/// keeps the presented Settings frame, and no black cleared
+/// surface ever reaches a monitor (Leonardo 2026-12-25:
+/// Settings opened black, then rendered). Returns the final
+/// logical size for the reveal gate. Same sizing rule as
+/// win32_show for Settings: exact logical size times DPI,
+/// clamped only to the work area.
+#[cfg(windows)]
+fn win32_offscreen_resize_for_settings(reason: &str) -> Option<[f32; 2]> {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32,
+                        cx: i32, cy: i32, flags: u32) -> i32;
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
+        fn GetCursorPos(pt: *mut [i32; 2]) -> i32;
+        fn MonitorFromPoint(pt: [i32; 2], flags: u32) -> *mut c_void;
+        fn MonitorFromRect(rect: *const WinRect, flags: u32) -> *mut c_void;
+        fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+    }
+    sync_viewport_visible(true);
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() {
+        log(&format!("win32 offscreen resize for settings ({reason}): no HWND"));
+        return None;
+    }
+    apply_background_window_style(hwnd as isize);
+    unsafe {
+        // Work area of the monitor Settings will reveal on:
+        // the last PoE rect when known, else the cursor
+        // monitor (tray click), else nearest to the HWND.
+        let mut monitor = std::ptr::null_mut();
+        if let Ok(c) = LAST_POE_RECT.lock() {
+            if let Some((l, t, r, b)) = *c {
+                let rect = WinRect { left: l, top: t, right: r, bottom: b };
+                monitor = MonitorFromRect(&rect, 2);
+            }
+        }
+        if monitor.is_null() {
+            let mut pt = [0i32; 2];
+            if GetCursorPos(&mut pt) != 0 {
+                monitor = MonitorFromPoint(pt, 2);
+            }
+        }
+        if monitor.is_null() { monitor = MonitorFromWindow(hwnd, 2); }
+        let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect::default(), rc_work: WinRect::default(), flags: 0 };
+        let work = if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+            info.rc_work
+        } else { WinRect { left: 0, top: 0, right: 1920, bottom: 1040 } };
+        let dpi = { let d = GetDpiForWindow(hwnd); if d == 0 { 96 } else { d } };
+        let scale = dpi as f32 / 96.0;
+        let work_i = vaal_core::overlay::RectI {
+            left: work.left, top: work.top, right: work.right, bottom: work.bottom };
+        let (w, h) = vaal_core::overlay::responsive_size_for(
+            None, work_i, SETTINGS_SIZE, scale, false);
+        // SWP_NOACTIVATE|SWP_SHOWWINDOW, topmost, off-screen,
+        // at the final size: resize happens unseen here.
+        let pos_ok = SetWindowPos(hwnd, -1isize as *mut c_void,
+            -10000, 0, w, h, 0x0010 | 0x0040);
+        ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
+        log(&format!("win32 offscreen resize for settings ({reason}): SetWindowPos={pos_ok} size={w}x{h} dpi={dpi} visible={}",
+            IsWindowVisible(hwnd)));
+        Some([w as f32 / scale, h as f32 / scale])
+    }
+}
 #[cfg(windows)]
 fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) {
     sync_viewport_visible(true);
@@ -8812,7 +8945,7 @@ fn main() -> eframe::Result {
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
     let app = App { settings, state, show_settings: open_settings_first,
-        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, settings_show_pending: 0, clear_frame_pending: 0, settings_tab: "General".into(),
+        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, settings_show_pending: 0, settings_expected_size: SETTINGS_SIZE, settings_pending_since_ms: 0, clear_frame_pending: 0, settings_tab: "General".into(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
@@ -9047,6 +9180,39 @@ mod embedded_icon_tests {
         assert!(src.contains("A close queued just before this press"));
     }
 
+    #[test] fn settings_opens_rendered_never_black() {
+        // Leonardo 2026-12-25: Settings opened as a black
+        // screen, then rendered. The warm frame rendered at
+        // the old overlay or toast size and the reveal
+        // resized on screen, so DWM showed the cleared near
+        // black surface until the next frame. Final size is
+        // now set off-screen, warm frames present at that
+        // size, reveal is move only, clear color is BG.
+        assert_eq!(super::settings_pending_next(1), 2);
+        assert_eq!(super::settings_pending_next(2), 3);
+        assert_eq!(super::settings_pending_next(3), 3);
+        assert_eq!(super::settings_pending_next(0), 0);
+        // No reveal before the warm frame at final size.
+        assert!(!super::settings_reveal_ready(1, [860.0, 640.0], [860.0, 640.0], 10));
+        assert!(!super::settings_reveal_ready(2, [860.0, 640.0], [860.0, 640.0], 10));
+        assert!(!super::settings_reveal_ready(3, [480.0, 1100.0], [860.0, 640.0], 10));
+        assert!(super::settings_reveal_ready(3, [859.2, 640.0], [860.0, 640.0], 10));
+        // Timeout never strands Settings hidden.
+        assert!(super::settings_reveal_ready(3, [480.0, 1100.0], [860.0, 640.0], 601));
+        let src = include_str!("main.rs");
+        let open = src.split("fn open_settings(").nth(1).unwrap()
+            .split("fn close_settings(").next().unwrap();
+        assert!(open.contains("win32_offscreen_resize_for_settings"));
+        assert!(!open.contains("win32_show("));
+        assert!(src.contains("BG.to_normalized_gamma_f32()"));
+        assert!(src.contains("settings_reveal_ready("));
+        // Resize off-screen at final size, not NOSIZE.
+        let helper = src.split("fn win32_offscreen_resize_for_settings")
+            .nth(1).unwrap().split("fn win32_show(").next().unwrap();
+        assert!(helper.contains("-10000, 0, w, h"));
+        assert!(!helper.contains("0x0001"));
+    }
+
     #[test] fn escape_never_swallowed_by_offscreen_clear_window() {
         // Leonardo 2026-12-25: Esc stopped working with the
         // app open. Log 21:29:54Z click outside started the
@@ -9125,7 +9291,7 @@ mod embedded_icon_tests {
         assert!(src.contains("batch_has_check"));
         // Second-click bug: SW_HIDE during the clear frame
         // stopped the reveal frame; off-screen visible only.
-        assert!(src.contains("win32_offscreen_for_settings(\"settings open clear stale frame\")"));
+        assert!(src.contains("win32_offscreen_resize_for_settings(\"settings open warm frame\")"));
         assert!(!src.contains(concat!("win32_hide(\"settings open", " clear stale frame\")")));
     }
 
