@@ -3893,8 +3893,16 @@ impl App {
                 mod_row(ui, total - 10.0, &mut pm, &mut dirty,
                     &mut editing_filter, &[]);
                 pf.enabled = pm.enabled;
+                if pf.enabled { pf.elemental_type_only = false; }
                 pf.min = pm.min;
                 pf.max = pm.max;
+                // EE2 Any/Fire/Cold/Lightning chips under
+                // Elemental DPS (Miracle Fang, Leonardo
+                // 2026-12-26), each in its element color.
+                if pf.key == "edps" {
+                    elemental_dps_chips(ui, pf, &mut dirty,
+                        &mut editing_filter);
+                }
             }
             // EE2 pseudo row replaces separate resistance rows.
             let pseudo = vaal_core::stats::pseudo_resistance_for(&item_edit.modifiers, &item_edit.item_class);
@@ -5591,6 +5599,94 @@ fn waystone_mods_header(ui: &mut egui::Ui, width: f32, count: usize,
     ui.painter().line_segment([a, b], stroke);
     ui.painter().line_segment([b, e], stroke);
     resp.clicked()
+}
+/// EE2 Elemental DPS type chips (Miracle Fang, Leonardo
+/// 2026-12-26): Any, Fire, Cold and Lightning under the
+/// Elemental DPS row, each label in its element color,
+/// selected chip filled in a dark tint of the same color.
+/// Left click toggles an allowed type, Any clears the
+/// restriction, right click on a type keeps only that type
+/// without the DPS number, like EE2. Every change is a
+/// filter edit, so Search comes back.
+fn elemental_dps_chips(ui: &mut egui::Ui,
+                       pf: &mut vaal_core::parser::PropertyFilter,
+                       dirty: &mut bool, editing: &mut bool) {
+    // (label, text color, selected fill, width)
+    let chips: [(&str, egui::Color32, egui::Color32, f32); 4] = [
+        ("Any", col(d::CHIP_COLOR),
+         egui::Color32::from_rgb(0x3a, 0x46, 0x5c), 52.0),
+        ("Fire", egui::Color32::from_rgb(0xff, 0x5a, 0x4e),
+         egui::Color32::from_rgb(0x4a, 0x20, 0x28), 52.0),
+        ("Cold", egui::Color32::from_rgb(0x6f, 0xc3, 0xff),
+         egui::Color32::from_rgb(0x17, 0x34, 0x4d), 52.0),
+        ("Lightning", egui::Color32::from_rgb(0xff, 0xe4, 0x5e),
+         egui::Color32::from_rgb(0x4a, 0x44, 0x20), 86.0),
+    ];
+    ui.add_space(2.0);
+    let (row, _) = ui.allocate_exact_size(
+        egui::vec2(26.0 + 52.0 * 3.0 + 86.0 + 6.0 * 3.0, 24.0),
+        egui::Sense::hover());
+    let mut x = row.min.x + 26.0;
+    for (label, text_color, fill, width) in chips {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, row.min.y), egui::vec2(width, 24.0));
+        x += width + 6.0;
+        let selected = if label == "Any" { pf.elemental_any }
+            else { !pf.elemental_any
+                && pf.elemental_types.iter().any(|t| t == label) };
+        let resp = ui.interact(rect,
+            ui.id().with(("elemental-dps-chip", label)),
+            egui::Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
+            if selected { fill }
+            else if resp.hovered() {
+                egui::Color32::from_rgb(0x2a, 0x35, 0x48)
+            } else { col(d::CHIP_BG) });
+        ui.painter().rect_stroke(rect, d::BUTTON_RADIUS,
+            egui::Stroke::new(1.0_f32,
+                if selected { text_color }
+                else { col(d::TRADE_LINK_BORDER) }));
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER,
+            label, inter_bold(11.0),
+            if selected || resp.hovered() { text_color }
+            else { text_color.gamma_multiply(0.75) });
+        if resp.secondary_clicked() && label != "Any" {
+            pf.elemental_any = false;
+            pf.elemental_types = vec![label.to_string()];
+            pf.enabled = false;
+            pf.elemental_type_only = true;
+            *dirty = true;
+            *editing = true;
+        } else if resp.clicked() {
+            if label == "Any" {
+                pf.elemental_any = true;
+                pf.elemental_type_only = false;
+            } else {
+                pf.elemental_any = false;
+                pf.elemental_type_only = false;
+                pf.enabled = true;
+                if let Some(pos) = pf.elemental_types.iter()
+                    .position(|t| t == label) {
+                    pf.elemental_types.remove(pos);
+                    if pf.elemental_types.is_empty() {
+                        pf.elemental_any = true;
+                    }
+                } else {
+                    // Keep Fire/Cold/Lightning display order.
+                    let order = ["Fire", "Cold", "Lightning"];
+                    pf.elemental_types.push(label.to_string());
+                    pf.elemental_types.sort_by_key(|t|
+                        order.iter().position(|o| o == t).unwrap_or(3));
+                }
+            }
+            *dirty = true;
+            *editing = true;
+        }
+    }
+    ui.add_space(4.0);
 }
 /// Explicit modifier rows shared by the normal panel and the
 /// expanded waystone mods scroll area, one renderer both ways.

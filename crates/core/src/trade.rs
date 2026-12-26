@@ -1831,6 +1831,29 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     if !stat_filters.is_empty() {
         query["stats"][0]["filters"] = json!(stat_filters);
     }
+    // EE2 Elemental DPS chips (Miracle Fang, Leonardo
+    // 2026-12-26): Fire + Lightning selected adds a NOT
+    // group excluding flat Cold Damage, Any excludes
+    // nothing. Right-click type-only keeps the NOT group
+    // while the edps number itself stays out. Base item
+    // mode never carries the restriction.
+    if !base_mode {
+        if let (Some(idx), Some(edps)) = (stats,
+            item.property_filters.iter().find(|p| p.key == "edps")) {
+            if (edps.enabled || edps.elemental_type_only)
+                && !edps.elemental_any
+                && !edps.elemental_types.is_empty()
+                && edps.elemental_types.len() < 3 {
+                let not_filters = idx.elemental_damage_not_filters(
+                    &edps.elemental_types);
+                if !not_filters.is_empty() {
+                    let and_group = query["stats"][0].clone();
+                    query["stats"] = json!([and_group,
+                        { "type": "not", "filters": not_filters }]);
+                }
+            }
+        }
+    }
     (json!({ "query": query, "sort": { "price": "asc" } }), unmapped)
 }
 
@@ -3114,6 +3137,59 @@ mod waystone_currency_tests {
         assert_eq!(eq["pdps"]["min"],118.0,"{body}");
         assert!(eq["aps"].is_null() && eq["crit"].is_null(),
             "APS/Crit rows start unchecked {body}");
+    }
+    #[test] fn elemental_dps_chips_search_not_group_like_ee2() {
+        // Miracle Fang (Leonardo 2026-12-26): EE2 Total DPS
+        // 197 min 177, Elemental DPS 134 min 121, chips
+        // Any/Fire/Lightning with Fire + Lightning selected.
+        // The search carries dps/edps equipment mins plus a
+        // NOT group excluding flat Cold Damage; Any drops it.
+        let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"explicit","entries":[
+                {"id":"explicit.cold","text":"Adds # to # Cold Damage","type":"explicit"},
+                {"id":"explicit.fire","text":"Adds # to # Fire Damage","type":"explicit"},
+                {"id":"explicit.lightning","text":"Adds # to # Lightning Damage","type":"explicit"}]},
+            {"id":"implicit","entries":[
+                {"id":"implicit.cold","text":"Adds # to # Cold Damage","type":"implicit"}]},
+            {"id":"rune","entries":[
+                {"id":"rune.cold","text":"Adds # to # Cold Damage","type":"augment"}]}]}));
+        let mut dagger=parse_item("Item Class: Daggers\nRarity: Rare\nMiracle Fang\nCinquedea\n--------\nPhysical Damage: 15-45 (augmented)\nElemental Damage: 32-51 (fire), 1-70 (lightning) (augmented)\nCritical Hit Chance: 15.00%\nAttacks per Second: 1.75\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 5) }\nAdds 1 to 70 Lightning Damage\n{ Prefix Modifier (Tier: 5) }\nAdds 32 to 51 Fire Damage");
+        let (body,_)=search_body_with_stats(&dagger,Some(&idx));
+        let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
+        assert_eq!(eq["dps"]["min"],177.0,"{body}");
+        assert_eq!(eq["edps"]["min"],121.0,"{body}");
+        let groups=body["query"]["stats"].as_array().unwrap();
+        assert_eq!(groups.len(),2,"{body}");
+        assert_eq!(groups[1]["type"],"not","{body}");
+        let not_ids:Vec<&str>=groups[1]["filters"].as_array().unwrap()
+            .iter().map(|f|f["id"].as_str().unwrap()).collect();
+        assert_eq!(not_ids,vec!["explicit.cold","implicit.cold","rune.cold"],
+            "{body}");
+        // Any: no restriction group at all.
+        for pf in &mut dagger.property_filters {
+            if pf.key=="edps" { pf.elemental_any=true; }
+        }
+        let (body,_)=search_body_with_stats(&dagger,Some(&idx));
+        assert_eq!(body["query"]["stats"].as_array().unwrap().len(),1,
+            "{body}");
+        // Right-click type-only: NOT stays, edps number goes.
+        for pf in &mut dagger.property_filters {
+            if pf.key=="edps" {
+                pf.elemental_any=false;
+                pf.elemental_types=vec!["Lightning".into()];
+                pf.enabled=false;
+                pf.elemental_type_only=true;
+            }
+        }
+        let (body,_)=search_body_with_stats(&dagger,Some(&idx));
+        let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
+        assert!(eq["edps"].is_null(),"{body}");
+        let groups=body["query"]["stats"].as_array().unwrap();
+        assert_eq!(groups[1]["type"],"not","{body}");
+        let not_ids:Vec<&str>=groups[1]["filters"].as_array().unwrap()
+            .iter().map(|f|f["id"].as_str().unwrap()).collect();
+        assert!(not_ids.contains(&"explicit.fire")
+            && not_ids.contains(&"explicit.cold"),"{body}");
     }
     #[test] fn unidentified_tier_exact_base_like_ee2() {
         // Leonardo Obsidian Dagger: EE2 exact base, Magic,
