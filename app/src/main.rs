@@ -4130,6 +4130,35 @@ impl App {
             // Runes live as circles beside Sockets in the
             // header label row now, no name row here pushing
             // the price list down (Leonardo approved).
+            // First modifier row gets a little space below
+            // its hr divider, mods read glued to it otherwise
+            // (Leonardo 2026-12-26). Whichever row renders
+            // first consumes the gap, the rest stay compact.
+            let mut first_mod_row = true;
+            macro_rules! first_mod_gap {
+                () => {{
+                    let gap = if first_mod_row {
+                        d::FIRST_MOD_TOP_GAP } else { 0.0 };
+                    first_mod_row = false;
+                    gap
+                }};
+            }
+            // Anointment first: Allocates notable leads the
+            // modifier list, before pseudo and property rows
+            // (Leonardo 2026-12-26, Woe Beads screenshot had it
+            // third behind two pseudo rows). explicit_mod_rows
+            // skips it so it never renders twice.
+            let allocates: Vec<usize> = item_edit.modifiers.iter()
+                .enumerate()
+                .filter(|(_, m)| m.name.starts_with("Allocates "))
+                .map(|(i, _)| i).collect();
+            for idx in allocates {
+                let texes: Vec<&egui::TextureHandle> = self.origin_icons
+                    .get(Origin::Enchant.label()).into_iter().collect();
+                let gap = first_mod_gap!();
+                mod_row(ui, total, &mut item_edit.modifiers[idx],
+                    &mut dirty, &mut editing_filter, &texes, None, gap);
+            }
             // Granted skill differential row: always starts
             // unchecked, checking searches exact skill and level.
             // Search appears on edit and hover searches.
@@ -4150,7 +4179,8 @@ impl App {
                         .filter(|(for_skill, _)| for_skill == &skill)
                         .map(|(_, tex)| tex).into_iter().collect();
                     mod_row(ui, total, &mut gm, &mut dirty,
-                        &mut editing_filter, &texes, None);
+                        &mut editing_filter, &texes, None,
+                        first_mod_gap!());
                     item_edit.grants_skill_enabled = gm.enabled;
                 }
             }
@@ -4205,7 +4235,7 @@ impl App {
                 } else { None };
                 let chip_clicked = mod_row(ui, total,
                     &mut pm, &mut dirty, &mut editing_filter, &[],
-                    elemental);
+                    elemental, first_mod_gap!());
                 // A chip click already set enabled/type-only
                 // on pf; syncing the checkbox over it would
                 // undo right-click type-only and re-enable.
@@ -4235,7 +4265,7 @@ impl App {
                     min: Some(item_edit.pseudo_resistance_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None);
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
                 item_edit.pseudo_resistance_enabled = pm.enabled;
                 item_edit.pseudo_resistance_min = pm.min;
             }
@@ -4254,7 +4284,7 @@ impl App {
                     min: Some(item_edit.pseudo_mana_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None);
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
                 item_edit.pseudo_mana_enabled = pm.enabled;
                 item_edit.pseudo_mana_min = pm.min;
             }
@@ -4273,7 +4303,7 @@ impl App {
                     min: Some(item_edit.pseudo_es_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None);
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
                 item_edit.pseudo_es_enabled = pm.enabled;
                 item_edit.pseudo_es_min = pm.min;
             }
@@ -4292,7 +4322,7 @@ impl App {
                     min: Some(item_edit.pseudo_life_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None);
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
                 item_edit.pseudo_life_enabled = pm.enabled;
                 item_edit.pseudo_life_min = pm.min;
             }
@@ -4323,7 +4353,8 @@ impl App {
                         affix: Some("Pseudo".into()), range: None,
                         socketable: None, essence: None };
                     mod_row(ui, total, &mut pm, &mut dirty,
-                        &mut editing_filter, &[], None);
+                        &mut editing_filter, &[], None,
+                        first_mod_gap!());
                     match attribute {
                         "Strength" => {
                             item_edit.pseudo_strength_enabled = pm.enabled;
@@ -4369,7 +4400,7 @@ impl App {
                                     pseudo_arg, pseudo_mana_arg, pseudo_es_arg, pseudo_life_arg,
                                     &mut dirty, &mut editing_filter,
                                     &self.socketable_icons, &self.essence_icons,
-                                    &self.origin_icons);
+                                    &self.origin_icons, &mut first_mod_row);
                             });
                     }
                 }
@@ -4378,7 +4409,7 @@ impl App {
                     pseudo_arg, pseudo_mana_arg, pseudo_es_arg, pseudo_life_arg,
                     &mut dirty, &mut editing_filter,
                     &self.socketable_icons, &self.essence_icons,
-                    &self.origin_icons);
+                    &self.origin_icons, &mut first_mod_row);
             }
             if item_edit.base_item_enabled
                 && trade::base_empty_modifier(&item_edit).is_some() {
@@ -5498,6 +5529,18 @@ fn xbold(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
 fn numbers_font(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name(d::FONT_NUMBERS.into()))
 }
+/// Optical center shift for Cinzel digits beside Alegreya SC
+/// letters (Leonardo 2026-12-26: mod text and its numbers, and
+/// the tier T and digit, did not read centered on each other).
+/// Baseline alignment leaves the taller Cinzel digit sitting
+/// high: measured in the real egui layout, digit glyph centers
+/// landed 1.5 to 3px above the letter centers at overlay
+/// sizes. The shift is applied through line_height plus
+/// valign Center in the mixed jobs below, which moves only
+/// the digit sections down by this much.
+fn number_center_shift(letter_size: f32, number_size: f32) -> f32 {
+    (0.75 * letter_size - 0.60 * number_size).max(0.0)
+}
 /// Mixed text with Cinzel numbers: listing age digits read
 /// as the old style to Leonardo (2026-12-26), so numeric
 /// runs get their own explicit Cinzel section instead of
@@ -5535,7 +5578,9 @@ fn mixed_number_job_sized(text: &str, letter_font: egui::FontId,
             let value: String = chars[start..i].iter().collect();
             job.append(&value, 0.0, egui::TextFormat {
                 font_id: numbers_font(number_size), color,
-                line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+                line_height: Some(size * d::LINE_HEIGHT_NORMAL
+                    - 2.0 * number_center_shift(size, number_size)),
+                valign: egui::Align::Center,
                 extra_letter_spacing: letter_spacing,
                 ..Default::default() });
         } else {
@@ -5550,6 +5595,7 @@ fn mixed_number_job_sized(text: &str, letter_font: egui::FontId,
             job.append(&rest, 0.0, egui::TextFormat {
                 font_id: letter_font.clone(), color,
                 line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+                valign: egui::Align::Center,
                 extra_letter_spacing: letter_spacing,
                 ..Default::default() });
         }
@@ -5968,7 +6014,9 @@ fn mod_line_job_sized(line: &str, value_color: egui::Color32,
             let number_size = size * d::MOD_VAL_SIZE / d::MOD_FONT_SIZE;
             job.append(&value, 0.0, egui::TextFormat {
                 font_id: numbers_font(number_size), color: value_color,
-                line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+                line_height: Some(size * d::LINE_HEIGHT_NORMAL
+                    - 2.0 * number_center_shift(size, number_size)),
+                valign: egui::Align::Center,
                 extra_letter_spacing: size * d::LETTER_SPACING_EM,
                 ..Default::default() });
         } else {
@@ -5983,6 +6031,7 @@ fn mod_line_job_sized(line: &str, value_color: egui::Color32,
             job.append(&text, 0.0, egui::TextFormat {
                 font_id: inter(size), color: rest_color,
                 line_height: Some(size * d::LINE_HEIGHT_NORMAL),
+                valign: egui::Align::Center,
                 extra_letter_spacing: size * d::LETTER_SPACING_EM,
                 ..Default::default() });
         }
@@ -6183,7 +6232,8 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                      editing_filter: &mut bool,
                      socketable_icons: &std::collections::HashMap<String, egui::TextureHandle>,
                      essence_icons: &std::collections::HashMap<String, egui::TextureHandle>,
-                     origin_icons: &std::collections::HashMap<String, egui::TextureHandle>) {
+                     origin_icons: &std::collections::HashMap<String, egui::TextureHandle>,
+                     first_mod_row: &mut bool) {
     let hide_tablet_implicit = vaal_core::trade::is_tablet(item_edit);
     let property_filters = item_edit.property_filters.clone();
     let pseudo_tab = !item_edit.base_item_enabled
@@ -6191,6 +6241,8 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
     let visible: Vec<usize> = item_edit.modifiers.iter().enumerate()
         .filter(|(_, m)| m.socketable.is_none()
             && !m.has_origin(&Origin::Rune))
+        // Allocates renders first in the panel, never again here.
+        .filter(|(_, m)| !m.name.starts_with("Allocates "))
         .filter(|(_, m)| !vaal_core::parser::is_property_component(
             m, &property_filters))
         .filter(|(_, m)| !(hide_tablet_implicit
@@ -6253,7 +6305,9 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                     } else { origin_icons.get(o.label()) }
                 }).collect(),
             };
-            mod_row(ui, total, m, dirty, editing_filter, &texes, None);
+            let gap = if *first_mod_row {
+                *first_mod_row = false; d::FIRST_MOD_TOP_GAP } else { 0.0 };
+            mod_row(ui, total, m, dirty, editing_filter, &texes, None, gap);
             continue;
         }
         let mut combined = item_edit.modifiers[i].clone();
@@ -6275,8 +6329,10 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
         combined.affix = Some(format!("Explicit x{}", group.len()));
         let before_min = combined.min;
         let before_max = combined.max;
+        let gap = if *first_mod_row {
+            *first_mod_row = false; d::FIRST_MOD_TOP_GAP } else { 0.0 };
         mod_row(ui, total, &mut combined, dirty,
-            editing_filter, &[], None);
+            editing_filter, &[], None, gap);
         for &j in &group {
             item_edit.modifiers[j].enabled = combined.enabled;
         }
@@ -6306,11 +6362,15 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
            m: &mut vaal_core::parser::Modifier, dirty: &mut bool,
            editing: &mut bool,
            origin_texes: &[&egui::TextureHandle],
-           mut elemental: Option<&mut vaal_core::parser::PropertyFilter>)
+           mut elemental: Option<&mut vaal_core::parser::PropertyFilter>,
+           extra_top: f32)
            -> bool {
     let mut elemental_clicked = false;
     ui.add_space(d::MOD_PADDING_Y);
-    let row_top = ui.cursor().top();
+    // The hr sits at the row top; extra_top (first row only)
+    // pushes the mod content below it without moving the hr.
+    let hr_y = ui.cursor().top() - d::MOD_PADDING_Y + 0.5;
+    if extra_top > 0.0 { ui.add_space(extra_top); }
     let mut row_left = ui.cursor().left();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -6560,7 +6620,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
     ui.add_space(d::MOD_PADDING_Y);
     ui.painter().hline(
         egui::Rangef::new(row_left, row_left + total - d::PANEL_PADDING_X * 2.0),
-        row_top - d::MOD_PADDING_Y + 0.5,
+        hr_y,
         egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
     elemental_clicked
 }
@@ -9960,6 +10020,57 @@ mod embedded_icon_tests {
             < vaal_core::design::MOD_FONT_SIZE);
     }
 
+
+    #[test] fn cinzel_digits_center_on_alegreya_letters() {
+        // Leonardo 2026-12-26: mod text and its numbers read
+        // off-center from each other, and so did the tier T
+        // and its digit. Baseline alignment left the taller
+        // Cinzel digit glyph centers 1.5 to 3px above the
+        // Alegreya SC letter centers in the real egui layout.
+        // Mixed jobs now shift digit sections down optically;
+        // glyph centers must land within a pixel of each other.
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let center = |g: &egui::Galley, digit: bool| {
+            let glyphs: Vec<f32> = g.rows[0].glyphs.iter()
+                .filter(|gl| !gl.chr.is_whitespace()
+                    && gl.chr.is_ascii_digit() == digit
+                    && gl.chr != '%')
+                .map(|gl| gl.pos.y + gl.uv_rect.offset.y
+                    + gl.uv_rect.size.y / 2.0)
+                .collect();
+            glyphs.iter().sum::<f32>() / glyphs.len() as f32
+        };
+        ctx.fonts(|fonts| {
+            for (label, job) in [
+                ("mod", super::mod_line_job_sized(
+                    "62% total Elemental Resistance",
+                    egui::Color32::WHITE, egui::Color32::WHITE, 13.0)),
+                ("tier", super::mixed_number_job("T1",
+                    super::inter_bold(11.0), egui::Color32::WHITE, 0.0)),
+                ("age", super::mixed_number_job_sized("22h  ago",
+                    super::inter_bold(11.5), egui::Color32::WHITE,
+                    0.0, 10.0)),
+            ] {
+                let g = fonts.layout_job(job);
+                let diff = (center(&g, true) - center(&g, false)).abs();
+                assert!(diff <= 1.0,
+                    "{label} digit center off letter center by {diff}");
+            }
+        });
+        // Allocates leads the modifier list and the first row
+        // breathes below its hr (Leonardo 2026-12-26).
+        let src = include_str!("main.rs");
+        let allocates = src.find("Anointment first: Allocates notable")
+            .expect("allocates first block");
+        let pseudo = src.find("EE2 pseudo row replaces")
+            .expect("pseudo row");
+        assert!(allocates < pseudo);
+        assert!(src.contains(
+            ".filter(|(_, m)| !m.name.starts_with(\"Allocates \"))"));
+        assert!(vaal_core::design::FIRST_MOD_TOP_GAP > 0.0);
+    }
     #[test] fn chat_macro_is_one_batch_with_no_pauses() {
         // Regression for Leonardo watching F5 open the chat
         // while Exiled Exchange never shows it: any pause

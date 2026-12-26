@@ -283,6 +283,10 @@ pub const MOD_GRID_GAP: f32 = 6.0;
 /// Fixed roomy tier column, long mod names never squeeze T1.
 pub const MOD_TIER_COL: f32 = 0.0;
 pub const MOD_PADDING_Y: f32 = 1.5;
+/// Extra breathing room below the first modifier hr, so the
+/// first mod is not glued to the divider (Leonardo
+/// 2026-12-26). First row only, listings move down just this.
+pub const FIRST_MOD_TOP_GAP: f32 = 6.0;
 /// Light margin-bottom between modifier items (Leonardo v0.1.15),
 /// on top of the row padding, so mods breathe without gaps.
 pub const MOD_MARGIN_BOTTOM: f32 = 0.0;
