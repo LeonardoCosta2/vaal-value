@@ -681,43 +681,17 @@ static LAST_CTRL_D_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 static CTRL_D_CURSOR_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
 static CTRL_D_CURSOR_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static CTRL_D_CURSOR_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Merchant/stash left panel open at the Ctrl+D press, sampled
-/// from the screen before our overlay shows. Cursor side alone
-/// opened beside the inventory while the merchant was open and
-/// the item sat in the inventory (Leonardo 2026-12-25, log
-/// cursor x=1823, chosen x=1074). Panel open wins: overlay
-/// beside the left panel like EE2.
-static CTRL_D_LEFT_PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
 fn capture_ctrl_d_cursor() {
     use std::sync::atomic::Ordering;
-    use std::ffi::c_void;
-    #[repr(C)] #[derive(Default, Clone, Copy)]
-    struct WinRect { left: i32, top: i32, right: i32, bottom: i32 }
     #[link(name = "user32")]
-    extern "system" {
-        fn GetCursorPos(pt: *mut [i32; 2]) -> i32;
-        fn GetForegroundWindow() -> *mut c_void;
-        fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
-        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
-        fn ReleaseDC(hwnd: *mut c_void, dc: *mut c_void) -> i32;
-    }
-    #[link(name = "gdi32")]
-    extern "system" {
-        fn CreateCompatibleDC(dc: *mut c_void) -> *mut c_void;
-        fn CreateCompatibleBitmap(dc: *mut c_void, w: i32, h: i32) -> *mut c_void;
-        fn SelectObject(dc: *mut c_void, obj: *mut c_void) -> *mut c_void;
-        fn StretchBlt(dst: *mut c_void, dx: i32, dy: i32, dw: i32, dh: i32,
-                      src: *mut c_void, sx: i32, sy: i32, sw: i32, sh: i32,
-                      rop: u32) -> i32;
-        fn SetStretchBltMode(dc: *mut c_void, mode: i32) -> i32;
-        fn GetDIBits(dc: *mut c_void, bmp: *mut c_void, start: u32, lines: u32,
-                     bits: *mut c_void, info: *mut c_void, usage: u32) -> i32;
-        fn DeleteObject(obj: *mut c_void) -> i32;
-        fn DeleteDC(dc: *mut c_void) -> i32;
-    }
-    let started = std::time::Instant::now();
-    CTRL_D_LEFT_PANEL.store(false, Ordering::SeqCst);
+    extern "system" { fn GetCursorPos(pt: *mut [i32; 2]) -> i32; }
+    // Item side decides (Leonardo 2026-12-25): even with the
+    // merchant/stash open, an item hovered there opens the
+    // overlay beside that panel and an item hovered in the
+    // inventory opens it beside the inventory. No screen
+    // sampling for panel state, it only slowed Ctrl+D and
+    // forced the merchant side for inventory items.
     let mut pt = [0i32; 2];
     if unsafe { GetCursorPos(&mut pt) } != 0 {
         CTRL_D_CURSOR_X.store(pt[0], Ordering::SeqCst);
@@ -725,78 +699,6 @@ fn capture_ctrl_d_cursor() {
         CTRL_D_CURSOR_MS.store(now_ms(), Ordering::SeqCst);
         log(&format!("ctrl+d cursor captured at press: {},{}", pt[0], pt[1]));
     }
-    // Sample the left panel title plaque and body from the
-    // foreground game window, before the overlay covers the
-    // middle. NEVER GetPixel in a loop: 416 calls took ~4s on
-    // Leonardo's PC (log 2026-12-25 01:23:15Z press, 01:23:19Z
-    // panel result), so Ctrl+D felt stuck, the panel state was
-    // stale by show time and the side looked inverted, and the
-    // captured cursor expired so the live cursor on the other
-    // monitor took over. StretchBlt downscales each region in
-    // one GDI call, GetDIBits reads the tiny bitmap back.
-    // Only sample when PoE2 is foreground: sampling another
-    // app's window on the second monitor is never a panel.
-    let (exe, title, pid) = foreground_snapshot();
-    let in_poe = hotkeys::classify_foreground(exe.as_deref(), title.as_deref(),
-        pid, std::process::id()) == hotkeys::Foreground::Poe2;
-    let mut left_panel = false;
-    if in_poe { unsafe {
-        let fg = GetForegroundWindow();
-        let mut rect = WinRect::default();
-        if !fg.is_null() && GetWindowRect(fg, &mut rect) != 0 {
-            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-            if w >= 1000 && h >= 600 {
-                let screen = GetDC(std::ptr::null_mut());
-                if !screen.is_null() {
-                    // Downscale one screen region to ow x oh RGB.
-                    let sample = |fx0: f64, fx1: f64, fy0: f64, fy1: f64,
-                                  ow: i32, oh: i32| -> Vec<(u8, u8, u8)> {
-                        let sx = rect.left + (fx0 * w as f64) as i32;
-                        let sy = rect.top + (fy0 * h as f64) as i32;
-                        let sw = ((fx1 - fx0) * w as f64) as i32;
-                        let sh = ((fy1 - fy0) * h as f64) as i32;
-                        let dc = CreateCompatibleDC(screen);
-                        if dc.is_null() { return Vec::new(); }
-                        let bmp = CreateCompatibleBitmap(screen, ow, oh);
-                        if bmp.is_null() { DeleteDC(dc); return Vec::new(); }
-                        let old = SelectObject(dc, bmp);
-                        SetStretchBltMode(dc, 4); // HALFTONE
-                        let ok = StretchBlt(dc, 0, 0, ow, oh,
-                            screen, sx, sy, sw, sh, 0x00CC0020); // SRCCOPY
-                        let mut out = Vec::new();
-                        if ok != 0 {
-                            // BITMAPINFOHEADER, 32bpp top-down.
-                            let mut info = [0u8; 40];
-                            info[0..4].copy_from_slice(&40u32.to_le_bytes());
-                            info[4..8].copy_from_slice(&ow.to_le_bytes());
-                            info[8..12].copy_from_slice(&(-oh).to_le_bytes());
-                            info[12..14].copy_from_slice(&1u16.to_le_bytes());
-                            info[14..16].copy_from_slice(&32u16.to_le_bytes());
-                            let mut bits = vec![0u8; (ow * oh * 4) as usize];
-                            let lines = GetDIBits(dc, bmp, 0, oh as u32,
-                                bits.as_mut_ptr() as *mut c_void,
-                                info.as_mut_ptr() as *mut c_void, 0);
-                            if lines != 0 {
-                                out = bits.chunks_exact(4)
-                                    .map(|px| (px[2], px[1], px[0])).collect();
-                            }
-                        }
-                        SelectObject(dc, old);
-                        DeleteObject(bmp);
-                        DeleteDC(dc);
-                        out
-                    };
-                    let title = sample(0.05, 0.30, 0.03, 0.07, 32, 5);
-                    let body = sample(0.01, 0.33, 0.10, 0.90, 16, 16);
-                    left_panel = vaal_core::overlay::left_panel_open(&title, &body);
-                    ReleaseDC(std::ptr::null_mut(), screen);
-                }
-            }
-        }
-    } }
-    CTRL_D_LEFT_PANEL.store(left_panel, Ordering::SeqCst);
-    log(&format!("ctrl+d left panel open at press: {left_panel} in_poe={in_poe} sample_ms={}",
-        started.elapsed().as_millis()));
 }
 #[cfg(not(windows))]
 fn capture_ctrl_d_cursor() {}
@@ -7812,18 +7714,12 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         // press, never the live cursor after the copy delay.
         // Settings, expedition, pin and toast keep their fixed
         // spot wherever the cursor is.
-        // Merchant/stash open on the left wins over cursor
-        // side: item in the inventory with the merchant open
-        // still opens beside the merchant, like EE2 (Leonardo
-        // 2026-12-25). Sentinel cursor just inside the left
-        // half selects the left-panel position.
-        let left_panel = reason == "ctrl+d after copy"
-            && CTRL_D_LEFT_PANEL.load(Ordering::SeqCst);
+        // Item side decides even with merchant/stash open
+        // (Leonardo 2026-12-25): cursor captured at the press
+        // over the merchant/stash opens beside that panel,
+        // over the inventory opens beside the inventory.
         let pos_cursor = if reason == "ctrl+d after copy" {
-            if left_panel {
-                anchor.map(|a| (a.left + 1, a.top + 1))
-                    .or_else(|| ctrl_d_cursor())
-            } else { ctrl_d_cursor() }
+            ctrl_d_cursor()
         } else { None };
         let (mut x, mut y) = if logical_size == TOAST_SIZE {
             // Bottom center of the work area (Leonardo).
@@ -7848,7 +7744,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
                 x = cur.left; y = cur.top;
             }
         }
-        log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} pos_cursor={pos_cursor:?} left_panel={left_panel} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} centered_settings={}",
+        log(&format!("win32 show ({reason}): poe_rect={} cursor={cursor:?} pos_cursor={pos_cursor:?} monitor_work={},{},{},{} dpi={dpi} chosen_rect={x},{y},{},{} centered_settings={}",
             if have_fg { format!("{},{},{},{}", fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom) }
             else { "none".into() },
             work.left, work.top, work.right, work.bottom, x + w, y + h,
@@ -9326,18 +9222,17 @@ mod embedded_icon_tests {
             < run.find("copy_hovered_item()").unwrap());
         assert!(!src.contains(concat!("ctrl_d_cursor()", ".or(cursor)")));
         // Slow/inverted/other-monitor (Leonardo 2026-12-25):
-        // GetPixel loop took ~4s, any large foreground window
-        // became the anchor. StretchBlt sample, PoE-only anchor.
+        // screen sampling slowed Ctrl+D and any large
+        // foreground window became the anchor. No sampling,
+        // PoE-only anchor.
         assert!(!src.contains(concat!("fn Get", "Pixel")));
-        assert!(src.contains("StretchBlt"));
-        assert!(src.contains("sample_ms="));
+        assert!(!src.contains(concat!("Stretch", "Blt")));
         assert!(src.contains("fg_is_poe"));
         assert!(src.contains("pos_cursor={pos_cursor:?}"));
-        // Merchant open, item in inventory: panel detection at
-        // press wins over cursor side (Leonardo 2026-12-25).
-        assert!(src.contains("left_panel_open(&title, &body)"));
-        assert!(src.contains("CTRL_D_LEFT_PANEL.load"));
-        assert!(src.contains("left_panel={left_panel}"));
+        // Item side decides even with merchant/stash open
+        // (Leonardo 2026-12-25): no panel-open override.
+        assert!(!src.contains(concat!("CTRL_D_LEFT", "_PANEL")));
+        assert!(src.contains("Item side decides even with merchant/stash open"));
     }
 
     #[test] fn close_clears_overlay_drawing_before_next_item() {
