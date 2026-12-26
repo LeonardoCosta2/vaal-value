@@ -178,6 +178,16 @@ pub struct Item {
     /// explicit flat Life alone matched 1).
     #[serde(default = "default_true")] pub pseudo_life_enabled: bool,
     #[serde(default)] pub pseudo_life_min: Option<f64>,
+    /// EE2 pseudo total Strength/Dexterity/Intelligence rows
+    /// (Bramble Strike: 32 total Dexterity min 31, unchecked;
+    /// Grim Keep Intelligence and Eagle Barrier Strength the
+    /// same). Components hide behind the pseudo row.
+    #[serde(default)] pub pseudo_strength_enabled: bool,
+    #[serde(default)] pub pseudo_strength_min: Option<f64>,
+    #[serde(default)] pub pseudo_dexterity_enabled: bool,
+    #[serde(default)] pub pseudo_dexterity_min: Option<f64>,
+    #[serde(default)] pub pseudo_intelligence_enabled: bool,
+    #[serde(default)] pub pseudo_intelligence_min: Option<f64>,
     /// User-chosen minimum rune sockets (Any=None, else 0..=3),
     /// EE2 equipment_filters.total_augment_sockets. Any item that can
     /// carry sockets exposes the selector (Leonardo v0.1.38).
@@ -223,7 +233,11 @@ impl Default for Item {
         pseudo_resistance_enabled: true, pseudo_resistance_min: None,
         pseudo_mana_enabled: true, pseudo_mana_min: None,
         pseudo_es_enabled: true, pseudo_es_min: None,
-        pseudo_life_enabled: true, pseudo_life_min: None, socket_filter_min: None,
+        pseudo_life_enabled: true, pseudo_life_min: None,
+        pseudo_strength_enabled: false, pseudo_strength_min: None,
+        pseudo_dexterity_enabled: false, pseudo_dexterity_min: None,
+        pseudo_intelligence_enabled: false, pseudo_intelligence_min: None,
+        socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_origin: None, grants_skill_enabled: false,
         base_item_enabled: false, base_empty_side: None, waystone_tier: None, waystone_stats: Vec::new(),
         modifiers: Vec::new(), properties: Vec::new(), property_filters: Vec::new(),
@@ -1378,6 +1392,7 @@ pub fn parse_item(text: &str) -> Item {
     item
 }
 
+
 /// One component family of a property total: (flat value,
 /// flat tier-low sum, increased value, increased tier-low
 /// sum). EE2 calc-q20 recomputes the total with every
@@ -1688,6 +1703,9 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         item.pseudo_mana_enabled = false;
         item.pseudo_es_enabled = false;
         item.pseudo_life_enabled = false;
+        item.pseudo_strength_enabled = false;
+        item.pseudo_dexterity_enabled = false;
+        item.pseudo_intelligence_enabled = false;
         return;
     }
     for m in &mut item.modifiers { m.enabled = false; }
@@ -1695,6 +1713,9 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
     item.pseudo_mana_enabled = false;
     item.pseudo_es_enabled = false;
     item.pseudo_life_enabled = true;
+    item.pseudo_strength_enabled = false;
+    item.pseudo_dexterity_enabled = false;
+    item.pseudo_intelligence_enabled = false;
 }
 
 /// True when the overlay shows filter checkboxes for this item,

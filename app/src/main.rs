@@ -3990,6 +3990,47 @@ impl App {
                 item_edit.pseudo_life_enabled = pm.enabled;
                 item_edit.pseudo_life_min = pm.min;
             }
+            // EE2 pseudo total attribute rows, unchecked on
+            // entry: Bramble Strike 32 total Dexterity min 31,
+            // Grim Keep Intelligence, Eagle Barrier Strength.
+            // Components hide behind the pseudo row below.
+            if !is_unique && !item_edit.base_item_enabled {
+                for attribute in ["Strength", "Dexterity", "Intelligence"] {
+                    let Some((total_attr, default_min)) =
+                        vaal_core::stats::pseudo_attribute(
+                            &item_edit.modifiers, attribute) else { continue };
+                    let (enabled, min) = match attribute {
+                        "Strength" => (item_edit.pseudo_strength_enabled,
+                            item_edit.pseudo_strength_min),
+                        "Dexterity" => (item_edit.pseudo_dexterity_enabled,
+                            item_edit.pseudo_dexterity_min),
+                        _ => (item_edit.pseudo_intelligence_enabled,
+                            item_edit.pseudo_intelligence_min),
+                    };
+                    let mut pm = vaal_core::parser::Modifier {
+                        raw: format!("{total_attr:.0} total to {attribute}"),
+                        value: Some(total_attr),
+                        name: format!("{total_attr:.0} total to {attribute}"),
+                        origin: Origin::Unknown, origins: vec![], group: 0,
+                        tier: None, enabled,
+                        min: Some(min.unwrap_or(default_min)), max: None,
+                        affix: Some("Pseudo".into()), range: None,
+                        socketable: None, essence: None };
+                    mod_row(ui, total - 10.0, &mut pm, &mut dirty,
+                        &mut editing_filter, &[], None);
+                    match attribute {
+                        "Strength" => {
+                            item_edit.pseudo_strength_enabled = pm.enabled;
+                            item_edit.pseudo_strength_min = pm.min; }
+                        "Dexterity" => {
+                            item_edit.pseudo_dexterity_enabled = pm.enabled;
+                            item_edit.pseudo_dexterity_min = pm.min; }
+                        _ => {
+                            item_edit.pseudo_intelligence_enabled = pm.enabled;
+                            item_edit.pseudo_intelligence_min = pm.min; }
+                    }
+                }
+            }
             let pseudo_arg = pseudo.filter(|_| item_edit.pseudo_resistance_enabled);
             let pseudo_mana_arg = pseudo_mana.filter(|_| item_edit.pseudo_mana_enabled);
             let pseudo_es_arg = pseudo_es.filter(|_| item_edit.pseudo_es_enabled);
@@ -5729,42 +5770,116 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                      socketable_icons: &std::collections::HashMap<String, egui::TextureHandle>,
                      essence_icons: &std::collections::HashMap<String, egui::TextureHandle>,
                      origin_icons: &std::collections::HashMap<String, egui::TextureHandle>) {
-    // Tablet implicit is base identity, hidden like EE2's
-    // 5-stat list; uses remaining pseudo row stays.
     let hide_tablet_implicit = vaal_core::trade::is_tablet(item_edit);
-    // Property component mods (increased Armour, flat ES,
-    // increased Physical Damage...) hide behind their total
-    // row, like EE2 removeUsedStats.
     let property_filters = item_edit.property_filters.clone();
-    for m in item_edit.modifiers.iter_mut()
-        .filter(|m| m.socketable.is_none() && !m.has_origin(&Origin::Rune))
-        .filter(|m| !vaal_core::parser::is_property_component(m, &property_filters))
-        .filter(|m| !(hide_tablet_implicit
+    let pseudo_tab = !item_edit.base_item_enabled
+        && item_edit.rarity != "Unique";
+    let visible: Vec<usize> = item_edit.modifiers.iter().enumerate()
+        .filter(|(_, m)| m.socketable.is_none()
+            && !m.has_origin(&Origin::Rune))
+        .filter(|(_, m)| !vaal_core::parser::is_property_component(
+            m, &property_filters))
+        .filter(|(_, m)| !(hide_tablet_implicit
             && m.has_origin(&Origin::Implicit)))
-        .filter(|m| pseudo.is_none()
+        .filter(|(_, m)| pseudo.is_none()
             || !vaal_core::stats::is_elemental_resistance(m))
-        .filter(|m| pseudo_mana.is_none()
+        .filter(|(_, m)| pseudo_mana.is_none()
             || !vaal_core::stats::is_flat_mana(m))
-        .filter(|m| pseudo_es.is_none()
+        .filter(|(_, m)| pseudo_es.is_none()
             || !vaal_core::stats::is_increased_max_es(m))
-        .filter(|m| pseudo_life.is_none()
-            || !vaal_core::stats::is_flat_life(m)) {
-        // Named socketable: its own icon only. Generic rune art
-        // is only for unnamed rune mods. Every origin icon side
-        // by side: desecrated bone + Fracturing Orb when a mod
-        // is both (Woe Beads).
-        let texes: Vec<&egui::TextureHandle> = match &m.socketable {
-            Some(name) => socketable_icons
-                .get(&socketables::canonical_socketable_name(name))
-                .into_iter().collect(),
-            None => m.all_origins().iter().filter_map(|o| {
-                if *o == Origin::Essence {
-                    m.essence.as_ref().and_then(|e| essence_icons.get(e))
-                        .or_else(|| origin_icons.get(o.label()))
-                } else { origin_icons.get(o.label()) }
-            }).collect(),
-        };
-        mod_row(ui, total - 10.0, m, dirty, editing_filter, &texes, None);
+        .filter(|(_, m)| pseudo_life.is_none()
+            || !vaal_core::stats::is_flat_life(m))
+        .filter(|(_, m)| !pseudo_tab || !["Strength", "Dexterity",
+            "Intelligence"].iter().any(|a|
+                vaal_core::stats::is_attribute(m, a)))
+        .map(|(i, _)| i).collect();
+    // EE2 duplicate explicit total row: Bramble Strike +95
+    // and +49 Accuracy Rating read one 144 row, Explicit x2,
+    // Tier 1, min 129. Display grouping only, components
+    // stay separate underneath so Base item can still pick
+    // one prefix/suffix and property tier lows stay exact.
+    // Search already merges the same stat id mins.
+    fn template(name: &str) -> String {
+        let mut out = String::new();
+        let mut in_number = false;
+        for c in name.chars() {
+            if c.is_ascii_digit() {
+                if !in_number { out.push('#'); in_number = true; }
+            } else { in_number = false; out.push(c); }
+        }
+        out.to_lowercase()
+    }
+    let mut shown: Vec<usize> = Vec::new();
+    for &i in &visible {
+        if shown.contains(&i) { continue; }
+        let group: Vec<usize> = if pseudo_tab {
+            let first = &item_edit.modifiers[i];
+            if first.value.is_some() && first.essence.is_none()
+                && first.all_origins().len() == 1
+                && matches!(first.origin, Origin::Prefix | Origin::Suffix) {
+                visible.iter().copied().filter(|&j| {
+                    let m = &item_edit.modifiers[j];
+                    m.origin == first.origin && m.value.is_some()
+                        && m.essence.is_none()
+                        && template(&m.name) == template(&first.name)
+                }).collect()
+            } else { vec![i] }
+        } else { vec![i] };
+        shown.extend(group.iter().copied());
+        if group.len() == 1 {
+            let m = &mut item_edit.modifiers[i];
+            let texes: Vec<&egui::TextureHandle> = match &m.socketable {
+                Some(name) => socketable_icons
+                    .get(&socketables::canonical_socketable_name(name))
+                    .into_iter().collect(),
+                None => m.all_origins().iter().filter_map(|o| {
+                    if *o == Origin::Essence {
+                        m.essence.as_ref().and_then(|e| essence_icons.get(e))
+                            .or_else(|| origin_icons.get(o.label()))
+                    } else { origin_icons.get(o.label()) }
+                }).collect(),
+            };
+            mod_row(ui, total - 10.0, m, dirty, editing_filter, &texes, None);
+            continue;
+        }
+        let mut combined = item_edit.modifiers[i].clone();
+        let total_value: f64 = group.iter()
+            .filter_map(|&j| item_edit.modifiers[j].value).sum();
+        let old = format!("{:.0}", combined.value.unwrap_or(0.0));
+        combined.name = combined.name.replacen(
+            &old, &format!("{total_value:.0}"), 1);
+        combined.value = Some(total_value);
+        combined.min = group.iter()
+            .filter_map(|&j| item_edit.modifiers[j].min)
+            .reduce(|a, b| a + b);
+        combined.max = group.iter()
+            .filter_map(|&j| item_edit.modifiers[j].max)
+            .reduce(|a, b| a + b);
+        combined.tier = group.iter()
+            .filter_map(|&j| item_edit.modifiers[j].tier).min();
+        combined.range = None;
+        combined.affix = Some(format!("Explicit x{}", group.len()));
+        let before_min = combined.min;
+        let before_max = combined.max;
+        mod_row(ui, total - 10.0, &mut combined, dirty,
+            editing_filter, &[], None);
+        for &j in &group {
+            item_edit.modifiers[j].enabled = combined.enabled;
+        }
+        // Edited total min/max lands on the first component;
+        // search merges component mins back to the total.
+        if combined.min != before_min {
+            let rest: f64 = group[1..].iter()
+                .filter_map(|&j| item_edit.modifiers[j].min).sum();
+            item_edit.modifiers[i].min =
+                combined.min.map(|v| v - rest);
+        }
+        if combined.max != before_max {
+            let rest: f64 = group[1..].iter()
+                .filter_map(|&j| item_edit.modifiers[j].max).sum();
+            item_edit.modifiers[i].max =
+                combined.max.map(|v| v - rest);
+        }
     }
 }
 /// .mod grid 18px 1fr 52px 52px gap 8, padding 7/0, border-top,
@@ -5888,7 +6003,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 }
                 // Pseudo row is not a New mod: only its Pseudo
                 // label shows (Victory Tether screenshot).
-                let is_pseudo = m.affix.as_deref() == Some("Pseudo");
+                let is_pseudo = m.affix.as_deref() == Some("Pseudo")
+                    || m.affix.as_deref().is_some_and(|a|
+                        a.starts_with("Explicit x"));
                 if !is_pseudo {
                     for (i, o) in m.all_origins().iter().enumerate() {
                         if i > 0 { ui.label(txt(" \u{b7} ", d::ORIGIN_SIZE, col(d::ORIGIN_COLOR))); }

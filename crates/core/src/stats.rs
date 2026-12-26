@@ -158,6 +158,24 @@ pub fn is_increased_max_es(m: &Modifier) -> bool {
     m.name.contains("increased maximum Energy Shield")
         && !m.all_origins().contains(&Origin::Rune)
 }
+/// EE2 pseudo total attribute row: Strength, Dexterity and
+/// Intelligence always collapse to one total row, unchecked
+/// on entry (Bramble Strike 32 total Dexterity min 31).
+pub fn is_attribute(m: &Modifier, attribute: &str) -> bool {
+    m.name.contains(&format!("to {attribute}"))
+        && !m.all_origins().contains(&Origin::Rune)
+}
+pub fn pseudo_attribute(mods: &[Modifier], attribute: &str)
+    -> Option<(f64, f64)> {
+    let flat: Vec<&Modifier> = mods.iter()
+        .filter(|m| is_attribute(m, attribute)).collect();
+    if flat.is_empty() { return None; }
+    let total: f64 = flat.iter().filter_map(|m| m.value).sum();
+    if total <= 0.0 { return None; }
+    let tier_floor: f64 = flat.iter()
+        .filter_map(|m| m.range.map(|(lo, _)| lo)).sum();
+    Some((total, (total * 0.9).floor().max(tier_floor).min(total)))
+}
 pub fn pseudo_es(mods: &[Modifier]) -> Option<(f64, f64)> {
     let inc: Vec<&Modifier> = mods.iter()
         .filter(|m| is_increased_max_es(m)).collect();
@@ -382,7 +400,7 @@ impl StatIndex {
     }
     pub fn stat_filters_pseudo(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>) -> (Vec<Value>, Vec<String>) {
-        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, true, None, true, None, true, None, "")
+        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, true, None, true, None, true, None, &[], "")
     }
     pub fn stat_filters_pseudo_for(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>, pseudo_mana_enabled: bool,
@@ -391,6 +409,7 @@ impl StatIndex {
                                pseudo_es_min: Option<f64>,
                                pseudo_life_enabled: bool,
                                pseudo_life_min: Option<f64>,
+                               attributes: &[(&str, bool, Option<f64>)],
                                item_class: &str) -> (Vec<Value>, Vec<String>) {
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
         // Evasion rolls are one total stat on trade). Two filters with
@@ -438,11 +457,22 @@ impl StatIndex {
                 .unwrap_or_else(|| "pseudo.pseudo_increased_energy_shield".into());
             merged.push((id, Some(pseudo_es_min.unwrap_or(default_min)), None));
         }
+        let mut attribute_pseudos: Vec<&str> = Vec::new();
+        for (attribute, enabled, min) in attributes {
+            if !enabled { continue; }
+            let Some((_, default_min)) = pseudo_attribute(mods, attribute)
+                else { continue };
+            attribute_pseudos.push(attribute);
+            let id = format!(
+                "pseudo.pseudo_total_{}", attribute.to_lowercase());
+            merged.push((id, Some(min.unwrap_or(default_min)), None));
+        }
         for m in mods.iter().filter(|m| m.enabled) {
             if use_pseudo && is_elemental_resistance(m) { continue; }
             if mana_pseudo.is_some() && is_flat_mana(m) { continue; }
             if es_pseudo.is_some() && is_increased_max_es(m) { continue; }
             if life_pseudo.is_some() && is_flat_life(m) { continue; }
+            if attribute_pseudos.iter().any(|a| is_attribute(m, a)) { continue; }
             match self.map_modifier_for(m, item_class) {
                 Some(id) => {
                     // Merge only the SAME full stat id (hybrid
@@ -657,7 +687,7 @@ mod tests {
             Some("explicit.stat_691932474"), "local accuracy");
         let (filters, unmapped) = idx.stat_filters_pseudo_for(
             &item.modifiers, true, None, true, None, true, None,
-            true, None, "Helmets");
+            true, None, &[], "Helmets");
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let light = filters.iter()
             .find(|f| f["id"] == "explicit.stat_1263695895").unwrap();
@@ -762,7 +792,7 @@ mod tests {
         assert!(off.iter().any(|n| n.contains("Withered")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("Leech")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("per Enemy Killed")), "{off:?}");
-        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, &item.item_class);
+        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, &[], &item.item_class);
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let ids: Vec<(&str, f64)> = filters.iter().map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 36.0)), "{ids:?}");
@@ -874,7 +904,7 @@ mod tests {
         let item = parse_item(t);
         assert_eq!(pseudo_mana(&item.modifiers), Some((255.0, 249.0)));
         let (filters, unmapped) = idx.stat_filters_pseudo_for(
-            &item.modifiers, true, None, true, None, true, None, true, None, &item.item_class);
+            &item.modifiers, true, None, true, None, true, None, true, None, &[], &item.item_class);
         assert!(unmapped.is_empty(), "reduced requirements mapped: {unmapped:?}");
         let get = |id: &str| filters.iter()
             .find(|f| f["id"] == id).unwrap_or_else(|| panic!("{id} in {filters:?}"));
@@ -1029,5 +1059,41 @@ mod tests {
         assert_eq!(ids.len(), 4, "EE2 4 of 7 stats: {ids:?}");
         assert!(ids.contains(&("pseudo.pseudo_total_life", 85.0)), "{ids:?}");
         assert!(!ids.iter().any(|(i, _)| *i == "explicit.stat_life"), "no explicit life AND: {ids:?}");
+    }
+
+    #[test] fn bramble_strike_dex_pseudo_accuracy_total_ee2() {
+        // Leonardo 2026-12-26: EE2 bow rows are Physical DPS
+        // 126 checked, 32 total Dexterity min 31 pseudo,
+        // 144 Accuracy Explicit x2 min 129, Light Radius 15.
+        // Ours showed +32 Dexterity and two Accuracy rows.
+        let v = json!({"result":[
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_691932474","text":"# to Accuracy Rating (Local)","type":"explicit"},
+                {"id":"explicit.stat_dex","text":"# to Dexterity","type":"explicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let t = "Item Class: Bows\nRarity: Rare\nBramble Strike\nIronwood Shortbow\n--------\nPhysical Damage: 56-112 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.25\n--------\nItem Level: 80\n--------\n{ Prefix Modifier \"Mercenary's\" (Tier: 5) }\n43(35-44)% increased Physical Damage\n{ Suffix Modifier (Tier: 1) }\n+95(73-97) to Accuracy Rating\n{ Suffix Modifier \"of the Desperate\" (Tier: 1) }\nLeeches 8.72(8-9)% of Physical Damage as Mana\n{ Suffix Modifier \"of Radiance\" (Tier: 1) }\n+49(41-60) to Accuracy Rating\n15% increased Light Radius\n{ Suffix Modifier \"of the Phantom\" (Tier: 1) }\n+32(31-33) to Dexterity";
+        let mut item = parse_item(t);
+        assert_eq!(pseudo_attribute(&item.modifiers, "Dexterity"),
+            Some((32.0, 31.0)));
+        crate::parser::apply_entry_filter_defaults(&mut item);
+        assert!(!item.pseudo_dexterity_enabled,
+            "attribute pseudo unchecked on entry like EE2");
+        for m in &mut item.modifiers {
+            m.enabled = m.name.contains("Accuracy")
+                || m.name.contains("Dexterity");
+        }
+        let (filters, unmapped) = idx.stat_filters_pseudo_for(
+            &item.modifiers, false, None, false, None, false, None,
+            false, None, &[("Dexterity", true, None)], "Bows");
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+        let ids: Vec<(&str, f64)> = filters.iter().map(|f| (
+            f["id"].as_str().unwrap(),
+            f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
+        assert!(ids.contains(&("pseudo.pseudo_total_dexterity", 31.0)),
+            "{ids:?}");
+        assert!(ids.contains(&("explicit.stat_691932474", 129.0)),
+            "Accuracy 85 + 44 merged like EE2 Explicit x2: {ids:?}");
+        assert!(!ids.iter().any(|(i, _)| *i == "explicit.stat_dex"),
+            "no explicit Dexterity beside pseudo: {ids:?}");
     }
 }

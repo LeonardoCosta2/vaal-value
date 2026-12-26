@@ -1797,7 +1797,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                         && m.has_origin(&crate::parser::Origin::Implicit))
                     .cloned().collect();
                 mods.extend(base_checked_explicit(item));
-                idx.stat_filters_pseudo_for(&mods, false, None, false, None, false, None, false, None, &item.item_class)
+                idx.stat_filters_pseudo_for(&mods, false, None, false, None, false, None, false, None, &[], &item.item_class)
             }
             // Unique searches explicit variable rolls only,
             // never pseudo totals (Doryani's Prototype EE2
@@ -1807,12 +1807,18 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             None if item.rarity == "Unique" => idx
                 .stat_filters_pseudo_for(&item.modifiers,
                     false, None, false, None, false, None,
-                    false, None, &item.item_class),
+                    false, None, &[], &item.item_class),
             None => idx.stat_filters_pseudo_for(&item.modifiers,
                 item.pseudo_resistance_enabled, item.pseudo_resistance_min,
                 item.pseudo_mana_enabled, item.pseudo_mana_min,
                 item.pseudo_es_enabled, item.pseudo_es_min,
                 item.pseudo_life_enabled, item.pseudo_life_min,
+                &[("Strength", item.pseudo_strength_enabled,
+                   item.pseudo_strength_min),
+                  ("Dexterity", item.pseudo_dexterity_enabled,
+                   item.pseudo_dexterity_min),
+                  ("Intelligence", item.pseudo_intelligence_enabled,
+                   item.pseudo_intelligence_min)],
                 &item.item_class),
         };
         unmapped = missing;
