@@ -20,6 +20,15 @@ pub fn normalize_template(s: &str) -> String {
     let mut out = String::new();
     let mut chars = s.trim().chars().peekable();
     if chars.peek() == Some(&'+') { chars.next(); }
+    // Negative roll at line start (Doryani's -33% Lightning
+    // Resistance): official stat text is "#% to Lightning
+    // Resistance" with a negative value, so the leading '-'
+    // is the roll sign, never part of the template. Keeping
+    // it left the checked mod unmapped and out of the search.
+    if s.trim().starts_with('-')
+        && s.trim()[1..].starts_with(|c: char| c.is_ascii_digit()) {
+        chars.next();
+    }
     let mut in_number = false;
     for c in chars {
         if c.is_ascii_digit() || (c == '.' && in_number) {
@@ -80,7 +89,12 @@ pub fn is_elemental_resistance(m: &Modifier) -> bool {
     // never a pseudo component: Eagle Barrier showed a fake
     // 2% total Elemental Resistance row and hid the max roll
     // EE2 searches separately (Leonardo 2026-12-26).
-    !m.name.contains("Maximum")
+    // No-number lines naming a resistance (Doryani's
+    // "Enemies in your Presence have Lightning Resistance
+    // equal to yours") are fixed unique mods, never pseudo
+    // components hiding behind the pseudo row.
+    m.value.is_some()
+    && !m.name.contains("Maximum")
     && (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
      || m.name.contains("Lightning Resistance")
      || m.name.contains("all Elemental Resistances"))
@@ -160,6 +174,11 @@ pub fn pseudo_resistance_for(mods: &[Modifier], item_class: &str)
         .filter(|m| is_elemental_resistance(m)).collect();
     if res.is_empty() { return None; }
     let total: f64 = res.iter().map(|m| elemental_contribution(m)).sum();
+    // A negative total is not a pseudo comparable: Doryani's
+    // -33% Lightning Resistance read as -33% total Elemental
+    // Resistance at min 0, a filter the item itself fails.
+    // Explicit resistance rows carry negative rolls instead.
+    if total <= 0.0 { return None; }
     let min = if matches!(item_class, "Body Armours" | "Helmets" | "Boots") {
         (total - 1.0).max(0.0)
     } else {
@@ -383,7 +402,8 @@ impl StatIndex {
         // Exact types stay displayed; search uses total when 2+ types.
         let res: Vec<&Modifier> = mods.iter()
             .filter(|m| is_elemental_resistance(m)).collect();
-        let use_pseudo = !res.is_empty() && pseudo_enabled;
+        let use_pseudo = pseudo_enabled
+            && pseudo_resistance_for(mods, item_class).is_some();
         if use_pseudo {
             let total: f64 = res.iter().map(|m| elemental_contribution(m)).sum();
             let id = self.by_template.values().flatten()

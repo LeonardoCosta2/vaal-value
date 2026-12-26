@@ -1765,7 +1765,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             equipment["total_augment_sockets"] = json!({ "min": min });
         }
     }
-    if !base_mode {
+    if !base_mode && item.rarity != "Unique" {
         for pf in item.property_filters.iter().filter(|p| p.enabled) {
             let mut value = json!({});
             if let Some(min) = pf.min { value["min"] = json!(min); }
@@ -1799,6 +1799,15 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 mods.extend(base_checked_explicit(item));
                 idx.stat_filters_pseudo_for(&mods, false, None, false, None, false, None, false, None, &item.item_class)
             }
+            // Unique searches explicit variable rolls only,
+            // never pseudo totals (Doryani's Prototype EE2
+            // matched 205 on explicit Life / Lightning
+            // Resistance; pseudo Life plus -33% total
+            // Elemental Resistance at min 0 matched 3).
+            None if item.rarity == "Unique" => idx
+                .stat_filters_pseudo_for(&item.modifiers,
+                    false, None, false, None, false, None,
+                    false, None, &item.item_class),
             None => idx.stat_filters_pseudo_for(&item.modifiers,
                 item.pseudo_resistance_enabled, item.pseudo_resistance_min,
                 item.pseudo_mana_enabled, item.pseudo_mana_min,
@@ -3023,13 +3032,16 @@ mod waystone_currency_tests {
         assert!(it.corrupted && it.sockets==2);
         assert!(!it.modifiers.iter().any(|m| m.name.contains("mocking") || m.name.contains("haunting")), "{:?}", it.modifiers.iter().map(|m|&m.name).collect::<Vec<_>>());
         assert!(!it.modifiers.iter().any(|m| m.origin==crate::parser::Origin::Unknown), "unique mods not New");
-        // Unique rolls checked, except the increased ES
-        // component: the checked Energy Shield total row is
-        // the comparable (EE2 property rows, 2026-12-26).
+        // Unique variable rolls checked, increased ES
+        // included: uniques carry no property total rows
+        // (Doryani's Prototype, Leonardo 2026-12-26, EE2
+        // explicit rolls matched 205, our Armour/Evasion
+        // total rows plus pseudo matched 3).
         assert!(it.modifiers.iter().filter(|m| m.origin==crate::parser::Origin::Unique
-            && m.value.is_some() && !m.name.contains("increased Energy Shield"))
+            && m.value.is_some())
             .all(|m| m.enabled));
-        assert!(it.property_filters.iter().any(|p| p.key=="es" && p.enabled));
+        assert!(it.property_filters.is_empty(),
+            "no ES total row on a unique {:?}", it.property_filters);
         assert!(it.modifiers.iter().filter(|m| m.origin==crate::parser::Origin::Unique && m.value.is_none()).all(|m| !m.enabled));
         let body=search_body(&it);
         assert_eq!(body["query"]["name"],"Windscream");
@@ -3053,6 +3065,64 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["name"],"Hands of Wisdom and Action");
         assert_eq!(body["query"]["type"],"Sinister Gloves");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"unique");
+    }
+    #[test] fn doryani_unique_explicit_rolls_like_ee2() {
+        // Leonardo 2026-12-26: EE2 Doryani's Prototype
+        // checked 90% increased Armour and Evasion min 85,
+        // +72 Life min 70, -33% Lightning Resistance min
+        // -35, matched 205 instant. Ours checked Armour 374
+        // and Evasion 334 property totals, pseudo -33% total
+        // Elemental Resistance min 0 and pseudo Life min 64,
+        // matched 3. Unique preset: variable rolls checked
+        // at roll minus 10% of range width, fixed mods off,
+        // no property rows, no pseudo rows.
+        let t="Item Class: Body Armours\nRarity: Unique\nDoryani's Prototype\nScale Mail\n--------\nArmour: 312 (augmented)\nEvasion Rating: 278 (augmented)\n--------\nRequires: Level 37, 34 Str, 34 Dex\n--------\nItem Level: 79\n--------\n{ Unique Modifier }\n90(50-100)% increased Armour and Evasion\n{ Unique Modifier }\n+72(60-80) to maximum Life\n{ Unique Modifier }\n-33(-40--20)% to Lightning Resistance\n{ Unique Modifier }\n+100% of Armour also applies to Lightning Damage\n{ Unique Modifier }\nEnemies in your Presence have Lightning Resistance equal to yours\n{ Unique Modifier }\nLightning Resistance does not affect Lightning damage taken";
+        let mut it=parse_item(t);
+        assert_eq!(it.modifiers.len(), 6, "{:?}",
+            it.modifiers.iter().map(|m|&m.name).collect::<Vec<_>>());
+        assert!(it.property_filters.is_empty(),
+            "no Armour/Evasion total rows on a unique");
+        let checked: Vec<(&str, Option<f64>)> = it.modifiers.iter()
+            .filter(|m| m.enabled)
+            .map(|m| (m.name.as_str(), m.min)).collect();
+        assert_eq!(checked, vec![
+            ("90% increased Armour and Evasion", Some(85.0)),
+            ("+72 to maximum Life", Some(70.0)),
+            ("-33% to Lightning Resistance", Some(-35.0)),
+        ], "{checked:?}");
+        assert_eq!(it.modifiers[2].range, Some((-40.0, -20.0)),
+            "negative roll range survives parsing");
+        crate::parser::apply_entry_filter_defaults(&mut it);
+        assert_eq!(it.modifiers.iter().filter(|m| m.enabled).count(), 3,
+            "entry keeps the EE2 unique preset checked");
+        assert!(!it.pseudo_resistance_enabled && !it.pseudo_life_enabled
+            && !it.pseudo_mana_enabled && !it.pseudo_es_enabled);
+        assert!(crate::stats::pseudo_resistance(&it.modifiers).is_none(),
+            "negative total is never a pseudo row");
+        let v=json!({"result":[
+            {"id":"pseudo","entries":[
+                {"id":"pseudo.pseudo_total_elemental_resistance","text":"+#% total Elemental Resistance","type":"pseudo"},
+                {"id":"pseudo.pseudo_total_life","text":"+# total to maximum Life","type":"pseudo"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.stat_3321629045","text":"#% increased Armour and Evasion","type":"explicit"},
+                {"id":"explicit.life","text":"# to maximum Life","type":"explicit"},
+                {"id":"explicit.stat_1671376347","text":"#% to Lightning Resistance","type":"explicit"}]}]});
+        let idx=crate::stats::StatIndex::from_stats_json(&v);
+        let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?}");
+        assert_eq!(body["query"]["name"],"Doryani's Prototype");
+        assert_eq!(body["query"]["type"],"Scale Mail");
+        assert!(body["query"]["filters"]["equipment_filters"].is_null(),
+            "no ar/ev equipment filters on a unique: {body}");
+        let filters=&body["query"]["stats"][0]["filters"];
+        let got: Vec<(&str, f64)> = filters.as_array().unwrap().iter()
+            .map(|f| (f["id"].as_str().unwrap(),
+                f["value"]["min"].as_f64().unwrap())).collect();
+        assert_eq!(got, vec![
+            ("explicit.stat_3321629045", 85.0),
+            ("explicit.life", 70.0),
+            ("explicit.stat_1671376347", -35.0),
+        ], "{body}");
     }
     #[test] fn victory_tether_belt_flavour_weak_off_query_finds() {
         // Leonardo v0.1.49 screenshot: flavour sentence became a

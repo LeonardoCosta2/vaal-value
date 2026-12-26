@@ -3911,7 +3911,14 @@ impl App {
                 pf.max = pm.max;
             }
             // EE2 pseudo row replaces separate resistance rows.
-            let pseudo = vaal_core::stats::pseudo_resistance_for(&item_edit.modifiers, &item_edit.item_class);
+            // Uniques carry no pseudo rows: explicit variable
+            // rolls are the comparable (Doryani's Prototype,
+            // Leonardo 2026-12-26, EE2 matched 205 explicit
+            // against our pseudo matched 3).
+            let is_unique = item_edit.rarity == "Unique";
+            let pseudo = if is_unique { None } else {
+                vaal_core::stats::pseudo_resistance_for(&item_edit.modifiers, &item_edit.item_class)
+            };
             if let Some((total_res, default_min)) = pseudo {
                 let mut pm = vaal_core::parser::Modifier {
                     raw: format!("{total_res:.0}% total Elemental Resistance"),
@@ -3928,7 +3935,9 @@ impl App {
             }
             // EE2 pseudo total maximum Mana row (Pain Hold:
             // implicit +23 and prefix +149 = 172, min 154).
-            let pseudo_mana = vaal_core::stats::pseudo_mana(&item_edit.modifiers);
+            let pseudo_mana = if is_unique { None } else {
+                vaal_core::stats::pseudo_mana(&item_edit.modifiers)
+            };
             if let Some((total_mana, default_min)) = pseudo_mana {
                 let mut pm = vaal_core::parser::Modifier {
                     raw: format!("{total_mana:.0} total Maximum Mana"),
@@ -3945,7 +3954,9 @@ impl App {
             }
             // EE2 pseudo total increased maximum Energy Shield
             // row (Woe Beads prefix 29% tier 4, min 27).
-            let pseudo_es = vaal_core::stats::pseudo_es(&item_edit.modifiers);
+            let pseudo_es = if is_unique { None } else {
+                vaal_core::stats::pseudo_es(&item_edit.modifiers)
+            };
             if let Some((total_es, default_min)) = pseudo_es {
                 let mut pm = vaal_core::parser::Modifier {
                     raw: format!("{total_es:.0}% total increased maximum Energy Shield"),
@@ -3962,7 +3973,9 @@ impl App {
             }
             // EE2 pseudo total maximum Life row (Maelstrom
             // Knot +95 prefix, pseudo 95 min 85).
-            let pseudo_life = vaal_core::stats::pseudo_life(&item_edit.modifiers);
+            let pseudo_life = if is_unique { None } else {
+                vaal_core::stats::pseudo_life(&item_edit.modifiers)
+            };
             if let Some((total_life, default_min)) = pseudo_life {
                 let mut pm = vaal_core::parser::Modifier {
                     raw: format!("{total_life:.0} total Maximum Life"),

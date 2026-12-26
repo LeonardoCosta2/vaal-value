@@ -482,9 +482,17 @@ fn clean_mod_line(line: &str) -> (String, Option<(f64, f64)>) {
     while let Some(c) = chars.next() {
         if c == '(' {
             let inner: String = chars.by_ref().take_while(|&ch| ch != ')').collect();
-            if let Some((a, b)) = inner.split_once('-') {
-                if let (Ok(lo), Ok(hi)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+            // Range separator is the '-' after a digit, so a
+            // negative unique roll keeps its range:
+            // -33(-40--20)% Lightning Resistance on Doryani's
+            // Prototype split at the first '-' and lost it.
+            for (i, c) in inner.char_indices().skip(1) {
+                if c != '-' { continue; }
+                let (a, b) = inner.split_at(i);
+                if let (Ok(lo), Ok(hi)) = (a.trim().parse::<f64>(),
+                    b[1..].trim().parse::<f64>()) {
                     range = Some((lo, hi));
+                    break;
                 }
             }
             // Origin tags and ranges never enter the display/search text.
@@ -517,6 +525,25 @@ fn default_min(value: Option<f64>, range: Option<(f64, f64)>, _gain_mod: bool) -
         if let Some((lo, _)) = range { m = m.max(lo); }
         m.min(v)
     })
+}
+
+/// EE2 unique roll min: the roll minus 10% of its roll range
+/// width, floored, never below the range low. Doryani's
+/// Prototype (Leonardo 2026-12-26): 90(50-100)% increased
+/// Armour and Evasion min 85, +72(60-80) Life min 70,
+/// -33(-40--20)% Lightning Resistance min -35. The rare 90%
+/// rule gave 81 / 64 / -33 and, stacked on pseudo and
+/// defence-total rows, matched 3 against EE2's 205.
+fn unique_min(value: Option<f64>, range: Option<(f64, f64)>) -> Option<f64> {
+    match (value, range) {
+        (Some(v), Some((lo, hi))) if hi > lo => {
+            let m = v - (hi - lo) * 0.1;
+            let m = if v.fract() == 0.0 { m.floor() }
+                else { (m * 10.0).floor() / 10.0 };
+            Some(m.max(lo).min(v))
+        }
+        _ => default_min(value, range, false),
+    }
 }
 
 
@@ -1078,6 +1105,23 @@ pub fn parse_item(text: &str) -> Item {
                 // header beside Adds Ritual Altars, but it is
                 // the checked pseudo row, never an implicit stat.
                 tablet_uses || !origins.contains(&Origin::Implicit)
+            } else if item.rarity == "Unique" {
+                // EE2 unique preset (Doryani's Prototype,
+                // Leonardo 2026-12-26): every variable roll
+                // checked at its range min, fixed and
+                // no-number mods unchecked, name + base carry
+                // the fixed identity. Defence components and
+                // weak situational rolls stay checked here,
+                // unlike rares: the increased Armour and
+                // Evasion roll IS the comparable, there is no
+                // defence-total row on a unique. Rune and
+                // crafted/essence/fractured rolls stay off.
+                // A plain copy carries no ranges or headers,
+                // so numeric rolls stay checked there.
+                value.is_some() && !special_off
+                    && !origins.contains(&Origin::Rune)
+                    && range.map(|(lo, hi)| lo < hi)
+                        .unwrap_or(header.is_none())
             } else { !waystone_mod
                 && !(origin == Origin::Unique && value.is_none())
                 && !special_off && !weak_off && !defence_component
@@ -1148,6 +1192,8 @@ pub fn parse_item(text: &str) -> Item {
                     || clean.contains("Modifiers allowed")
                     || clean.contains("reduced Attribute Requirements") {
                     value
+                } else if item.rarity == "Unique" {
+                    unique_min(value, range)
                 } else {
                     default_min(value, range, clean.starts_with("Gain "))
                 }, max: None,
@@ -1440,6 +1486,14 @@ pub fn is_property_component(m: &Modifier, property_filters: &[PropertyFilter]) 
 }
 
 fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
+    // EE2 property rows are a rare/magic comparable: a unique
+    // searches name + base + its variable rolls, never an
+    // Armour/Evasion/DPS total row. Doryani's Prototype
+    // (Leonardo 2026-12-26): EE2 checked 90% increased Armour
+    // and Evasion, Life and Lightning Resistance and matched
+    // 205; our checked Armour 374 / Evasion 334 total rows
+    // plus pseudo rows matched 3.
+    if item.rarity == "Unique" { return Vec::new(); }
     let mut out = Vec::new();
     let prop = |name: &str| item.properties.iter().find(|p| p.name == name);
     let quality = item.quality.unwrap_or(0) as f64;
@@ -1621,13 +1675,26 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
 /// are harmless when the item has no such row: no row
 /// renders and no pseudo filter is built.
 pub fn apply_entry_filter_defaults(item: &mut Item) {
-    for m in &mut item.modifiers { m.enabled = false; }
     for w in &mut item.waystone_stats { w.enabled = false; }
+    item.grants_skill_enabled = false;
+    if item.rarity == "Unique" && !item.unidentified {
+        // EE2 unique preset enters with its variable rolls
+        // checked and no pseudo rows at all (Doryani's
+        // Prototype: explicit Life and Lightning Resistance,
+        // never pseudo total Life or a -33% total Elemental
+        // Resistance row at min 0 excluding the item itself).
+        // Parser defaults already carry that set.
+        item.pseudo_resistance_enabled = false;
+        item.pseudo_mana_enabled = false;
+        item.pseudo_es_enabled = false;
+        item.pseudo_life_enabled = false;
+        return;
+    }
+    for m in &mut item.modifiers { m.enabled = false; }
     item.pseudo_resistance_enabled = true;
     item.pseudo_mana_enabled = false;
     item.pseudo_es_enabled = false;
     item.pseudo_life_enabled = true;
-    item.grants_skill_enabled = false;
 }
 
 /// True when the overlay shows filter checkboxes for this item,
