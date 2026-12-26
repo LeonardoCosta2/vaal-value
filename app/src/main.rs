@@ -3062,6 +3062,9 @@ impl App {
                             egui::Layout::left_to_right(egui::Align::Center)
                         };
                         cell(ui, cols[i], 14.0, layout, |ui| {
+                            if *h == "Listed" {
+                                ui.add_space(d::LISTING_AGE_RIGHT_INSET);
+                            }
                             ui.label(small_caps(h, 11.0, col(d::TOP_TEXT), 0.0, false)); });
                     } });
                 for l in state.listings.iter().take(5) {
@@ -3287,6 +3290,9 @@ impl App {
                         egui::Layout::left_to_right(egui::Align::Center)
                     };
                     cell(ui, cols[i], 14.0, layout, |ui| {
+                        if *h == "Listed" {
+                            ui.add_space(d::LISTING_AGE_RIGHT_INSET);
+                        }
                         ui.label(small_caps(h, 11.0, col(d::TOP_TEXT), 0.0, false)); });
                 } });
             ui.add_space(4.0);
@@ -4546,6 +4552,7 @@ impl App {
                 });
                 ui.add_space(d::LISTING_GRID_GAP);
                 cell(ui, d::LISTING_GRID_STATUS_COL, 14.0, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(d::LISTING_AGE_RIGHT_INSET);
                     ui.label(small_caps("Listed", 11.0, col(d::TOP_TEXT), 0.0, false));
                 });
             });
@@ -5561,6 +5568,27 @@ fn mixed_number_job_sized(text: &str, letter_font: egui::FontId,
                     color: egui::Color32, letter_spacing: f32,
                     number_size: f32)
                     -> egui::text::LayoutJob {
+    mixed_number_job_shifted(text, letter_font, color,
+        letter_spacing, number_size, 0.0)
+}
+/// Tier chip label: at tier size the Cinzel digit glyph is
+/// a pixel shorter than the Alegreya T and the general
+/// shift lands its center half a pixel below the T center,
+/// top edge visibly lower (Leonardo 2026-12-26, T2
+/// screenshot), and egui rounds baselines so half a pixel
+/// of shift alone never moves it. The tier digit runs half
+/// a point larger, same glyph height as the T, shifted
+/// half a pixel less: tops, bottoms and centers coincide.
+/// Mod and age numbers keep the general shift.
+fn tier_job(tier: u8, size: f32, color: egui::Color32,
+            letter_spacing: f32) -> egui::text::LayoutJob {
+    mixed_number_job_shifted(&format!("T{tier}"), inter_bold(size),
+        color, letter_spacing, size + 0.5, -0.5)
+}
+fn mixed_number_job_shifted(text: &str, letter_font: egui::FontId,
+                    color: egui::Color32, letter_spacing: f32,
+                    number_size: f32, shift_adjust: f32)
+                    -> egui::text::LayoutJob {
     let size = letter_font.size;
     let chars: Vec<char> = text.chars().collect();
     let mut job = egui::text::LayoutJob::default();
@@ -5579,7 +5607,8 @@ fn mixed_number_job_sized(text: &str, letter_font: egui::FontId,
             job.append(&value, 0.0, egui::TextFormat {
                 font_id: numbers_font(number_size), color,
                 line_height: Some(size * d::LINE_HEIGHT_NORMAL
-                    - 2.0 * number_center_shift(size, number_size)),
+                    - 2.0 * (number_center_shift(size, number_size)
+                        + shift_adjust)),
                 valign: egui::Align::Center,
                 extra_letter_spacing: letter_spacing,
                 ..Default::default() });
@@ -5906,8 +5935,7 @@ fn tier_chip(ui: &mut egui::Ui, tier: u8) {
     }
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        ui.label(mixed_number_job(&format!("T{tier}"),
-            inter_bold(d::TIER_FONT_SIZE), col(text),
+        ui.label(tier_job(tier, d::TIER_FONT_SIZE, col(text),
             d::TIER_FONT_SIZE * d::LETTER_SPACING_EM));
     });
 }
@@ -5948,9 +5976,8 @@ fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
         rect.min, egui::vec2(text_w, rect.height()))).galley(pos, galley, color);
     if let Some(t) = tier {
         let (fill, text, outline) = d::tier_style(t);
-        let label = format!("T{t}");
-        let tier_galley = ui.fonts(|f| f.layout_job(mixed_number_job(
-            &label, inter_bold(d::COMPARE_TIER_FONT_SIZE), col(text), 0.0)));
+        let tier_galley = ui.fonts(|f| f.layout_job(tier_job(
+            t, d::COMPARE_TIER_FONT_SIZE, col(text), 0.0)));
         let tw = tier_galley.size().x;
         let chip = egui::Rect::from_min_size(
             egui::pos2(end_x + d::COMPARE_TIER_GAP, rect.center().y - 7.5),
@@ -6521,9 +6548,8 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     + galley.rows.last().map(|r| r.rect.max.x)
                         .unwrap_or(galley.size().x);
                 let (fill, text, outline) = d::tier_style(tier);
-                let label = format!("T{tier}");
-                let tier_galley = ui.fonts(|f| f.layout_job(mixed_number_job(
-                    &label, inter_bold(d::TIER_FONT_SIZE), col(text), 0.0)));
+                let tier_galley = ui.fonts(|f| f.layout_job(tier_job(
+                    tier, d::TIER_FONT_SIZE, col(text), 0.0)));
                 let tw = tier_galley.size().x;
                 let chip = egui::Rect::from_center_size(
                     egui::pos2(end_x + 6.0
@@ -6692,11 +6718,12 @@ fn centered_label(ui: &mut egui::Ui, text: &str, font: egui::FontId,
         egui::Sense::hover());
     paint_galley_centered_y(ui, rect.left(), rect.center().y, galley, color);
 }
-/// Listed time painted flush to the right edge of its cell,
-/// vertically centered on the row: every age ends on one
-/// straight line under the Listed header, whatever its text
-/// width (Leonardo 2026-12-26). Digits stay Cinzel SemiBold
-/// a step smaller than the letters.
+/// Listed time painted one inset inside the right edge of
+/// its cell, vertically centered on the row: every age ends
+/// on one straight line under the Listed header, whatever
+/// its text width, and "ago" stays inside the table row
+/// instead of crossing its edge (Leonardo 2026-12-26).
+/// Digits stay Cinzel SemiBold a step smaller than letters.
 fn age_label_right(ui: &mut egui::Ui, age_minutes: f64, height: f32) {
     let galley = ui.fonts(|f| f.layout_job(mixed_number_job_sized(
         &age_text(age_minutes), inter_bold(d::LISTING_FONT_SIZE),
@@ -6705,9 +6732,11 @@ fn age_label_right(ui: &mut egui::Ui, age_minutes: f64, height: f32) {
         d::LISTING_AGE_NUMBER_SIZE)));
     let width = galley.size().x;
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(width, height.max(galley.mesh_bounds.height())),
+        egui::vec2(width + d::LISTING_AGE_RIGHT_INSET,
+            height.max(galley.mesh_bounds.height())),
         egui::Sense::hover());
-    paint_galley_centered_y(ui, rect.right() - width,
+    paint_galley_centered_y(ui,
+        rect.right() - d::LISTING_AGE_RIGHT_INSET - width,
         rect.center().y, galley, col(d::LISTING_AGE_COLOR));
 }
 /// Icon, amount, non-Divine currency name, exact flex gap.
@@ -10047,15 +10076,19 @@ mod embedded_icon_tests {
                 ("mod", super::mod_line_job_sized(
                     "62% total Elemental Resistance",
                     egui::Color32::WHITE, egui::Color32::WHITE, 13.0)),
-                ("tier", super::mixed_number_job("T1",
-                    super::inter_bold(11.0), egui::Color32::WHITE, 0.0)),
+                ("tier", super::tier_job(2, 11.0,
+                    egui::Color32::WHITE, 0.0)),
                 ("age", super::mixed_number_job_sized("22h  ago",
                     super::inter_bold(11.5), egui::Color32::WHITE,
                     0.0, 10.0)),
             ] {
                 let g = fonts.layout_job(job);
                 let diff = (center(&g, true) - center(&g, false)).abs();
-                assert!(diff <= 1.0,
+                // Tier is one letter and one digit: centers
+                // must land on each other, half a pixel read
+                // as the digit hanging below the T.
+                let tol = if label == "tier" { 0.25 } else { 1.0 };
+                assert!(diff <= tol,
                     "{label} digit center off letter center by {diff}");
             }
         });
@@ -10070,6 +10103,9 @@ mod embedded_icon_tests {
         assert!(src.contains(
             ".filter(|(_, m)| !m.name.starts_with(\"Allocates \"))"));
         assert!(vaal_core::design::FIRST_MOD_TOP_GAP > 0.0);
+        // Listed time ends inside the table edge, header too.
+        assert!(src.matches("LISTING_AGE_RIGHT_INSET").count() >= 5);
+        assert!(vaal_core::design::LISTING_AGE_RIGHT_INSET >= 6.0);
     }
     #[test] fn chat_macro_is_one_batch_with_no_pauses() {
         // Regression for Leonardo watching F5 open the chat

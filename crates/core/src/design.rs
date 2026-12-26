@@ -397,6 +397,11 @@ pub const LISTING_GRID_STATUS_COL: f32 = 140.0;
 /// of age text width (Leonardo 2026-12-26).
 pub const LISTING_STATUS_SLOT: f32 = 64.0;
 pub const LISTING_AGE_SLOT: f32 = 70.0;
+/// Breathing room between the listed time and the right edge
+/// of the table row: flush to the edge, "ago" read as
+/// crossing the table line (Leonardo 2026-12-26). The age
+/// text and the Listed header both end this far inside.
+pub const LISTING_AGE_RIGHT_INSET: f32 = 8.0;
 pub const LISTING_GRID_GAP: f32 = 7.0;
 pub const LISTING_PADDING_Y: f32 = 5.0;
 pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
@@ -646,10 +651,13 @@ mod tests {
             + LISTING_GRID_AGE_COL + LISTING_GRID_STATUS_COL
             + LISTING_GRID_GAP * 2.0, w);
         // Status slot + gap + age slot fill the status column
-        // exactly, so right-aligned age text ends flush with
-        // the Listed header and the panel edge.
+        // exactly; age text ends one inset inside the table
+        // edge, under the Listed header (Leonardo 2026-12-26:
+        // flush "ago" crossed the table line).
         assert_eq!(LISTING_STATUS_SLOT + 6.0 + LISTING_AGE_SLOT,
             LISTING_GRID_STATUS_COL);
+        assert!(LISTING_AGE_RIGHT_INSET >= 6.0
+            && LISTING_AGE_RIGHT_INSET < LISTING_AGE_SLOT / 2.0);
         // Footer groups + gaps + Ready budget fit the padded width.
         let groups: f32 = FOOT_GROUP_WIDTHS.iter().sum();
         assert!(groups + FOOT_GAP * 4.0 + 110.0 <= w - FOOT_PADDING_X * 2.0,
