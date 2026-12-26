@@ -1,6 +1,6 @@
 [package]
 name = "vaal-value"
-version = "0.4.71"
+version = "0.4.72"
 edition = "2021"
 [dependencies]
 vaal-core = { path = "../crates/core" }

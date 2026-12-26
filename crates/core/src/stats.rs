@@ -231,6 +231,18 @@ impl StatIndex {
             .replace("-# prefix modifier allowed",
                      "# prefix modifier allowed")
             .replace("-# suffix modifier allowed",
+                     "# suffix modifier allowed")
+            // The +-2 bases (Tenebrous, Penumbra) print the
+            // plural "Modifiers allowed"; official text is
+            // singular only, so plural stayed New/unmapped.
+            // Absent (-1/-1) is singular and already covered.
+            .replace("-# prefix modifiers allowed",
+                     "# prefix modifier allowed")
+            .replace("-# suffix modifiers allowed",
+                     "# suffix modifier allowed")
+            .replace("# prefix modifiers allowed",
+                     "# prefix modifier allowed")
+            .replace("# suffix modifiers allowed",
                      "# suffix modifier allowed");
         let armour = matches!(item_class, "Helmets" | "Body Armours" | "Gloves"
             | "Boots" | "Shields" | "Tower Shields" | "Crest Shields"
@@ -802,6 +814,49 @@ mod tests {
         assert_eq!(get("explicit.stat_2106365538")["value"]["min"], 33.0);
         assert_eq!(get("explicit.stat_2974417149")["value"]["min"], 29.0);
         assert_eq!(filters.len(), 4, "EE2 4 of 7 stats: {filters:?}");
+    }
+
+    #[test] fn modifier_allowed_plural_and_absent_variants_map_exact() {
+        // Leonardo 2026-12-25: check the Absent Amulet too.
+        // Absent prints -1 Prefix and -1 Suffix Modifier
+        // allowed (singular, covered by the Blood Clasp
+        // alias), but the +-2 bases print the PLURAL:
+        // Tenebrous -2 Prefix Modifiers allowed / +2 Suffix
+        // Modifiers allowed, Penumbra the mirror. Official
+        // stat text is singular only (implicit.stat_3182714256
+        // prefix, implicit.stat_718638445 suffix, verified in
+        // the cached data/stats index), so the plural stayed
+        // New/unmapped. The count is discrete: min is the
+        // exact roll, never the 90% gear min (+2 -> 1 would
+        // pull +1 bases into the pool, +1 -> 0 everything).
+        let v = json!({"result":[
+            {"id":"implicit","entries":[
+                {"id":"implicit.stat_3182714256","text":"# Prefix Modifier allowed","type":"implicit"},
+                {"id":"implicit.stat_718638445","text":"# Suffix Modifier allowed","type":"implicit"}]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        for (base, lines, want) in [
+            ("Absent Amulet",
+             "{ Implicit Modifier }\n-1 Prefix Modifier allowed\n{ Implicit Modifier }\n-1 Suffix Modifier allowed",
+             (-1.0, -1.0)),
+            ("Tenebrous Amulet",
+             "{ Implicit Modifier }\n-2 Prefix Modifiers allowed\n{ Implicit Modifier }\n+2 Suffix Modifiers allowed",
+             (-2.0, 2.0)),
+            ("Penumbra Amulet",
+             "{ Implicit Modifier }\n+2 Prefix Modifiers allowed\n{ Implicit Modifier }\n-2 Suffix Modifiers allowed",
+             (2.0, -2.0)),
+        ] {
+            let t = format!("Item Class: Amulets\nRarity: Rare\nTest Clasp\n{base}\n--------\nItem Level: 80\n--------\n{lines}");
+            let mut item = parse_item(&t);
+            for m in item.modifiers.iter_mut() { m.enabled = true; }
+            let (filters, unmapped) = idx.stat_filters(&item.modifiers);
+            assert!(unmapped.is_empty(), "{base}: {unmapped:?}");
+            let get = |id: &str| filters.iter()
+                .find(|f| f["id"] == id)
+                .unwrap_or_else(|| panic!("{base} {id} in {filters:?}"));
+            assert_eq!(get("implicit.stat_3182714256")["value"]["min"], want.0, "{base} prefix");
+            assert_eq!(get("implicit.stat_718638445")["value"]["min"], want.1, "{base} suffix");
+            assert_eq!(filters.len(), 2, "{base}: {filters:?}");
+        }
     }
 
     #[test] fn woe_beads_pseudo_es_desecrated_body_off_ee2() {

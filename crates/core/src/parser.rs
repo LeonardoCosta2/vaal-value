@@ -1039,9 +1039,14 @@ pub fn parse_item(text: &str) -> Item {
                 // Reduced Attribute Requirements searches the
                 // increased stat at max -30, EE2 exact min 30
                 // (Ghoul Cry), never the 90% min 27.
+                // Modifier(s) allowed is a discrete count:
+                // exact roll, never 90% (+2 -> 1 pulls +1
+                // bases in, +1 -> 0 matches everything).
                 min: if tablet_mod
                     || clean.to_lowercase().contains("maximum quality")
                     || clean.contains("to Level of all")
+                    || clean.contains("Modifier allowed")
+                    || clean.contains("Modifiers allowed")
                     || clean.contains("reduced Attribute Requirements") {
                     value
                 } else {
