@@ -290,7 +290,10 @@ pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
 pub const MOD_FONT_SIZE: f32 = 14.0;
 pub const MOD_SECONDARY_SIZE: f32 = 11.0;
 pub const MOD_LINE_SIZE: f32 = MOD_FONT_SIZE;
-pub const MOD_LINE_COLOR: Rgb = (0xc7, 0xc3, 0xb7);
+/// Default modifier text (Leonardo 2026-12-25): #F5F5F5,
+/// replacing the old grayish white. Special origins keep
+/// their own colors.
+pub const MOD_LINE_COLOR: Rgb = (0xf5, 0xf5, 0xf5);
 pub const MOD_VAL_SIZE: f32 = MOD_FONT_SIZE; // weight 800, same size as text
 pub const MOD_VAL_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const ORIGIN_SIZE: f32 = MOD_SECONDARY_SIZE;
@@ -590,6 +593,9 @@ mod tests {
         let groups: f32 = FOOT_GROUP_WIDTHS.iter().sum();
         assert!(groups + FOOT_GAP * 4.0 + 110.0 <= w - FOOT_PADDING_X * 2.0,
             "footer {groups}");
+    }
+    #[test] fn default_mod_text_is_f5f5f5() {
+        assert_eq!(MOD_LINE_COLOR, (0xf5, 0xf5, 0xf5));
     }
     #[test] fn range_color_is_whiteish_not_yellow() {
         let (r, g, b) = RANGE_COLOR;

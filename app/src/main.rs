@@ -5232,6 +5232,10 @@ fn trade_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
     let height = d::TRADE_LINK_FONT_SIZE * d::LINE_HEIGHT_NORMAL
         + d::TRADE_LINK_PADDING_Y * 2.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    // Search dwell disables the button while hovered; the
+    // pointer cursor must stay during that disabled hover
+    // (Leonardo 2026-12-25).
+    let resp = pointer(resp);
     ui.painter().rect_filled(rect, d::BUTTON_RADIUS, col(d::MOD_INPUT_BG));
     ui.painter().rect_stroke(rect, d::BUTTON_RADIUS,
         egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER)));
@@ -5647,8 +5651,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         } else if special {
             col(d::origin_color(priority_origin.as_ref()
                 .map(|o| o.label()).unwrap_or(m.origin.label())))
-        } else if !m.enabled { col(d::ORIGIN_COLOR) }
-            else { col(d::MOD_LINE_COLOR) };
+        } else { col(d::MOD_LINE_COLOR) };
         let reserve = if m.tier.is_some() { 42.0 } else { 0.0 };
         // Granted skill: icon on the SAME line as the name and
         // no origin line below, saving a full row of height
@@ -9574,6 +9577,8 @@ mod embedded_icon_tests {
         assert!(src.contains("if name_clicked { m.enabled = !m.enabled; *dirty = true; wake_interaction(ui); }"));
         assert!(src.contains("pressed_down(ui, &name_resp)"));
         assert!(src.contains("if label_clicked { st.enabled = !st.enabled; *dirty = true; wake_interaction(&child); }"));
+        // Disabled Search during hover dwell keeps pointer.
+        assert!(src.contains("pointer cursor must stay during that disabled hover"));
     }
 
 }
