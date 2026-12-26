@@ -34,11 +34,10 @@ pub const FONT_XBOLD: &str = "AlegreyaSCExtraBold";
 /// embedded subsets carry only digits and numeric signs, and
 /// sit first in every font family chain, so every number in
 /// overlay, settings, quick view, currency and Verisium uses
-/// Cinzel while letters stay Alegreya SC. Weights match the
-/// three Alegreya roles above.
-pub const FONT_NUMBERS: &str = "VaalNumeralsRegular";
-pub const FONT_NUMBERS_BOLD: &str = "VaalNumeralsBold";
-pub const FONT_NUMBERS_XBOLD: &str = "VaalNumeralsExtraBold";
+/// Cinzel while letters stay Alegreya SC. Every number uses
+/// the same SemiBold 600 weight (Leonardo 2026-12-26), whatever
+/// weight the surrounding Alegreya letters use.
+pub const FONT_NUMBERS: &str = "VaalNumeralsSemiBold";
 /// Letter spacing for readable small-caps text (Leonardo
 /// v0.1.78): the Dark Route screenshot read cramped at zero.
 pub const LETTER_SPACING_EM: f32 = 0.04;
@@ -313,7 +312,7 @@ pub const MOD_LINE_SIZE: f32 = MOD_FONT_SIZE;
 /// replacing the old grayish white. Special origins keep
 /// their own colors.
 pub const MOD_LINE_COLOR: Rgb = (0xf5, 0xf5, 0xf5);
-pub const MOD_VAL_SIZE: f32 = MOD_FONT_SIZE; // weight 800, same size as text
+pub const MOD_VAL_SIZE: f32 = MOD_FONT_SIZE; // Cinzel SemiBold, same size as text
 /// Long mod names shrink just enough to read whole on the one
 /// compact line, never truncate (Leonardo 2026-12-26).
 pub const MOD_FONT_MIN_SIZE: f32 = 8.5;
@@ -322,7 +321,7 @@ pub const ORIGIN_SIZE: f32 = 10.0;
 pub const ORIGIN_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const ORIGIN_MARGIN_TOP: f32 = 2.0;
 pub const TIER_MARGIN_LEFT: f32 = 7.0;
-pub const TIER_FONT_SIZE: f32 = 11.0; // weight 900, Cinzel digit readable
+pub const TIER_FONT_SIZE: f32 = 11.0; // Cinzel SemiBold digit readable
 pub const TIER_PADDING_Y: f32 = 2.0;
 pub const TIER_PADDING_X: f32 = 6.0;
 pub const TIER_BG: Rgb = (0xc9, 0x97, 0x1c);
@@ -364,14 +363,15 @@ pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const MOD_INPUT_PADDING_Y: f32 = 1.0;
 pub const MOD_INPUT_PADDING_X: f32 = 3.0;
 pub const MOD_INPUT_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
-/// Elemental DPS Any/Fire/Cold/Lightning chips sit on the same
-/// line as the Pseudo label, with clear space between the label
-/// and the first chip (Leonardo 2026-12-26), never a second row
-/// under it. Low 18px chips, never a tall second band.
-pub const ELEMENTAL_CHIP_HEIGHT: f32 = 18.0;
-pub const ELEMENTAL_CHIP_GAP: f32 = 5.0;
-pub const ELEMENTAL_CHIP_WIDTHS: [f32; 4] = [46.0, 46.0, 46.0, 78.0];
-pub const ELEMENTAL_CHIPS_GAP_AFTER_PSEUDO: f32 = 16.0;
+/// Elemental DPS Any/Fire/Cold/Lightning chips sit inline in
+/// front of the Elemental DPS text on the same one line
+/// (Leonardo 2026-12-26), shrunk to fit there, never a second
+/// row under it.
+pub const ELEMENTAL_CHIP_HEIGHT: f32 = 16.0;
+pub const ELEMENTAL_CHIP_GAP: f32 = 4.0;
+pub const ELEMENTAL_CHIP_WIDTHS: [f32; 4] = [34.0, 34.0, 34.0, 58.0];
+pub const ELEMENTAL_CHIP_FONT_SIZE: f32 = 9.0;
+pub const ELEMENTAL_CHIPS_GAP_AFTER_TEXT: f32 = 8.0;
 pub fn elemental_chips_width() -> f32 {
     ELEMENTAL_CHIP_WIDTHS.iter().sum::<f32>()
         + ELEMENTAL_CHIP_GAP * 3.0
@@ -406,6 +406,10 @@ pub const EYE_SIZE: f32 = 13.0;
 pub const EYE_PADDING: f32 = 6.0;
 pub const EYE_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const AGE_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
+/// Listing level and listed time use the same #F5F5F5 as the
+/// modifier text (Leonardo 2026-12-26).
+pub const LISTING_LEVEL_COLOR: Rgb = MOD_LINE_COLOR;
+pub const LISTING_AGE_COLOR: Rgb = MOD_LINE_COLOR;
 pub const STATUS_DOT_SIZE: f32 = 6.0;
 pub const STATUS_DOT_COLOR: Rgb = (0x69, 0xc7, 0x79);
 pub const STATUS_LABEL_SIZE: f32 = 10.5; // weight 600, Bold cut
@@ -589,10 +593,8 @@ mod tests {
         assert_eq!(FONT_FAMILY, "AlegreyaSCRegular");
         assert_eq!(FONT_BOLD, "AlegreyaSCBold");
         assert_eq!(FONT_XBOLD, "AlegreyaSCExtraBold");
-        // Cinzel numerals in every surface (Leonardo).
-        assert_eq!(FONT_NUMBERS, "VaalNumeralsRegular");
-        assert_eq!(FONT_NUMBERS_BOLD, "VaalNumeralsBold");
-        assert_eq!(FONT_NUMBERS_XBOLD, "VaalNumeralsExtraBold");
+        // Cinzel SemiBold numerals in every surface (Leonardo).
+        assert_eq!(FONT_NUMBERS, "VaalNumeralsSemiBold");
         assert_eq!(BUTTON_RADIUS, 4.0);
         assert!(LETTER_SPACING_EM > 0.0);
         // Suggested number proportional to its currency image.
@@ -639,16 +641,17 @@ mod tests {
         assert!(groups + FOOT_GAP * 4.0 + 110.0 <= w - FOOT_PADDING_X * 2.0,
             "footer {groups}");
     }
-    #[test] fn elemental_chips_fit_pseudo_line_at_design_width() {
-        // Pseudo label budget 48px + 16px gap + chips must fit
-        // the mod text column, so the chips never wrap or push
-        // into the Min/Max inputs at 500.
-        let line = 48.0 + ELEMENTAL_CHIPS_GAP_AFTER_PSEUDO
-            + elemental_chips_width();
+    #[test] fn elemental_chips_fit_inline_at_design_width() {
+        // Elemental DPS text budget 130px + gap + shrunk chips
+        // + Pseudo origin budget must fit the mod text column
+        // on the same one line, never pushing into Min/Max.
+        let line = 130.0 + ELEMENTAL_CHIPS_GAP_AFTER_TEXT
+            + elemental_chips_width() + 8.0 + 42.0;
         assert!(line <= mod_text_width(DESIGN_WIDTH - 10.0),
-            "pseudo line {line}");
-        assert_eq!(elemental_chips_width(), 231.0);
-        assert_eq!(ELEMENTAL_CHIP_HEIGHT, 18.0);
+            "elemental line {line}");
+        assert_eq!(elemental_chips_width(), 172.0);
+        assert_eq!(ELEMENTAL_CHIP_HEIGHT, 16.0);
+        assert_eq!(ELEMENTAL_CHIP_FONT_SIZE, 9.0);
     }
     #[test] fn compact_option_b_rows() {
         // One 23px line per mod (low 20px Min/Max boxes),
@@ -667,6 +670,9 @@ mod tests {
     }
     #[test] fn default_mod_text_is_f5f5f5() {
         assert_eq!(MOD_LINE_COLOR, (0xf5, 0xf5, 0xf5));
+        // Listing level and time share the mod text color.
+        assert_eq!(LISTING_LEVEL_COLOR, MOD_LINE_COLOR);
+        assert_eq!(LISTING_AGE_COLOR, MOD_LINE_COLOR);
     }
     #[test] fn range_color_is_whiteish_not_yellow() {
         let (r, g, b) = RANGE_COLOR;

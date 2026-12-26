@@ -3907,9 +3907,9 @@ impl App {
                     enabled: pf.enabled, min: pf.min, max: pf.max,
                     affix: Some("Pseudo".into()), range: None,
                     socketable: None, essence: None };
-                // EE2 Any/Fire/Cold/Lightning chips on the
-                // Pseudo line of the Elemental DPS row, after
-                // a gap (Miracle Fang, Leonardo 2026-12-26),
+                // EE2 Any/Fire/Cold/Lightning chips inline in
+                // front of the Elemental DPS text, shrunk to
+                // fit the same line (Leonardo 2026-12-26),
                 // each in its element color.
                 let elemental = if pf.key == "edps" {
                     Some(&mut *pf)
@@ -4354,12 +4354,10 @@ impl App {
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_AGE_COL, d::LISTING_ICON_SIZE,
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                // Bold Cinzel numerals (Leonardo 2026-12-26:
-                // listing level, price and age numbers must
-                // read as Cinzel, regular weight looked like
-                // the old Alegreya digits at this size).
+                // Cinzel SemiBold numerals, level in the same
+                // #F5F5F5 as modifier text (Leonardo 2026-12-26).
                 centered_label(ui, &l.item.item_level.map(|v| v.to_string()).unwrap_or_default(),
-                    inter_bold(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
+                    inter_bold(d::LISTING_FONT_SIZE), col(d::LISTING_LEVEL_COLOR), d::LISTING_ICON_SIZE);
             });
             ui.add_space(d::LISTING_GRID_GAP);
             cell(ui, d::LISTING_GRID_STATUS_COL, d::LISTING_ICON_SIZE,
@@ -4387,7 +4385,7 @@ impl App {
                 ui.add_space(6.0);
                 cell(ui, d::LISTING_AGE_SLOT, d::LISTING_ICON_SIZE,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(bold(&age_text(l.age_minutes), d::LISTING_FONT_SIZE, col(d::AGE_COLOR)));
+                    ui.label(bold(&age_text(l.age_minutes), d::LISTING_FONT_SIZE, col(d::LISTING_AGE_COLOR)));
                 });
             });
         }).response.rect;
@@ -5573,7 +5571,7 @@ fn mod_line_job(line: &str, value_color: egui::Color32,
 }
 fn mod_line_job_sized(line: &str, value_color: egui::Color32,
                 rest_color: egui::Color32, size: f32) -> egui::text::LayoutJob {
-    // Every numeric run is extra-bold Cinzel, not only the
+    // Every numeric run is SemiBold Cinzel, not only the
     // first value (Leonardo 2026-12-26: numbers after the
     // first, like Level 18, still read as the old digits).
     let chars: Vec<char> = line.chars().collect();
@@ -5702,8 +5700,8 @@ fn waystone_mods_header(ui: &mut egui::Ui, width: f32, count: usize,
     resp.clicked()
 }
 /// EE2 Elemental DPS type chips (Miracle Fang, Leonardo
-/// 2026-12-26): Any, Fire, Cold and Lightning on the same
-/// line as the Pseudo label, after a clear gap, each label
+/// 2026-12-26): Any, Fire, Cold and Lightning inline in
+/// front of the Elemental DPS text, shrunk to fit, each label
 /// in its element color, selected chip filled in a dark
 /// tint of the same color. Left click toggles an allowed
 /// type, Any clears the restriction, right click on a type
@@ -5712,7 +5710,7 @@ fn waystone_mods_header(ui: &mut egui::Ui, width: f32, count: usize,
 /// Returns true when a chip was clicked, so the caller keeps
 /// the chip's enabled/type-only state instead of syncing the
 /// checkbox state over it.
-fn elemental_dps_chips(ui: &mut egui::Ui,
+fn elemental_dps_chips(ui: &mut egui::Ui, origin: egui::Pos2,
                        pf: &mut vaal_core::parser::PropertyFilter,
                        dirty: &mut bool, editing: &mut bool) -> bool {
     // (label, text color, selected fill, width)
@@ -5731,13 +5729,10 @@ fn elemental_dps_chips(ui: &mut egui::Ui,
          d::ELEMENTAL_CHIP_WIDTHS[3]),
     ];
     let mut clicked = false;
-    let (row, _) = ui.allocate_exact_size(
-        egui::vec2(d::elemental_chips_width(), d::ELEMENTAL_CHIP_HEIGHT),
-        egui::Sense::hover());
-    let mut x = row.min.x;
+    let mut x = origin.x;
     for (label, text_color, fill, width) in chips {
         let rect = egui::Rect::from_min_size(
-            egui::pos2(x, row.min.y),
+            egui::pos2(x, origin.y),
             egui::vec2(width, d::ELEMENTAL_CHIP_HEIGHT));
         x += width + d::ELEMENTAL_CHIP_GAP;
         let selected = if label == "Any" { pf.elemental_any }
@@ -5759,7 +5754,7 @@ fn elemental_dps_chips(ui: &mut egui::Ui,
                 if selected { text_color }
                 else { col(d::TRADE_LINK_BORDER) }));
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER,
-            label, inter_bold(10.0),
+            label, inter_bold(d::ELEMENTAL_CHIP_FONT_SIZE),
             if selected || resp.hovered() { text_color }
             else { text_color.gamma_multiply(0.75) });
         if resp.secondary_clicked() && label != "Any" {
@@ -5926,8 +5921,8 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
 /// .mod grid 18px 1fr 52px 52px gap 8, padding 7/0, border-top,
 /// align start. Inputs 52x28, bg #212228, border, centered 12px.
 /// One filter row. When `elemental` is set (Elemental DPS
-/// row only), the Any/Fire/Cold/Lightning chips render on
-/// the Pseudo line after a gap, and the return value tells
+/// row only), the Any/Fire/Cold/Lightning chips render inline
+/// in front of the text, and the return value tells
 /// the caller a chip was clicked.
 fn mod_row(ui: &mut egui::Ui, total: f32,
            m: &mut vaal_core::parser::Modifier, dirty: &mut bool,
@@ -5980,11 +5975,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         let is_pseudo = m.affix.as_deref() == Some("Pseudo")
             || m.affix.as_deref().is_some_and(|a|
                 a.starts_with("Explicit x"));
-        // Short origin beside the text. Elemental DPS keeps
-        // its Pseudo label on the chips line below instead,
-        // chips cannot share the name line at this width.
-        let origin_short: Option<String> = if is_grants
-            || elemental.is_some() {
+        // Short origin beside the text, Pseudo included on
+        // the Elemental DPS line after its inline chips.
+        let origin_short: Option<String> = if is_grants {
             None
         } else if is_pseudo {
             m.affix.clone()
@@ -6033,8 +6026,12 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 + origin_icon_w + 8.0
         }).unwrap_or(0.0);
         let tier_reserve = if m.tier.is_some() { 34.0 } else { 0.0 };
+        let elemental_w = if elemental.is_some() {
+            d::ELEMENTAL_CHIPS_GAP_AFTER_TEXT
+                + d::elemental_chips_width()
+        } else { 0.0 };
         let name_avail = (text_w - tier_reserve - origin_w
-            - grants_icon_w).max(40.0);
+            - grants_icon_w - elemental_w).max(40.0);
         // Smaller base font, and a long name shrinks just
         // enough to read whole on one line, never truncates
         // (Leonardo 2026-12-26).
@@ -6051,18 +6048,21 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         job.wrap.break_anywhere = false;
         let galley = ui.fonts(|f| f.layout_job(job));
         let name_h = d::MOD_INPUT_HEIGHT;
-        // Only the Elemental DPS row keeps a second line,
-        // for its Any/Fire/Cold/Lightning chips.
-        let mod_h = if elemental.is_some() {
-            name_h + 2.0 + d::ELEMENTAL_CHIP_HEIGHT
-        } else { name_h };
+        // Every row is one line now, Elemental DPS included:
+        // its shrunk chips sit inline in front of the text.
+        let mod_h = name_h;
+        let name_click_w = if elemental.is_some() {
+            galley.size().x + 4.0
+        } else { text_w };
         // Clicking the mod name toggles its checkbox, no need
         // to aim at the small box (Leonardo 2026-12-25).
         let name_clicked = cell(ui, text_w, mod_h,
             egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            let (rect, name_resp) = ui.allocate_exact_size(
-                egui::vec2(text_w, name_h), egui::Sense::click());
+            let (click_rect, name_resp) = ui.allocate_exact_size(
+                egui::vec2(name_click_w, name_h), egui::Sense::click());
+            let rect = egui::Rect::from_min_size(click_rect.min,
+                egui::vec2(text_w, name_h));
             let name_resp = pointer(name_resp);
             let name_resp = name_resp.on_hover_ui(|ui| {
                 ui.label(txt(&detail, 12.0, col(d::MOD_LINE_COLOR)));
@@ -6119,24 +6119,17 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     og, origin_color);
             }
             if let Some(pf) = elemental.as_deref_mut() {
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    // Chips on the Pseudo line itself, with
-                    // clear space after the label (Leonardo
-                    // 2026-12-26), never a separate row under
-                    // the label.
-                    cell(ui, 48.0, d::ELEMENTAL_CHIP_HEIGHT,
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                        ui.label(txt("Pseudo", d::ORIGIN_SIZE,
-                            col(d::ORIGIN_COLOR)));
-                    });
-                    ui.add_space(d::ELEMENTAL_CHIPS_GAP_AFTER_PSEUDO);
-                    if elemental_dps_chips(ui, pf, dirty, editing) {
-                        elemental_clicked = true;
-                    }
-                });
+                // Shrunk chips inline in front of the text on
+                // the same line, Pseudo origin after them in
+                // its right slot (Leonardo 2026-12-26).
+                let chips_origin = egui::pos2(
+                    rect.min.x + galley.size().x
+                        + d::ELEMENTAL_CHIPS_GAP_AFTER_TEXT,
+                    rect.center().y - d::ELEMENTAL_CHIP_HEIGHT / 2.0);
+                if elemental_dps_chips(ui, chips_origin, pf,
+                                       dirty, editing) {
+                    elemental_clicked = true;
+                }
             }
             pressed_down(ui, &name_resp)
         });
@@ -6759,19 +6752,17 @@ fn install_fonts(ctx: &egui::Context) {
     // is not clear, so embed Alegreya SC (OFL 1.1, licence in
     // assets/fonts/AlegreyaSC-OFL.txt), the closest free small
     // caps. Inter stays as glyph fallback for symbols.
-    // Numbers are Cinzel (Leonardo 2026-12-26, licence in
-    // assets/fonts/Cinzel-OFL.txt): the VaalNumerals subsets
-    // hold only digits and numeric signs, so putting each one
-    // first in its weight chain makes egui pick Cinzel for
-    // every number and Alegreya SC for every letter, in every
-    // surface and input, with no per call site font split.
+    // Numbers are Cinzel SemiBold 600 (Leonardo 2026-12-26,
+    // licence in assets/fonts/Cinzel-OFL.txt): the subset
+    // holds only digits and numeric signs, so putting it
+    // first in every chain makes egui pick SemiBold Cinzel
+    // for every number and Alegreya SC for every letter, in
+    // every surface and input, with no per call site split.
     for (name, bytes) in [
         (d::FONT_FAMILY, include_bytes!("../../assets/fonts/AlegreyaSC-Regular.ttf").as_slice()),
         (d::FONT_BOLD, include_bytes!("../../assets/fonts/AlegreyaSC-Bold.ttf").as_slice()),
         (d::FONT_XBOLD, include_bytes!("../../assets/fonts/AlegreyaSC-ExtraBold.ttf").as_slice()),
-        (d::FONT_NUMBERS, include_bytes!("../../assets/fonts/VaalNumerals-Regular.ttf").as_slice()),
-        (d::FONT_NUMBERS_BOLD, include_bytes!("../../assets/fonts/VaalNumerals-Bold.ttf").as_slice()),
-        (d::FONT_NUMBERS_XBOLD, include_bytes!("../../assets/fonts/VaalNumerals-ExtraBold.ttf").as_slice()),
+        (d::FONT_NUMBERS, include_bytes!("../../assets/fonts/VaalNumerals-SemiBold.ttf").as_slice()),
         ("InterFallback", include_bytes!("../../assets/fonts/Inter-Regular.ttf").as_slice()),
     ] {
         fonts.font_data.insert(name.to_string(),
@@ -6780,16 +6771,14 @@ fn install_fonts(ctx: &egui::Context) {
     let chain = |numbers: &str, letters: &str| vec![
         numbers.to_string(), letters.to_string(),
         "InterFallback".to_string()];
-    for (family, numbers, letters) in [
-        (d::FONT_FAMILY, d::FONT_NUMBERS, d::FONT_FAMILY),
-        (d::FONT_BOLD, d::FONT_NUMBERS_BOLD, d::FONT_BOLD),
-        (d::FONT_XBOLD, d::FONT_NUMBERS_XBOLD, d::FONT_XBOLD),
-        (d::FONT_NUMBERS, d::FONT_NUMBERS, d::FONT_FAMILY),
-        (d::FONT_NUMBERS_BOLD, d::FONT_NUMBERS_BOLD, d::FONT_BOLD),
-        (d::FONT_NUMBERS_XBOLD, d::FONT_NUMBERS_XBOLD, d::FONT_XBOLD),
+    for (family, letters) in [
+        (d::FONT_FAMILY, d::FONT_FAMILY),
+        (d::FONT_BOLD, d::FONT_BOLD),
+        (d::FONT_XBOLD, d::FONT_XBOLD),
+        (d::FONT_NUMBERS, d::FONT_FAMILY),
     ] {
         fonts.families.insert(egui::FontFamily::Name(family.into()),
-            chain(numbers, letters));
+            chain(d::FONT_NUMBERS, letters));
     }
     // Default egui text and inputs (settings fields, plain
     // labels) get the same numerals, never Alegreya digits.
@@ -9525,7 +9514,7 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod embedded_icon_tests {
     #[test] fn cinzel_numerals_everywhere_letters_stay_alegreya() {
-        // Leonardo 2026-12-26: Cinzel numbers in overlay,
+        // Leonardo 2026-12-26: Cinzel SemiBold numbers in overlay,
         // settings, quick view, currency and Verisium, values
         // included, not only mod rolls. Every family chain
         // starts with the Cinzel numeral subset, so egui picks
@@ -9939,14 +9928,14 @@ mod embedded_icon_tests {
         // Leonardo 2026-12-26 chose option B to test, revert
         // if he dislikes it: one 23px line per mod, short
         // origin beside the text, listings near mid-overlay,
-        // no filter hidden. Elemental chips keep their
-        // Pseudo line as the only two-line row.
+        // no filter hidden. Elemental chips sit inline in
+        // front of the text, shrunk, on the same one line.
         let src = include_str!("main.rs");
         assert!(src.contains("Compact option B (Leonardo 2026-12-26): one 23px"));
         assert!(src.contains("job.wrap.max_rows = 1;"));
         assert!(src.contains("never truncates"));
         assert_eq!(vaal_core::design::MOD_FONT_SIZE, 13.0);
-        assert_eq!(vaal_core::design::ELEMENTAL_CHIP_HEIGHT, 18.0);
+        assert_eq!(vaal_core::design::ELEMENTAL_CHIP_HEIGHT, 16.0);
         assert!(src.contains("Short origin in a fixed right slot"));
         assert!(src.contains("on_hover_ui(|ui|"));
         assert!(src.contains("d::TOOLTIP_PADDING_X"));
