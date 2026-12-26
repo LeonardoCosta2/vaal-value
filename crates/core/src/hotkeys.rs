@@ -88,6 +88,79 @@ pub fn match_pressed(bindings: &[(Binding, Action)], ctrl: bool, alt: bool,
         .map(|(_, a)| a.clone())
 }
 
+/// Physical modifier state tracked from low level hook events.
+///
+/// GetAsyncKeyState cannot be trusted after our own synthetic
+/// Ctrl+C copy: the injected Ctrl release clears the async state
+/// even while Leonardo still physically holds Ctrl. His log on
+/// 2026-12-26 showed every Ctrl+Alt+D attempt after Ctrl+D as
+/// ctrl=false alt=true, so the pin binding never matched, while
+/// the two second Ctrl hold still pinned from hook state. The
+/// hook therefore tracks each physical modifier side itself and
+/// only uses the async state as a fallback for a modifier that
+/// was already down before the hook was installed.
+pub fn modifier_bits(vk: u32) -> u32 {
+    match vk {
+        0xA0 => 1 << 0, // VK_LSHIFT
+        0xA1 => 1 << 1, // VK_RSHIFT
+        0xA2 => 1 << 2, // VK_LCONTROL
+        0xA3 => 1 << 3, // VK_RCONTROL
+        0xA4 => 1 << 4, // VK_LMENU (left Alt)
+        0xA5 => 1 << 5, // VK_RMENU (right Alt)
+        0x10 => 0b000011, // VK_SHIFT, either side
+        0x11 => 0b001100, // VK_CONTROL, either side
+        0x12 => 0b110000, // VK_MENU, either side
+        _ => 0,
+    }
+}
+
+pub fn update_modifier_mask(mask: u32, vk: u32, down: bool) -> u32 {
+    let bits = modifier_bits(vk);
+    if down { mask | bits } else { mask & !bits }
+}
+
+/// (ctrl, alt, shift) from a physical modifier mask.
+pub fn modifier_mask_state(mask: u32) -> (bool, bool, bool) {
+    (mask & 0b001100 != 0, mask & 0b110000 != 0, mask & 0b000011 != 0)
+}
+
+/// Slot for the named hotkey keys in the hook repeat table:
+/// letters, Space and F1 to F12, the same set vk_key_name knows.
+pub fn hotkey_key_slot(vk: u32) -> Option<usize> {
+    match vk {
+        0x41..=0x5A => Some((vk - 0x41) as usize),
+        0x20 => Some(26),
+        0x70..=0x7B => Some(27 + (vk - 0x70) as usize),
+        _ => None,
+    }
+}
+
+pub const HOTKEY_KEY_SLOTS: usize = 39;
+
+/// One bit per action kind, for the per key fired table below.
+pub fn action_bit(action: &Action) -> u32 {
+    match action {
+        Action::PriceCheck => 1 << 0,
+        Action::PinToggle => 1 << 1,
+        Action::Wiki => 1 << 2,
+        Action::Expedition => 1 << 3,
+        Action::Menu => 1 << 4,
+        Action::ChatCommand(_) => 1 << 5,
+    }
+}
+
+/// Whether a keydown may fire its matched action. A fresh press
+/// always may. An auto repeat may only when the modifier combo
+/// changed into an action that has not fired yet during this
+/// same physical key hold: holding Ctrl+D and then adding Alt
+/// turns the D repeat into Ctrl+Alt+D and must pin, while plain
+/// repeats of the same combo, or dropping Alt back to Ctrl+D,
+/// must never fire twice. The fired mask clears on key release,
+/// so a real re-press fires again.
+pub fn repeat_may_fire(repeat: bool, fired_mask: u32, action: &Action) -> bool {
+    !repeat || fired_mask & action_bit(action) == 0
+}
+
 /// Live hotkey diagnostics shown in Settings so a failure can be
 /// screenshotted instead of guessed: hook installed or not, last
 /// press seen, what the foreground gate decided.
@@ -236,6 +309,60 @@ mod tests {
         assert_eq!(match_pressed(&b, true, false, false, "Space"), None);
         assert_eq!(match_pressed(&b, false, true, false, "Space"), None);
         assert_eq!(match_pressed(&b, true, false, true, "D"), None);
+    }
+
+    #[test] fn physical_modifier_mask_survives_synthetic_ctrl_release() {
+        // Leonardo 2026-12-26 log: Ctrl+D, synthetic Ctrl+C copy,
+        // then Ctrl+Alt+D read ctrl=false alt=true from
+        // GetAsyncKeyState and never pinned. The physical mask
+        // only changes on real hook key events, injected copy
+        // keys never reach it.
+        let mut mask = 0;
+        mask = update_modifier_mask(mask, 0xA2, true); // left Ctrl down
+        assert_eq!(modifier_mask_state(mask), (true, false, false));
+        mask = update_modifier_mask(mask, 0xA4, true); // left Alt down
+        assert_eq!(modifier_mask_state(mask), (true, true, false));
+        // The pin binding matches from the mask alone.
+        let b = all_bindings(&Settings::default());
+        let (ctrl, alt, shift) = modifier_mask_state(mask);
+        assert_eq!(match_pressed(&b, ctrl, alt, shift, "D"),
+                   Some(Action::PinToggle));
+        // Releasing Alt keeps Ctrl; releasing one of two Ctrl
+        // sides keeps Ctrl until both are up.
+        mask = update_modifier_mask(mask, 0xA4, false);
+        mask = update_modifier_mask(mask, 0xA3, true);
+        mask = update_modifier_mask(mask, 0xA2, false);
+        assert_eq!(modifier_mask_state(mask), (true, false, false));
+        mask = update_modifier_mask(mask, 0xA3, false);
+        assert_eq!(modifier_mask_state(mask), (false, false, false));
+        // Shift sides and generic codes.
+        mask = update_modifier_mask(mask, 0xA1, true);
+        assert_eq!(modifier_mask_state(mask), (false, false, true));
+        mask = update_modifier_mask(mask, 0x10, false);
+        assert_eq!(mask, 0);
+        assert_eq!(modifier_bits(0x44), 0); // D is not a modifier
+    }
+
+    #[test] fn repeat_fires_only_on_new_combo_during_same_hold() {
+        // Hold Ctrl+D, add Alt while D stays down: the D auto
+        // repeat is Ctrl+Alt+D and must pin once. Dropping Alt
+        // back to Ctrl+D must not price check again, and plain
+        // repeats never refire. Key release clears the mask in
+        // the hook, so the next real press fires.
+        let mut fired = 0;
+        assert!(repeat_may_fire(false, fired, &Action::PriceCheck));
+        fired |= action_bit(&Action::PriceCheck);
+        assert!(!repeat_may_fire(true, fired, &Action::PriceCheck));
+        assert!(repeat_may_fire(true, fired, &Action::PinToggle));
+        fired |= action_bit(&Action::PinToggle);
+        assert!(!repeat_may_fire(true, fired, &Action::PinToggle));
+        assert!(!repeat_may_fire(true, fired, &Action::PriceCheck));
+        assert!(repeat_may_fire(false, fired, &Action::PriceCheck));
+        assert_eq!(hotkey_key_slot(0x44), Some(3)); // D
+        assert_eq!(hotkey_key_slot(0x20), Some(26)); // Space
+        assert_eq!(hotkey_key_slot(0x74), Some(31)); // F5
+        assert_eq!(hotkey_key_slot(0x1B), None); // Esc
+        assert!(hotkey_key_slot(0x7B).unwrap() < HOTKEY_KEY_SLOTS);
     }
 
     #[test] fn status_records_last_press() {

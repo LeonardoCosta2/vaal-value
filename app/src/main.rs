@@ -9130,6 +9130,40 @@ fn hook_clear_down(vk: u32) {
     HOOK_DOWN[(vk / 64) as usize]
         .fetch_and(!bit, std::sync::atomic::Ordering::SeqCst);
 }
+/// Physical modifier sides tracked from hook events only.
+/// Injected keys return before this is touched, so our synthetic
+/// Ctrl+C release cannot erase a Ctrl Leonardo still holds.
+/// GetAsyncKeyState did exactly that: his 2026-12-26 log shows
+/// Ctrl+Alt+D after Ctrl+D as ctrl=false alt=true three times,
+/// pin never matched, while the 2s hold pin from hook state
+/// worked. Async state stays a fallback for a modifier already
+/// down before the hook was installed.
+#[cfg(windows)]
+static MODIFIER_MASK: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+#[cfg(windows)]
+fn hook_update_modifier(vk: u32, down: bool) -> u32 {
+    use std::sync::atomic::Ordering;
+    let mask = MODIFIER_MASK
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |m| {
+            Some(hotkeys::update_modifier_mask(m, vk, down))
+        })
+        .map(|old| hotkeys::update_modifier_mask(old, vk, down))
+        .unwrap_or_else(|old| old);
+    CTRL_HELD_HOOK.store(hotkeys::modifier_mask_state(mask).0,
+        Ordering::SeqCst);
+    mask
+}
+/// Actions already fired during the current physical hold of
+/// each named key, one mask per key slot. Adding Alt while D
+/// is still held turns its auto repeat into Ctrl+Alt+D, a new
+/// action that must fire; repeats of an action already fired
+/// in this hold never refire. Cleared on key release.
+#[cfg(windows)]
+static HOOK_FIRED: [std::sync::atomic::AtomicU32;
+    hotkeys::HOTKEY_KEY_SLOTS] =
+    [const { std::sync::atomic::AtomicU32::new(0) };
+        hotkeys::HOTKEY_KEY_SLOTS];
 /// True when no binding uses Space without Shift, so a plain
 /// Space press (dodge roll in game) can pass straight through
 /// the hook without locking state or matching bindings. Set
@@ -9193,8 +9227,9 @@ unsafe extern "system" fn keyboard_hook_proc(
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     if matches!(wparam, WM_KEYUP | WM_SYSKEYUP) {
-        if matches!(vk, 0x11 | 0xA2 | 0xA3) {
-            CTRL_HELD_HOOK.store(false, std::sync::atomic::Ordering::SeqCst);
+        let mask = hook_update_modifier(vk, false);
+        if matches!(vk, 0x11 | 0xA2 | 0xA3)
+            && !hotkeys::modifier_mask_state(mask).0 {
             // Wake UI: releasing Ctrl closes the overlay now
             // (hold-to-keep), unless pinned. Only while a
             // surface is up: Ctrl in game with the overlay
@@ -9210,28 +9245,32 @@ unsafe extern "system" fn keyboard_hook_proc(
             }
         }
         hook_clear_down(vk);
+        if let Some(slot) = hotkeys::hotkey_key_slot(vk) {
+            HOOK_FIRED[slot].store(0, std::sync::atomic::Ordering::SeqCst);
+        }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     if !matches!(wparam, WM_KEYDOWN | WM_SYSKEYDOWN) {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
-    if matches!(vk, 0x11 | 0xA2 | 0xA3) {
-        CTRL_HELD_HOOK.store(true, std::sync::atomic::Ordering::SeqCst);
-        // Wake UI so the hold arms release-to-close at once,
-        // only while a surface is up (hidden window stays
-        // asleep, CPU rule).
-        #[link(name = "user32")] extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
-        let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void;
-        if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
-            CTRL_TRANSITION_WAKE.store(true,
-                std::sync::atomic::Ordering::SeqCst);
-            if let Ok(st) = hook_state().lock() {
-                if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+    // Modifier keys themselves never trigger; they only update
+    // the physical modifier mask the next key matches against.
+    if hotkeys::modifier_bits(vk) != 0 {
+        hook_update_modifier(vk, true);
+        if matches!(vk, 0x11 | 0xA2 | 0xA3) {
+            // Wake UI so the hold arms release-to-close at once,
+            // only while a surface is up (hidden window stays
+            // asleep, CPU rule).
+            #[link(name = "user32")] extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
+            let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void;
+            if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+                CTRL_TRANSITION_WAKE.store(true,
+                    std::sync::atomic::Ordering::SeqCst);
+                if let Ok(st) = hook_state().lock() {
+                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+                }
             }
         }
-    }
-    // Modifier keys themselves never trigger.
-    if matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5) {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     if vk == 0x1B { // Esc: overlay is no-activate, PoE has keyboard
@@ -9275,14 +9314,21 @@ unsafe extern "system" fn keyboard_hook_proc(
     let Some(key) = vk_key_name(vk) else {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     };
-    let ctrl = GetAsyncKeyState(0x11) < 0;
-    // LLKHF_ALTDOWN (0x20) is set on the key event itself
-    // while Alt is down. GetAsyncKeyState alone can read
-    // Alt as up for a WM_SYSKEYDOWN, so Ctrl+Alt+D never
-    // matched the pin binding and nothing was logged
-    // (Leonardo 2026-12-26, pin command did nothing).
-    let alt = GetAsyncKeyState(0x12) < 0 || flags & 0x20 != 0;
-    let shift = GetAsyncKeyState(0x10) < 0;
+    // Physical mask first: our synthetic Ctrl+C release clears
+    // GetAsyncKeyState for a Ctrl still physically held, which
+    // is why Ctrl+Alt+D after Ctrl+D logged ctrl=false
+    // alt=true and never pinned (Leonardo 2026-12-26 log).
+    // Async state and LLKHF_ALTDOWN (0x20, set on the event
+    // itself while Alt is down) stay as fallbacks for a
+    // modifier already down before the hook was installed.
+    let modifier_mask = MODIFIER_MASK
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let (tracked_ctrl, tracked_alt, tracked_shift) =
+        hotkeys::modifier_mask_state(modifier_mask);
+    let ctrl = tracked_ctrl || GetAsyncKeyState(0x11) < 0;
+    let alt = tracked_alt || GetAsyncKeyState(0x12) < 0
+        || flags & 0x20 != 0;
+    let shift = tracked_shift || GetAsyncKeyState(0x10) < 0;
     // Plain Space is the dodge roll: never held, never matched,
     // never locked. Only Shift+Space (menu) is ours, and only
     // while no custom binding claims Space without Shift.
@@ -9301,11 +9347,26 @@ unsafe extern "system" fn keyboard_hook_proc(
     };
     let Some(action) = action else {
         if key == "D" && (ctrl || alt) {
-            log(&format!("hotkey unmatched ctrl={ctrl} alt={alt} shift={shift} key={key} flags={flags:#x}"));
+            log(&format!("hotkey unmatched ctrl={ctrl} alt={alt} shift={shift} key={key} flags={flags:#x} modifier_mask={modifier_mask:#x}"));
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     };
-    if repeat { return 1; } // held key: swallow repeats, fire once
+    // Held key repeats swallow, except a combo change into an
+    // action not fired yet in this hold: Ctrl+D held, Alt added,
+    // the D repeat is Ctrl+Alt+D and must pin. Dropping Alt
+    // back to Ctrl+D never price checks twice in one hold.
+    let fired_slot = hotkeys::hotkey_key_slot(vk);
+    let fired_mask = fired_slot
+        .map(|slot| HOOK_FIRED[slot]
+            .load(std::sync::atomic::Ordering::SeqCst))
+        .unwrap_or(0);
+    if !hotkeys::repeat_may_fire(repeat, fired_mask, &action) {
+        return 1;
+    }
+    if let Some(slot) = fired_slot {
+        HOOK_FIRED[slot].fetch_or(hotkeys::action_bit(&action),
+            std::sync::atomic::Ordering::SeqCst);
+    }
     let (process, title, pid) = foreground_snapshot();
     let allowed = hotkeys::is_allowed_foreground(
         &action, process.as_deref(), title.as_deref(), pid, std::process::id());
@@ -9314,7 +9375,7 @@ unsafe extern "system" fn keyboard_hook_proc(
         title.as_deref().unwrap_or("no title"));
     let decision = if allowed { "allowed, swallowed, overlay action sent" }
         else { "ignored outside PoE2, passed through" };
-    log(&format!("hotkey event {action:?} ctrl={ctrl} alt={alt} shift={shift} key={key} foreground={foreground} decision={decision}"));
+    log(&format!("hotkey event {action:?} ctrl={ctrl} alt={alt} shift={shift} key={key} repeat={repeat} modifier_mask={modifier_mask:#x} foreground={foreground} decision={decision}"));
     if let Some(status) = &status {
         if let Ok(mut st) = status.lock() {
             st.record(now_unix(), &format!("{action:?}"), &foreground, decision);
