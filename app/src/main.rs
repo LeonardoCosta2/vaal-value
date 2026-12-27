@@ -9059,16 +9059,16 @@ fn return_foreground_to_poe() {
     let poe = LAST_POE_HWND.load(Ordering::SeqCst) as *mut c_void;
     let ours = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
     if poe.is_null() || ours.is_null() { return; }
-    if GetForegroundWindow() != ours { return; }
-    let ok = SetForegroundWindow(poe);
-    BringWindowToTop(poe);
+    if unsafe { GetForegroundWindow() } != ours { return; }
+    let ok = unsafe { SetForegroundWindow(poe) };
+    unsafe { BringWindowToTop(poe) };
     let mut waited_ms = 0;
-    while GetForegroundWindow() != poe && waited_ms < 200 {
+    while unsafe { GetForegroundWindow() } != poe && waited_ms < 200 {
         std::thread::sleep(std::time::Duration::from_millis(10));
         waited_ms += 10;
     }
     log(&format!("foreground returned to PoE before copy: set={ok} waited_ms={waited_ms} poe_foreground={}",
-        GetForegroundWindow() == poe));
+        unsafe { GetForegroundWindow() } == poe));
 }
 
 #[cfg(windows)]
