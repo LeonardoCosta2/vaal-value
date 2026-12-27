@@ -4108,7 +4108,11 @@ impl App {
                         }
                         if selected {
                             ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
-                                SOFT_GOLD);
+                                col(d::SURFACE_SECONDARY));
+                            ui.painter().line_segment(
+                                [egui::pos2(rect.min.x + 6.0, rect.max.y - 1.5),
+                                 egui::pos2(rect.max.x - 6.0, rect.max.y - 1.5)],
+                                egui::Stroke::new(2.0_f32, col(d::SELECTION_PURPLE)));
                         } else if resp.hovered() {
                             ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
                                 egui::Color32::from_rgb(0x2a, 0x35, 0x48));
@@ -4116,9 +4120,8 @@ impl App {
                         ui.painter().text(rect.center(),
                             egui::Align2::CENTER_CENTER, label,
                             inter_bold(11.0),
-                            if selected {
-                                egui::Color32::from_rgb(0x11, 0x18, 0x27)
-                            } else { col(d::TOP_TEXT) });
+                            if selected { col(d::APP_TEXT) }
+                            else { col(d::TOP_TEXT) });
                         if resp.clicked() && !selected {
                             if base_tab {
                                 trade::activate_base_item(&mut item_edit);
@@ -5940,10 +5943,10 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     // Square box, never round (Leonardo).
     ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
     ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.5_f32,
-        if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) } else { egui::Color32::from_rgb(0x6f,0x81,0x99) }));
+        if *enabled { col(d::SELECTION_PURPLE) } else { egui::Color32::from_rgb(0x6f,0x81,0x99) }));
     if *enabled {
         // Lucide check path M20 6 9 17l-5-5 scaled into 21px box.
-        let stroke = egui::Stroke::new(1.9_f32, egui::Color32::from_rgb(0xe8,0xc1,0x5a));
+        let stroke = egui::Stroke::new(1.9_f32, col(d::SELECTION_PURPLE));
         let p = |x: f32, y: f32| egui::pos2(rect.center().x + (x - 12.0) / 24.0 * d::CHECK_SIZE * 0.62, rect.center().y + (y - 12.0) / 24.0 * d::CHECK_SIZE * 0.62);
         ui.painter().line_segment([p(20.0,6.0), p(9.0,17.0)], stroke);
         ui.painter().line_segment([p(9.0,17.0), p(4.0,12.0)], stroke);

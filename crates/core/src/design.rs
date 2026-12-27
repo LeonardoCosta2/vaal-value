@@ -17,9 +17,12 @@
 pub type Rgb = (u8, u8, u8);
 
 // .app
-pub const APP_BG: Rgb = (0x23, 0x2b, 0x3a);
-pub const APP_TEXT: Rgb = (0xe6, 0xed, 0xf7);
-pub const APP_BORDER: Rgb = (0x55, 0x51, 0x45);
+pub const APP_BG: Rgb = (0x1d, 0x26, 0x33); // redesign aprovado Leonardo 2026-12-26
+pub const APP_TEXT: Rgb = (0xe0, 0xe3, 0xea);
+pub const APP_BORDER: Rgb = (0x34, 0x40, 0x52);
+pub const SELECTION_PURPLE: Rgb = (0xa1, 0x6b, 0xea); // roxo só selecionado
+pub const SURFACE_SECONDARY: Rgb = (0x22, 0x2d, 0x3b);
+pub const FIELD_BG: Rgb = (0x18, 0x21, 0x2d);
 pub const APP_BORDER_WIDTH: f32 = 1.0;
 pub const APP_RADIUS: f32 = 0.0; // square corners
 /// Leonardo reverted the v0.1.77 extra weight: body text is
@@ -114,14 +117,14 @@ pub const DESIGN_WIDTH: f32 = 500.0;
 // .top
 pub const TOP_PADDING_Y: f32 = 6.0;
 pub const TOP_PADDING_X: f32 = 12.0;
-pub const TOP_BG: Rgb = (0x23, 0x2b, 0x3a);
-pub const TOP_BORDER_BOTTOM: Rgb = (0x48, 0x4a, 0x54);
+pub const TOP_BG: Rgb = (0x22, 0x2d, 0x3b);
+pub const TOP_BORDER_BOTTOM: Rgb = (0x34, 0x40, 0x52);
 pub const TOP_FONT_SIZE: f32 = 11.0;
-pub const TOP_TEXT: Rgb = (0x93, 0xa5, 0xbb);
+pub const TOP_TEXT: Rgb = (0x92, 0x9e, 0xaf);
 pub const TOP_GAP: f32 = 14.0;
 pub const TOP_LEFT_GAP: f32 = 9.0;
 pub const TOP_ORB_SIZE: f32 = 28.0; // compact option B header (Leonardo 2026-12-26)
-pub const LEAGUE_COLOR: Rgb = (0xd8, 0xb4, 0x5a);
+pub const LEAGUE_COLOR: Rgb = (0xd9, 0xb4, 0x4a);
 pub const LEAGUE_FONT_SIZE: f32 = 12.0; // weight 800
 pub const RATE_GAP: f32 = 6.0;
 pub const RATE_ICON_SIZE: f32 = 20.0;
@@ -135,7 +138,7 @@ pub const HEADER_CLOSE_GAP: f32 = 8.0;
 
 // .item
 pub const ITEM_PADDING: f32 = 12.0;
-pub const ITEM_BG: Rgb = (0x23, 0x2b, 0x3a);
+pub const ITEM_BG: Rgb = (0x1d, 0x26, 0x33);
 pub const ITEM_GRID_GAP: f32 = 10.0;
 /// Compact header art (Leonardo 2026-12-25): smaller area,
 /// whole art fitted inside it (zoom cropped the staff top),
@@ -155,8 +158,8 @@ pub const ITEM_IMG_MAX: f32 = 48.0;
 pub const RUNE_CIRCLE_SIZE: f32 = 15.0;
 pub const HEADER_LABEL_ROW_H: f32 = 22.0;
 pub const SOCKET_INPUT_WIDTH: f32 = 16.0;
-pub const ITEM_IMG_BG: Rgb = (0x23, 0x24, 0x2a);
-pub const ITEM_IMG_BORDER: Rgb = (0x48, 0x4c, 0x58);
+pub const ITEM_IMG_BG: Rgb = (0x18, 0x21, 0x2d);
+pub const ITEM_IMG_BORDER: Rgb = (0x34, 0x40, 0x52);
 pub const ITEM_NAME_SIZE: f32 = 20.0; // compact option B header
 pub const ITEM_NAME_COLOR: Rgb = (0xf0, 0xd4, 0x8a);
 /// Rarity name colors (Leonardo 2026-12-25): magic darkish
@@ -191,9 +194,9 @@ pub const META_WIDTH: f32 = 154.0;
 pub const PROPS_GAP: f32 = 6.0;
 pub const PROPS_PADDING_Y: f32 = 9.0;
 pub const PROPS_PADDING_X: f32 = 12.0;
-pub const PROPS_BG: Rgb = (0x23, 0x2b, 0x3a);
-pub const PROPS_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
-pub const CHIP_BG: Rgb = (0x15, 0x1d, 0x2b);
+pub const PROPS_BG: Rgb = (0x22, 0x2d, 0x3b);
+pub const PROPS_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
+pub const CHIP_BG: Rgb = (0x18, 0x21, 0x2d);
 pub const CHIP_RADIUS: f32 = 4.0;
 pub const CHIP_PADDING_Y: f32 = 3.0;
 pub const CHIP_PADDING_X: f32 = 7.0;
@@ -206,7 +209,7 @@ pub const CHIP_CORRUPT_COLOR: Rgb = (0xff, 0x9a, 0x9a);
 // .price
 pub const PRICE_PADDING_Y: f32 = 12.0;
 pub const PRICE_PADDING_X: f32 = 14.0;
-pub const PRICE_BG: Rgb = (0x23, 0x2b, 0x3a);
+pub const PRICE_BG: Rgb = (0x1d, 0x26, 0x33);
 pub const PRICE_BORDER_TOP: Rgb = (0x52, 0x48, 0x3a);
 pub const PRICE_GRID_GAP: f32 = 22.0;
 pub const PRICE_SMALL_SIZE: f32 = 9.5;
@@ -243,7 +246,7 @@ pub const PRICE_BLOCK_H: f32 = PRICE_LABEL_ROW_H + PRICE_SMALL_MARGIN_BOTTOM
 // .togglebar / .switchrow / .switch
 pub const TOGGLE_PADDING_Y: f32 = 10.0;
 pub const TOGGLE_PADDING_X: f32 = 14.0;
-pub const TOGGLE_BG: Rgb = (0x23, 0x2b, 0x3a);
+pub const TOGGLE_BG: Rgb = (0x22, 0x2d, 0x3b);
 pub const TOGGLE_BORDER_BOTTOM: Rgb = (0x41, 0x43, 0x4d);
 pub const SWITCHROW_GAP: f32 = 9.0;
 pub const SWITCHROW_FONT_SIZE: f32 = 12.0;
@@ -262,8 +265,8 @@ pub const SWITCH_KNOB_COLOR: Rgb = (0xd8, 0xd2, 0xc2);
 // .panel (single column per Leonardo later rule, listings below)
 pub const PANEL_PADDING_Y: f32 = 7.0;
 pub const PANEL_PADDING_X: f32 = 12.0;
-pub const PANEL_BG: Rgb = (0x23, 0x2b, 0x3a);
-pub const PANEL_BORDER: Rgb = (0x41, 0x43, 0x4d);
+pub const PANEL_BG: Rgb = (0x22, 0x2d, 0x3b);
+pub const PANEL_BORDER: Rgb = (0x34, 0x40, 0x52);
 pub const PANEL_HEAD_MIN_HEIGHT: f32 = 24.0;
 pub const PANEL_HEAD_MARGIN_BOTTOM: f32 = 4.0;
 pub const PANEL_H3_SIZE: f32 = 10.0;
@@ -304,11 +307,11 @@ pub const MOD_ROW_H: f32 = MOD_PADDING_Y * 2.0 + MOD_INPUT_HEIGHT;
 /// colors stay as agreed; the range itself is white-ish, never
 /// yellow (Leonardo v0.1.23, Divine value area).
 pub const RANGE_COLOR: Rgb = (0xe9, 0xe5, 0xda);
-pub const MOD_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
+pub const MOD_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
 pub const CHECK_SIZE: f32 = 15.0; // about font size, slightly bigger (Leonardo)
 pub const CHECK_MARGIN_TOP: f32 = 4.5;
-pub const CHECK_BG: Rgb = (0x2c, 0x36, 0x48);
-pub const CHECK_COLOR: Rgb = (0xe8, 0xc1, 0x5a);
+pub const CHECK_BG: Rgb = (0x18, 0x21, 0x2d);
+pub const CHECK_COLOR: Rgb = SELECTION_PURPLE;
 pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
 /// Standardized modifier type scale (Leonardo 2026-12-26):
 /// 13px mod text in overlay and quick view. The 11px trial
@@ -366,8 +369,8 @@ pub fn origin_color(origin: &str) -> Rgb {
 }
 pub const MOD_INPUT_WIDTH: f32 = 30.0;
 pub const MOD_INPUT_HEIGHT: f32 = 20.0; // low Min/Max boxes (Leonardo)
-pub const MOD_INPUT_BG: Rgb = (0x15, 0x1d, 0x2b);
-pub const MOD_INPUT_BORDER: Rgb = (0x50, 0x52, 0x5e);
+pub const MOD_INPUT_BG: Rgb = (0x18, 0x21, 0x2d);
+pub const MOD_INPUT_BORDER: Rgb = (0x34, 0x40, 0x52);
 pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
 /// Centers the 15px input galley in the 20px box: egui
 /// TextEdit top-aligns its galley inside the margin, so at
@@ -413,7 +416,7 @@ pub const LISTING_AGE_SLOT: f32 = 70.0;
 pub const LISTING_AGE_RIGHT_INSET: f32 = 8.0;
 pub const LISTING_GRID_GAP: f32 = 7.0;
 pub const LISTING_PADDING_Y: f32 = 5.0;
-pub const LISTING_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
+pub const LISTING_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
 pub const LISTING_FONT_SIZE: f32 = 11.5;
 /// Age digits a step under the label, Cinzel SemiBold: at
 /// full size they read big and unchanged beside "ago"
@@ -442,8 +445,8 @@ pub const STATUS_LABEL_COLOR: Rgb = (0xd9, 0xb4, 0x5f);
 pub const FOOT_GAP: f32 = 10.0;
 pub const FOOT_PADDING_Y: f32 = 9.0;
 pub const FOOT_PADDING_X: f32 = 12.0;
-pub const FOOT_BG: Rgb = (0x23, 0x2b, 0x3a);
-pub const FOOT_BORDER_TOP: Rgb = (0x41, 0x43, 0x4d);
+pub const FOOT_BG: Rgb = (0x1d, 0x26, 0x33);
+pub const FOOT_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
 pub const FOOT_FONT_SIZE: f32 = 11.0;
 pub const FOOT_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 pub const FOOT_KEY_COLOR: Rgb = (0xe6, 0xe2, 0xd6); // .foot b
@@ -457,8 +460,8 @@ pub const COMPARE_WIDTH: f32 = 560.0;
 pub const COMPARE_GAP_FROM_OVERLAY: f32 = 8.0;
 pub const COMPARE_PADDING: f32 = 16.0; // general padding around whole quick preview (Leonardo)
 pub const COMPARE_CARD_GAP: f32 = 8.0;
-pub const COMPARE_CARD_BG: Rgb = (0x28, 0x34, 0x49);
-pub const COMPARE_CARD_BORDER: Rgb = (0x48, 0x4c, 0x58);
+pub const COMPARE_CARD_BG: Rgb = (0x22, 0x2d, 0x3b);
+pub const COMPARE_CARD_BORDER: Rgb = (0x34, 0x40, 0x52);
 pub const COMPARE_CARD_PADDING: f32 = 12.0;
 pub const COMPARE_ROW_PADDING_Y: f32 = 12.0;
 pub const COMPARE_ROW_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
@@ -816,7 +819,7 @@ mod tests {
         assert_eq!(VERISIUM_BEST_CARD_H, 70.0);
     }
     #[test] fn reference_values_pinned() {
-        assert_eq!(APP_BG, (0x23, 0x2b, 0x3a));
+        assert_eq!(APP_BG, (0x1d, 0x26, 0x33)); assert_eq!(SELECTION_PURPLE, (0xa1,0x6b,0xea));
         assert_eq!(SWITCH_WIDTH, 42.0); assert_eq!(SWITCH_HEIGHT, 23.0);
         assert_eq!(SWITCH_KNOB_OFFSET + SWITCH_KNOB_SIZE + SWITCH_KNOB_OFFSET, 21.0);
         assert_eq!(CHECK_SIZE, 15.0); assert_eq!(TIER_BG, (201, 151, 28));
