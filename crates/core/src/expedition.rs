@@ -44,10 +44,32 @@ pub struct PillarReward {
     /// exchange cluster priced the row; None falls back to
     /// magnitude display from unit_divine.
     pub unit_display: Option<(f64, String)>,
+    /// Fuzzy name tie: two known names equally close to the
+    /// OCR line. The row shows unpriced, never guessed
+    /// (Leonardo approved 2026-12-27).
+    pub ambiguous: bool,
+    /// False when the line shows a stack marker with no
+    /// readable count ("x Divine Orb"): total stays unpriced
+    /// instead of inventing quantity 1.
+    pub quantity_known: bool,
+    /// OCR line index and vertical position in the capture
+    /// (0 top, 1 bottom) when the OCR engine reported line
+    /// bounds, so the UI can mark where the priced line sits
+    /// on the game screen.
+    pub line_index: Option<usize>,
+    pub screen_y: Option<f32>,
 }
 impl PillarReward {
     pub fn total_divine(&self) -> Option<f64> {
+        if self.ambiguous || !self.quantity_known { return None; }
         self.unit_divine.map(|u| u * self.quantity as f64)
+    }
+    /// Honest unpriced reason for the UI, None when priced or
+    /// a Boon (Boons explain themselves).
+    pub fn no_price_reason(&self) -> Option<&'static str> {
+        if self.ambiguous { Some("No price, not guessed") }
+        else if !self.quantity_known { Some("No price, quantity not read") }
+        else { None }
     }
     /// Permanent Boons have no market price; taking one you do
     /// not have is the right call, so the row says so instead of
@@ -70,10 +92,64 @@ pub fn name_slug(name: &str) -> String {
 pub fn normalize_ocr(text: &str) -> String {
     text.chars().filter_map(|c| match c {
         '0' => Some('o'),
+        // Portuguese client names carry accents; fold them so
+        // "Orbe da Anulação" and OCR without the accent match.
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' => Some('a'),
+        'é' | 'è' | 'ê' | 'É' | 'È' | 'Ê' => Some('e'),
+        'í' | 'ì' | 'Í' => Some('i'),
+        'ó' | 'ò' | 'ô' | 'õ' | 'Ó' | 'Ô' | 'Õ' => Some('o'),
+        'ú' | 'ù' | 'Ú' => Some('u'),
+        'ç' | 'Ç' => Some('c'),
         c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
         _ => None,
     }).collect()
 }
+
+/// Portuguese client aliases for pillar rewards, mapped to the
+/// canonical English name used for pricing. Recognition only:
+/// display and price stay on the English canonical row.
+pub const PILLAR_NAMES_PT: &[(&str, &str)] = &[
+    ("Espelho de Kalandra", "Mirror of Kalandra"),
+    ("Orbe Divino", "Divine Orb"),
+    ("Orbe Exaltado Maior", "Greater Exalted Orb"),
+    ("Orbe Exaltado Perfeito", "Perfect Exalted Orb"),
+    ("Orbe Exaltado", "Exalted Orb"),
+    ("Orbe do Caos Maior", "Greater Chaos Orb"),
+    ("Orbe do Caos Perfeito", "Perfect Chaos Orb"),
+    ("Orbe do Caos", "Chaos Orb"),
+    ("Orbe Real Maior", "Greater Regal Orb"),
+    ("Orbe Real Perfeito", "Perfect Regal Orb"),
+    ("Orbe Real", "Regal Orb"),
+    ("Orbe Vaal", "Vaal Orb"),
+    ("Orbe da Alquimia", "Orb of Alchemy"),
+    ("Orbe da Anulação", "Orb of Annulment"),
+    ("Orbe de Aumento Maior", "Greater Orb of Augmentation"),
+    ("Orbe de Aumento Perfeito", "Perfect Orb of Augmentation"),
+    ("Orbe de Aumento", "Orb of Augmentation"),
+    ("Orbe de Transmutação Maior", "Greater Orb of Transmutation"),
+    ("Orbe de Transmutação Perfeito", "Perfect Orb of Transmutation"),
+    ("Orbe de Transmutação", "Orb of Transmutation"),
+    ("Orbe da Chance", "Orb of Chance"),
+    ("Orbe do Joalheiro Maior", "Greater Jeweller's Orb"),
+    ("Orbe do Joalheiro Perfeito", "Perfect Jeweller's Orb"),
+    ("Orbe do Joalheiro", "Jeweller's Orb"),
+    ("Prisma do Lapidário", "Gemcutter's Prism"),
+    ("Bugiganga do Vidreiro", "Glassblower's Bauble"),
+    ("Fragmento do Armeiro", "Armourer's Scrap"),
+    ("Pedra de Amolar do Ferreiro", "Blacksmith's Whetstone"),
+    ("Orbe de Fratura", "Fracturing Orb"),
+    ("Verisium Excepcional", "Exceptional Verisium"),
+    ("Verisium Líquido", "Liquid Verisium"),
+    ("Diário de Expedição", "Expedition Logbook"),
+    ("Tábua de Expedição", "Expedition Tablet"),
+    ("Minério Estelar", "Starlit Ore"),
+    ("Liga Rúnica", "Runic Alloy"),
+    ("Liga Prismática", "Prismatic Alloy"),
+    ("Liga Soberana", "Sovereign Alloy"),
+    ("Fluxo Taumatúrgico", "Thaumaturgic Flux"),
+    ("Fluxo Perfeito", "Perfect Flux"),
+    ("Fluxo do Vazio", "Void Flux"),
+];
 
 /// Stackable names a Verisium pillar can offer. Live poe.ninja
 /// names are matched too; this static list covers rewards ninja
@@ -184,16 +260,34 @@ pub const PILLAR_NAMES: &[&str] = &[
 /// Support Gem" all price the level variant poe.ninja lists
 /// as uncut-spirit-gem-19. The level is never the quantity:
 /// "(Level 19)" must not read as a stack of 19.
+/// Byte index of the level word, English or Portuguese
+/// ("Level 19", "Nível 19", OCR often drops the accent).
+fn find_level_word(lower: &str) -> Option<usize> {
+    lower.find("level")
+        .or_else(|| lower.find("nível"))
+        .or_else(|| lower.find("nivel"))
+}
+
 pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
     -> Option<PillarReward> {
     let norm = normalize_ocr(line);
     let kind = ["spirit", "skill", "support"].iter()
-        .find(|k| norm.contains(&format!("uncut{k}gem")))?;
+        .find(|k| norm.contains(&format!("uncut{k}gem")))
+        .copied()
+        .or_else(|| {
+            // Portuguese client: "Gema de Habilidade Bruta
+            // (Nível 19)", Espírito and Suporte likewise.
+            if !norm.contains("gema") { return None; }
+            if norm.contains("espirito") { Some("spirit") }
+            else if norm.contains("suporte") { Some("support") }
+            else if norm.contains("habilidade") { Some("skill") }
+            else { None }
+        })?;
     let lower = line.to_lowercase();
     // Explicit level first, then a bare number that is not a
     // stack count (no x beside it) inside the gem level range.
     let mut level: Option<u32> = None;
-    if let Some(pos) = lower.find("level") {
+    if let Some(pos) = find_level_word(&lower) {
         let digits: String = lower[pos + 5..].chars()
             .skip_while(|c| !c.is_ascii_digit())
             .take_while(|c| c.is_ascii_digit()).collect();
@@ -209,14 +303,14 @@ pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
     }
     // Quantity from the line with the level phrase removed.
     let mut qty_line = lower.clone();
-    if let Some(pos) = qty_line.find("level") {
+    if let Some(pos) = find_level_word(&qty_line) {
         let tail: String = qty_line[pos..].chars()
             .take_while(|c| c.is_ascii_alphabetic() || c.is_whitespace()
                 || c.is_ascii_digit()).collect();
         qty_line = qty_line.replacen(&tail, " ", 1);
     }
     let quantity = parse_quantity(&qty_line);
-    let kind_label = match *kind {
+    let kind_label = match kind {
         "spirit" => "Spirit", "skill" => "Skill", _ => "Support",
     };
     let (name, id) = match level {
@@ -228,7 +322,7 @@ pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
     let unit_divine = rates.iter()
         .find(|r| r.id == id || r.name == name)
         .map(|r| r.divine).filter(|v| *v > 0.0);
-    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None })
+    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None, ambiguous: false, quantity_known: true, line_index: None, screen_y: None })
 }
 
 /// Thaumaturgic Flux prices by level like uncut gems:
@@ -238,17 +332,19 @@ pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
 /// joins that before matching.
 pub fn parse_flux_reward(line: &str, rates: &[NamedRate])
     -> Option<PillarReward> {
-    if !normalize_ocr(line).contains("thaumaturgicflux") { return None; }
+    let norm = normalize_ocr(line);
+    if !norm.contains("thaumaturgicflux")
+        && !norm.contains("fluxotaumaturgico") { return None; }
     let lower = line.to_lowercase();
     let mut level: Option<u32> = None;
-    if let Some(pos) = lower.find("level") {
+    if let Some(pos) = find_level_word(&lower) {
         let digits: String = lower[pos + 5..].chars()
             .skip_while(|c| !c.is_ascii_digit())
             .take_while(|c| c.is_ascii_digit()).collect();
         level = digits.parse().ok().filter(|l| (5..=20).contains(l));
     }
     let mut qty_line = lower.clone();
-    if let Some(pos) = qty_line.find("level") {
+    if let Some(pos) = find_level_word(&qty_line) {
         let tail: String = qty_line[pos..].chars()
             .take_while(|c| c.is_ascii_alphabetic() || c.is_whitespace()
                 || c.is_ascii_digit()).collect();
@@ -264,7 +360,7 @@ pub fn parse_flux_reward(line: &str, rates: &[NamedRate])
     let unit_divine = rates.iter()
         .find(|r| r.id == id || r.name == name)
         .map(|r| r.divine).filter(|v| *v > 0.0);
-    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None })
+    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None, ambiguous: false, quantity_known: true, line_index: None, screen_y: None })
 }
 
 /// Kalguuran / lineage gem choice: exact gem name in the OCR
@@ -279,14 +375,14 @@ pub fn parse_gem_reward(line: &str, rates: &[NamedRate])
         .max_by_key(|(name, _)| normalize_ocr(name).len())?;
     let lower = line.to_lowercase();
     let mut level: Option<u32> = None;
-    if let Some(pos) = lower.find("level") {
+    if let Some(pos) = find_level_word(&lower) {
         let digits: String = lower[pos + 5..].chars()
             .skip_while(|c| !c.is_ascii_digit())
             .take_while(|c| c.is_ascii_digit()).collect();
         level = digits.parse().ok().filter(|l| (1..=20).contains(l));
     }
     let mut qty_line = lower.clone();
-    if let Some(pos) = qty_line.find("level") {
+    if let Some(pos) = find_level_word(&qty_line) {
         let tail: String = qty_line[pos..].chars()
             .take_while(|c| c.is_ascii_alphabetic() || c.is_whitespace()
                 || c.is_ascii_digit()).collect();
@@ -306,7 +402,8 @@ pub fn parse_gem_reward(line: &str, rates: &[NamedRate])
     } else { None };
     Some(PillarReward { name, id, quantity, unit_divine,
         gem_category: Some(category.to_string()), gem_level: level,
-        unit_display: None })
+        unit_display: None, ambiguous: false, quantity_known: true,
+        line_index: None, screen_y: None })
 }
 
 /// Quantity written beside a reward name: "10x Divine Orb",
@@ -353,6 +450,23 @@ pub fn parse_quantity(line: &str) -> u32 {
     1
 }
 
+/// Quantity with honesty: a stack marker with no readable
+/// count ("x Divine Orb", "?x Divine Orb", "Divine Orb x")
+/// returns None, so the row stays unpriced instead of
+/// inventing a stack of 1. No marker at all is a single.
+pub fn parse_quantity_known(line: &str) -> Option<u32> {
+    let lower = line.to_lowercase();
+    let has_digit = lower.chars().any(|c| c.is_ascii_digit());
+    let marker = lower.split(|c: char| !c.is_alphanumeric())
+        .any(|t| t == "x" || t == "?x")
+        || lower.trim_start().starts_with('?')
+        || lower.contains("?x");
+    if marker && !has_digit { return None; }
+    // "x" glued to a word with no count anywhere near it.
+    if lower.contains(" x ") && !has_digit { return None; }
+    Some(parse_quantity(line))
+}
+
 fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
@@ -378,6 +492,16 @@ fn levenshtein(a: &str, b: &str) -> usize {
 /// unmatched line tolerates a misread letter or two. Result is
 /// sorted by total Divine value, best first, unpriced last.
 pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
+    let lines: Vec<(String, Option<f32>)> = ocr_text.lines()
+        .map(|l| (l.to_string(), None)).collect();
+    match_rewards_positioned(&lines, rates)
+}
+
+/// Same match with OCR line positions: screen_y is the line
+/// center as a fraction of capture height, carried onto the
+/// reward so the UI marks where the priced line sits.
+pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
+                                rates: &[NamedRate]) -> Vec<PillarReward> {
     // Candidate pool: live names first (they carry the price),
     // then static names ninja may not list.
     let mut candidates: Vec<(String, String, Option<f64>)> = Vec::new();
@@ -401,6 +525,14 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
         };
         candidates.push((name.to_string(), id, priced));
     }
+    // Portuguese aliases point at the canonical English row,
+    // priced from the same live rate.
+    for (pt, en) in PILLAR_NAMES_PT {
+        if let Some(c) = candidates.iter()
+            .find(|c| c.0 == *en).cloned() {
+            candidates.push((pt.to_string(), c.1, c.2));
+        }
+    }
     // Divine is the unit itself even if the rate row is absent.
     for c in candidates.iter_mut() {
         if c.0 == "Divine Orb" && c.2.is_none() { c.2 = Some(1.0); }
@@ -409,7 +541,20 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
     candidates.dedup_by(|a, b| normalize_ocr(&a.0) == normalize_ocr(&b.0));
 
     let mut found: Vec<PillarReward> = Vec::new();
-    let mut push = |found: &mut Vec<PillarReward>, cand: &(String, String, Option<f64>), qty: u32| {
+    let mut push = |found: &mut Vec<PillarReward>, cand_in: &(String, String, Option<f64>), qty: u32| {
+        // Portuguese alias displays and dedups as its English
+        // canonical name.
+        let canonical = PILLAR_NAMES_PT.iter()
+            .find(|(pt, _)| *pt == cand_in.0)
+            .map(|(_, en)| en.to_string());
+        let cand_owned;
+        let cand = match &canonical {
+            Some(en) => {
+                cand_owned = (en.clone(), cand_in.1.clone(), cand_in.2);
+                &cand_owned
+            }
+            None => cand_in,
+        };
         if let Some(existing) = found.iter_mut()
             .find(|r| normalize_ocr(&r.name) == normalize_ocr(&cand.0)) {
             existing.quantity = existing.quantity.max(qty);
@@ -419,6 +564,8 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
                 name: cand.0.clone(), id: cand.1.clone(),
                 quantity: qty, unit_divine: cand.2,
                 gem_category: None, gem_level: None, unit_display: None,
+                ambiguous: false, quantity_known: true,
+                line_index: None, screen_y: None,
             });
         }
     };
@@ -432,28 +579,33 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
         l.contains("verisium remnant") || l.contains("verisium pillar")
             || l.trim() == "pillar"
             || l.contains("choose") || l.contains("reward")
+            || l.contains("escolha") || l.contains("recompensa")
+            || l.contains("remanescente")
     };
     // OCR wraps "(Level 20)" under Thaumaturgic Flux / uncut
     // gems: join a bare level line onto the previous line so
     // the level prices the variant and never reads as quantity.
-    let mut lines: Vec<String> = Vec::new();
-    for raw in ocr_text.lines().take(128) {
-        let raw = &raw.chars().take(512).collect::<String>();
+    let mut lines: Vec<(String, Option<f32>)> = Vec::new();
+    for (raw_in, y) in lines_in.iter().take(128) {
+        let raw_owned = raw_in.chars().take(512).collect::<String>();
+        let raw = &raw_owned;
         let t = raw.trim().to_lowercase();
         let bare = t.trim_matches(|c| c == '(' || c == ')');
         let bare_level = bare.strip_prefix("level")
+            .or_else(|| bare.strip_prefix("nível"))
+            .or_else(|| bare.strip_prefix("nivel"))
             .map(|rest| rest.trim().chars().all(|c| c.is_ascii_digit())
                 && rest.trim().chars().any(|c| c.is_ascii_digit()))
             .unwrap_or(false);
         if bare_level {
             if let Some(prev) = lines.last_mut() {
-                prev.push(' '); prev.push_str(raw.trim()); continue;
+                prev.0.push(' '); prev.0.push_str(raw.trim()); continue;
             }
         }
-        lines.push(raw.to_string());
+        lines.push((raw.to_string(), *y));
     }
-    for line in &lines {
-        let line = line.as_str();
+    for (line_idx, (line_owned, line_y)) in lines.iter().enumerate() {
+        let line = line_owned.as_str();
         if is_chrome(line) { continue; }
         let norm_line = normalize_ocr(line);
         if norm_line.len() < 4 { continue; }
@@ -462,6 +614,12 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
         if let Some(reward) = parse_uncut_reward(line, rates)
             .or_else(|| parse_flux_reward(line, rates))
             .or_else(|| parse_gem_reward(line, rates)) {
+            let mut reward = reward;
+            reward.line_index = Some(line_idx);
+            reward.screen_y = *line_y;
+            if parse_quantity_known(line).is_none() {
+                reward.quantity_known = false;
+            }
             if let Some(existing) = found.iter_mut()
                 .find(|r| r.id == reward.id) {
                 existing.quantity = existing.quantity.max(reward.quantity);
@@ -471,30 +629,92 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
             } else { found.push(reward); }
             continue;
         }
-        let qty = parse_quantity(line);
+        let qty_known = parse_quantity_known(line);
+        let qty = qty_known.unwrap_or(1);
         if let Some(cand) = candidates.iter()
             .find(|c| norm_line.contains(&normalize_ocr(&c.0))) {
             let cand = cand.clone();
             push(&mut found, &cand, qty);
+            if let Some(r) = found.iter_mut().rev().find(|r| {
+                normalize_ocr(&r.name) == normalize_ocr(&cand.0)
+                    || PILLAR_NAMES_PT.iter().any(|(pt, en)| {
+                        *pt == cand.0 && normalize_ocr(&r.name) == normalize_ocr(en)
+                    })
+            }) {
+                if r.line_index.is_none() {
+                    r.line_index = Some(line_idx);
+                    r.screen_y = *line_y;
+                }
+                if qty_known.is_none() { r.quantity_known = false; }
+            }
             continue;
         }
         // Fuzzy: OCR misread a letter. Only whole-line shapes of
-        // similar length, tight distance, longest names first.
-        let fuzzy = candidates.iter().find(|c| {
-            let norm_name = normalize_ocr(&c.0);
-            norm_name.len() >= 8
-                && norm_line.len().abs_diff(norm_name.len()) <= 3
-                && levenshtein(&norm_line, &norm_name)
-                    <= (norm_name.len() / 10).max(1)
-        });
-        if let Some(cand) = fuzzy {
-            let cand = cand.clone();
-            push(&mut found, &cand, qty);
+        // similar length, tight distance. A tie between two
+        // different names never decides: the row shows with
+        // no price instead of a guessed name (Leonardo).
+        let mut scored: Vec<(usize, usize)> = candidates.iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let norm_name = normalize_ocr(&c.0);
+                if norm_name.len() < 8
+                    || norm_line.len().abs_diff(norm_name.len()) > 3 {
+                    return None;
+                }
+                let dist = levenshtein(&norm_line, &norm_name);
+                if dist <= (norm_name.len() / 10).max(1) {
+                    Some((dist, i))
+                } else { None }
+            }).collect();
+        scored.sort();
+        if let Some(&(best_dist, best_idx)) = scored.first() {
+            let best_norm = normalize_ocr(&candidates[best_idx].0);
+            let tied = scored.iter().skip(1).any(|&(dist, i)| {
+                dist == best_dist
+                    && normalize_ocr(&candidates[i].0) != best_norm
+                    // PT alias of the same canonical is not a tie.
+                    && !PILLAR_NAMES_PT.iter().any(|(pt, en)| {
+                        (*pt == candidates[i].0 && normalize_ocr(en) == best_norm)
+                            || (*pt == candidates[best_idx].0
+                                && normalize_ocr(en) == normalize_ocr(&candidates[i].0))
+                    })
+            });
+            if tied {
+                let label = line.trim().trim_matches(|c| c == '|' || c == '-')
+                    .trim().to_string();
+                if !found.iter().any(|r| r.ambiguous && r.name == label) {
+                    found.push(PillarReward {
+                        name: label.clone(),
+                        id: format!("ambiguous-{}", name_slug(&label)),
+                        quantity: qty, unit_divine: None,
+                        gem_category: None, gem_level: None,
+                        unit_display: None, ambiguous: true,
+                        quantity_known: qty_known.is_some(),
+                        line_index: Some(line_idx), screen_y: *line_y,
+                    });
+                }
+            } else {
+                let cand = candidates[best_idx].clone();
+                push(&mut found, &cand, qty);
+                if let Some(r) = found.iter_mut().rev()
+                    .find(|r| normalize_ocr(&r.name) == best_norm
+                        || PILLAR_NAMES_PT.iter().any(|(pt, en)| {
+                            *pt == cand.0
+                                && normalize_ocr(&r.name) == normalize_ocr(en)
+                        })) {
+                    if r.line_index.is_none() {
+                        r.line_index = Some(line_idx);
+                        r.screen_y = *line_y;
+                    }
+                    if qty_known.is_none() { r.quantity_known = false; }
+                }
+            }
         }
     }
     // Name wrapped across two OCR lines: joined-text pass for
     // anything still missing, quantity unknown so 1.
-    let norm_all = normalize_ocr(&ocr_text.lines().take(128)
+    let norm_all = normalize_ocr(&lines.iter().take(128)
+        .map(|(l, _)| l.as_str())
         .filter(|l| !is_chrome(l)).collect::<Vec<_>>().join("\n"));
     for cand in &candidates {
         let norm_name = normalize_ocr(&cand.0);
@@ -565,6 +785,263 @@ pub fn apply_exchange_prices(rewards: &mut Vec<PillarReward>,
         }
     }
     sort_rewards(rewards);
+}
+
+
+/// Scan stage shown as a pill row (Leonardo approved
+/// 2026-12-27): Photo, OCR, Second read, Prices, and Scroll
+/// when the list is partial and the player must scroll in
+/// game and press Alt+E again. The app never scrolls or
+/// clicks in the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScanStage {
+    #[default] Photo,
+    Ocr,
+    SecondRead,
+    Prices,
+    Scroll,
+    Done,
+}
+impl ScanStage {
+    pub fn label(self) -> &'static str {
+        match self {
+            ScanStage::Photo => "Photo",
+            ScanStage::Ocr => "OCR",
+            ScanStage::SecondRead => "Second read",
+            ScanStage::Prices => "Prices",
+            ScanStage::Scroll => "Scroll",
+            ScanStage::Done => "Done",
+        }
+    }
+    fn order(self) -> usize {
+        match self {
+            ScanStage::Photo => 0, ScanStage::Ocr => 1,
+            ScanStage::SecondRead => 2, ScanStage::Prices => 3,
+            ScanStage::Scroll => 4, ScanStage::Done => 5,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillState { Done, Active, Pending }
+/// Pill row for the current stage. Scroll pill only appears
+/// on a partial list; Done lights every pill.
+pub fn stage_pills(stage: ScanStage, partial: bool)
+    -> Vec<(&'static str, PillState)> {
+    let mut stages = vec![ScanStage::Photo, ScanStage::Ocr,
+        ScanStage::SecondRead, ScanStage::Prices];
+    if partial || stage == ScanStage::Scroll {
+        stages.push(ScanStage::Scroll);
+    }
+    stages.into_iter().map(|st| {
+        let state = if stage == ScanStage::Done
+            || st.order() < stage.order() {
+            PillState::Done
+        } else if st == stage {
+            PillState::Active
+        } else { PillState::Pending };
+        (st.label(), state)
+    }).collect()
+}
+
+/// Where the reward list scrollbar thumb sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollPosition {
+    #[default] Unknown,
+    Top,
+    Middle,
+    Bottom,
+    /// No scrollbar found and the list is not suspiciously
+    /// full: the whole list fit on screen.
+    None,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScrollInfo {
+    pub position: ScrollPosition,
+    /// True when more rewards may hide below the fold. Erring
+    /// toward partial is safe; claiming complete without
+    /// proof was the silent Best pick error.
+    pub partial: bool,
+}
+impl ScrollInfo {
+    pub fn complete(self) -> bool { !self.partial }
+    /// Best label honest about coverage.
+    pub fn best_label(self) -> &'static str {
+        if self.partial { "BEST VISIBLE" } else { "BEST PICK" }
+    }
+}
+
+/// Decide partial from scrollbar position and reward count.
+/// A full list with no detected bar is still suspect: the
+/// detector can miss a thin bar at another scale.
+pub fn scroll_info(position: ScrollPosition, reward_count: usize)
+    -> ScrollInfo {
+    let partial = match position {
+        ScrollPosition::Bottom | ScrollPosition::None => {
+            position == ScrollPosition::None && reward_count >= 10
+        }
+        ScrollPosition::Top | ScrollPosition::Middle
+        | ScrollPosition::Unknown => true,
+    };
+    ScrollInfo { position, partial }
+}
+
+/// Detect a vertical scrollbar thumb in a 32bpp BMP capture
+/// (the format our screenshot writes). Heuristic, tuned to
+/// err toward partial: a narrow light column segment with a
+/// dark track extending beyond it. Returns Unknown when no
+/// convincing thumb exists; the caller combines that with
+/// reward count, never claiming complete from silence alone
+/// on a full list.
+pub fn detect_scrollbar_bmp(bytes: &[u8]) -> ScrollPosition {
+    // BMP header: data offset, width, height (negative is
+    // top-down), bits per pixel.
+    if bytes.len() < 54 || &bytes[0..2] != b"BM" {
+        return ScrollPosition::Unknown;
+    }
+    let rd32 = |off: usize| -> i32 {
+        i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+    };
+    let data_off = rd32(10) as usize;
+    let width = rd32(18);
+    let height_raw = rd32(22);
+    let bpp = u16::from_le_bytes(bytes[28..30].try_into().unwrap());
+    if bpp != 32 || width < 100 || height_raw == 0 {
+        return ScrollPosition::Unknown;
+    }
+    let height = height_raw.unsigned_abs() as usize;
+    let width = width as usize;
+    if height < 100 || data_off >= bytes.len() {
+        return ScrollPosition::Unknown;
+    }
+    let top_down = height_raw < 0;
+    let lum = |x: usize, y: usize| -> Option<u32> {
+        let row = if top_down { y } else { height - 1 - y };
+        let i = data_off + (row * width + x) * 4;
+        if i + 2 >= bytes.len() { return None; }
+        // BGRA bytes.
+        Some((bytes[i] as u32 + bytes[i + 1] as u32
+            + bytes[i + 2] as u32) / 3)
+    };
+    // Best thumb candidate: (score, top, bottom, track_top,
+    // track_bottom) in one column, width checked by requiring
+    // a neighbour column with a similar run.
+    let mut best: Option<(usize, usize, usize, usize, usize)> = None;
+    let x_start = width / 4;
+    for x in (x_start..width.saturating_sub(4)).step_by(2) {
+        let mut y = 0usize;
+        while y < height {
+            let Some(l) = lum(x, y) else { break };
+            if !(70..=210).contains(&l) { y += 1; continue; }
+            let top = y;
+            while y < height {
+                match lum(x, y) {
+                    Some(l) if (70..=210).contains(&l) => y += 1,
+                    _ => break,
+                }
+            }
+            let bottom = y;
+            let len = bottom - top;
+            if len < 30 || len > height * 7 / 10 { continue; }
+            // Neighbour column must share the run, a lone
+            // bright pixel column is scene art, not a thumb.
+            let mid = (top + bottom) / 2;
+            let neighbour = [x + 2, x + 4].iter().any(|nx| {
+                lum(*nx, mid).map(|l| (70..=210).contains(&l))
+                    .unwrap_or(false)
+            });
+            if !neighbour { continue; }
+            // Dark track extending beyond the thumb.
+            let mut track_top = top;
+            while track_top > 0 {
+                match lum(x, track_top - 1) {
+                    Some(l) if l < 50 => track_top -= 1,
+                    _ => break,
+                }
+            }
+            let mut track_bottom = bottom;
+            while track_bottom < height {
+                match lum(x, track_bottom) {
+                    Some(l) if l < 50 => track_bottom += 1,
+                    _ => break,
+                }
+            }
+            let track_len = track_bottom - track_top;
+            if track_len < len + 40 { continue; }
+            let score = track_len;
+            if best.map(|b| score > b.0).unwrap_or(true) {
+                best = Some((score, top, bottom, track_top, track_bottom));
+            }
+        }
+    }
+    let Some((_, top, bottom, track_top, track_bottom)) = best else {
+        return ScrollPosition::None;
+    };
+    let above = top - track_top;
+    let below = track_bottom - bottom;
+    if above <= 12 && below > 40 {
+        ScrollPosition::Top
+    } else if below <= 12 && above > 40 {
+        ScrollPosition::Bottom
+    } else if above > 12 && below > 12 {
+        ScrollPosition::Middle
+    } else {
+        ScrollPosition::Unknown
+    }
+}
+
+/// Merge two reads of the same pillar opening after the
+/// player scrolled manually. Same id and quantity dedups,
+/// keeping the priced copy; same id with a different
+/// quantity stays as two rows, they can be two choices.
+/// Ambiguous rows dedup by label. Prices already known are
+/// reused, only genuinely new rows need pricing upstream.
+pub fn merge_rewards(previous: Vec<PillarReward>,
+                     new: Vec<PillarReward>) -> Vec<PillarReward> {
+    let mut out = previous;
+    for reward in new {
+        let existing = out.iter_mut().find(|r| {
+            if reward.ambiguous || r.ambiguous {
+                r.ambiguous && reward.ambiguous && r.name == reward.name
+            } else {
+                r.id == reward.id && r.quantity == reward.quantity
+            }
+        });
+        match existing {
+            Some(r) => {
+                if r.unit_divine.is_none() && reward.unit_divine.is_some() {
+                    r.unit_divine = reward.unit_divine;
+                    r.unit_display = reward.unit_display.clone();
+                }
+                if r.screen_y.is_none() { r.screen_y = reward.screen_y; }
+                if r.line_index.is_none() {
+                    r.line_index = reward.line_index;
+                }
+                r.quantity_known = r.quantity_known || reward.quantity_known;
+            }
+            None => out.push(reward),
+        }
+    }
+    out.truncate(48);
+    sort_rewards(&mut out);
+    out
+}
+
+/// Rows in `new` that still need a price fetch because the
+/// accumulated list does not already price them.
+pub fn unpriced_new_ids(previous: &[PillarReward],
+                        new: &[PillarReward]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for reward in new {
+        if reward.ambiguous || reward.is_boon() { continue; }
+        let known = previous.iter().any(|r| {
+            r.id == reward.id && r.quantity == reward.quantity
+                && r.unit_divine.is_some()
+        });
+        if !known && !ids.contains(&reward.id) {
+            ids.push(reward.id.clone());
+        }
+    }
+    ids
 }
 
 #[cfg(test)]
@@ -830,5 +1307,152 @@ mod tests {
         let ocr = "Path of Exile 2\nLife 1/1\nEnergy Shield 8600\n\
                    Fire Resistance 75%";
         assert!(match_rewards(ocr, &rates()).is_empty());
+    }
+
+    #[test] fn fuzzy_tie_never_guesses_a_name() {
+        // Two known names equally close to the OCR line: row
+        // shows unpriced, never a guessed price.
+        let rates = vec![
+            NamedRate { name: "Alpha Rune Stone".into(), id: "a".into(), divine: 5.0 },
+            NamedRate { name: "Alpha Rune Stona".into(), id: "b".into(), divine: 9.0 },
+            NamedRate { name: "Divine Orb".into(), id: "divine".into(), divine: 1.0 },
+        ];
+        let rewards = match_rewards("Alpha Rune Stonx\nDivine Orb", &rates);
+        let amb = rewards.iter().find(|r| r.ambiguous)
+            .expect("tie row present");
+        assert_eq!(amb.total_divine(), None);
+        assert_eq!(amb.no_price_reason(), Some("No price, not guessed"));
+        assert!(!rewards.iter().any(|r| r.name.starts_with("Alpha Rune Ston")
+            && !r.ambiguous));
+        assert_eq!(rewards[0].name, "Divine Orb");
+    }
+
+    #[test] fn quantity_not_read_stays_unpriced() {
+        let rewards = match_rewards("x Divine Orb\nExalted Orb", &rates());
+        let divine = rewards.iter().find(|r| r.name == "Divine Orb").unwrap();
+        assert!(!divine.quantity_known);
+        assert_eq!(divine.total_divine(), None);
+        assert_eq!(divine.no_price_reason(),
+            Some("No price, quantity not read"));
+        assert_eq!(parse_quantity_known("Divine Orb"), Some(1));
+        assert_eq!(parse_quantity_known("3x Divine Orb"), Some(3));
+        assert_eq!(parse_quantity_known("?x Divine Orb"), None);
+    }
+
+    #[test] fn portuguese_names_recognize_as_canonical() {
+        let mut all = rates();
+        all.push(NamedRate { name: "Chaos Orb".into(), id: "chaos".into(), divine: 0.04 });
+        all.push(NamedRate { name: "Uncut Spirit Gem (Level 19)".into(),
+            id: "uncut-spirit-gem-19".into(), divine: 3.0 });
+        all.push(NamedRate { name: "Thaumaturgic Flux (Level 20)".into(),
+            id: "thaumaturgic-flux-20".into(), divine: 0.05 });
+        let ocr = "Escolha uma recompensa\n3x Orbe Divino\nOrbe do Caos\n\
+                   Gema de Espírito Bruta (Nível 19)\n\
+                   Fluxo Taumatúrgico (Nível 20)";
+        let rewards = match_rewards(ocr, &all);
+        let names: Vec<&str> = rewards.iter().map(|r| r.name.as_str()).collect();
+        assert!(names.contains(&"Divine Orb"), "{names:?}");
+        assert!(names.contains(&"Chaos Orb"), "{names:?}");
+        assert!(names.contains(&"Uncut Spirit Gem (Level 19)"), "{names:?}");
+        assert!(names.contains(&"Thaumaturgic Flux (Level 20)"), "{names:?}");
+        let divine = rewards.iter().find(|r| r.name == "Divine Orb").unwrap();
+        assert_eq!(divine.quantity, 3);
+        assert_eq!(divine.total_divine(), Some(3.0));
+    }
+
+    #[test] fn positioned_lines_carry_screen_y() {
+        let lines = vec![
+            ("Verisium Remnant".to_string(), Some(0.1)),
+            ("Aldur's Legacy".to_string(), Some(0.42)),
+            ("Exalted Orb".to_string(), Some(0.8)),
+        ];
+        let rewards = match_rewards_positioned(&lines, &rates());
+        let aldur = rewards.iter().find(|r| r.name == "Aldur's Legacy").unwrap();
+        assert_eq!(aldur.line_index, Some(1));
+        assert_eq!(aldur.screen_y, Some(0.42));
+    }
+
+    #[test] fn merge_after_manual_scroll_dedups_and_reuses() {
+        let first = match_rewards("2x Divine Orb\nExalted Orb", &rates());
+        let second = match_rewards("Exalted Orb\nAldur's Legacy\n5x Divine Orb", &rates());
+        // Only Aldur is genuinely new for pricing; Divine x5
+        // is a different quantity row, also new.
+        let need = unpriced_new_ids(&first, &second);
+        assert!(need.contains(&"aldurs-legacy".to_string()), "{need:?}");
+        assert!(!need.contains(&"exalted".to_string()), "{need:?}");
+        let merged = merge_rewards(first, second);
+        let exalted: Vec<_> = merged.iter()
+            .filter(|r| r.name == "Exalted Orb").collect();
+        assert_eq!(exalted.len(), 1);
+        let divine: Vec<_> = merged.iter()
+            .filter(|r| r.name == "Divine Orb").collect();
+        assert_eq!(divine.len(), 2, "different quantities stay two rows");
+        assert_eq!(merged[0].name, "Aldur's Legacy");
+    }
+
+    fn synthetic_bmp(thumb: Option<(usize, usize)>) -> Vec<u8> {
+        let (w, h) = (400usize, 400usize);
+        let mut bytes = vec![0u8; 54 + w * h * 4];
+        bytes[0..2].copy_from_slice(b"BM");
+        bytes[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bytes[18..22].copy_from_slice(&(w as i32).to_le_bytes());
+        bytes[22..26].copy_from_slice(&(h as i32).to_le_bytes());
+        bytes[28..30].copy_from_slice(&32u16.to_le_bytes());
+        // Bottom-up rows, dark background lum 20.
+        for row in 0..h {
+            for x in 0..w {
+                let i = 54 + (row * w + x) * 4;
+                bytes[i] = 20; bytes[i + 1] = 20; bytes[i + 2] = 20;
+            }
+        }
+        if let Some((top, bottom)) = thumb {
+            for y in top..bottom {
+                let row = h - 1 - y;
+                for x in 360..368 {
+                    let i = 54 + (row * w + x) * 4;
+                    bytes[i] = 120; bytes[i + 1] = 120; bytes[i + 2] = 120;
+                }
+            }
+        }
+        bytes
+    }
+
+    #[test] fn scrollbar_position_detected_from_capture() {
+        assert_eq!(detect_scrollbar_bmp(&synthetic_bmp(Some((10, 110)))),
+            ScrollPosition::Top);
+        assert_eq!(detect_scrollbar_bmp(&synthetic_bmp(Some((150, 250)))),
+            ScrollPosition::Middle);
+        assert_eq!(detect_scrollbar_bmp(&synthetic_bmp(Some((290, 390)))),
+            ScrollPosition::Bottom);
+        assert_eq!(detect_scrollbar_bmp(&synthetic_bmp(None)),
+            ScrollPosition::None);
+        assert_eq!(detect_scrollbar_bmp(b"not a bmp"),
+            ScrollPosition::Unknown);
+    }
+
+    #[test] fn partial_list_never_claims_best_pick() {
+        assert!(scroll_info(ScrollPosition::Top, 6).partial);
+        assert!(scroll_info(ScrollPosition::Middle, 6).partial);
+        assert!(scroll_info(ScrollPosition::Unknown, 6).partial);
+        assert!(!scroll_info(ScrollPosition::Bottom, 12).partial);
+        assert!(!scroll_info(ScrollPosition::None, 6).partial);
+        // Full list, no bar detected: still suspect.
+        assert!(scroll_info(ScrollPosition::None, 10).partial);
+        assert_eq!(scroll_info(ScrollPosition::Top, 6).best_label(),
+            "BEST VISIBLE");
+        assert_eq!(scroll_info(ScrollPosition::Bottom, 6).best_label(),
+            "BEST PICK");
+    }
+
+    #[test] fn stage_pills_show_scroll_only_when_partial() {
+        let pills = stage_pills(ScanStage::Prices, false);
+        assert_eq!(pills.len(), 4);
+        assert_eq!(pills[3], ("Prices", PillState::Active));
+        let pills = stage_pills(ScanStage::Scroll, true);
+        assert_eq!(pills.len(), 5);
+        assert_eq!(pills[4], ("Scroll", PillState::Active));
+        assert_eq!(pills[0].1, PillState::Done);
+        let pills = stage_pills(ScanStage::Done, true);
+        assert!(pills.iter().all(|(_, st)| *st == PillState::Done));
     }
 }

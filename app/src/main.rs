@@ -243,6 +243,12 @@ struct ExpeditionState {
     rewards: Vec<vaal_core::expedition::PillarReward>,
     status: String,
     checking: bool,
+    /// Pill stage and partial-list honesty (Leonardo
+    /// 2026-12-27): partial means more rewards may hide
+    /// below the fold, best label reads BEST VISIBLE and
+    /// Alt+E after a manual scroll merges the next read.
+    stage: vaal_core::expedition::ScanStage,
+    partial: bool,
 }
 
 #[derive(Clone, Default)]
@@ -919,15 +925,22 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         s.similar = false; s.unmapped.clear(); s.why_open = false;
         // Keep the previous rewards on screen while re-scanning:
         // blanking to a checking panel read as close/reopen.
-        let previous = s.expedition.take()
+        let previous_state = s.expedition.take();
+        let previous = previous_state.as_ref()
             .map(|e| e.rewards.clone()).unwrap_or_default();
+        let previous_partial = previous_state.as_ref()
+            .map(|e| e.partial && !e.rewards.is_empty())
+            .unwrap_or(false);
         s.expedition = Some(Arc::new(ExpeditionState {
-            rewards: previous, checking: true,
+            rewards: previous.clone(), checking: true,
             status: "Reading the pillar choices...".into(),
+            stage: vaal_core::expedition::ScanStage::Photo,
+            partial: previous_partial,
         }));
         s.status = "Reading the pillar choices...".into();
-        s.generation
+        (s.generation, previous, previous_partial)
     };
+    let (generation, previous_rewards, previous_partial) = generation;
     std::thread::spawn(move || {
         let _permit = permit;
         let _expedition_permit = expedition_permit;
@@ -942,7 +955,8 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 std::thread::spawn(move ||
                     trade::fetch_named_currency_rates(&league))
             };
-            let finish = |state: &Arc<Mutex<CheckState>>, rewards: Vec<vaal_core::expedition::PillarReward>, status: String| {
+            let finish = |state: &Arc<Mutex<CheckState>>, rewards: Vec<vaal_core::expedition::PillarReward>, status: String,
+                          stage: vaal_core::expedition::ScanStage, partial: bool| {
                 if !is_current(state, generation) { return; }
                 {
                     let mut s = lock_state(state);
@@ -950,6 +964,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                     s.checked_at_unix = now_unix();
                     s.expedition = Some(Arc::new(ExpeditionState {
                         rewards, checking: false, status: status.clone(),
+                        stage, partial,
                     }));
                     s.status = status;
                 }
@@ -958,6 +973,21 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 // was capture-hidden, the shown window stayed
                 // black with rewards already in state
                 // (Leonardo Verisium screenshot 2026-12-25).
+                wake_ui();
+            };
+            let set_stage = |stage: vaal_core::expedition::ScanStage,
+                             status: &str| {
+                if !is_current(&state, generation) { return; }
+                {
+                    let mut s = lock_state(&state);
+                    if let Some(exp) = &s.expedition {
+                        let mut next = (**exp).clone();
+                        next.stage = stage;
+                        next.status = status.to_string();
+                        s.expedition = Some(Arc::new(next));
+                    }
+                    s.status = status.to_string();
+                }
                 wake_ui();
             };
             // Capture with only the game on screen. Our own
@@ -971,7 +1001,12 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // after-capture show was skipped and Alt+E opened
             // nothing (Leonardo). Restore the working v0.2.3
             // hide, settle, capture, always show path.
-            let capture_ocr = || -> Result<String, String> {
+            // One capture: photo, scrollbar read from the same
+            // BMP, OCR lines with screen positions. No scroll
+            // or click is ever sent to the game; the player
+            // scrolls manually and presses Alt+E again.
+            let capture_ocr = || -> Result<(Vec<(String, Option<f32>)>,
+                vaal_core::expedition::ScrollPosition), String> {
                 #[cfg(windows)]
                 if win32_hide_for_capture("expedition before capture") {
                     std::thread::sleep(std::time::Duration::from_millis(70));
@@ -979,42 +1014,67 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 let shot = capture_foreground_bmp();
                 #[cfg(windows)] win32_show("expedition after capture", OVERLAY_SIZE, true);
                 let path = shot?;
+                let scroll = std::fs::read(&path)
+                    .map(|bytes| vaal_core::expedition::detect_scrollbar_bmp(&bytes))
+                    .unwrap_or_default();
                 let ocr = ocr_image_text(&path);
                 let _ = std::fs::remove_file(&path);
-                ocr
+                ocr.map(|lines| (lines, scroll))
             };
-            let text = match capture_ocr() {
+            let (lines, mut scroll_pos) = match capture_ocr() {
                 Ok(t) => t,
                 Err(e) => {
                     log(&format!("expedition capture/OCR failed: {e}"));
                     finish(&state, Vec::new(),
-                        "Could not read the pillar choices. Open the pillar and press Alt+E again.".into());
+                        "Could not read the pillar choices. Open the pillar and press Alt+E again.".into(),
+                        vaal_core::expedition::ScanStage::Done, false);
                     return;
                 }
             };
+            set_stage(vaal_core::expedition::ScanStage::Ocr,
+                "Reading reward names...");
             let ocr_ms = scan_started.elapsed().as_millis();
-            log(&format!("expedition OCR lines={} ms={ocr_ms} text={}",
-                text.lines().count(),
-                text.replace('\n', " | ").chars().take(2000).collect::<String>()));
+            log(&format!("expedition OCR lines={} ms={ocr_ms} scroll={scroll_pos:?} text={}",
+                lines.len(),
+                lines.iter().map(|(l, _)| l.as_str())
+                    .collect::<Vec<_>>().join(" | ")
+                    .chars().take(2000).collect::<String>()));
             let rates = rates_handle.join().unwrap_or_default();
             if let Some(exalted) = rates.iter().find(|r| r.id == "exalted") {
                 if exalted.divine > 0.0 {
                     lock_state(&state).divine_rate_exalted = 1.0 / exalted.divine;
                 }
             }
-            let mut rewards = vaal_core::expedition::match_rewards(&text, &rates);
-            if rewards.len() < 2 {
-                // One retry: pillar opening animation or a frame
-                // where the panel was not up yet reads as no
-                // item. Bounded to a single extra capture.
+            let mut rewards = vaal_core::expedition::match_rewards_positioned(
+                &lines, &rates);
+            if rewards.len() < 4
+                || rewards.iter().any(|r| r.ambiguous) {
+                // Second read of the names when the first read
+                // recognized little or tied a name: one extra
+                // capture, merged, never replacing a good read.
+                // Bounded to a single extra capture.
+                set_stage(vaal_core::expedition::ScanStage::SecondRead,
+                    "Reading reward names again...");
                 std::thread::sleep(std::time::Duration::from_millis(250));
-                if let Ok(text2) = capture_ocr() {
-                    let rewards2 = vaal_core::expedition::match_rewards(&text2, &rates);
-                    log(&format!("expedition OCR retry rewards={} (first {})",
+                if let Ok((lines2, scroll2)) = capture_ocr() {
+                    let rewards2 = vaal_core::expedition::match_rewards_positioned(
+                        &lines2, &rates);
+                    log(&format!("expedition OCR second read rewards={} (first {})",
                         rewards2.len(), rewards.len()));
-                    if rewards2.len() > rewards.len() { rewards = rewards2; }
+                    if scroll2 != vaal_core::expedition::ScrollPosition::Unknown {
+                        scroll_pos = scroll2;
+                    }
+                    let resolved_lines: Vec<Option<usize>> = rewards2.iter()
+                        .filter(|r| !r.ambiguous)
+                        .map(|r| r.line_index).collect();
+                    rewards.retain(|r| !r.ambiguous
+                        || !resolved_lines.contains(&r.line_index));
+                    rewards = vaal_core::expedition::merge_rewards(
+                        rewards, rewards2);
                 }
             }
+            set_stage(vaal_core::expedition::ScanStage::Prices,
+                "Checking live prices...");
             // Show poe.ninja-priced rows immediately, exchange
             // updates them in place: waiting for every POST
             // before first paint was the slow feeling, and
@@ -1025,6 +1085,8 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 s.expedition = Some(Arc::new(ExpeditionState {
                     rewards: rewards.clone(), checking: true,
                     status: "Checking live prices...".into(),
+                    stage: vaal_core::expedition::ScanStage::Prices,
+                    partial: previous_partial,
                 }));
                 s.status = "Checking live prices...".into();
                 drop(s);
@@ -1044,9 +1106,19 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 .find(|r| r.id == "exalted" && r.divine > 0.0)
                 .map(|r| 1.0 / r.divine)
                 .unwrap_or(settings.divine_rate_exalted);
+            // Accumulating after a manual scroll: rows the
+            // previous read already priced keep their price,
+            // only genuinely new rows hit the trade APIs.
+            let new_ids: Vec<String> = if previous_partial {
+                vaal_core::expedition::unpriced_new_ids(
+                    &previous_rewards, &rewards)
+            } else {
+                rewards.iter().map(|r| r.id.clone()).collect()
+            };
             let unpriced_gems: Vec<(String, String, String, Option<u32>)> =
                 rewards.iter()
-                    .filter(|r| r.unit_divine.is_none() && r.is_gem_item())
+                    .filter(|r| r.unit_divine.is_none() && r.is_gem_item()
+                        && new_ids.contains(&r.id))
                     .map(|r| (r.id.clone(), r.name.clone(),
                               r.gem_category.clone().unwrap_or_default(),
                               r.gem_level)).collect();
@@ -1062,7 +1134,8 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // (Prismatic Alloy 9 vs 13 Exalted, Leonardo).
             let mut unpriced: Vec<String> = Vec::new();
             for r in rewards.iter()
-                .filter(|r| !r.is_boon() && !r.is_gem_item()) {
+                .filter(|r| !r.is_boon() && !r.is_gem_item()
+                    && !r.ambiguous && new_ids.contains(&r.id)) {
                 if !unpriced.contains(&r.id) { unpriced.push(r.id.clone()); }
             }
             if !unpriced.is_empty() {
@@ -1113,16 +1186,34 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                     });
                 }
             }
-            log(&format!("expedition scan total ms={}",
+            // Manual scroll merge: previous partial read plus
+            // this read, deduped. Closing the overlay clears
+            // the accumulation, so two pillars never mix.
+            let rewards = if previous_partial
+                && !previous_rewards.is_empty() && !rewards.is_empty() {
+                vaal_core::expedition::merge_rewards(
+                    previous_rewards.clone(), rewards)
+            } else { rewards };
+            let scroll = vaal_core::expedition::scroll_info(
+                scroll_pos, rewards.len());
+            let partial = scroll.partial && rewards.len() >= 2;
+            log(&format!("expedition scan total ms={} partial={partial} scroll={scroll_pos:?}",
                 scan_started.elapsed().as_millis()));
-            let status = if rewards.len() >= 2 {
+            let status = if partial {
+                "Partial list. Scroll in game and press Alt+E again.".to_string()
+            } else if rewards.len() >= 2 {
                 "Live prices, best total highlighted.".to_string()
             } else if rewards.len() == 1 {
                 "Only one reward recognized. Open the pillar choices fully and press Alt+E again.".to_string()
             } else {
                 "No Verisium rewards recognized. Open the pillar choices and press Alt+E again.".to_string()
             };
-            finish(&state, rewards, status);
+            let stage = if partial {
+                vaal_core::expedition::ScanStage::Scroll
+            } else {
+                vaal_core::expedition::ScanStage::Done
+            };
+            finish(&state, rewards, status, stage, partial);
         }));
         if result.is_err() {
             log("expedition thread panicked, recovered");
@@ -1132,6 +1223,8 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 s.expedition = Some(Arc::new(ExpeditionState {
                     rewards: Vec::new(), checking: false,
                     status: "Expedition scan failed internally, see log. Press Alt+E again.".into(),
+                    stage: vaal_core::expedition::ScanStage::Done,
+                    partial: false,
                 }));
             }
             wake_ui();
@@ -1258,7 +1351,8 @@ fn capture_foreground_bmp() -> Result<std::path::PathBuf, String> {
 /// dependency, works with the language packs already on the PC.
 /// English first (item names are English), user profile fallback.
 #[cfg(windows)]
-fn ocr_image_text(path: &std::path::Path) -> Result<String, String> {
+fn ocr_image_text(path: &std::path::Path)
+    -> Result<Vec<(String, Option<f32>)>, String> {
     use std::os::windows::process::CommandExt;
     let escaped = path.to_string_lossy().replace('\'', "''");
     let script = format!(r#"
@@ -1284,11 +1378,20 @@ $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.S
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage(
     [Windows.Globalization.Language]::new('en-US'))
 if (-not $engine) {{
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage(
+        [Windows.Globalization.Language]::new('pt-BR'))
+}}
+if (-not $engine) {{
     $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 }}
 if (-not $engine) {{ throw 'no OCR language available' }}
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-$result.Lines | ForEach-Object {{ $_.Text }}
+$h = [double]$bitmap.PixelHeight
+$result.Lines | ForEach-Object {{
+    $y = 0.0
+    if ($h -gt 0) {{ $y = ($_.BoundingRect.Y + $_.BoundingRect.Height / 2) / $h }}
+    [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{{0:F4}}`t{{1}}", $y, $_.Text)
+}}
 "#);
     let mut child = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -1317,11 +1420,20 @@ $result.Lines | ForEach-Object {{ $_.Text }}
         return Err(format!("OCR exit {}: {}", out.status,
             String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()));
     }
-    Ok(String::from_utf8_lossy(
-        &out.stdout[..out.stdout.len().min(64 * 1024)]).to_string())
+    let text = String::from_utf8_lossy(
+        &out.stdout[..out.stdout.len().min(64 * 1024)]).to_string();
+    Ok(text.lines().take(128).map(|line| {
+        match line.split_once('\t') {
+            Some((y, rest)) => (rest.to_string(),
+                y.trim().parse::<f32>().ok()
+                    .filter(|v| (0.0..=1.0).contains(v))),
+            None => (line.to_string(), None),
+        }
+    }).collect())
 }
 #[cfg(not(windows))]
-fn ocr_image_text(_path: &std::path::Path) -> Result<String, String> {
+fn ocr_image_text(_path: &std::path::Path)
+    -> Result<Vec<(String, Option<f32>)>, String> {
     Err("Expedition scan is Windows only".into())
 }
 
@@ -2801,6 +2913,49 @@ impl App {
                 ui.label(txt("Expedition reward · live prices", 13.0, col(d::ITEM_SUB_COLOR)));
                 ui.add_space(6.0);
                 ui.label(txt(&exp.status, 12.0, col(d::TOP_TEXT)));
+                ui.add_space(8.0);
+                // Stage pill row: Photo, OCR, Second read,
+                // Prices, plus Scroll on a partial list.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    let pills = vaal_core::expedition::stage_pills(
+                        exp.stage, exp.partial);
+                    let widths: Vec<f32> = pills.iter().map(|(label, _)| {
+                        ui.painter().layout_no_wrap(
+                            label.to_string(), inter(11.0),
+                            egui::Color32::WHITE).size().x + 18.0
+                    }).collect();
+                    let total_w: f32 = widths.iter().sum::<f32>()
+                        + (pills.len().saturating_sub(1) as f32) * 6.0;
+                    let avail = total - d::ITEM_PADDING * 2.0;
+                    ui.add_space(((avail - total_w) / 2.0).max(0.0));
+                    for (i, (label, state)) in pills.iter().enumerate() {
+                        if i > 0 { ui.add_space(6.0); }
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(widths[i], 20.0),
+                            egui::Sense::hover());
+                        let (fill, border, text_col) = match state {
+                            vaal_core::expedition::PillState::Active =>
+                                (col(d::VERISIUM_BEST_CARD_BG),
+                                 col(d::LEAGUE_COLOR), col(d::APP_TEXT)),
+                            vaal_core::expedition::PillState::Done =>
+                                (col(d::VERISIUM_CARD_BG),
+                                 col(d::VERISIUM_BEST_CARD_BORDER), GREEN),
+                            vaal_core::expedition::PillState::Pending =>
+                                (col(d::VERISIUM_CARD_BG),
+                                 col(d::PANEL_BORDER), col(d::TOP_TEXT)),
+                        };
+                        ui.painter().rect_filled(rect, 10.0, fill);
+                        ui.painter().rect_stroke(rect, 10.0,
+                            egui::Stroke::new(1.0_f32, border));
+                        let galley = ui.painter().layout_no_wrap(
+                            label.to_string(), inter(11.0), text_col);
+                        ui.painter().galley(egui::pos2(
+                            rect.center().x - galley.size().x / 2.0,
+                            rect.center().y - galley.size().y / 2.0),
+                            galley, text_col);
+                    }
+                });
             });
         });
         if exp.checking && exp.rewards.is_empty() {
@@ -2832,8 +2987,38 @@ impl App {
         // (Leonardo pillar screenshot).
         band(ui, col(d::APP_BG), d::PANEL_PADDING_X, 0.0, None, |ui| {
         ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+        let list_h = (ui.available_height() - 8.0).max(120.0);
+        ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        // Screen position strip: the overlay never draws over
+        // the game or steals mouse/focus, so each priced line
+        // is marked here at its capture height, best in green,
+        // beside the sorted price cards.
+        let (strip, _) = ui.allocate_exact_size(
+            egui::vec2(16.0, list_h), egui::Sense::hover());
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(strip.center().x - 1.0, strip.top() + 4.0),
+                egui::vec2(2.0, (strip.height() - 8.0).max(1.0))),
+            1.0, col(d::PANEL_BORDER));
+        for reward in &exp.rewards {
+            if let Some(y) = reward.screen_y {
+                let is_best = reward.total_divine()
+                    .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
+                    .unwrap_or(false);
+                let dot_y = strip.top() + 4.0
+                    + y.clamp(0.0, 1.0) * (strip.height() - 8.0).max(1.0);
+                ui.painter().circle_filled(
+                    egui::pos2(strip.center().x, dot_y),
+                    if is_best { 5.0 } else { 3.0 },
+                    if is_best { GREEN }
+                    else if reward.ambiguous { col(d::TOP_TEXT) }
+                    else { col(d::LEAGUE_COLOR) });
+            }
+        }
+        ui.add_space(8.0);
         egui::ScrollArea::vertical().id_salt("expedition-rewards")
-            .max_height((ui.available_height() - 8.0).max(120.0))
+            .max_height(list_h)
             .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             for reward in &exp.rewards {
@@ -2863,7 +3048,7 @@ impl App {
                 // viewport height. Content lives in the inset
                 // rect and can never grow the card.
                 let (card_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(total - d::PANEL_PADDING_X * 2.0, card_h),
+                    egui::vec2(total - d::PANEL_PADDING_X * 2.0 - 24.0, card_h),
                     egui::Sense::hover());
                 ui.painter().rect_filled(card_rect, radius, fill);
                 ui.painter().rect_stroke(card_rect, radius,
@@ -2914,6 +3099,10 @@ impl App {
                                     ui.label(xbold(&format_amount(total_divine),
                                         d::SUGGESTED_FONT_SIZE, col(d::PRICE_MAIN_COLOR)));
                                 }
+                                None if reward.no_price_reason().is_some() => {
+                                    ui.label(txt(reward.no_price_reason().unwrap(),
+                                        12.0, col(d::TOP_TEXT)));
+                                }
                                 None if reward.is_boon() => {
                                     ui.label(txt("permanent, take it", 12.0, GREEN));
                                 }
@@ -2929,7 +3118,8 @@ impl App {
                     // Dark-green BEST PICK pill, white text,
                     // overlapping the card top edge (approved).
                     let galley = ui.painter().layout_no_wrap(
-                        "BEST PICK".to_string(), inter(12.0),
+                        if exp.partial { "BEST VISIBLE" } else { "BEST PICK" }
+                            .to_string(), inter(12.0),
                         egui::Color32::WHITE);
                     let badge_w = galley.size().x
                         + d::VERISIUM_BEST_PICK_PAD_X * 2.0;
@@ -2947,6 +3137,7 @@ impl App {
                 }
                 ui.add_space(12.0);
             }
+        });
         });
         });
     }
