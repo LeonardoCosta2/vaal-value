@@ -7554,13 +7554,15 @@ impl eframe::App for App {
         // felt 10fps, idle CPU ~10%). The old flat 80ms active
         // period capped scrolling at about 12fps exactly, and
         // sleeping inside update() queued wheel events behind
-        // the sleep. Now scroll/drag/keys/Ctrl are never paced
-        // (vsync bounds them), pointer movement caps at 16ms,
-        // and only input-less wakes (tooltip timers, polls,
-        // spurious egui repaints) cap at 250ms so idle cannot
-        // redraw itself into a full core. The frame timer
-        // starts after pacing, so frame_ms in the log is real
-        // update cost, never sleep masquerading as render.
+        // the sleep. Now scroll/drag/keys/Ctrl and pointer
+        // movement are never paced (vsync bounds them), and
+        // only input-less wakes (tooltip timers, polls,
+        // spurious egui repaints) schedule the next repaint
+        // 250ms out so idle cannot redraw itself into a full
+        // core. Pacing never sleeps inside update() anymore:
+        // that blocked the event loop and queued clicks
+        // behind it (Leonardo 2026-12-27). frame_ms in the
+        // log is real update cost.
         if app_surface_visible(self) {
             let (scroll_or_drag_or_key, pointer_moved) = ctx.input(|i| {
                 let mut hard = i.smooth_scroll_delta != egui::Vec2::ZERO
@@ -7603,8 +7605,18 @@ impl eframe::App for App {
             if self.last_frame_start_ms > 0 && min_period_ms > 0 {
                 let elapsed = now.saturating_sub(self.last_frame_start_ms);
                 if elapsed < min_period_ms {
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        min_period_ms - elapsed));
+                    // Never sleep inside update(): the sleep
+                    // blocks the winit event loop, so a click
+                    // landing during an input-less pacing frame
+                    // queued behind it for up to 250ms and the
+                    // checkbox felt delayed (Leonardo
+                    // 2026-12-27, waystone stat card). Schedule
+                    // the next idle repaint instead and render
+                    // this frame now; the click frame itself is
+                    // hard input and never paces.
+                    ctx.request_repaint_after(
+                        std::time::Duration::from_millis(
+                            min_period_ms - elapsed));
                 }
             }
             self.last_frame_start_ms = now_ms();
@@ -10723,6 +10735,31 @@ mod embedded_icon_tests {
             "closed overlay Esc must pass before any snapshot");
         assert!(esc.contains(
             "INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);"));
+    }
+
+    #[test] fn click_never_queues_behind_pacing_sleep() {
+        // Leonardo 2026-12-27: clicking a waystone stat card
+        // felt delayed before the checkbox marked. The card
+        // toggles on primary_pressed before painting, so no
+        // intentional delay there; the delay was frame
+        // pacing sleeping inside update() on input-less
+        // wakes, blocking the winit event loop and queueing
+        // the click behind up to 250ms of sleep. Pacing now
+        // only schedules the next idle repaint.
+        let src = include_str!("main.rs");
+        let pacing = src.split("else { frame_pacing_ms(")
+            .nth(1).unwrap()
+            .split("self.last_frame_start_ms = now_ms();").next().unwrap();
+        assert!(!pacing.contains("std::thread::sleep"),
+            "pacing must never sleep, clicks queue behind it");
+        assert!(pacing.contains("ctx.request_repaint_after("));
+        // Waystone card still toggles on press, before paint.
+        let card = src.split("fn waystone_stat_card(").nth(1).unwrap()
+            .split("fn waystone_mods_header").next().unwrap();
+        let press = card.find("primary_pressed()").unwrap();
+        let paint = card.find("draw_mod_check").unwrap();
+        assert!(press < paint,
+            "waystone toggle must land before checkbox paint");
     }
 
     #[test] fn tray_settings_wakes_invisible_viewport_and_stale_event_dropped() {
