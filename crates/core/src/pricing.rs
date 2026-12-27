@@ -502,6 +502,16 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         if cheapest.instant_buyout && cheapest.age_minutes >= 1440.0 {
             break;
         }
+        // A cheap cluster is not bait even when one seller
+        // holds the copies: 10/12/15 Divine from one seller
+        // collapses to one vote, but the 12 and 15 rows prove
+        // 10 is a real market level, not an isolated fix.
+        let support = listings.iter().filter(|l| {
+            l.price_divine >= cheapest.price_divine
+                && l.price_divine <= cheapest.price_divine * 1.6
+                && l.age_minutes <= 4320.0 && !l.gone
+        }).count();
+        if support >= 3 { break; }
         if cheapest.price_divine < next.price_divine * 0.5
             && cheapest.price_divine < sample_med * 0.5 {
             note = format!(
@@ -514,6 +524,37 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
             if valid.is_empty() { return None; }
         } else { break; }
     }
+    // Fresh market anchor: cheapest remaining fresh comparable.
+    let mut fresh_valid: Vec<&&Listing> = valid.iter()
+        .filter(|l| l.age_minutes <= 4320.0).copied().collect();
+    if fresh_valid.is_empty() { fresh_valid = valid.clone(); }
+    fresh_valid.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine).unwrap());
+    let anchor_listing = fresh_valid[0];
+    let anchor = anchor_listing.price_divine;
+    let cheapest = anchor;
+    // Aspirational tail out of the pricing sample: listings
+    // above 2.5x the cheapest valid comparable are asking
+    // prices nobody has taken while the cheap cluster sits
+    // there, and a median over them reads Fair far above the
+    // market that actually sells (Leonardo Eagle Grasp
+    // 2026-12-26: 10/12/15 Divine cluster beside 49/100/120/
+    // 123, Fair read 100). The tail stays visible in the
+    // listing rows, it just never prices the item.
+    // The tail is measured from the cheapest fresh listing
+    // that is not the unsold ceiling itself: a stale 5 Chaos
+    // ceiling beside a fresh 4-5 Divine cluster must cap the
+    // estimate with its note, not delete the cluster.
+    let tail_anchor = fresh_valid.iter()
+        .filter(|l| !unsold_ceiling.map(|c| {
+            c.seller == l.seller
+                && (c.price_divine - l.price_divine).abs() < 1e-9
+        }).unwrap_or(false))
+        .map(|l| l.price_divine).next().unwrap_or(anchor);
+    let before_tail = valid.len();
+    valid.retain(|l| l.price_divine <= tail_anchor * 2.5);
+    if valid.is_empty() { valid.push(&anchor_listing); }
+    ignored += before_tail - valid.len();
+    fresh_valid.retain(|l| l.price_divine <= tail_anchor * 2.5);
     let prices: Vec<f64> = valid.iter().map(|l| l.price_divine).collect();
     // Fair: instant buyout is executable now (double), asking
     // needs a whisper; fresher listings weigh more (age_weight).
@@ -523,14 +564,6 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     }).collect());
     let demand = valid.iter().filter(|l| l.in_demand || l.gone).count() as f64;
     let demand_boost = (demand / valid.len() as f64).min(0.5);
-    // Fresh market anchor: cheapest remaining fresh comparable.
-    let mut fresh_valid: Vec<&&Listing> = valid.iter()
-        .filter(|l| l.age_minutes <= 4320.0).copied().collect();
-    if fresh_valid.is_empty() { fresh_valid = valid.clone(); }
-    fresh_valid.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine).unwrap());
-    let anchor_listing = fresh_valid[0];
-    let anchor = anchor_listing.price_divine;
-    let cheapest = anchor;
     // A fresh cluster (two or more fresh listings within 1.6x of
     // the anchor) floors the suggestion at 88% of the anchor,
     // unless an unsold cheaper comparable caps it below.
@@ -539,9 +572,12 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     if cluster { fair = fair.max(anchor * 0.97); }
     // Scale-aware: values are in Divine, a 10 Exalted ring is 0.034
     // Divine. Never floor to 1; round relative to magnitude.
-    // Suggested sits at most just above the cheapest fresh
-    // comparable (it must compete with it), Quick strictly below.
-    let mut suggested = (fair * (0.91 + demand_boost * 0.06)).min(anchor * 1.05);
+    // Suggested never sits above the cheapest valid fresh
+    // comparable: while that listing is buyable, pricing over
+    // it does not sell (Eagle Grasp Suggested 11 over the
+    // 10 Divine listing, ring Suggested 104 over 99). It
+    // matches or undercuts the anchor, Quick strictly below.
+    let mut suggested = (fair * (0.91 + demand_boost * 0.06)).min(anchor);
     if cluster { suggested = suggested.max(anchor * 0.88); }
     if suggested >= fair {
         suggested = (fair * 0.91).max(if cluster { anchor * 0.88 } else { 0.0 });
@@ -589,7 +625,8 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     // or lift Quick to/above the cheapest anchor.
     let fair_r = round_rel(fair);
     let patient = round_rel(patient).max(fair_r + step_rel(fair_r));
-    let suggested = round_rel(suggested).min(fair_r - step_rel(fair_r));
+    let suggested = round_rel(suggested)
+        .min(fair_r - step_rel(fair_r)).min(anchor);
     let quick = round_rel(quick)
         .min(suggested - step_rel(suggested))
         .min(anchor - step_rel(anchor));
@@ -621,8 +658,10 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let fair_amount = amt(fair_r);
     let step_amt = if fair_amount >= 10.0 { 1.0 } else { 0.1 };
     let patient_amount = amt(patient).max(fair_amount + step_amt);
-    let suggested_amount = amt(suggested).min(fair_amount - step_amt);
     let anchor_amount = anchor * factor;
+    let suggested_amount = amt(suggested)
+        .min(fair_amount - step_amt)
+        .min((anchor_amount / step_amt).floor() * step_amt);
     let quick_amount = amt(quick)
         .min(suggested_amount - step_amt)
         .min(((anchor_amount - step_amt) / step_amt).floor() * step_amt);
@@ -709,6 +748,38 @@ mod tests {
         // Token never leaks through Debug or serialization.
         assert!(!format!("{listing:?}").contains(live));
         assert!(!serde_json::to_string(&listing).unwrap().contains(live));
+    }
+    #[test] fn eagle_grasp_photo_suggested_and_fair() {
+        // Leonardo photo 2026-12-26: 12 matched, Suggested 11,
+        // Quick 9, Fair 100 beside 4/10/12/15/15 Divine.
+        let rows = [(4.0,360.0),(10.0,240.0),(12.0,360.0),
+            (15.0,60.0),(15.0,10080.0),(49.0,4320.0),
+            (100.0,120.0),(120.0,15.0),(123.0,1440.0),
+            (220.0,240.0),(230.0,12960.0),(355.0,15.0)];
+        let v: Vec<Listing> = rows.iter().enumerate()
+            .map(|(i,(p,a))| l(*p,*a,&format!("s{i}"))).collect();
+        let e = estimate(&v).unwrap();
+        assert!(e.fair <= 15.0, "fair from cheap cluster: {e:?}");
+        assert!(e.suggested <= 10.0, "suggested sells: {e:?}");
+        assert!(e.quick < e.suggested, "{e:?}");
+    }
+    #[test] fn suggested_never_above_cheapest_valid() {
+        // Ring audit 2026-12-26: 99/100/120 Divine comparables
+        // suggested 104, above the cheapest buyable listing.
+        let v: Vec<Listing> = [99.0,100.0,120.0].iter().enumerate()
+            .map(|(i,p)| l(*p, 120.0, &format!("s{i}"))).collect();
+        let e = estimate(&v).unwrap();
+        assert!(e.suggested <= 99.0 && e.suggested_amount <= 99.0, "{e:?}");
+        assert!(e.fair <= 100.0 && e.quick < e.suggested, "{e:?}");
+        // Same seller escalating 10/12/15 is one vote; the tail
+        // must not drag Fair to 100 either.
+        let mut rows = vec![l(4.0,360.0,"bait"), l(10.0,240.0,"same"),
+            l(12.0,360.0,"same"), l(15.0,60.0,"same"),
+            l(49.0,4320.0,"t1"), l(100.0,120.0,"t2"),
+            l(120.0,15.0,"t3"), l(123.0,1440.0,"t4")];
+        rows.shrink_to_fit();
+        let e = estimate(&rows).unwrap();
+        assert!(e.fair <= 15.0 && e.suggested <= 10.0, "{e:?}");
     }
     #[test] fn inflated_and_duplicates_removed() {
         let mut v: Vec<Listing> = (0..8).map(|i| l(40.0 + i as f64, 60.0, &format!("s{i}"))).collect();
