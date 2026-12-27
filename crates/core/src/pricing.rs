@@ -130,6 +130,16 @@ impl ListingItem {
     pub fn gem_quality(&self) -> Option<u32> {
         self.property_number(&["Quality"])
     }
+    /// Tablet uses remaining from the fetch item implicit
+    /// line, markup stripped. None when the listing carries
+    /// no readable uses, never a guessed count.
+    pub fn uses_remaining(&self) -> Option<f64> {
+        self.implicit_mods.iter().cloned()
+            .chain(self.explicit_all())
+            .chain(self.properties.iter().cloned())
+            .find_map(|l| crate::parser::tablet_uses_value(
+                &strip_mod_markup(&l)))
+    }
     pub fn gem_sockets(&self) -> Option<u32> {
         if let Some(n) = self.property_number(&["Gem Sockets"]) {
             return Some(n);
@@ -338,6 +348,9 @@ pub struct Estimate {
     /// Explanation when the cheapest visible listing was not used
     /// as the quick-sale anchor (likely bait), shown in Why.
     #[serde(default)] pub note: String,
+    /// Spent tablet under 10 uses: listing prices weighted
+    /// by item uses over listing uses, labelled on screen.
+    #[serde(default)] pub uses_adjusted: bool,
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -410,6 +423,42 @@ pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate
             "estimate withheld: 0 comparable listings of {} fetched",
             listings.len()));
         return None;
+    }
+    // Spent tablet uses weighting (Leonardo 2026-12-27):
+    // query stays min uses so the search never zeroes, but
+    // a 5-use tablet beside 10-use listings priced as full
+    // in every engine. Weight each listing price by item
+    // uses over listing uses, capped at 1 so it never
+    // inflates, labelled adjusted by uses on screen.
+    // Tablet at 10 uses is untouched. Listings with no
+    // readable uses leave the sample when known ones exist,
+    // never a guessed count.
+    let item_uses = if item.item_class == "Tablets"
+        || item.base.trim().ends_with(" Tablet") {
+        item.tablet_uses()
+    } else { None };
+    if let Some(uses) = item_uses.filter(|u| *u > 0.0 && *u < 10.0) {
+        let known: Vec<Listing> = comparable.iter()
+            .filter(|l| l.item.uses_remaining()
+                .map(|u| u > 0.0).unwrap_or(false))
+            .cloned().collect();
+        if !known.is_empty() {
+            let weighted: Vec<Listing> = known.into_iter().map(|mut l| {
+                let listing_uses = l.item.uses_remaining()
+                    .unwrap_or(uses);
+                let ratio = (uses / listing_uses).min(1.0);
+                l.price_divine *= ratio;
+                l.amount *= ratio;
+                l
+            }).collect();
+            let mut est = estimate(&weighted)?;
+            est.uses_adjusted = true;
+            if est.note.is_empty() {
+                est.note = format!(
+                    "Adjusted by uses: {uses:.0} uses remaining, listing prices weighted by uses.");
+            }
+            return Some(est);
+        }
     }
     estimate(&comparable)
 }
@@ -746,13 +795,14 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         },
         suggested_amount, quick_amount,
         fair_amount, patient_amount, currency, note,
+        uses_adjusted: false,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn l(price: f64, age: f64, seller: &str) -> Listing {
+    pub(super) fn l(price: f64, age: f64, seller: &str) -> Listing {
         Listing { price_divine: price, amount: price, currency: "divine".into(), age_minutes: age, bulk_have: 0.0, bulk_want: 0.0,
             instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), stock: 0.0, count: 1, id: seller.into(), icon: String::new(), item: ListingItem::default(), hideout_token: String::new() }
     }
@@ -1436,6 +1486,29 @@ mod currency_tests {
         assert_eq!(listing_conversion(50.0, "exalted", 0.16, 314.0, 24.5), None);
         assert_eq!(listing_conversion(2.0, "divine", 2.0, 0.0, 0.0), None);
         assert_eq!(listing_conversion(1.0, "mirror", 0.0, 314.0, 24.5), None);
+    }
+    #[test] fn spent_tablet_uses_weighting() {
+        let tablet = |uses: u32| crate::parser::parse_item(&format!(
+            "Item Class: Tablet\nRarity: Rare\nTest\nRitual Tablet\n--------\nItem Level: 80\n--------\n{{ Implicit Modifier }}\nAdds Ritual Altars to a Map\n{uses} uses remaining"));
+        let rows = |uses: u32| (0..5).map(|i| {
+            let mut row = crate::pricing::tests::l(
+                20.0, 10.0, &format!("s{i}"));
+            row.amount = 20.0;
+            row.currency = "chaos".into();
+            row.item.implicit_mods = vec![format!(
+                "Adds Ritual Altars to a Map {uses} uses remaining")];
+            row
+        }).collect::<Vec<_>>();
+        let spent = estimate_comparable(&tablet(5), &rows(10)).unwrap();
+        assert!(spent.uses_adjusted);
+        assert!(spent.suggested_amount <= 10.0, "{spent:?}");
+        assert!(spent.note.contains("Adjusted by uses"));
+        let full = estimate_comparable(&tablet(10), &rows(10)).unwrap();
+        assert!(!full.uses_adjusted);
+        assert!(full.suggested_amount > spent.suggested_amount);
+        // Listing with fewer uses never inflates the spent item.
+        let fewer = estimate_comparable(&tablet(5), &rows(3)).unwrap();
+        assert!(fewer.suggested_amount <= full.suggested_amount);
     }
     #[test] fn naming_rule() {
         assert_eq!(currency_label("divine"),None);

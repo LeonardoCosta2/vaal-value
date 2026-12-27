@@ -853,6 +853,12 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // resistance and pseudo Life start checked, like
             // EE2. User marks the rest, hovers Search.
             vaal_core::parser::apply_entry_filter_defaults(&mut item);
+            if item.item_class == "Tablets" {
+                if let Some(idx) = vaal_core::stats::load_stat_index() {
+                    vaal_core::stats::uncheck_unmapped_tablet_mods(
+                        &mut item, &idx);
+                }
+            }
             // Fractured source proof: log the raw clipboard lines
             // that carry the source, so a yellow-instead-of-red
             // report is measured from his PC, never guessed.
@@ -4187,6 +4193,10 @@ impl App {
                         });
                         ui.add_space(4.0);
                         ui.label(txt(&format!("Quick {} · Fair {}", format_amount(e.quick_amount), format_amount(e.fair_amount)), 12.0, col(d::TOP_TEXT)));
+                        if e.uses_adjusted {
+                            ui.add_space(2.0);
+                            ui.label(txt("Adjusted by uses", 11.0, col(d::TOP_TEXT)));
+                        }
                     } else if state.checking {
                         ui.label(txt("Waiting for trade response...", 12.0, col(d::LEAGUE_COLOR)));
                     } else {
@@ -4467,7 +4477,7 @@ impl App {
         if !trade::is_wombgift(item) { band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             if !state.unmapped.is_empty() {
-                ui.label(txt(&format!("{} new modifier(s) not in search yet, marked New below.",
+                ui.label(txt(&format!("{} new modifier(s) not in search, price ignores them, marked New below.",
                     state.unmapped.len()), d::ORIGIN_SIZE, col(d::ORIGIN_COLOR)));
                 ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
             }
@@ -6814,8 +6824,13 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
         // inside Energy Shield: 126), like the Guia search.
         .filter(|(_, m)| !vaal_core::parser::is_property_component(
             m, &property_filters))
+        // Tablet base implicit hides, uses remaining pseudo
+        // never does: it is a checked filter the user must
+        // see and edit (Voidtouched Myth, Leonardo
+        // 2026-12-27, uses searched but invisible).
         .filter(|(_, m)| !(hide_tablet_implicit
-            && m.has_origin(&Origin::Implicit)))
+            && m.has_origin(&Origin::Implicit)
+            && !vaal_core::parser::is_tablet_uses_mod(m)))
         .filter(|(_, m)| pseudo.is_none()
             || !vaal_core::stats::is_elemental_resistance(m))
         .filter(|(_, m)| pseudo_mana.is_none()

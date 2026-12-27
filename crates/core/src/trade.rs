@@ -2014,7 +2014,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                         && m.has_origin(&crate::parser::Origin::Implicit))
                     .cloned().collect();
                 mods.extend(base_checked_explicit(item));
-                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, false, None, false, None, &[], &item.item_class, false)
+                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, false, None, false, None, &[], &format!("{}|{}", item.item_class, item.base), false)
             }
             // Unique searches explicit variable rolls only,
             // never pseudo totals (Doryani's Prototype EE2
@@ -2025,7 +2025,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 .stat_groups_pseudo_for(&item.modifiers,
                     false, None, false, None, false, None,
                     false, None, false, None, false, None,
-                    &[], &item.item_class, false),
+                    &[], &format!("{}|{}", item.item_class, item.base), false),
             None => idx.stat_groups_pseudo_for(&item.modifiers,
                 item.pseudo_resistance_enabled, item.pseudo_resistance_min,
                 item.pseudo_mana_enabled, item.pseudo_mana_min,

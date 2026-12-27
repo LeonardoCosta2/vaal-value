@@ -358,6 +358,14 @@ impl Item {
     /// (mixed defences all shown), or weapon total DPS with its
     /// damage range and attack speed. Spell weapons (staff,
     /// wand, sceptre) never get a DPS line.
+    /// Actual tablet uses remaining, value never the edited
+    /// search min, raw text as fallback shape.
+    pub fn tablet_uses(&self) -> Option<f64> {
+        self.modifiers.iter().find(|m| is_tablet_uses_mod(m))
+            .and_then(|m| m.value)
+            .or_else(|| self.raw_text.lines()
+                .find_map(tablet_uses_value))
+    }
     pub fn total_info_line(&self) -> Option<String> {
         let props: Vec<(String, String)> = self.properties.iter()
             .map(|p| (p.name.clone(),
@@ -665,6 +673,59 @@ fn bare_socketable_name(line: &str) -> Option<String> {
         || l.ends_with(" talisman") {
         Some(line.trim().trim_end_matches('.').to_string())
     } else { None }
+}
+
+/// Tablet uses remaining in every clipboard shape the game
+/// or a plain copy can print: "10 uses remaining" under the
+/// implicit, "1 use remaining", or a labelled property line
+/// "Uses Remaining: 7" / "Remaining Uses: 7". A modifier
+/// granting additional uses is not the remaining count.
+pub fn tablet_uses_value(line: &str) -> Option<f64> {
+    let l = line.trim().to_lowercase();
+    if l.contains("additional") { return None; }
+    // Number anchored to the phrase, never the first number
+    // anywhere: "Adds a Mirror of Delirium to a Map 10 uses
+    // remaining" and "(7 uses remaining)" both read the
+    // count beside the phrase.
+    for phrase in ["uses remaining", "use remaining"] {
+        if let Some(at) = l.find(phrase) {
+            let before = &line[..at];
+            let mut last = None;
+            let mut cur = String::new();
+            for c in before.chars() {
+                if c.is_ascii_digit() { cur.push(c); }
+                else if !cur.is_empty() {
+                    last = cur.parse::<f64>().ok();
+                    cur.clear();
+                }
+            }
+            if !cur.is_empty() { last = cur.parse::<f64>().ok(); }
+            if let Some(v) = last.filter(|v| *v > 0.0) {
+                return Some(v);
+            }
+            // Labelled shape "Uses Remaining: 7" and
+            // parenthetical "Uses remaining (7)".
+            if let Some(v) = first_number(&line[at + phrase.len()..])
+                .filter(|v| *v > 0.0) {
+                return Some(v);
+            }
+        }
+    }
+    for label in ["remaining uses", "remaining use",
+                  "tablet uses", "uses"] {
+        if l.starts_with(label) {
+            if let Some(v) = line.split(':').nth(1)
+                .and_then(first_number).filter(|v| *v > 0.0) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+pub fn is_tablet_uses_mod(m: &Modifier) -> bool {
+    tablet_uses_value(&m.name).is_some()
+        && !m.name.to_lowercase().contains("additional")
 }
 
 /// Parse the text the game copies with Ctrl+C / Ctrl+Alt+C (advanced
@@ -1179,7 +1240,7 @@ pub fn parse_item(text: &str) -> Item {
             // and 4 unmapped stats matched 10000 at 1 Chaos.
             let tablet_mod = item.item_class == "Tablets";
             let tablet_uses = tablet_mod
-                && clean.to_lowercase().contains("uses remaining");
+                && tablet_uses_value(&clean).is_some();
             let enabled = if tablet_mod {
                 // Uses remaining prints under the implicit
                 // header beside Adds Ritual Altars, but it is
@@ -1240,6 +1301,15 @@ pub fn parse_item(text: &str) -> Item {
                 || origins.contains(&Origin::Breach) {
                 crate::essences::essence_for_mod(&clean).map(String::from)
             } else { None };
+            if tablet_uses {
+                value = tablet_uses_value(&clean).or(value);
+            }
+            if tablet_mod && value.is_none()
+                && clean.to_lowercase().contains("an additional") {
+                // Singular count mod, official value is 1,
+                // searched min 1 like EE2 and Guia.
+                value = Some(1.0);
+            }
             let display_name = if tablet_uses {
                 // EE2 pseudo row label, official stat text.
                 format!("{:.0} uses remaining (Tablets)",
@@ -1404,6 +1474,46 @@ pub fn parse_item(text: &str) -> Item {
         item.grants_skill_enabled = true;
     }
     if item.base.is_empty() { item.base = item.item_class.clone(); }
+    // Tablet uses remaining always gets its pseudo row
+    // (Leonardo Voidtouched Myth 2026-12-27: the row parsed
+    // and searched, but the panel hid every tablet implicit,
+    // uses included, so the filter was invisible). Some copy
+    // shapes print uses as a labelled property line, which
+    // the generic property branch drops. Synthesize the row
+    // from the raw text in that case, checked at exact min.
+    // Truly absent uses invents nothing.
+    if item.item_class == "Tablets" || item.base.trim().ends_with(" Tablet") {
+        if let Some(m) = item.modifiers.iter_mut()
+            .find(|m| is_tablet_uses_mod(m)) {
+            // Normalize in place, singular included, exactly
+            // one pseudo row, never a duplicate beside it.
+            if let Some(v) = tablet_uses_value(&m.name).or(m.value) {
+                m.value = Some(v);
+                m.min = Some(v);
+                m.name = format!("{v:.0} uses remaining (Tablets)");
+            }
+            m.affix = Some("Pseudo".into());
+            m.enabled = true;
+        } else {
+            if let Some((raw, value)) = text.lines()
+                .find_map(|l| tablet_uses_value(l)
+                    .map(|v| (l.trim().to_string(), v))) {
+                let at = item.modifiers.iter().position(|m|
+                    m.has_origin(&Origin::Implicit))
+                    .map(|i| i + 1).unwrap_or(0);
+                item.modifiers.insert(at, Modifier {
+                    raw, value: Some(value),
+                    name: format!("{value:.0} uses remaining (Tablets)"),
+                    origin: Origin::Implicit,
+                    origins: vec![Origin::Implicit],
+                    group: 0, tier: None, enabled: true,
+                    min: Some(value), max: None,
+                    affix: Some("Pseudo".into()), range: None,
+                    socketable: None, essence: None, tags: Vec::new(),
+                });
+            }
+        }
+    }
     if item.waystone_tier.is_none() {
         for src in [&item.name, &item.base] {
             if src.contains("Waystone") {
@@ -1832,6 +1942,8 @@ fn tablet_mod_key(name: &str) -> Option<&'static str> {
     else if has("additional runic modifier") { "runic_modifier" }
     else if has("expedition monster rarity") { "expedition_monster_rarity" }
     else if has("quantity of items dropped by map bosses") { "boss_quantity" }
+    else if has("additional rare chest") { "rare_chests" }
+    else if has("delirium encounters") { "delirium_encounters" }
     else if has("additional strongbox") { "strongbox" }
     else if has("additional azmeri spirit") { "azmeri" }
     else if has("additional crystal") { "crystal" }
@@ -1872,7 +1984,8 @@ fn apply_tablet_entry_defaults(item: &mut Item) {
               "experience", "rare_monsters", "monster_rarity"],
             &["breach_effectiveness", "item_rarity"]),
         "Delirium Tablet" => (
-            &["effectiveness", "unique_bosses", "splinters",
+            &["effectiveness", "delirium_encounters", "rare_chests",
+              "unique_bosses", "splinters", "strongbox",
               "fracturing_mirrors", "mirror_shards", "random",
               "rare_monsters", "deliriousness", "unique_rare"],
             &["monster_rarity", "item_rarity", "experience"]),
@@ -1923,14 +2036,35 @@ fn apply_tablet_entry_defaults(item: &mut Item) {
         out
     };
     let strong_pick = pick(strong, item);
+    let weak_pick = pick(weak, item);
     let chosen = if !strong_pick.is_empty() { strong_pick }
-        else { pick(weak, item) };
+        else if !weak_pick.is_empty() { weak_pick }
+        else {
+            // No list key matched (new base or new mod texts):
+            // cap at three by tier then roll, never every mod.
+            // Checking all exact T1 mins ANDed Voidtouched
+            // Myth to 0 matched (Leonardo 2026-12-27).
+            let mut cand: Vec<usize> = item.modifiers.iter()
+                .enumerate()
+                .filter(|(_, m)| m.value.is_some()
+                    && !is_tablet_uses_mod(m)
+                    && m.all_origins().iter().any(|o| matches!(o,
+                        Origin::Prefix | Origin::Suffix
+                        | Origin::Desecrated | Origin::Fractured
+                        | Origin::Crafted)))
+                .map(|(i, _)| i).collect();
+            cand.sort_by(|&a, &b| {
+                let (ma, mb) = (&item.modifiers[a], &item.modifiers[b]);
+                ma.tier.unwrap_or(9).cmp(&mb.tier.unwrap_or(9))
+                    .then_with(|| mb.value.unwrap_or(0.0).abs()
+                        .partial_cmp(&ma.value.unwrap_or(0.0).abs())
+                        .unwrap_or(std::cmp::Ordering::Equal))
+            });
+            cand.truncate(3);
+            cand
+        };
     for (i, m) in item.modifiers.iter_mut().enumerate() {
-        m.enabled = m.name.to_lowercase().contains("uses remaining")
-            || if chosen.is_empty() {
-                m.value.is_some()
-                    && !m.all_origins().contains(&Origin::Implicit)
-            } else { chosen.contains(&i) };
+        m.enabled = is_tablet_uses_mod(m) || chosen.contains(&i);
     }
 }
 
@@ -2003,6 +2137,11 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         item.pseudo_strength_enabled = false;
         item.pseudo_dexterity_enabled = false;
         item.pseudo_intelligence_enabled = false;
+        if item.item_class == "Tablets" {
+            for m in &mut item.modifiers {
+                if is_tablet_uses_mod(m) { m.enabled = true; }
+            }
+        }
         return;
     }
     // Guia do Exilado entry mechanism (Leonardo 2026-12-26,
@@ -2042,6 +2181,13 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         item.pseudo_life_enabled = false;
         item.pseudo_chaos_enabled = false;
         item.pseudo_movement_enabled = false;
+        if item.item_class == "Tablets" {
+            // Magic tablet follows tablet selection, uses
+            // always checked, never the generic magic set
+            // that left uses unchecked.
+            apply_tablet_entry_defaults(item);
+            return;
+        }
         for m in &mut item.modifiers {
             // Magic charm checks its tier 1/2 explicit set
             // below; magic flask keeps tier 1/2 + implicit.
@@ -2695,6 +2841,64 @@ mod fresh_validation_tests {
         // a known suffix stat, never New.
         let plain = parse_item("Item Class: Helmets\nRarity: Rare\nX\nWarmonger Greathelm\n--------\nItem Level: 80\n--------\n15% increased Light Radius");
         assert_eq!(plain.modifiers[0].origin, Origin::Suffix);
+    }
+
+    #[test] fn voidtouched_myth_tablet_uses_visible_and_capped() {
+        // Leonardo photo and PC log 2026-12-27: uses parsed
+        // and searched but hidden with tablet implicits, and
+        // manual checks of all four explicit mods zeroed it.
+        // Entry set is uses plus three strong mods.
+        let mut it = parse_item("Item Class: Tablet\nRarity: Rare\nVoidtouched Myth\nDelirium Tablet\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nAdds a Mirror of Delirium to a Map\n10 uses remaining\n--------\n{ Prefix Modifier (Tier: 1) }\nMap contains 2 additional Rare Chests\n{ Prefix Modifier (Tier: 1) }\nMonsters have 14% increased Effectiveness\n{ Suffix Modifier (Tier: 1) }\nDelirium Encounters in Map are 21% more likely to spawn Unique Bosses\n{ Suffix Modifier (Tier: 1) }\nMap contains an additional Strongbox");
+        apply_entry_filter_defaults(&mut it);
+        let uses: Vec<_> = it.modifiers.iter()
+            .filter(|m| is_tablet_uses_mod(m)).collect();
+        assert_eq!(uses.len(), 1, "{:?}", it.modifiers);
+        assert_eq!(uses[0].name, "10 uses remaining (Tablets)");
+        assert_eq!((uses[0].value, uses[0].min, uses[0].enabled),
+            (Some(10.0), Some(10.0), true));
+        let checked: Vec<&str> = it.modifiers.iter()
+            .filter(|m| m.enabled).map(|m| m.name.as_str()).collect();
+        assert_eq!(checked.len(), 4, "uses plus max 3 mods: {checked:?}");
+        assert!(checked.iter().any(|n| n.contains("Rare Chests")));
+        assert!(checked.iter().any(|n| n.contains("Effectiveness")));
+        assert!(checked.iter().any(|n| n.contains("Delirium Encounters")));
+        assert!(!checked.iter().any(|n| n.contains("Strongbox")));
+    }
+
+    #[test] fn tablet_uses_every_base_and_shape() {
+        for base in ["Ritual Tablet", "Breach Tablet", "Delirium Tablet",
+                     "Abyss Tablet", "Expedition Tablet",
+                     "Irradiated Tablet", "Overseer Tablet",
+                     "Temple Tablet"] {
+            for shape in ["10 uses remaining", "1 use remaining",
+                          "Uses Remaining: 7", "Remaining Uses: 7",
+                          "(7 uses remaining)"] {
+                let mut it = parse_item(&format!(
+                    "Item Class: Tablet\nRarity: Rare\nTest\n{base}\n--------\nItem Level: 80\n--------\n{{ Implicit Modifier }}\nAdds Something to a Map\n{shape}\n--------\n{{ Prefix Modifier (Tier: 1) }}\n10% increased Rarity of Items found in Map"));
+                apply_entry_filter_defaults(&mut it);
+                let uses: Vec<_> = it.modifiers.iter()
+                    .filter(|m| is_tablet_uses_mod(m)).collect();
+                assert_eq!(uses.len(), 1, "{base} {shape}: {:?}", it.modifiers);
+                assert!(uses[0].enabled, "{base} {shape}");
+                assert_eq!(uses[0].min, uses[0].value);
+            }
+        }
+        // Absent uses invents nothing, additional uses is a
+        // modifier, never the remaining count.
+        let none = parse_item("Item Class: Tablet\nRarity: Rare\nTest\nRitual Tablet\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) }\nMap contains 2 additional Rare Chests");
+        assert!(!none.modifiers.iter().any(is_tablet_uses_mod));
+        assert_eq!(tablet_uses_value(
+            "Grants 2 additional uses remaining"), None);
+    }
+
+    #[test] fn tablet_fallback_caps_three_by_tier() {
+        let mut it = parse_item("Item Class: Tablet\nRarity: Rare\nTest\nUnknown Tablet\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nAdds Something to a Map\n9 uses remaining\n--------\n{ Prefix Modifier (Tier: 3) }\n30% increased Alpha\n{ Prefix Modifier (Tier: 1) }\n10% increased Beta\n{ Suffix Modifier (Tier: 1) }\n20% increased Gamma\n{ Suffix Modifier (Tier: 2) }\n40% increased Delta");
+        apply_entry_filter_defaults(&mut it);
+        let checked: Vec<&str> = it.modifiers.iter()
+            .filter(|m| m.enabled && !is_tablet_uses_mod(m))
+            .map(|m| m.name.as_str()).collect();
+        assert_eq!(checked.len(), 3, "{checked:?}");
+        assert!(!checked.iter().any(|n| n.contains("Alpha")));
     }
 
 }

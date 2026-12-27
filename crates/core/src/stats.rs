@@ -282,6 +282,71 @@ pub fn pseudo_movement_speed(mods: &[Modifier])
     if total <= 0.0 { return None; }
     Some((total, total))
 }
+/// Context is item class, optionally "Class|Base" when the
+/// base selects a stat variant, Overseer Tablet above all.
+fn split_context(context: &str) -> (&str, &str) {
+    match context.split_once('|') {
+        Some((class, base)) => (class, base),
+        None => (context, ""),
+    }
+}
+
+/// Official tablet template aliases. The game prints plural
+/// counts, "2 additional Rare Chests", while official stat
+/// text is singular "an additional Rare Chest" with the
+/// count as value. Strongbox, Essence, Shrine and Azmeri
+/// Spirit have a generic and a powerful Map Boss variant:
+/// non Overseer searches generic, Overseer singular is
+/// ambiguous and searches both as an OR group.
+fn tablet_template_aliases(template: &str, base: &str) -> Vec<String> {
+    let overseer = base == "Overseer Tablet";
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |s: String| if !out.contains(&s) { out.push(s) };
+    for (plural, singular) in [
+        ("# additional rare chests", "an additional rare chest"),
+        ("# additional essences", "an additional essence"),
+        ("# additional shrines", "an additional shrine"),
+        ("# additional summoning circles",
+         "an additional summoning circle"),
+        ("# additional times", "an additional time"),
+        ("# additional rare monsters", "an additional rare monster"),
+        ("# additional azmeri spirits", "# additional azmeri spirit"),
+        ("# additional random modifiers", "# additional random modifier"),
+        ("# additional rogue exiles", "# additional rogue exile"),
+        ("# additional clasped hands", "# additional clasped hand"),
+        ("# additional remnants", "# additional remnant"),
+    ] {
+        if template.contains(plural) {
+            push(template.replace(plural, singular));
+        }
+    }
+    if template.contains("an additional strongbox") && !overseer {
+        push(template.replace("an additional strongbox",
+                              "# additional strongboxes"));
+    }
+    if template.contains("# additional strongboxes") && overseer {
+        push(template.replace("# additional strongboxes",
+                              "an additional strongbox"));
+    }
+    if template.contains("an additional azmeri spirit") && !overseer {
+        push(template.replace("an additional azmeri spirit",
+                              "# additional azmeri spirit"));
+    }
+    if template.contains("an additional abyss")
+        && !template.contains("abysses") {
+        push(template.replace("an additional abyss",
+                              "# additional abysses"));
+    }
+    out
+}
+
+fn negate_template(template: &str) -> Option<String> {
+    let t = template.replace(" reduced ", " increased ")
+        .replace(" less ", " more ")
+        .replace(" slower ", " faster ");
+    if t != template { Some(t) } else { None }
+}
+
 impl StatIndex {
     pub fn from_stats_json(v: &Value) -> Self {
         let mut by_template: HashMap<String, Vec<StatDef>> = HashMap::new();
@@ -325,7 +390,8 @@ impl StatIndex {
     /// matched 0 (Leonardo v0.1.43). Same for Armour/Evasion/
     /// Accuracy flat and increased Armour/Evasion, weapon
     /// Attack Speed / Critical Hit Chance / Block.
-    pub fn map_modifier_for(&self, m: &Modifier, item_class: &str) -> Option<String> {
+    pub fn map_modifier_for(&self, m: &Modifier, context: &str) -> Option<String> {
+        let (item_class, base) = split_context(context);
         // Tablet tribute mods print "costs 27% reduced Tribute"
         // but the official stat text is "costs #% increased
         // Tribute" with a negative roll (Godless Dictate).
@@ -402,23 +468,38 @@ impl StatIndex {
                 if let Some(hit) = cands.first() { return Some(hit.id.clone()); }
             }
         }
-        let candidates = self.by_template.get(&template)?;
-        // Multi-origin mod (desecrated + fractured): try every
-        // origin family, explicit equivalent first.
+        // Tablet aliases first when base is known: singular
+        // Strongbox exact text is the powerful variant, wrong
+        // on Delirium and every non Overseer base.
+        let mut keys: Vec<String> = Vec::new();
+        if base.ends_with(" Tablet") {
+            keys.extend(tablet_template_aliases(&template, base));
+        }
+        keys.push(template.clone());
+        if let Some(negated) = negate_template(&template) {
+            keys.push(negated);
+        }
         let mut kinds: Vec<&str> = Vec::new();
         for o in m.all_origins() {
             for k in preferred_kinds(&o) { if !kinds.contains(k) { kinds.push(k); } }
         }
-        for kind in kinds {
-            if let Some(hit) = candidates.iter().find(|c| c.kind == kind) {
+        for key in &keys {
+            let Some(candidates) = self.by_template.get(key) else { continue };
+            for kind in &kinds {
+                if let Some(hit) = candidates.iter().find(|c| &c.kind == kind) {
+                    return Some(hit.id.clone());
+                }
+            }
+            if let Some(hit) = candidates.first() {
                 return Some(hit.id.clone());
             }
         }
-        candidates.first().map(|c| c.id.clone())
+        None
     }
 
-    pub fn map_modifier_ids_for(&self, m: &Modifier, item_class: &str) -> Vec<String> {
-        let Some(first) = self.map_modifier_for(m, item_class) else { return Vec::new() };
+    pub fn map_modifier_ids_for(&self, m: &Modifier, context: &str) -> Vec<String> {
+        let Some(first) = self.map_modifier_for(m, context) else { return Vec::new() };
+        let (_class, base) = split_context(context);
         let template = normalize_template(&m.name);
         let mut ids = vec![first];
         let mut kinds: Vec<&str> = Vec::new();
@@ -427,9 +508,37 @@ impl StatIndex {
         // twin of a global stat and the global twin of a
         // local stat: bow Accuracy searches local OR global
         // in one count group, like the Guia comparable.
-        for key in [template.clone(), format!("{template} (local)")] {
+        // Overseer singular variant mods collect generic and
+        // powerful ids, the print does not say which.
+        let overseer_variant = base == "Overseer Tablet"
+            && ["strongbox", "essence", "shrine", "azmeri spirit"]
+                .iter().any(|n| template.contains(n));
+        let mut keys = vec![template.clone(), format!("{template} (local)")];
+        if base.ends_with(" Tablet") {
+            keys.extend(tablet_template_aliases(&template, base));
+            if overseer_variant {
+                // Generic twin templates for the OR group.
+                keys.push(template.replace("an additional strongbox",
+                    "# additional strongboxes"));
+                keys.push(template.replace("an additional azmeri spirit",
+                    "# additional azmeri spirit"));
+            }
+        }
+        for key in keys {
             if let Some(cands) = self.by_template.get(&key) {
-                for kind in &kinds { if let Some(c)=cands.iter().find(|c|&c.kind==kind) { if !ids.contains(&c.id) { ids.push(c.id.clone()); } } }
+                for kind in &kinds {
+                    for c in cands.iter().filter(|c| &c.kind == kind) {
+                        if !ids.contains(&c.id)
+                            && (overseer_variant
+                                || !ids.iter().any(|id| {
+                                    cands.iter().any(|x| &x.id == id
+                                        && &x.kind == kind)
+                                })) {
+                            ids.push(c.id.clone());
+                        }
+                        if !overseer_variant { break; }
+                    }
+                }
             }
         }
         ids
@@ -531,9 +640,10 @@ impl StatIndex {
                                pseudo_movement_enabled: bool,
                                pseudo_movement_min: Option<f64>,
                                attributes: &[(&str, bool, Option<f64>)],
-                               item_class: &str,
+                               context: &str,
                                emit_disabled_pseudos: bool)
         -> (Vec<Value>, Vec<Value>, Vec<String>) {
+        let (item_class, base) = split_context(context);
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
         // Evasion rolls are one total stat on trade). Two filters with
         // the same id can AND into an impossible query returning 0.
@@ -680,7 +790,7 @@ impl StatIndex {
                     Origin::Desecrated | Origin::Implicit)) {
                 continue;
             }
-            match self.map_modifier_for(m, item_class) {
+            match self.map_modifier_for(m, context) {
                 Some(id) => {
                     // Merge only the SAME full stat id (hybrid
                     // duplicate rolls). Implicit cast 10 min 9 and
@@ -696,10 +806,21 @@ impl StatIndex {
                             .find(|u| u.name.to_lowercase()
                                 .contains("uses remaining"))
                             .and_then(|u| u.value), None)
-                    } else if m.name.to_lowercase()
-                        .contains("reduced tribute")
+                    } else if {
+                        // Negate wording mapped through the
+                        // increased or more official template:
+                        // bounds flip sign and swap sides. An
+                        // exact official reduced template keeps
+                        // normal bounds.
+                        let t = normalize_template(&m.name);
+                        negate_template(&t).map(|n| {
+                            !self.by_template.contains_key(&t)
+                                && self.by_template.contains_key(&n)
+                        }).unwrap_or(false)
+                        || m.name.to_lowercase().contains("reduced tribute")
                         || m.name.to_lowercase()
-                            .contains("reduced attribute requirements") {
+                            .contains("reduced attribute requirements")
+                    } {
                         (m.max.map(|v| -v), m.min.map(|v| -v))
                     } else { (m.min, m.max) };
                     let special = m.all_origins().iter().any(|o| matches!(o, Origin::Fractured|Origin::Desecrated|Origin::Crafted|Origin::Breach|Origin::Enchant|Origin::Corrupted));
@@ -713,8 +834,13 @@ impl StatIndex {
                         | "#% increased attack speed"
                         | "#% to critical hit chance"
                         | "#% increased block chance");
-                    if m.enabled && (special || local_twin) {
-                        let ids = self.map_modifier_ids_for(m, item_class);
+                    let overseer_variant = base == "Overseer Tablet"
+                        && ["strongbox", "essence", "shrine",
+                            "azmeri spirit"].iter()
+                            .any(|n| m.name.to_lowercase().contains(n));
+                    if m.enabled && (special || local_twin
+                        || overseer_variant) {
+                        let ids = self.map_modifier_ids_for(m, context);
                         if ids.len() > 1 {
                             let mut value = json!({});
                             if let Some(min) = fmin { value["min"] = json!(min); }
@@ -729,7 +855,7 @@ impl StatIndex {
                     let id = if !m.enabled && local_twin
                         && m.all_origins().iter().all(|o| matches!(o,
                             Origin::Prefix | Origin::Suffix)) {
-                        self.map_modifier_ids_for(m, item_class)
+                        self.map_modifier_ids_for(m, context)
                             .into_iter().nth(1).unwrap_or(id)
                     } else { id };
                     if let Some(e) = merged.iter_mut().find(|e| e.0 == id && e.3 == !m.enabled) {
@@ -747,6 +873,24 @@ impl StatIndex {
             json!({ "id": id, "value": value, "disabled": disabled })
         }).collect();
         (filters, or_groups, unmapped)
+    }
+}
+
+/// Tablet New mod guard: a modifier with no official stat
+/// id never starts checked and never enters the query, the
+/// banner says price ignores it (Voidtouched Myth Rare
+/// Chests, Leonardo 2026-12-27). Uses pseudo always maps
+/// by its fixed pseudo id, never unchecks here.
+pub fn uncheck_unmapped_tablet_mods(
+    item: &mut crate::parser::Item, index: &StatIndex) {
+    if item.item_class != "Tablets"
+        && !item.base.trim().ends_with(" Tablet") { return; }
+    let context = format!("{}|{}", item.item_class, item.base);
+    for m in &mut item.modifiers {
+        if m.enabled && !crate::parser::is_tablet_uses_mod(m)
+            && index.map_modifier_for(m, &context).is_none() {
+            m.enabled = false;
+        }
     }
 }
 
@@ -851,6 +995,48 @@ mod tests {
     }
 
     const RING: &str = "Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n+40% to Fire Resistance (suffix)\n36% increased Chaos Damage (prefix)\n+207 to maximum Mana (prefix)\n18% increased Cast Speed (suffix)\n+28% to Cold Resistance (suffix)";
+
+    #[test] fn tablet_new_mod_never_starts_checked() {
+        let idx = fixture();
+        let mut item = parse_item("Item Class: Tablet\nRarity: Rare\nTest\nDelirium Tablet\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nAdds a Mirror of Delirium to a Map\n10 uses remaining\n--------\n{ Prefix Modifier (Tier: 1) }\nMap contains 2 additional Rare Chests\n{ Suffix Modifier (Tier: 1) }\nMap contains an additional Totally New Thing");
+        crate::parser::apply_entry_filter_defaults(&mut item);
+        for m in &mut item.modifiers { m.enabled = true; }
+        uncheck_unmapped_tablet_mods(&mut item, &idx);
+        assert!(item.modifiers.iter()
+            .find(|m| crate::parser::is_tablet_uses_mod(m))
+            .map(|m| m.enabled).unwrap_or(false));
+        assert!(!item.modifiers.iter()
+            .find(|m| m.name.contains("Totally New"))
+            .map(|m| m.enabled).unwrap_or(true),
+            "unmapped New mod unchecked: {:?}", item.modifiers);
+    }
+
+    #[test] fn tablet_official_aliases_and_overseer_variant() {
+        // Official ids verified live 2026-12-27.
+        let v = json!({"result":[{"id":"explicit","label":"Explicit","entries":[
+            {"id":"explicit.stat_231864447","text":"Map contains an additional Rare Chest","type":"explicit"},
+            {"id":"explicit.stat_3240183538","text":"Map contains # additional Strongboxes","type":"explicit"},
+            {"id":"explicit.stat_3040603554","text":"Map contains an additional Strongbox","type":"explicit"},
+            {"id":"explicit.stat_3962960008","text":"Delirium Encounters in Map are #% more likely to spawn Unique Bosses","type":"explicit"}
+        ]}]});
+        let idx = StatIndex::from_stats_json(&v);
+        let delirium = parse_item("Item Class: Tablet\nRarity: Rare\nVoidtouched Myth\nDelirium Tablet\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) }\nMap contains 2 additional Rare Chests\n{ Suffix Modifier (Tier: 1) }\nMap contains an additional Strongbox");
+        assert_eq!(idx.map_modifier_for(&delirium.modifiers[0],
+            "Tablets|Delirium Tablet").as_deref(),
+            Some("explicit.stat_231864447"));
+        assert_eq!(delirium.modifiers[0].min, Some(2.0));
+        assert_eq!(idx.map_modifier_for(&delirium.modifiers[1],
+            "Tablets|Delirium Tablet").as_deref(),
+            Some("explicit.stat_3240183538"),
+            "generic Strongbox off Overseer");
+        assert_eq!(delirium.modifiers[1].min, Some(1.0));
+        let overseer = parse_item("Item Class: Tablet\nRarity: Rare\nTest\nOverseer Tablet\n--------\nItem Level: 80\n--------\n{ Suffix Modifier (Tier: 1) }\nMap contains an additional Strongbox");
+        let ids = idx.map_modifier_ids_for(&overseer.modifiers[0],
+            "Tablets|Overseer Tablet");
+        assert!(ids.contains(&"explicit.stat_3040603554".to_string()));
+        assert!(ids.contains(&"explicit.stat_3240183538".to_string()),
+            "Overseer singular OR both: {ids:?}");
+    }
 
     #[test] fn resistances_collapse_to_pseudo_total_ee2() {
         let idx = fixture();
