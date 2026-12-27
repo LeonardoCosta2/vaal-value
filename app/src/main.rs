@@ -3552,10 +3552,67 @@ impl App {
         // Compact: grants, base/ilvl and category each get
         // one line in the wider text column when they fit;
         // labels moved to their own full-width row below.
+        // Grants Skill stays on ONE line in the header
+        // (Leonardo 2026-12-26 screenshot: "Bolt" wrapped and
+        // pushed Category behind the chips). The font only
+        // shrinks as much as the measured label needs to fit
+        // the text column beside its icon, never truncates.
+        let grants_label = item.grants_skill.as_ref().map(|skill|
+            match item.grants_skill_level {
+                Some(l) => format!("Grants Skill: Level {l} {skill}"),
+                None => format!("Grants Skill: {skill}") });
+        let grants_font = grants_label.as_ref().map(|label| {
+            let avail = d::item_text_width(total)
+                - d::GRANTS_ICON_SIZE - d::GRANTS_GAP;
+            let w = ui.painter().layout(label.clone(),
+                inter_bold(d::GRANTS_FONT_SIZE), col(d::APP_TEXT),
+                f32::INFINITY).size().x;
+            if w > avail && w > 0.0 {
+                (d::GRANTS_FONT_SIZE * avail / w).max(10.0)
+            } else { d::GRANTS_FONT_SIZE }
+        }).unwrap_or(d::GRANTS_FONT_SIZE);
+        // Sub and category lines are measured wrapped, so the
+        // band always grows to fit them and the chips row
+        // below never overlaps or clips them.
+        let header_sub = if trade::is_wombgift(item) {
+            match item.item_level {
+                Some(il) => format!("Exact {} · Item Level {il}", item.name),
+                None => format!("Exact {}", item.name),
+            }
+        } else { match item.item_level {
+            Some(il) => format!("{} · Item Level {}", item.base, il),
+            None => item.base.clone(),
+        } };
+        let header_cat = {
+            let cat = trade::category_label(&item.item_class);
+            let mut parts = if trade::is_wombgift(item) {
+                vec![match item.item_level {
+                    Some(il) => format!("Item Level: {il}"),
+                    None => "Wombgift".into(),
+                }]
+            } else if trade::is_tablet(item) {
+                vec![format!("Exact {} \u{b7} {}", item.base,
+                    if item.twice_corrupted { "Twice Corrupted" }
+                    else if item.corrupted { "Corrupted" }
+                    else { "Not Corrupted" })]
+            } else { vec![format!("Category {cat}")] };
+            if !is_waystone {
+                if let Some(q) = item.quality {
+                    parts.push(format!("Quality +{q}%"));
+                }
+            }
+            parts.join(" · ")
+        };
+        let wrapped_h = |text: &str, font: egui::FontId| {
+            ui.painter().layout(text.to_string(), font,
+                col(d::APP_TEXT), d::item_text_width(total)).size().y
+        };
         let text_h = name_h
-            + if item.grants_skill.is_some() {
+            + if grants_label.is_some() {
                 d::GRANTS_MARGIN_TOP + d::GRANTS_ICON_SIZE } else { 0.0 }
-            + d::ITEM_SUB_MARGIN_TOP + 14.0 + 2.0 + 14.0;
+            + d::ITEM_SUB_MARGIN_TOP
+            + wrapped_h(&header_sub, inter(d::ITEM_SUB_FONT_SIZE))
+            + 2.0 + wrapped_h(&header_cat, inter(12.0));
         let meta_lines = 1.0 + if state.estimate.is_some() { 1.0 } else { 0.0 }
             + if state.checked_at_unix > 0 || state.checking { 1.0 } else { 0.0 };
         // Trend block is fixed height: 18 row + 4 margin +
@@ -3690,50 +3747,19 @@ impl App {
                                     ui.add_space(d::GRANTS_GAP);
                                 }
                             }
-                            let label = match item.grants_skill_level {
-                                Some(l) => format!("Grants Skill: Level {l} {skill}"),
-                                None => format!("Grants Skill: {skill}") };
+                            let label = grants_label.clone()
+                                .unwrap_or_default();
                             ui.add(egui::Label::new(bold(&label,
-                                d::GRANTS_FONT_SIZE, col(d::APP_TEXT)))
-                                .wrap_mode(egui::TextWrapMode::Wrap));
+                                grants_font, col(d::APP_TEXT)))
+                                .wrap_mode(egui::TextWrapMode::Extend));
                         });
                     }
                     ui.add_space(d::ITEM_SUB_MARGIN_TOP);
-                    // Wombgift EE2 header: exact name + ilvl,
-                    // never "Currency Lavish Wombgift".
-                    let sub = if trade::is_wombgift(item) {
-                        match item.item_level {
-                            Some(il) => format!("Exact {} · Item Level {il}", item.name),
-                            None => format!("Exact {}", item.name),
-                        }
-                    } else { match item.item_level {
-                        Some(il) => format!("{} · Item Level {}", item.base, il),
-                        None => item.base.clone(),
-                    } };
-                    ui.add(egui::Label::new(txt(&sub,
+                    ui.add(egui::Label::new(txt(&header_sub,
                         d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
                         .wrap_mode(egui::TextWrapMode::Wrap));
                     ui.add_space(2.0);
-                    let cat = trade::category_label(&item.item_class);
-                    // Tablet header like EE2: exact base and
-                    // corrupted state, never generic Category.
-                    let mut parts = if trade::is_wombgift(item) {
-                        vec![match item.item_level {
-                            Some(il) => format!("Item Level: {il}"),
-                            None => "Wombgift".into(),
-                        }]
-                    } else if trade::is_tablet(item) {
-                        vec![format!("Exact {} \u{b7} {}", item.base,
-                            if item.twice_corrupted { "Twice Corrupted" }
-                            else if item.corrupted { "Corrupted" }
-                            else { "Not Corrupted" })]
-                    } else { vec![format!("Category {cat}")] };
-                    if !is_waystone {
-                        if let Some(q) = item.quality {
-                            parts.push(format!("Quality +{q}%"));
-                        }
-                    }
-                    ui.add(egui::Label::new(txt(&parts.join(" · "), 12.0, col(d::TOP_TEXT)))
+                    ui.add(egui::Label::new(txt(&header_cat, 12.0, col(d::TOP_TEXT)))
                         .wrap_mode(egui::TextWrapMode::Wrap));
                 });
                 ui.add_space(d::ITEM_GRID_GAP);
@@ -3929,7 +3955,7 @@ impl App {
                 HeaderLabel::Sockets => ui.painter().layout(
                     "Sockets:".to_string(), inter(d::CHIP_FONT_SIZE),
                     col(d::CHIP_COLOR), f32::INFINITY).size().x
-                    + d::SOCKET_INPUT_WIDTH + d::CHIP_PADDING_X * 2.0 + 4.0,
+                    + 6.0 + d::SOCKET_INPUT_WIDTH + 4.0 + d::CHIP_PADDING_X * 2.0 + 4.0,
             }).collect();
             let label_rows = vaal_core::overlay::pack_chip_rows(
                 &label_widths, labels_avail, d::PROPS_GAP);
@@ -3966,7 +3992,21 @@ impl App {
                                             ui.label(txt("Sockets:",
                                                 d::CHIP_FONT_SIZE,
                                                 col(d::CHIP_COLOR)));
-                                            let output = egui::TextEdit::singleline(
+                                            ui.add_space(6.0);
+                                            // Visible input box around
+                                            // the number (Leonardo
+                                            // 2026-12-26): click inside
+                                            // the box and type the
+                                            // minimum sockets to search,
+                                            // empty means Any.
+                                            let output = egui::Frame::none()
+                                                .fill(col(d::FIELD_BG))
+                                                .rounding(4.0)
+                                                .stroke(egui::Stroke::new(1.0_f32,
+                                                    col(d::PANEL_BORDER)))
+                                                .inner_margin(egui::Margin::symmetric(2.0, 2.0))
+                                                .show(ui, |ui| {
+                                            egui::TextEdit::singleline(
                                                 &mut socket_input)
                                                 .id_salt("socket-input")
                                                 .font(inter_bold(d::CHIP_FONT_SIZE))
@@ -3975,7 +4015,8 @@ impl App {
                                                 .margin(egui::Margin::symmetric(0.0, 0.0))
                                                 .desired_width(d::SOCKET_INPUT_WIDTH)
                                                 .frame(false)
-                                                .show(ui);
+                                                .show(ui)
+                                                }).inner;
                                             let resp = output.response;
                                             socket_editing = resp.has_focus();
                                             if resp.gained_focus()
@@ -4096,11 +4137,9 @@ impl App {
                     // segments, selected soft gold with dark text.
                     let (track, _) = ui.allocate_exact_size(
                         egui::vec2(220.0, 34.0), egui::Sense::hover());
-                    ui.painter().hline(
-                        egui::Rangef::new(track.min.x - d::PANEL_PADDING_X,
-                            track.min.x - d::PANEL_PADDING_X + total),
-                        track.max.y - 0.5,
-                        egui::Stroke::new(1.0_f32, col(d::PANEL_BORDER)));
+                    // No full-width hr under the tabs above the
+                    // Grants Skill row (Leonardo 2026-12-26):
+                    // only the selected tab underline remains.
                     for (i, (label, base_tab)) in [("Pseudo", false),
                         ("Base item", true)].into_iter().enumerate() {
                         let selected = item_edit.base_item_enabled == base_tab;
@@ -5886,10 +5925,14 @@ fn chip_width(ui: &egui::Ui, label: Option<&str>, value: &str, color: egui::Colo
         + d::CHIP_PADDING_X * 2.0 + 4.0
 }
 fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color32) {
+    // Rarity chip wears its own rarity color, never purple
+    // (Leonardo 2026-12-26): Rare yellow, Unique orange-red,
+    // Magic blue, Normal gray, same color as the item name,
+    // passed in as `color`. Purple is selection only.
     let rarity = matches!(value, "Rare" | "Magic" | "Unique" | "Normal");
     let mut frame = egui::Frame::none().fill(col(d::CHIP_BG)).rounding(d::CHIP_RADIUS)
         .stroke(egui::Stroke::new(1.0_f32,
-            if rarity { col(d::SELECTION_PURPLE) } else { col(d::PANEL_BORDER) }));
+            if rarity { color } else { col(d::PANEL_BORDER) }));
     if rarity { frame = frame.fill(col(d::SURFACE_SECONDARY)); }
     let resp = frame
         .inner_margin(egui::Margin::symmetric(d::CHIP_PADDING_X, d::CHIP_PADDING_Y))
@@ -5901,8 +5944,7 @@ fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color3
                     ui.label(txt(label, d::CHIP_FONT_SIZE, color));
                     ui.label(bold(value, d::CHIP_FONT_SIZE, col(d::CHIP_VALUE_COLOR)));
                 } else {
-                    ui.label(txt(value, d::CHIP_FONT_SIZE,
-                        if rarity { egui::Color32::WHITE } else { color }));
+                    ui.label(txt(value, d::CHIP_FONT_SIZE, color));
                 }
             });
         }).response;
@@ -5910,7 +5952,7 @@ fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color3
         ui.painter().line_segment(
             [egui::pos2(resp.rect.min.x + 2.0, resp.rect.max.y - 1.5),
              egui::pos2(resp.rect.max.x - 2.0, resp.rect.max.y - 1.5)],
-            egui::Stroke::new(2.0_f32, col(d::SELECTION_PURPLE)));
+            egui::Stroke::new(2.0_f32, color));
     }
 }
 /// .switch exactly: 42x23, radius 999, bg #454750, border #5b5e6a,

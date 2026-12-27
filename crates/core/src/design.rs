@@ -159,7 +159,7 @@ pub const ITEM_IMG_MAX: f32 = 64.0;
 /// target stays larger than the drawing.
 pub const RUNE_CIRCLE_SIZE: f32 = 15.0;
 pub const HEADER_LABEL_ROW_H: f32 = 22.0;
-pub const SOCKET_INPUT_WIDTH: f32 = 16.0;
+pub const SOCKET_INPUT_WIDTH: f32 = 30.0;
 pub const ITEM_IMG_BG: Rgb = (0x14, 0x1c, 0x27);
 pub const ITEM_IMG_BORDER: Rgb = (0x3d, 0x4a, 0x5e);
 pub const ITEM_NAME_SIZE: f32 = 25.0; // mockup aprovado 2026-12-26
@@ -825,7 +825,7 @@ mod tests {
         // Smaller header art, standardized mod type scale.
         assert_eq!(ITEM_IMG_BOX, 64.0); assert_eq!(ITEM_IMG_H, 82.0);
         assert_eq!(RUNE_CIRCLE_SIZE, 15.0);
-        assert!(SOCKET_INPUT_WIDTH <= 16.0);
+        assert_eq!(SOCKET_INPUT_WIDTH, 30.0); // visible type-in box
         assert_eq!(SUGGESTED_WIDTH, 118.0);
         assert!(SUGGESTED_FONT_SIZE > PRICE_SUB_SIZE * 2.0);
         assert_eq!(MOD_FONT_SIZE, 14.0); // mockup aprovado
