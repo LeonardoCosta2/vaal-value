@@ -1735,6 +1735,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 s.status = "Check what you want, then hover Search.".into();
             }
             log(&format!("overlay waiting for user filters item={}", item.name));
+            wake_ui();
             return;
         }
         if !is_current(&state, generation) {
@@ -1830,6 +1831,12 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     est.as_ref().map(|e| e.suggested), est.as_ref().map(|e| e.valid).unwrap_or(0),
                     est.as_ref().map(|e| e.ignored).unwrap_or(0)));
                 drop(s);
+                // Paint the result now: checking frames repaint
+                // at 4fps, so without this wake a landed result
+                // waited up to 250ms for the next scheduled
+                // frame and the search felt delayed after the
+                // market had already answered.
+                wake_ui();
                 // Embedded instant art is final: a listing icon
                 // overwriting it left Obsidian Dagger blank.
                 let mut got_icon = vaal_core::waystones::instant_item_icon(&item).is_some()
@@ -1974,6 +1981,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 } else {
                     s.status = e.user_message();
                 }
+                drop(s);
+                wake_ui();
             }
         }
 }

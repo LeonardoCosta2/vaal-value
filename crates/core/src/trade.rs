@@ -121,7 +121,7 @@ pub fn trade_send_json(_kind: crate::ratelimit::RequestKind, label: &str,
                        build: impl FnMut(&reqwest::blocking::Client)
                            -> reqwest::blocking::RequestBuilder)
     -> Result<TradeResponse, TradeError> {
-    trade_send_json_retry(label, build, true)
+    trade_send_json_retry(label, build, true, true)
 }
 /// Same sender with no 429 retry: a travel command is one
 /// user click, one POST, never resent automatically.
@@ -129,12 +129,12 @@ fn trade_send_json_once(label: &str,
                         build: impl FnMut(&reqwest::blocking::Client)
                             -> reqwest::blocking::RequestBuilder)
     -> Result<TradeResponse, TradeError> {
-    trade_send_json_retry(label, build, false)
+    trade_send_json_retry(label, build, false, true)
 }
 fn trade_send_json_retry(label: &str,
                          mut build: impl FnMut(&reqwest::blocking::Client)
                              -> reqwest::blocking::RequestBuilder,
-                         allow_retry: bool)
+                         allow_retry: bool, queued: bool)
     -> Result<TradeResponse, TradeError> {
     // Real GGG restriction gate: while Retry-After from an
     // actual 429 is still running, send nothing. The 23:40Z
@@ -142,7 +142,12 @@ fn trade_send_json_retry(label: &str,
     // each one burning IP counters for a guaranteed 429.
     // Outside a restriction this is always zero: no spacing,
     // no invented cooldown (Leonardo, repeated).
-    let _queue = TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    // Fetch pages of one search may run two at a time like
+    // EE2 (same request count, one round trip less). Every
+    // other trade request stays serialized on the queue.
+    let _queue = if queued {
+        Some(TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner()))
+    } else { None };
     let restricted = crate::ratelimit::real_429_remaining_secs();
     if restricted > 0 {
         crate::log::log(&format!(
@@ -229,6 +234,12 @@ fn trade_label(url: &str) -> &'static str {
 }
 pub fn trade_get_json(url: &str) -> Result<TradeResponse, TradeError> {
     trade_send_json(crate::ratelimit::RequestKind::Other, trade_label(url), |c| c.get(url))
+}
+/// Fetch page without the serial queue, for the first two
+/// pages of one search running in parallel like EE2. The
+/// real 429 gate still applies inside.
+fn trade_fetch_json_parallel(url: &str) -> Result<TradeResponse, TradeError> {
+    trade_send_json_retry("fetch", |c| c.get(url), true, false)
 }
 fn trade_post_json(url: &str, body: &Value) -> Result<TradeResponse, TradeError> {
     trade_send_json(crate::ratelimit::RequestKind::Search, trade_label(url), |c| c.post(url).json(body))
@@ -2743,8 +2754,23 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     let mut skipped = 0usize;
     let mut fstatus = 200u16;
     let first = ids.len().min(FETCH_SAMPLE_IDS);
-    for chunk in ids[..first].chunks(FETCH_MAX_IDS) {
-        let TradeResponse { status, body: fv, retry_after_secs } = trade_get_json(&fetch_url(chunk, &id))?;
+    // First two pages in parallel like EE2: same two fetch
+    // requests, one round trip less than serial. Order is
+    // preserved when joining.
+    let pages: Vec<Vec<String>> = ids[..first].chunks(FETCH_MAX_IDS)
+        .map(|c| c.to_vec()).collect();
+    let responses: Vec<Result<TradeResponse, TradeError>> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = pages.iter().map(|chunk| {
+                let url = fetch_url(chunk, &id);
+                scope.spawn(move || trade_fetch_json_parallel(&url))
+            }).collect();
+            handles.into_iter().map(|h| h.join()
+                .unwrap_or_else(|_| Err(TradeError::Network(
+                    "fetch thread".into())))).collect()
+        });
+    for resp in responses {
+        let TradeResponse { status, body: fv, retry_after_secs } = resp?;
         fstatus = status;
         if !(200..300).contains(&status) {
             return Err(http_error_status(status, &fv, "fetch", retry_after_secs));
