@@ -409,6 +409,23 @@ impl StatIndex {
                 return Some(format!("{kind}.stat_2954116742|{option}"));
             }
         }
+        // Unique flask/charm Duration prints generic, but
+        // official trade text splits the local stat by
+        // class and neither template is in data/stats.
+        // Forsaken Bangle live 2026-12-27: unmapped
+        // Duration searched all 2749 copies from 8
+        // Exalted, charm id at min 18 found 1918 from 10.
+        // Charm Effect Duration is a different suffix stat
+        // and zeroed the same search.
+        if normalize_template(&m.name) == "#% increased duration" {
+            if item_class == "Charms" {
+                return Some("explicit.stat_2541588185".into());
+            }
+            if matches!(item_class,
+                "Flasks" | "Life Flasks" | "Mana Flasks") {
+                return Some("explicit.stat_1256719186".into());
+            }
+        }
         // Tablet tribute mods print "costs 27% reduced Tribute"
         // but the official stat text is "costs #% increased
         // Tribute" with a negative roll (Godless Dictate).

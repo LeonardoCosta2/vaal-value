@@ -5759,6 +5759,33 @@ mod gem_charm_protection_tests {
     }
 
     #[test]
+    fn forsaken_bangle_base_effect_never_searches() {
+        // Leonardo 2026-12-27: 0 matched. +18% Chaos
+        // Resistance is the Amethyst Charm base effect,
+        // not a suffix roll, and the trigger is base
+        // identity. Only variable Duration searches.
+        let t = "Item Class: Charms\nRarity: Unique\nForsaken Bangle\nAmethyst Charm\n--------\nLasts 4.76 Seconds\nConsumes 30 of 40 Charges on use\n+18% to Chaos Resistance\nRequires: Level 40\nUsed when you take Chaos damage from a Hit\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\nUsed when you take Chaos damage from a Hit\n{ Unique Modifier }\n19(15-25)% increased Duration\n{ Unique Modifier }\n50% of Chaos damage you prevent when Hit Recouped as Life and Mana during effect";
+        let mut it = parse_item(t);
+        apply_entry_filter_defaults(&mut it);
+        assert_eq!(enabled(&it), vec!["19% increased Duration"],
+            "{:?}", it.modifiers);
+        assert!(!it.modifiers.iter().any(|m|
+            m.name.contains("Chaos Resistance")
+            || m.name.starts_with("Used when")), "{:?}", it.modifiers);
+        assert_eq!(it.modifiers[0].min, Some(18.0));
+        let body = search_body(&it);
+        assert_eq!(body["query"]["name"], "Forsaken Bangle");
+        assert_eq!(body["query"]["type"], "Amethyst Charm");
+        let idx = crate::stats::StatIndex::from_stats_json(
+            &json!({"result": []}));
+        assert_eq!(idx.map_modifier_for(&it.modifiers[0],
+            "Charms|Amethyst Charm").as_deref(),
+            Some("explicit.stat_2541588185")); 
+        let (body, unmapped) = search_body_with_stats(&it, Some(&idx));
+        assert!(unmapped.is_empty(), "{unmapped:?} {body}");
+    }
+
+    #[test]
     fn ten_random_gems_and_charms_protected() {
         // 5 random gems outside the report set.
         let ice = gem("Ice Nova", "Skill Gems", 20, 0, 2, false);

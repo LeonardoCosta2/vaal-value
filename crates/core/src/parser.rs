@@ -803,6 +803,23 @@ pub fn parse_item(text: &str) -> Item {
             && sec_lines.iter().all(|l| first_number(l).is_none()
                 && !l.starts_with('{') && !is_state_line(l)
                 && (item.rarity == "Unique" || l.ends_with('.')));
+        // Flask/charm base identity section: Lasts, Consumes,
+        // Recovers and the base effect itself (+18% Chaos
+        // Resistance on Amethyst Charm). The exact base or
+        // unique name already carries it, so a plain effect
+        // line here is never a searchable suffix roll.
+        // Forsaken Bangle searched that effect as explicit
+        // Chaos Resistance and matched 0 (Leonardo
+        // 2026-12-27), while EE2 and Guia search only the
+        // variable Unique Modifier rolls.
+        let flask_charm = matches!(item.item_class.as_str(),
+            "Flasks" | "Life Flasks" | "Mana Flasks" | "Charms");
+        let inherent_section = flask_charm && sec_lines.iter().any(|l| {
+            let l = l.to_lowercase();
+            l.starts_with("lasts ") || l.starts_with("consumes ")
+                || l.starts_with("recovers ")
+                || l.starts_with("currently has ")
+        });
         for line in sec.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
             if line.starts_with("You cannot use this item") {
                 if si == 0 && header_lines.is_empty() { header_displaced = true; }
@@ -945,6 +962,16 @@ pub fn parse_item(text: &str) -> Item {
                 flavour_section = true; pending = None; continue;
             }
             if is_phrase_line(line) { pending = None; continue; }
+            if flask_charm && (line.starts_with("Used when ")
+                || (inherent_section && pending.is_none()
+                    && !line.starts_with('{'))) {
+                // Trigger and base effect come with the exact
+                // base type. Keeping the trigger made it the
+                // unmapped New row in the Forsaken Bangle
+                // screenshot, and keeping the effect zeroed
+                // the search as a fake suffix.
+                pending = None; continue;
+            }
             // Bare granted skill name (Sigil of Power) is a skill,
             // never a rune socket or modifier.
             if crate::skills::is_granted_skill_name(line) {
