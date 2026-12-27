@@ -5622,11 +5622,11 @@ impl App {
                     &line.text, &line.ranges);
                 d::quick_mod_row_height(&formatted, center_w)
             }).sum();
-            let cat_h = 22.0 + 22.0
-                + if compare.listing.item.requirements.is_empty() { 0.0 } else { 20.0 }
+            let cat_h = 19.0 + 19.0
+                + if compare.listing.item.requirements.is_empty() { 0.0 } else { 17.0 }
                 + if compare.listing.item.grants.is_empty() { 0.0 }
-                  else { d::QUICK_SKILL_ICON + 8.0 }
-                + 36.0;
+                  else { d::QUICK_SKILL_ICON + 4.0 }
+                + 30.0;
             // Real content height, dynamic panel: few
             // mods make a short panel, many mods fill to
             // the mods halfway cap and scroll inside.
@@ -8027,8 +8027,9 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         .show(&mut middle, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let w = ui.available_width();
-        ui.add_space(10.0);
-        // Art in the center, smaller so the panel fits the list height, runes only inside the image.
+        ui.add_space(6.0);
+        // Art in the center, compact like the PoE tooltip
+        // (Leonardo 2026-12-27), runes only inside the image.
         {
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(w, d::QUICK_ART_H), egui::Sense::hover());
@@ -8044,7 +8045,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 .min(6);
             if socket_count > 0 {
                 let size = d::QUICK_SOCKET_SIZE;
-                let gap = 14.0;
+                let gap = 10.0;
                 let total = socket_count as f32 * size
                     + (socket_count - 1) as f32 * gap;
                 for idx in 0..socket_count {
@@ -8091,13 +8092,13 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 }
             }
         }
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         let category = quick_category(&compare.item.item_class);
         let mut cat = category.clone();
         if let Some(ilvl) = li.item_level.or(compare.item.item_level) {
             cat = format!("{cat} \u{b7} Item Level {ilvl}");
         }
-        quick_centered(ui, w, 22.0, &cat, inter(15.0), col(d::CHIP_COLOR));
+        quick_centered(ui, w, 19.0, &cat, inter(15.0), col(d::CHIP_COLOR));
         let quality = li.properties.iter()
             .find(|p| p.to_lowercase().starts_with("quality"))
             .cloned();
@@ -8111,11 +8112,11 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             sub.push(total);
         }
         if !sub.is_empty() {
-            quick_centered(ui, w, 22.0, &sub.join(" \u{b7} "),
+            quick_centered(ui, w, 19.0, &sub.join(" \u{b7} "),
                 inter(14.0), col((0xdc, 0xe6, 0xf7)));
         }
         if !li.requirements.is_empty() {
-            quick_centered(ui, w, 20.0,
+            quick_centered(ui, w, 17.0,
                 &format!("Requires {}", li.requirements.join(", ")),
                 inter(13.0), col(d::TOP_TEXT));
         }
@@ -8130,7 +8131,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             // placeholder read as a broken icon (Torment).
             if let Some(tex) = socketable_texes.get(&skill_name) {
             let (row, _) = ui.allocate_exact_size(
-                egui::vec2(w, d::QUICK_SKILL_ICON + 8.0),
+                egui::vec2(w, d::QUICK_SKILL_ICON + 4.0),
                 egui::Sense::hover());
             let icon_rect = egui::Rect::from_center_size(row.center(),
                 egui::vec2(d::QUICK_SKILL_ICON, d::QUICK_SKILL_ICON));
@@ -8180,12 +8181,12 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             let total: f32 = widths.iter().sum::<f32>()
                 + (chips.len() - 1) as f32 * 7.0;
             let (row, _) = ui.allocate_exact_size(
-                egui::vec2(w, 36.0), egui::Sense::hover());
+                egui::vec2(w, 30.0), egui::Sense::hover());
             let mut x = row.center().x - total / 2.0;
             for ((label, border, color), cw) in chips.iter().zip(&widths) {
                 let rect = egui::Rect::from_min_size(
-                    egui::pos2(x, row.center().y - 13.0),
-                    egui::vec2(*cw, 26.0));
+                    egui::pos2(x, row.center().y - 11.0),
+                    egui::vec2(*cw, 22.0));
                 ui.painter().rect_filled(rect, 4.0, col((0x18, 0x21, 0x2d)));
                 ui.painter().rect_stroke(rect, 4.0,
                     egui::Stroke::new(1.0_f32, *border));
@@ -8200,7 +8201,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         // Gold separator with diamond.
         {
             let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(w, 18.0), egui::Sense::hover());
+                egui::vec2(w, 12.0), egui::Sense::hover());
             let y = rect.center().y;
             let stroke = egui::Stroke::new(1.0_f32, col((0x6b, 0x58, 0x30)));
             ui.painter().hline(egui::Rangef::new(
@@ -8239,7 +8240,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 if g.size().x <= center_w || scale <= 0.76 { break g; }
                 scale -= 0.06;
             };
-            let h = (galley.size().y + 12.0).max(d::QUICK_MOD_ROW_H);
+            let h = (galley.size().y + 2.0).max(d::QUICK_MOD_ROW_H);
             let (rect, resp) = ui.allocate_exact_size(
                 egui::vec2(w, h), egui::Sense::hover());
             if resp.hovered() {
@@ -8333,7 +8334,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             }
             let _ = idx;
         }
-        ui.add_space(11.0);
+        ui.add_space(6.0);
     });
     // Top bar: league left, X right.
     {
@@ -8380,11 +8381,11 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             .layout(egui::Layout::top_down(egui::Align::Center)));
         child.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let w = rect.width() - 92.0;
-        quick_centered(&mut child, w, 36.0, &name,
-            inter_xbold(27.0), name_color);
+        quick_centered(&mut child, w, 30.0, &name,
+            inter_xbold(24.0), name_color);
         if base != name {
-            quick_centered(&mut child, w, 24.0, &base,
-                inter_bold(16.0), name_color);
+            quick_centered(&mut child, w, 20.0, &base,
+                inter_bold(14.0), name_color);
         }
     }
     // Footer: seller, price with conversion B, Go to Hideout.

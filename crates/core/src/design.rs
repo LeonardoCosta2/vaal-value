@@ -548,14 +548,17 @@ pub const COMPARE_TRAVEL_ROW_H: f32 = 48.0;
 /// green Desecrated a touch stronger than the overlay origin
 /// colors, everything else follows the overlay palette.
 pub const QUICK_WIDTH: f32 = 560.0;
-pub const QUICK_TOP_H: f32 = 30.0;
-pub const QUICK_PLAQUE_H: f32 = 72.0;
-pub const QUICK_ART_W: f32 = 150.0;
-pub const QUICK_ART_H: f32 = 176.0;
-pub const QUICK_SOCKET_SIZE: f32 = 28.0;
-pub const QUICK_SKILL_ICON: f32 = 36.0;
+pub const QUICK_TOP_H: f32 = 26.0;
+pub const QUICK_PLAQUE_H: f32 = 58.0;
+pub const QUICK_ART_W: f32 = 118.0;
+pub const QUICK_ART_H: f32 = 132.0;
+pub const QUICK_SOCKET_SIZE: f32 = 26.0;
+pub const QUICK_SKILL_ICON: f32 = 30.0;
 pub const QUICK_SIDE_COL: f32 = 72.0;
-pub const QUICK_MOD_ROW_H: f32 = 34.0;
+/// Compact PoE spacing approved by Leonardo 2026-12-27:
+/// mod lines sit close like the game tooltip, row just
+/// above the 18.8px text line, no big breathing gap.
+pub const QUICK_MOD_ROW_H: f32 = 21.0;
 pub const QUICK_FOOTER_H: f32 = 68.0;
 /// Footer second line center above the bottom edge, so
 /// conversion and seller meta keep clear breathing room
@@ -620,8 +623,8 @@ pub fn quick_mod_style(origin: Option<&str>) -> QuickModStyle {
 /// Quick content height from real row heights, capped by the
 /// monitor in the app with scroll inside when it does not fit.
 pub fn quick_panel_height(cat_h: f32, rows_h: f32) -> f32 {
-    QUICK_TOP_H + QUICK_PLAQUE_H + 10.0 + QUICK_ART_H + 8.0
-        + cat_h + 18.0 + rows_h + 11.0 + QUICK_FOOTER_H
+    QUICK_TOP_H + QUICK_PLAQUE_H + 6.0 + QUICK_ART_H + 6.0
+        + cat_h + 12.0 + rows_h + 6.0 + QUICK_FOOTER_H
 }
 /// Legacy fallback panel height from the price list band.
 /// Gear quick view no longer uses the full list height.
@@ -671,7 +674,7 @@ pub fn quick_mod_row_height(text: &str, center_w: f32) -> f32 {
         } else { used += if used > 0.0 { 1.0 + w } else { w }; }
         while used > chars_per_line { lines += 1.0; used -= chars_per_line; }
     }
-    (lines * 19.0 + 10.0).max(QUICK_MOD_ROW_H)
+    (lines * 19.0 + 2.0).max(QUICK_MOD_ROW_H)
 }
 /// Compare geometry solved from the ACTUAL available width
 /// (scrollbar included). Old code solved from COMPARE_WIDTH and
@@ -929,7 +932,7 @@ mod tests {
         assert!(QUICK_MOD_COLOR.2 > QUICK_MOD_COLOR.0
             && QUICK_MOD_COLOR.0 < 0x90,
             "default quick writing is darker blue");
-        assert!(quick_panel_height(100.0, 300.0) > 600.0);
+        assert_eq!(quick_panel_height(100.0, 300.0), 714.0);
         assert_eq!(quick_list_height(512.0, 900.0), 512.0);
         // Dynamic height, bottom aligned, top capped at
         // halfway through the mods band. Tall overlay,
@@ -966,6 +969,25 @@ mod tests {
         assert!(quick_mod_row_height(
             "Gain a very long modifier line that wraps onto another line here",
             200.0) > QUICK_MOD_ROW_H);
+        // Compact PoE spacing: staff with 9 mods, one
+        // wrapping, fits the space above the top limit
+        // on a 1080 overlay without scrolling; few mods
+        // make a clearly shorter dynamic panel.
+        let staff_rows = 8.0 * QUICK_MOD_ROW_H
+            + quick_mod_row_height(
+                "Gain 13(11-16)% of Elemental Damage as Extra Cold Damage",
+                408.0);
+        let staff_cat = 19.0 + 19.0 + 17.0
+            + QUICK_SKILL_ICON + 4.0 + 30.0;
+        let staff_h = quick_panel_height(staff_cat, staff_rows);
+        assert!(staff_h <= 694.0,
+            "compact staff fits without scroll: {staff_h}");
+        assert_eq!(quick_dynamic_geometry(0.0, 1080.0,
+            Some(quick_top_limit(290.0, 300.0)), staff_h),
+            (1080.0 - staff_h, staff_h));
+        let few_h = quick_panel_height(staff_cat,
+            3.0 * QUICK_MOD_ROW_H);
+        assert!(few_h < staff_h - 100.0);
     }
     #[test] fn quick_view_eye_hover_is_white() {
         // Leonardo 2026-12-27: hover only highlights the eye
