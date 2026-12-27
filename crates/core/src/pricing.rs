@@ -217,12 +217,33 @@ pub fn group_listings(rows: Vec<Listing>) -> Vec<Listing> {
     out
 }
 
+/// Grouped row counts without cloning listings, for the
+/// fetch-more check between pages. Same grouping rule as
+/// group_listings, counts only.
+pub fn grouped_counts(rows: &[Listing]) -> Vec<u32> {
+    let mut out: Vec<(&str, &str, f64, u32)> = Vec::new();
+    for r in rows {
+        let at = out.iter().enumerate()
+            .find(|(i, o)| o.0 == r.seller
+                && !o.0.is_empty()
+                && ((o.1 == r.currency && o.2 == r.amount)
+                    || out.len() - i <= 2))
+            .map(|(i, _)| i);
+        match at {
+            Some(i) => out[i].3 = out[i].3.max(1) + 1,
+            None => out.push((&r.seller, &r.currency, r.amount,
+                              r.count.max(1))),
+        }
+    }
+    out.into_iter().map(|o| o.3).collect()
+}
+
 /// Keep fetching pages while few rows show (one seller
 /// listing many copies) and the site still has more.
-pub fn need_more_pages(grouped: &[Listing], fetched: usize,
+pub fn need_more_pages(grouped_counts: &[u32], fetched: usize,
                        total_ids: usize) -> bool {
-    let not_grouped = grouped.iter().filter(|r| r.count <= 2).count();
-    (not_grouped < 7 || grouped.len() < 10)
+    let not_grouped = grouped_counts.iter().filter(|c| **c <= 2).count();
+    (not_grouped < 7 || grouped_counts.len() < 10)
         && fetched < total_ids && fetched < 100
 }
 
@@ -738,12 +759,14 @@ mod tests {
     #[test] fn group_listings_same_seller_and_fetch_more() {
         let rows = vec![l(5.0, 10.0, "a"), l(5.0, 20.0, "a"),
             l(6.0, 10.0, "b"), l(7.0, 10.0, "b"), l(8.0, 10.0, "c")];
+        let counts = grouped_counts(&rows);
         let g = group_listings(rows);
+        assert_eq!(counts, g.iter().map(|r| r.count).collect::<Vec<_>>());
         assert_eq!(g.len(), 3, "{g:?}");
         assert_eq!(g[0].count, 2);
         assert_eq!(g[1].count, 2, "last two rows group at any price");
-        assert!(need_more_pages(&g, 20, 100));
-        assert!(!need_more_pages(&g, 100, 100));
+        assert!(need_more_pages(&counts, 20, 100));
+        assert!(!need_more_pages(&counts, 100, 100));
     }
     #[test] fn travel_only_securable_live_hideout_token() {
         // JWT payload {"tok":"hideout","exp":2000000000}.

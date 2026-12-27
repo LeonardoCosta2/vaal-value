@@ -280,8 +280,6 @@ pub fn travel_error_message(status: u16, v: &Value) -> String {
         format!("Travel failed (trade http {status}).")
     }
 }
-pub fn rate_limit_remaining_secs() -> u64 { 0 }
-pub fn rate_limit_unlock_unix() -> i64 { 0 }
 
 pub const FALLBACK_LEAGUES: &[&str] =
     &["Conquerors of Wraeclast", "HC Conquerors of Wraeclast", "Standard", "Hardcore"];
@@ -641,38 +639,6 @@ fn winning_cluster(offers: &[(f64, f64)]) -> Option<usize> {
         }
     }
     Some(best.0)
-}
-pub fn pick_cluster_price(mut offers: Vec<(f64, f64)>,
-    reference: Option<f64>) -> Option<f64> {
-    offers.retain(|(price, stock)| *price > 0.0 && *stock >= 1.0);
-    if let Some(base) = reference.filter(|b| *b > 0.0) {
-        offers.retain(|(price, _)| *price >= 0.5 * base && *price <= 2.0 * base);
-    }
-    offers.sort_by(|a, b| a.0.partial_cmp(&b.0)
-        .unwrap_or(std::cmp::Ordering::Equal));
-    if let Some(idx) = winning_cluster(&offers) {
-        return Some(offers[idx].0);
-    }
-    if let Some(base) = reference.filter(|b| *b > 0.0) {
-        // Thin live market (Mirror 1990/2000 vs poe.ninja
-        // 2204): few fulfillable offers near the reference
-        // price it, second cheapest, never the stale
-        // reference above live offers. The tight band keeps
-        // denomination bait out (Auric Gold 1 Divine offers
-        // against a 1.69 reference stay excluded).
-        let near: Vec<f64> = offers.iter().map(|o| o.0)
-            .filter(|p| *p >= 0.75 * base && *p <= 1.25 * base)
-            .collect();
-        if (2..=4).contains(&near.len()) {
-            return Some(near[1]);
-        }
-        return None;
-    }
-    let mut prices: Vec<f64> = offers.iter().map(|o| o.0).collect();
-    while prices.len() >= 3 && prices[0] < 0.35 * prices[2] {
-        prices.remove(0);
-    }
-    prices.get(2).or_else(|| prices.first()).copied()
 }
 
 /// Cluster pick keeping the market denomination: offers are
@@ -1103,7 +1069,7 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
                 digits.parse::<u8>().ok().filter(|t| *t > 0)
             }))
     };
-    let mut push_tiers = |lines: &[&String], ext: &[Value],
+    let push_tiers = |lines: &[&String], ext: &[Value],
                           out: &mut Vec<(String, u8)>| {
         for (line, e) in lines.iter().zip(ext.iter()) {
             if let Some(t) = tier_of(e) { out.push(((*line).clone(), t)); }
@@ -1241,9 +1207,10 @@ pub fn parse_fetch_listings(v: &Value, divine_in_exalted: f64, chaos_per_divine:
 }
 pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_divine: f64,
                             now_unix: i64, rates: &CurrencyRates) -> (Vec<Listing>, usize) {
-    let rows = v["result"].as_array().cloned().unwrap_or_default();
+    let empty = Vec::new();
+    let rows = v["result"].as_array().unwrap_or(&empty);
     let mut listings = Vec::new(); let mut skipped = 0usize;
-    for r in &rows {
+    for r in rows {
         if r.is_null() { continue; }
         let l = &r["listing"];
         let amount = l["price"]["amount"].as_f64().unwrap_or(0.0);
@@ -1300,7 +1267,8 @@ pub fn parse_exchange_listings_rated(v: &Value, divine_in_exalted: f64, chaos_pe
     };
     for (row_id, r) in &rows {
         let l = &r["listing"];
-        let offers = l["offers"].as_array().cloned().unwrap_or_default();
+        let empty_offers = Vec::new();
+        let offers = l["offers"].as_array().unwrap_or(&empty_offers);
         if offers.len() != 1 { continue; }
         for offer in offers {
             let ex_amt = offer["exchange"]["amount"].as_f64().unwrap_or(0.0);
@@ -2387,7 +2355,6 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     let mut raw: Vec<Listing> = Vec::new();
     let mut skipped = 0usize;
     let mut fstatus = 200u16;
-    let mut fetched = 0usize;
     let first = ids.len().min(FETCH_SAMPLE_IDS);
     for chunk in ids[..first].chunks(FETCH_MAX_IDS) {
         let TradeResponse { status, body: fv, retry_after_secs } = trade_get_json(&fetch_url(chunk, &id))?;
@@ -2398,8 +2365,8 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         let (rows, skip) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
         raw.extend(rows); skipped += skip;
     }
-    fetched = first;
-    while need_more_pages(&group_listings(raw.clone()), fetched, ids.len()) {
+    let mut fetched = first;
+    while need_more_pages(&crate::pricing::grouped_counts(&raw), fetched, ids.len()) {
         let page = &ids[fetched..(fetched + FETCH_MAX_IDS).min(ids.len())];
         let resp = trade_get_json(&fetch_url(page, &id));
         let Ok(TradeResponse { status, body: fv, .. }) = resp else { break };
@@ -2452,10 +2419,12 @@ pub fn sort_bulk_offers(listings: &mut Vec<Listing>) {
     listings.retain(|l| l.price_divine > 0.0 && l.amount > 0.0);
     listings.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine)
         .unwrap_or(std::cmp::Ordering::Equal));
-    while listings.len() >= 3
-        && listings[0].price_divine < 0.35 * listings[2].price_divine {
-        listings.remove(0);
+    let mut bait = 0;
+    while listings.len() - bait >= 3
+        && listings[bait].price_divine < 0.35 * listings[bait + 2].price_divine {
+        bait += 1;
     }
+    listings.drain(..bait);
 }
 
 /// Currency unit price: poe.ninja primaryValue when it values the
@@ -4754,35 +4723,6 @@ pub fn fetch_currency_rates_map(league: &str) -> std::sync::Arc<CurrencyRates> {
         Err(e) => { crate::log::log(&format!("currency rates map FAILED {e}")); std::sync::Arc::new(CurrencyRates::new()) }
     }
 }
-/// Currency name/icon from official trade data/static.
-pub fn parse_static_currency(v: &Value, id: &str) -> Option<(String, String)> {
-    for g in v["result"].as_array()? {
-        for e in g["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            if e["id"].as_str() == Some(id) {
-                let text = e["text"].as_str().unwrap_or(id).to_string();
-                let image = e["image"].as_str().unwrap_or("");
-                let url = if image.starts_with("http") { image.to_string() }
-                    else { format!("{TRADE_BASE}{image}") };
-                return Some((text, url));
-            }
-        }
-    }
-    None
-}
-pub fn parse_static_currency_name(v: &Value, name: &str) -> Option<(String, String)> {
-    for g in v["result"].as_array()? {
-        for e in g["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            if e["text"].as_str().map(|t| t.eq_ignore_ascii_case(name)).unwrap_or(false) {
-                let image = e["image"].as_str().unwrap_or("");
-                if image.is_empty() { return None; }
-                let url = if image.starts_with("http") { image.to_string() }
-                    else { format!("{TRADE_BASE}{image}") };
-                return Some((e["id"].as_str().unwrap_or("").into(), url));
-            }
-        }
-    }
-    None
-}
 type StaticCurrencyEntry = (String, String, String); // id, text, icon url
 static STATIC_CACHE: std::sync::Mutex<Option<std::sync::Arc<Vec<StaticCurrencyEntry>>>> =
     std::sync::Mutex::new(None);
@@ -4821,14 +4761,6 @@ fn static_currency_entries() -> Option<std::sync::Arc<Vec<StaticCurrencyEntry>>>
     let shared = std::sync::Arc::new(entries);
     *cache = Some(shared.clone());
     Some(shared)
-}
-pub fn static_currency_icon_url(id: &str, name: &str) -> Option<String> {
-    if let Some(url) = currency_icon_url(id) { return Some(url.into()); }
-    let entries = static_currency_entries()?;
-    entries.iter().find(|(entry_id, _, url)| entry_id == id && !url.is_empty())
-        .or_else(|| entries.iter().find(|(_, text, url)|
-            text.eq_ignore_ascii_case(name) && !url.is_empty()))
-        .map(|(_, _, url)| url.clone())
 }
 fn static_icon_lookup<'a>(entries: &'a [StaticCurrencyEntry],
                           id: &str, name: &str)

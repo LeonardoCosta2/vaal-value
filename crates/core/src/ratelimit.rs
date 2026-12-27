@@ -18,11 +18,9 @@ use std::sync::Mutex;
 /// searches never wait (Leonardo: only slow if the site is slow).
 pub const SEARCH_MIN_INTERVAL_MS: u64 = 0;
 /// Minimum spacing between any other trade requests (fetch, data).
-pub const REQUEST_MIN_INTERVAL_MS: u64 = 0;
 /// Ctrl+D debounce: presses closer than this are one check.
 pub const CTRL_D_DEBOUNCE_MS: u64 = 900;
 /// UI/manual retry cap (Leonardo v0.1.25): never block 10 min.
-pub const MAX_COOLDOWN_SECS: u64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind { Search, Other }
@@ -102,10 +100,6 @@ static BUDGET: Mutex<RateBudget> = Mutex::new(RateBudget {
     cooldown_until_ms: 0, last_search_ms: 0, last_request_ms: 0, tight: false,
     search_interval_ms: SEARCH_MIN_INTERVAL_MS,
 });
-/// Serializes every trade request: the global queue. Held across
-/// send + body read so two checks can never overlap on the wire.
-static QUEUE: Mutex<()> = Mutex::new(());
-
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -120,8 +114,6 @@ pub fn cooldown_remaining_secs() -> u64 {
     budget().cooldown_remaining_secs(now_ms())
 }
 pub fn cooldown_until_ms() -> u64 { restore_persisted(); budget().cooldown_until_ms }
-/// Unix seconds when the real header cooldown ends, 0 = none.
-pub fn cooldown_until_unix() -> i64 { (cooldown_until_ms() / 1000) as i64 }
 
 pub fn restore_persisted() {}
 /// Retry-After is either delta-seconds or an HTTP date

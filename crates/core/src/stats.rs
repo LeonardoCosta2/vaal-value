@@ -902,7 +902,7 @@ mod tests {
         assert!(cast.iter().any(|f| f["id"]=="explicit.stat_2891184298"));
         assert!(filters.iter().any(|f| f["id"]=="pseudo.pseudo_total_elemental_resistance" && f["value"]["min"]==52.0), "pseudo 58 min 52: {filters:?}");
         assert!(!filters.iter().any(|f| f["id"]=="explicit.stat_4220027924" || f["id"]=="explicit.stat_1671376347"), "no separate cold/lightning: {filters:?}");
-        let (filters, groups, _) = idx.stat_groups_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, true, None, true, None, &[], &item.item_class, true);
+        let (_filters, groups, _) = idx.stat_groups_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, true, None, true, None, &[], &item.item_class, true);
         assert!(groups.iter().any(|g| g["type"]=="count" && g["filters"].as_array().unwrap().iter().any(|f| f["id"]=="explicit.stat_736967255") && g["filters"].as_array().unwrap().iter().any(|f| f["id"]=="desecrated.stat_736967255")), "desecrated OR explicit: {groups:?}");
         let _ = &mut v;
     }

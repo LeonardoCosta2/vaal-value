@@ -296,6 +296,83 @@ pub fn surface_visible(overlay_visible: bool, settings: bool,
     overlay_visible || settings || toast || toast_pending
 }
 
+/// Ready toast lifetime. The toast is its own viewport and
+/// window, never content drawn inside the overlay root:
+/// showing it must not mark the overlay visible, resize the
+/// overlay surface, or steal focus from the game (Leonardo
+/// 2026-12-27).
+pub const READY_TOAST_MS: u64 = 4_000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToastPhase {
+    #[default]
+    Hidden,
+    /// Requested, waiting for PoE2 foreground so it lands
+    /// bottom center on the game monitor.
+    Pending,
+    Showing,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ToastState {
+    pub phase: ToastPhase,
+    pub until_ms: u64,
+    /// Logical position of the toast viewport, computed
+    /// from the game monitor work area at show time.
+    pub position: [f32; 2],
+}
+
+impl ToastState {
+    pub fn pending(show_first: bool) -> Self {
+        Self {
+            phase: if show_first { ToastPhase::Pending } else { ToastPhase::Hidden },
+            until_ms: 0,
+            position: [0.0, 0.0],
+        }
+    }
+    pub fn is_pending(&self) -> bool { self.phase == ToastPhase::Pending }
+    pub fn is_showing(&self) -> bool { self.phase == ToastPhase::Showing }
+    pub fn is_active(&self) -> bool { self.phase != ToastPhase::Hidden }
+    /// A toast request (second launch) only queues when no
+    /// real surface owns the screen. Settings or the overlay
+    /// already up means the user is looking at the app, and a
+    /// toast on top would be noise.
+    pub fn request(&mut self, settings_open: bool, overlay_visible: bool) -> bool {
+        if settings_open || overlay_visible || self.is_active() {
+            return false;
+        }
+        self.phase = ToastPhase::Pending;
+        true
+    }
+    /// PoE2 is foreground: show on its monitor for
+    /// READY_TOAST_MS. Only a pending toast can show, so a
+    /// stale timer can never resurrect a dismissed one.
+    pub fn show(&mut self, now_ms: u64, position: [f32; 2]) -> bool {
+        if !self.is_pending() { return false; }
+        self.phase = ToastPhase::Showing;
+        self.until_ms = now_ms + READY_TOAST_MS;
+        self.position = position;
+        true
+    }
+    /// Ctrl+D, Alt+E or Settings during the toast dismisses
+    /// it at once; the overlay then opens on its own surface
+    /// without resizing the toast window.
+    pub fn dismiss(&mut self) {
+        self.phase = ToastPhase::Hidden;
+        self.until_ms = 0;
+    }
+    /// True exactly once, when a showing toast reaches its
+    /// own timer. Pending never expires: it waits for the
+    /// game however long that takes.
+    pub fn expire(&mut self, now_ms: u64) -> bool {
+        if self.is_showing() && now_ms >= self.until_ms {
+            self.dismiss();
+            return true;
+        }
+        false
+    }
+}
+
 /// Hover-to-activate dwell for the Search button (Leonardo
 /// 2026-12-25: stopping the mouse over Search disables the
 /// button before searching; 2026-12-26: delay minimal, 20ms).
@@ -523,6 +600,35 @@ mod tests {
         assert!(surface_visible(false, true, false, false));
         assert!(surface_visible(false, false, true, false));
         assert!(surface_visible(false, false, false, true));
+    }
+    #[test] fn ready_toast_own_state_never_touches_overlay() {
+        // Startup and second launch queue pending only.
+        let mut toast = ToastState::pending(true);
+        assert!(toast.is_pending());
+        assert!(!toast.expire(u64::MAX), "pending waits for the game");
+        // Showing stamps its own 4s timer and position.
+        assert!(toast.show(10_000, [800.0, 900.0]));
+        assert!(toast.is_showing());
+        assert_eq!(toast.until_ms, 14_000);
+        assert_eq!(toast.position, [800.0, 900.0]);
+        assert!(!toast.show(11_000, [0.0, 0.0]), "no re-show while up");
+        assert!(!toast.expire(13_999));
+        assert!(toast.expire(14_000));
+        assert!(!toast.is_active());
+        assert!(!toast.expire(20_000), "expiry fires once");
+        // A request over Settings or the overlay is dropped,
+        // never queued to pop up over a real surface later.
+        assert!(!toast.request(true, false));
+        assert!(!toast.request(false, true));
+        assert!(!toast.is_active());
+        assert!(toast.request(false, false));
+        assert!(!toast.request(false, false), "already pending");
+        // Ctrl+D during the toast dismisses it; a dismissed
+        // toast cannot show from a stale pending frame.
+        assert!(toast.show(30_000, [1.0, 2.0]));
+        toast.dismiss();
+        assert!(!toast.show(31_000, [1.0, 2.0]));
+        assert!(!toast.is_active());
     }
     #[test] fn chip_last_wraps_whole_never_clips() {
         // Item Level, Quality, Sockets, Corrupted fit; the long

@@ -16,7 +16,7 @@ use vaal_core::socketables;
 use vaal_core::uniques::{self, UniqueCandidate, UniqueTrend};
 use vaal_core::update;
 use vaal_core::log::log;
-use vaal_core::overlay::{frame_pacing_ms, search_button_visible, HoverTrigger, MouseLeaveTracker, OverlayState};
+use vaal_core::overlay::{frame_pacing_ms, search_button_visible, HoverTrigger, MouseLeaveTracker, OverlayState, ToastState};
 use vaal_core::design as d;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
@@ -37,8 +37,6 @@ enum AppEvent {
     Action(Action),
     TraySettings,
     ReadyToast,
-    TrayLogFolder,
-    TrayQuit,
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -99,11 +97,12 @@ fn startup_position(open_settings_first: bool) -> [f32; 2] {
     }
     [280.0, 140.0]
 }
-/// While the ready toast waits for PoE2 foreground the shared
-/// window renders blank, never the overlay header, so even a
-/// stray first presentation cannot leak a header fragment.
-fn toast_pending_renders_blank(toast_pending: bool, show_ready_toast: bool) -> bool {
-    toast_pending && !show_ready_toast
+/// The root window renders blank whenever neither Settings
+/// nor the overlay owns it. The ready toast lives in its own
+/// viewport now, so the root parked off-screen behind it can
+/// never leak an overlay header fragment or the toast card.
+fn root_renders_blank(settings: bool, overlay_visible: bool) -> bool {
+    !settings && !overlay_visible
 }
 /// Settings reveal state machine (Leonardo 2026-12-25: Settings
 /// opened as a black screen, then rendered). The shared window
@@ -232,7 +231,6 @@ const GREEN: egui::Color32 = egui::Color32::from_rgb(158, 230, 174);
 #[derive(Clone)]
 struct CompareData {
     generation: u64,
-    eye_rect: egui::Rect,
     item: Item,
     listing: Listing,
 }
@@ -459,14 +457,11 @@ impl CheckState {
             search_total: self.search_total,
             search_id: self.search_id.clone(), market: self.market.clone(),
             status: self.status.clone(), why_open: self.why_open,
-            pinned: self.pinned, unmapped: self.unmapped.clone(),
-            skill_image_for: self.skill_image_for.clone(),
+            unmapped: self.unmapped.clone(),
             skill_image_pending: self.skill_image_pending,
-            leagues: self.leagues.clone(), generation: self.generation,
+            generation: self.generation,
             checking: self.checking, checked_at_unix: self.checked_at_unix,
             search_attempted: self.search_attempted,
-            last_known: self.last_known.clone(),
-            sample_fetched: self.sample_fetched, similar: self.similar,
             currency_price: self.currency_price.clone(),
             divine_rate_exalted: self.divine_rate_exalted,
             expedition: self.expedition.clone(),
@@ -481,15 +476,12 @@ struct App {
     settings: Settings,
     state: Arc<Mutex<CheckState>>,
     show_settings: bool,
-    show_ready_toast: bool,
-    /// Ready toast requested but waiting for PoE2 to become the
-    /// foreground window (Leonardo 2026-12-25): it must only
-    /// appear once he enters the game, bottom center of the
-    /// monitor PoE2 is on, never on the monitor he happens to
-    /// be focused on at launch.
-    toast_pending: bool,
-    toast_until_ms: u64,
-    toast_placed: bool,
+    /// Ready toast in its own viewport and window (Leonardo
+    /// 2026-12-27): pending waits for PoE2 foreground, showing
+    /// runs its own 4s timer bottom center on the game
+    /// monitor, and neither state marks the overlay visible
+    /// or resizes the overlay root surface.
+    toast: ToastState,
     /// Settings show deferred until Settings itself has
     /// presented a warm frame at the final size off-screen:
     /// see settings_pending_next. Revealing earlier flashed
@@ -691,7 +683,6 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.similar = false; s.currency_price = None; s.item_image = None;
     s.expedition = None;
     s.unique_candidates.clear(); s.unique_candidates.shrink_to_fit();
-    s.unique_images.clear(); s.unique_images.shrink_to_fit();
     s.unique_trend = None;
     s.status = "Waiting for trade response...".into();
     s.generation
@@ -2477,8 +2468,8 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
 
 fn app_surface_visible(app: &App) -> bool {
     vaal_core::overlay::surface_visible(app.overlay.visible,
-        app.show_settings, app.show_ready_toast,
-        app.toast_pending)
+        app.show_settings, app.toast.is_showing(),
+        app.toast.is_pending())
 }
 
 fn hotkey_warning_text(error: &str) -> String {
@@ -2486,11 +2477,9 @@ fn hotkey_warning_text(error: &str) -> String {
 }
 
 impl App {
-    fn show_overlay(&mut self, ctx: &egui::Context) { self.show_overlay_at(ctx, false); }
-    fn show_overlay_at(&mut self, ctx: &egui::Context, reset_position: bool) {
+    fn show_overlay(&mut self, ctx: &egui::Context) {
         self.overlay.show(now_ms());
         self.mouse_leave.reset();
-        let _ = reset_position;
         // Single show authority (v0.1.8 flicker fix): only the input
         // thread / check thread / tray handler shows and positions
         // the window, once, with the final rect. The UI syncing state
@@ -2589,8 +2578,7 @@ impl App {
         // item frame flashes and frames keep running.
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         self.show_settings = true;
-        self.show_ready_toast = false;
-        self.toast_pending = false;
+        self.toast.dismiss();
         self.overlay.settings_open = true;
         self.overlay.show(now_ms());
         self.mouse_leave.reset();
@@ -2706,9 +2694,6 @@ impl App {
             egui::Sense::click_and_drag());
         // The full-width drag layer sits above close and was
         // swallowing its click + tooltip. Route it here.
-        let hover_pos = ui.input(|i| i.pointer.hover_pos());
-        if hover_pos.map(|pos| close_rect.contains(pos)).unwrap_or(false) {
-        }
         if drag.clicked() {
             if let Some(pos) = drag.interact_pointer_pos() {
                 if close_rect.contains(pos) {
@@ -2829,8 +2814,9 @@ impl App {
         // (Leonardo screenshot).
         let (body_rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), body_h), egui::Sense::hover());
-        let mut body_ui = ui.child_ui(body_rect,
-            egui::Layout::top_down(egui::Align::Min), None);
+        let mut body_ui = ui.new_child(egui::UiBuilder::new()
+            .max_rect(body_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)));
         body_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         self.overlay_body(&mut body_ui);
         self.bottom_bar(ui);
@@ -4941,7 +4927,7 @@ impl App {
             state.checked_at_unix, state.search_attempted);
         if !search_visible { self.search_hover.reset(); }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
-        let mut clicked_eye: Option<(Listing, egui::Rect)> = None;
+        let mut clicked_eye: Option<Listing> = None;
         band(ui, col(d::RESULTS_BG), 16.0, 12.0,
              Some(col(d::PANEL_BORDER)), |ui| {
             ui.set_width(total - 32.0);
@@ -5026,8 +5012,8 @@ impl App {
                             .map(|c| c.listing.id == l.id
                                 && c.generation == state.generation)
                             .unwrap_or(false);
-                        if let Some(rect) = self.listing_row(ui, total, l, idx, eye_active) {
-                            clicked_eye = Some((l.clone(), rect));
+                        if self.listing_row(ui, total, l, idx, eye_active) {
+                            clicked_eye = Some(l.clone());
                         }
                     }
                     if state.listings.is_empty() && !state.checking {
@@ -5074,7 +5060,7 @@ impl App {
         if self.compare.as_ref().map(|c| c.generation != state.generation).unwrap_or(false) {
             self.compare = None; self.compare_pinned = false;
         }
-        if let Some((listing, eye_rect)) = clicked_eye {
+        if let Some(listing) = clicked_eye {
             let same = self.compare.as_ref()
                 .map(|c| c.listing.id == listing.id && c.generation == state.generation)
                 .unwrap_or(false);
@@ -5083,7 +5069,7 @@ impl App {
             } else {
                 self.compare_pinned = true;
                 self.compare = Some(CompareData {
-                    generation: state.generation, eye_rect,
+                    generation: state.generation,
                     item: (**item).clone(), listing });
             }
             COMPARE_OPEN.store(self.compare.is_some(),
@@ -5093,13 +5079,12 @@ impl App {
     }
 
     /// .listing grid 1fr 42px 82px gap 7, padding 7/0, no per-listing arrow link (only Open in Trade full search),
-    /// border-top. Returns the eye rect only when clicked:
+    /// border-top. Returns true only when the eye is clicked:
     /// hover turns the eye white but never opens quick view
     /// (Leonardo 2026-12-27).
     fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing, idx: usize,
-                   eye_active: bool)
-                   -> Option<egui::Rect> {
-        let mut eye_clicked = None;
+                   eye_active: bool) -> bool {
+        let mut eye_clicked = false;
         if idx % 2 == 0 {
             let r = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(total - d::PANEL_PADDING_X * 2.0, d::LISTING_ICON_SIZE + d::LISTING_PADDING_Y * 2.0));
             ui.painter().rect_filled(r, 0.0, egui::Color32::from_rgb(0x28,0x34,0x49));
@@ -5111,7 +5096,7 @@ impl App {
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let eye = pointer(lucide_eye(ui, d::EYE_SIZE, eye_active));
-                if eye.clicked() { eye_clicked = Some(eye.rect); }
+                if eye.clicked() { eye_clicked = true; }
                 ui.add_space(d::LISTING_PRICE_GAP);
                 self.listing_money(ui, l);
                 // Own listing label: seller is the logged-in
@@ -5236,7 +5221,6 @@ impl App {
         let rows_explicit = vaal_core::pricing::align_compare_rows(
             &your_explicit.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
             &compare.listing.item.explicit_compare());
-        let tiers: Vec<Option<u8>> = your_explicit.iter().map(|m| m.tier).collect();
         let layout = d::compare_layout(d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0);
         let rows_h: f32 = rows_implicit.iter().chain(rows_explicit.iter()).map(|row| {
             let theirs = row.theirs.as_ref().map(|t|
@@ -5244,7 +5228,7 @@ impl App {
             d::compare_mod_row_height(row.ours.as_deref(),
                 theirs.as_deref(), layout.inner_w)
         }).sum();
-        let groups = (!rows_implicit.is_empty() as usize + !rows_explicit.is_empty() as usize);
+        let groups = !rows_implicit.is_empty() as usize + !rows_explicit.is_empty() as usize;
         let rune_rows = compare.item.own_runes().len()
             .max(compare.listing.item.socketed.len());
         let outer = ctx.input(|i| i.viewport().outer_rect)
@@ -5317,7 +5301,7 @@ impl App {
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
                 // No scrollbar: panel height fits every row.
                 if compare_panel(ui, &compare, &rows_implicit, &rows_explicit,
-                              &tiers, &your_tex, &listing_tex, &currency_tex, &essence_texes, &essence_generic,
+                              &your_tex, &listing_tex, &currency_tex, &essence_texes, &essence_generic,
                               &origin_texes, &socketable_texes,
                               can_travel, travel_in_flight, &travel_status,
                               listing_is_own) {
@@ -5497,31 +5481,71 @@ impl App {
         }
     }
 
-    fn ready_toast_ui(&mut self, ui: &mut egui::Ui) {
-        // EE2-style ready toast (Leonardo screenshot): logo,
-        // name, one line, no focus steal, auto-hides to tray.
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        // Fill the exact window: no strip of panel color around
-        // the card (Leonardo white spacing screenshot).
+    /// Ready toast in its own immediate viewport, like the
+    /// quick view: own HWND, no-activate, always on top, no
+    /// taskbar or Alt-Tab entry, mouse passthrough so clicks
+    /// reach the game, exact 344x72 bottom center on the
+    /// game monitor. The overlay root stays parked
+    /// off-screen and hidden behind it; Ctrl+D or Alt+E
+    /// dismisses the toast and opens the overlay on its own
+    /// surface, never resizing this window (Leonardo
+    /// 2026-12-27).
+    fn render_ready_toast(&mut self, ctx: &egui::Context) {
+        if !self.toast.is_showing() { return; }
+        let icon = self.icon.clone();
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Vaal Value ready toast")
+            .with_inner_size(TOAST_SIZE)
+            .with_min_inner_size(TOAST_SIZE)
+            .with_max_inner_size(TOAST_SIZE)
+            .with_position(self.toast.position)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_transparent(false)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_active(false)
+            .with_mouse_passthrough(true)
+            .with_close_button(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false);
+        let toast_id = egui::ViewportId::from_hash_of("vaal-ready-toast");
+        ctx.show_viewport_immediate(toast_id, builder, move |ctx, _class| {
+            egui::CentralPanel::default().frame(egui::Frame::none()
+                .fill(BG).inner_margin(egui::Margin::ZERO))
+                .show(ctx, |ui| ready_toast_ui(ui, icon.as_ref()));
+        });
+        // Own HWND gets the background-only style too, so no
+        // taskbar button or Alt-Tab entry can appear for it.
+        #[cfg(windows)]
+        apply_toast_window_style();
+    }
+}
+/// Toast card content, drawn only inside the toast viewport.
+fn ready_toast_ui(ui: &mut egui::Ui, icon: Option<&egui::TextureHandle>) {
+    // EE2-style ready toast (Leonardo screenshot): logo,
+    // name, one line, no focus steal, auto-hides to tray.
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    ui.set_min_size(ui.available_size());
+    egui::Frame::none().fill(CARD)
+        .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
-        egui::Frame::none().fill(CARD)
-            .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            ui.horizontal(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            if let Some(icon) = icon {
+                ui.image((icon.id(), egui::vec2(44.0, 44.0)));
+                ui.add_space(14.0);
+            }
+            ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                if let Some(icon) = &self.icon {
-                    ui.image((icon.id(), egui::vec2(44.0, 44.0)));
-                    ui.add_space(14.0);
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.add(egui::Label::new(bold("Vaal Value", 17.0, TEXT)).wrap_mode(egui::TextWrapMode::Extend));
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(txt("Is ready and running in background", 13.0, MUTED)).wrap_mode(egui::TextWrapMode::Extend));
-                });
+                ui.add(egui::Label::new(bold("Vaal Value", 17.0, TEXT)).wrap_mode(egui::TextWrapMode::Extend));
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(txt("Is ready and running in background", 13.0, MUTED)).wrap_mode(egui::TextWrapMode::Extend));
             });
         });
-    }
+    });
+}
+impl App {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         // Approved design (Leonardo 2026-12-24, widget-dbe59b45):
         // sidebar #18202f, content #1e2736, cards #26334a, inputs
@@ -6109,12 +6133,6 @@ fn small_caps(text: &str, size: f32, color: egui::Color32,
                else { txt(&text.to_uppercase(), size, color) };
     base.extra_letter_spacing(size * letter_spacing_em)
 }
-/// .meta line: 11px, line-height 1.5.
-fn meta_text(text: &str, color: egui::Color32, is_bold: bool) -> egui::RichText {
-    let base = if is_bold { bold(text, d::META_FONT_SIZE, color) }
-               else { txt(text, d::META_FONT_SIZE, color) };
-    base.line_height(Some(d::META_FONT_SIZE * d::META_LINE_HEIGHT))
-}
 /// Fixed grid cell: exact width and height, spacing zero inside.
 fn cell<R>(ui: &mut egui::Ui, width: f32, height: f32,
            layout: egui::Layout, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -6176,15 +6194,6 @@ fn band<R>(ui: &mut egui::Ui, fill: egui::Color32, padding_x: f32,
             egui::Stroke::new(1.0_f32, color));
     }
     response.rect
-}
-/// .panel-head: min-height 26, margin-bottom 6, h3 10px ls .11em.
-fn panel_head(ui: &mut egui::Ui, total: f32, title: &str, _right: Option<()>) {
-    cell(ui, total - d::PANEL_PADDING_X * 2.0, d::PANEL_HEAD_MIN_HEIGHT,
-        egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.label(small_caps(title, d::PANEL_H3_SIZE, col(d::PANEL_H3_COLOR),
-            d::PANEL_H3_LETTER_SPACING_EM, true));
-    });
-    ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
 }
 /// .trade-link: border #50525e, bg #373943, padding 5/9, 11px 700.
 
@@ -6306,29 +6315,6 @@ fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color3
             });
         });
 }
-/// .switch exactly: 42x23, radius 999, bg #454750, border #5b5e6a,
-/// knob 17 #d8d2c2 at 2,2 off, mirrored on. Same colors both
-/// states, position is the state, as in the reference.
-fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(d::SWITCH_WIDTH, d::SWITCH_HEIGHT), egui::Sense::click()); let resp = pointer(resp);
-    if resp.clicked() { *on = !*on; }
-    let painter = ui.painter();
-    painter.rect_filled(rect, d::SWITCH_HEIGHT / 2.0, col(d::SWITCH_BG));
-    painter.rect_stroke(rect, d::SWITCH_HEIGHT / 2.0,
-        egui::Stroke::new(1.0_f32, col(d::SWITCH_BORDER)));
-    let knob_left = if *on {
-        rect.right() - d::SWITCH_KNOB_OFFSET - d::SWITCH_KNOB_SIZE
-    } else {
-        rect.left() + d::SWITCH_KNOB_OFFSET
-    };
-    let knob = egui::Rect::from_min_size(
-        egui::pos2(knob_left, rect.top() + d::SWITCH_KNOB_OFFSET),
-        egui::vec2(d::SWITCH_KNOB_SIZE, d::SWITCH_KNOB_SIZE));
-    painter.circle_filled(knob.center(), d::SWITCH_KNOB_SIZE / 2.0,
-        col(d::SWITCH_KNOB_COLOR));
-    resp.clicked()
-}
 /// .check exactly: 15x15, bg #d8b96a, dark check, margin-top 2
 /// handled by caller cell. Disabled: dark box, no check.
 /// Settings checkbox identical to overlay mod_check.
@@ -6402,39 +6388,6 @@ fn draw_rune_circle(ui: &mut egui::Ui, center: egui::Pos2,
     }
     toggled
 }
-/// Rune socket circle checkbox, PoE2 socket style.
-fn socket_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0,18.0), egui::Sense::click()); let resp = pointer(resp);
-    let toggled = pressed_down(ui, &resp);
-    if toggled { *enabled = !*enabled; }
-    let c = rect.center();
-    ui.painter().circle_filled(c, 8.0, col(d::MOD_INPUT_BG));
-    ui.painter().circle_stroke(c, 8.0, egui::Stroke::new(1.5_f32,
-        if *enabled { col(d::CHECK_BG) } else { col(d::MOD_INPUT_BORDER) }));
-    if *enabled { ui.painter().circle_filled(c, 4.5, col(d::CHECK_BG)); }
-    toggled
-}
-/// .tier: margin-left 7 handled by caller, padding 4/7, bg #c9971c,
-/// white 10px 900, square.
-fn tier_chip(ui: &mut egui::Ui, tier: u8) {
-    let (fill, text, outline) = d::tier_style(tier);
-    let mut frame = egui::Frame::none().rounding(3.0)
-        .inner_margin(egui::Margin::symmetric(d::TIER_PADDING_X, d::TIER_PADDING_Y));
-    if let Some(bg) = fill { frame = frame.fill(col(bg)); }
-    if let Some(line) = outline {
-        frame = frame.stroke(egui::Stroke::new(1.0_f32, col(line)));
-    }
-    frame.show(ui, |ui| {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        let spacing = d::TIER_FONT_SIZE * d::LETTER_SPACING_EM;
-        let (letter, digit, width) = tier_galleys(ui, tier,
-            d::TIER_FONT_SIZE, col(text), spacing);
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(width, 15.0), egui::Sense::hover());
-        paint_tier_galleys(ui, rect.left(), rect.center().y,
-            letter, digit, spacing, col(text));
-    });
-}
 /// Preview mod line with its tier label right AFTER the end of
 /// the text, 6px gap, never before it and never in a far fixed
 /// column (Leonardo 2026-12-24). Text wraps reserving chip room,
@@ -6485,31 +6438,6 @@ fn mod_line_with_tier(ui: &mut egui::Ui, width: f32, line: &str,
         paint_tier_galleys(ui, chip.center().x - tw / 2.0,
             chip.center().y, tier_letter, tier_digit, 0.0, col(text));
     }
-}
-/// Split a modifier line around its first number, sign and percent
-/// included: "+50 to Spirit" -> ("", "+50", " to Spirit").
-fn split_mod_value(line: &str) -> (String, String, String) {
-    let bytes: Vec<char> = line.chars().collect();
-    let Some(start) = bytes.iter().position(|c| c.is_ascii_digit()) else {
-        return (line.to_string(), String::new(), String::new());
-    };
-    let mut value_start = start;
-    if start > 0 && (bytes[start - 1] == '+' || bytes[start - 1] == '-') {
-        value_start = start - 1;
-    }
-    let mut end = start;
-    while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == '.') {
-        end += 1;
-    }
-    if end < bytes.len() && bytes[end] == '%' { end += 1; }
-    (bytes[..value_start].iter().collect(),
-     bytes[value_start..end].iter().collect(),
-     bytes[end..].iter().collect())
-}
-/// Modifier line with .val number: 12.5px 800 white, rest 11px.
-fn mod_line_job(line: &str, value_color: egui::Color32,
-                rest_color: egui::Color32) -> egui::text::LayoutJob {
-    mod_line_job_sized(line, value_color, rest_color, d::MOD_LINE_SIZE)
 }
 fn mod_line_job_sized(line: &str, value_color: egui::Color32,
                 rest_color: egui::Color32, size: f32) -> egui::text::LayoutJob {
@@ -7384,7 +7312,6 @@ fn compare_diff(ours: Option<&str>, theirs: &str) -> String {
 fn compare_panel(ui: &mut egui::Ui, compare: &CompareData,
                  rows_implicit: &[vaal_core::pricing::CompareRow],
                  rows_explicit: &[vaal_core::pricing::CompareRow],
-                 _tiers: &[Option<u8>],
                  your_tex: &Option<egui::TextureHandle>,
                  listing_tex: &Option<egui::TextureHandle>,
                  currency_tex: &Option<egui::TextureHandle>,
@@ -8003,8 +7930,7 @@ impl eframe::App for App {
             self.show_settings = false;
             self.overlay.settings_open = false;
             SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-            self.show_ready_toast = false;
-            self.toast_pending = false;
+            self.toast.dismiss();
             // External close paths (watcher mouse leave, click
             // outside, escape hook) only set the flag: the last
             // search, its image and marked mods must drop here
@@ -8372,8 +8298,7 @@ impl eframe::App for App {
                     self.settings_show_pending = 0;
                     self.clear_frame_pending = 0;
                     self.show_settings = false;
-                    self.show_ready_toast = false;
-                    self.toast_pending = false;
+                    self.toast.dismiss();
                     self.overlay.settings_open = false;
                     SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                     self.overlay.show(now_ms());
@@ -8393,8 +8318,7 @@ impl eframe::App for App {
                     self.settings_show_pending = 0;
                     self.clear_frame_pending = 0;
                     self.show_settings = false;
-                    self.show_ready_toast = false;
-                    self.toast_pending = false;
+                    self.toast.dismiss();
                     self.overlay.settings_open = false;
                     SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
                     self.overlay.show(now_ms());
@@ -8445,20 +8369,22 @@ impl eframe::App for App {
                     self.open_settings(ctx, "tray menu settings");
                 }
                 AppEvent::ReadyToast => {
-                    if !self.show_settings && !self.show_ready_toast && !self.overlay.visible {
-                        // Wait for PoE2 foreground (Leonardo): the
-                        // toast shows when he enters the game, on
-                        // the game's monitor, not right away on
-                        // whatever monitor has focus now.
+                    // Wait for PoE2 foreground (Leonardo): the
+                    // toast shows when he enters the game, on
+                    // the game's monitor, not right away on
+                    // whatever monitor has focus now. Over
+                    // Settings or the overlay it is dropped.
+                    if self.toast.request(self.show_settings, self.overlay.visible) {
                         log("ready toast pending until PoE2 foreground");
-                        self.toast_pending = true;
+                        // Root parked off-screen OS-visible so
+                        // frames keep running for the pending
+                        // poll; the toast itself is a separate
+                        // viewport, the overlay stays hidden.
+                        #[cfg(windows)]
+                        win32_offscreen_for_settings("ready toast pending root parked");
+                        #[cfg(not(windows))]
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     }
-                }
-                AppEvent::TrayLogFolder => { log("tray open log folder"); open_log_folder(); }
-                AppEvent::TrayQuit => {
-                    log("tray quit");
-                    self.quit = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
             ctx.request_repaint();
@@ -8535,7 +8461,7 @@ impl eframe::App for App {
         if self.overlay.on_ctrl(ctrl_held(ctx),
             self.trade_hold.suppresses_hide()
                 || self.editing_filter || self.socket_editing
-                || self.show_ready_toast || self.toast_pending,
+                || self.toast.is_active(),
             now_ms()) {
             log("ctrl release hide");
             self.hide_overlay_reason(ctx, "ctrl release");
@@ -8602,7 +8528,7 @@ impl eframe::App for App {
                 #[cfg(windows)] { now_ms().saturating_sub(LAST_WIN32_SHOW_MS.load(std::sync::atomic::Ordering::SeqCst)) <= vaal_core::overlay::FOCUS_GRACE_MS }
                 #[cfg(not(windows))] { false }
             };
-            if !self.trade_hold.suppresses_hide() && !in_win32_grace && !self.show_ready_toast && self.overlay.on_focus(focused, now_ms()) {
+            if !self.trade_hold.suppresses_hide() && !in_win32_grace && self.overlay.on_focus(focused, now_ms()) {
                 log("focus loss hide"); self.compare = None; self.compare_pinned = false;
                 self.hide_overlay_reason(ctx, "focus loss");
             }
@@ -8618,75 +8544,76 @@ impl eframe::App for App {
         // transparent framebuffer showing the game through gaps.
         ctx.layer_painter(egui::LayerId::background())
             .rect_filled(ctx.screen_rect(), 0.0, BG);
-        if self.toast_pending {
-            if self.show_settings {
-                log("ready toast pending cancelled, settings open");
-                self.toast_pending = false;
+        if self.toast.is_pending() {
+            if self.show_settings || self.overlay.visible {
+                log("ready toast pending cancelled, real surface open");
+                self.toast.dismiss();
             } else {
                 #[cfg(windows)]
                 {
-                    let (exe, title, pid) = foreground_snapshot();
-                    let poe = hotkeys::classify_foreground(
-                        exe.as_deref(), title.as_deref(), pid,
-                        std::process::id()) == hotkeys::Foreground::Poe2;
-                    if poe {
+                    if let Some(position) = toast_game_monitor_position(true) {
                         log("ready toast show, PoE2 foreground on its monitor");
-                        self.toast_pending = false;
-                        self.show_ready_toast = true;
-                        self.toast_until_ms = now_ms() + 4_000;
-                        self.overlay.show(now_ms());
-                        self.mouse_leave.reset();
-                        win32_show("ready toast", TOAST_SIZE, true);
+                        // Root stays parked off-screen and the
+                        // overlay stays hidden: only the toast
+                        // viewport appears, bottom center.
+                        win32_offscreen_for_settings("ready toast root parked");
+                        self.toast.show(now_ms(), position);
                     }
                 }
                 #[cfg(not(windows))]
                 {
-                    self.toast_pending = false;
-                    self.show_ready_toast = true;
-                    self.toast_until_ms = now_ms() + 4_000;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                        egui::vec2(TOAST_SIZE[0], TOAST_SIZE[1])));
+                    let monitor = ctx.input(|i| i.viewport().monitor_size)
+                        .unwrap_or(egui::vec2(1920.0, 1080.0));
+                    let position = [((monitor.x - TOAST_SIZE[0]) / 2.0).max(4.0),
+                                    (monitor.y - TOAST_SIZE[1] - 24.0).max(4.0)];
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                        egui::pos2(HIDDEN_START_POSITION[0], HIDDEN_START_POSITION[1])));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    self.toast.show(now_ms(), position);
                 }
-                if self.toast_pending {
+                if self.toast.is_pending() {
                     ctx.request_repaint_after(std::time::Duration::from_millis(500));
                 }
             }
         }
-        if self.show_ready_toast && now_ms() >= self.toast_until_ms {
+        if self.toast.expire(now_ms()) {
             log("ready toast auto hide to tray");
-            self.show_ready_toast = false;
-            self.hide_overlay_reason(ctx, "ready toast timeout");
-        }
-        if self.show_ready_toast {
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        }
-        if self.show_ready_toast && now_ms() >= self.toast_until_ms {
-            log("ready toast auto hide to tray");
-            self.show_ready_toast = false;
-            self.hide_overlay_reason(ctx, "ready toast timeout");
-        }
-        if self.show_ready_toast {
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
-            if !self.toast_placed {
-                self.toast_placed = true;
-                // Bottom center exact size, also on first launch
-                // where no event placed the window.
-                #[cfg(windows)] win32_show("ready toast", TOAST_SIZE, true);
+            // Toast viewport closes by not rendering it; the
+            // parked root then presents one blank frame and
+            // really hides, clearing its drawing.
+            if !self.show_settings && !self.overlay.visible {
+                self.clear_frame_pending = 1;
             }
-        } else { self.toast_placed = false; }
-        // Toast exact fit: no panel margin or border strip
-        // leaving dark empty right/bottom (Leonardo).
-        let panel_margin = if self.show_ready_toast
-            || toast_pending_renders_blank(self.toast_pending, self.show_ready_toast)
-            { 0.0 } else { d::APP_BORDER_WIDTH };
+            ctx.request_repaint();
+        }
+        if self.toast.is_showing() {
+            // Own 4s timer, checked twice a second so a game
+            // monitor change mid-toast repositions it bottom
+            // center on the new screen. Eight wakes total,
+            // never a repaint poll loop.
+            #[cfg(windows)]
+            if let Some(position) = toast_game_monitor_position(false) {
+                if position != self.toast.position {
+                    log("ready toast repositioned, game monitor changed");
+                    self.toast.position = position;
+                    ctx.send_viewport_cmd_to(
+                        egui::ViewportId::from_hash_of("vaal-ready-toast"),
+                        egui::ViewportCommand::OuterPosition(
+                            egui::pos2(position[0], position[1])));
+                }
+            }
+            let remaining = self.toast.until_ms.saturating_sub(now_ms());
+            ctx.request_repaint_after(
+                std::time::Duration::from_millis(remaining.clamp(1, 500)));
+        }
+        let root_blank = root_renders_blank(self.show_settings, self.overlay.visible);
+        let panel_margin = if root_blank { 0.0 } else { d::APP_BORDER_WIDTH };
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG)
             .stroke(egui::Stroke::new(panel_margin, BORDER))
             .inner_margin(egui::Margin::same(panel_margin))).show(ctx, |ui| {
-            if toast_pending_renders_blank(self.toast_pending, self.show_ready_toast) {
-                // Blank until PoE2 foreground places the toast.
-            } else if self.show_ready_toast {
-                self.ready_toast_ui(ui);
+            if root_blank {
+                // Blank root parked off-screen; the toast, if
+                // any, draws in its own viewport below.
             } else if self.show_settings {
                 // Always render, drag included: the v0.1.60 render
                 // skip blanked the content while dragging.
@@ -8697,6 +8624,7 @@ impl eframe::App for App {
                 self.overlay(ui);
             }
         });
+        self.render_ready_toast(ctx);
         if self.settings_show_pending > 0 && self.show_settings {
             // Advance 1 to 2 to 3, then hold at 3 rendering
             // warm frames until the reveal gate passes. No
@@ -8706,7 +8634,7 @@ impl eframe::App for App {
                 settings_pending_next(self.settings_show_pending);
             ctx.request_repaint();
         }
-        if !self.show_settings && !self.show_ready_toast && self.overlay.visible {
+        if !self.show_settings && self.overlay.visible {
             self.render_compare(ctx);
         } else {
             self.compare = None; self.compare_pinned = false;
@@ -8732,7 +8660,6 @@ impl eframe::App for App {
                 || self.trade_hold.suppresses_hide()
                 || self.overlay.pinned
                 || self.show_settings
-                || self.show_ready_toast
                 || self.compare_panel_hovered
                 || self.dragging_header
                 || self.editing_filter;
@@ -8755,7 +8682,7 @@ impl eframe::App for App {
                 // Pinned stays watched for click-outside; the
                 // exempt flag keeps mouse-leave from closing it.
                 OVERLAY_WATCH_ACTIVE.store(
-                    !self.show_settings && !self.show_ready_toast,
+                    !self.show_settings,
                     Ordering::SeqCst);
                 OVERLAY_WATCH_EXEMPT.store(exempt, Ordering::SeqCst);
                 OVERLAY_PINNED.store(self.overlay.pinned, Ordering::SeqCst);
@@ -8894,6 +8821,95 @@ fn apply_background_window_style(hwnd: isize) {
                          0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
             log(&format!("background window style applied exstyle {old:#x} -> {new:#x}, no taskbar button"));
         }
+    }
+}
+
+/// Toast viewport HWND, captured by title once it exists.
+/// Its own window, never the overlay root HWND.
+#[cfg(windows)]
+static TOAST_HWND: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+/// Find the toast viewport window by its exact title and
+/// apply the background-only style, so it never gains a
+/// taskbar button or Alt-Tab entry. Runs each showing frame
+/// every showing frame: the viewport window is destroyed
+/// on close, so a cached handle could be reused by Windows
+/// for an unrelated window and must never be trusted.
+#[cfg(windows)]
+fn apply_toast_window_style() {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
+    }
+    let title: Vec<u16> = "Vaal Value ready toast".encode_utf16()
+        .chain([0]).collect();
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+    if !hwnd.is_null() && hwnd as isize != OVERLAY_HWND.load(Ordering::SeqCst) {
+        if TOAST_HWND.swap(hwnd as isize, Ordering::SeqCst) != hwnd as isize {
+            log(&format!("ready toast own HWND captured: {:#x}", hwnd as isize));
+        }
+        apply_background_window_style(hwnd as isize);
+    }
+}
+
+/// Logical bottom-center position for the toast viewport on
+/// the monitor PoE2 is foreground on, or None while the game
+/// is not foreground. Physical work area and game DPI come
+/// from Win32, so a second monitor at negative coordinates
+/// and mixed scaling place it on the game screen, never on
+/// whatever monitor happens to be focused at launch.
+#[cfg(windows)]
+fn toast_game_monitor_position(log_it: bool) -> Option<[f32; 2]> {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
+        fn MonitorFromRect(rect: *const WinRect, flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+        fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
+    }
+    let (exe, title, pid) = foreground_snapshot();
+    if hotkeys::classify_foreground(exe.as_deref(), title.as_deref(),
+        pid, std::process::id()) != hotkeys::Foreground::Poe2 {
+        return None;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() { return None; }
+        let mut rect = WinRect::default();
+        if GetWindowRect(fg, &mut rect) == 0 { return None; }
+        if let Ok(mut c) = LAST_POE_RECT.lock() {
+            *c = Some((rect.left, rect.top, rect.right, rect.bottom));
+        }
+        LAST_POE_HWND.store(fg as isize,
+            std::sync::atomic::Ordering::SeqCst);
+        let monitor = MonitorFromRect(&rect, 2);
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect::default(),
+            rc_work: WinRect::default(), flags: 0 };
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let dpi = { let d = GetDpiForWindow(fg); if d == 0 { 96 } else { d } };
+        let scale = dpi as f32 / 96.0;
+        let work = vaal_core::overlay::RectI {
+            left: info.rc_work.left, top: info.rc_work.top,
+            right: info.rc_work.right, bottom: info.rc_work.bottom };
+        let w = (TOAST_SIZE[0] * scale).round() as i32;
+        let h = (TOAST_SIZE[1] * scale).round() as i32;
+        let (x, y) = vaal_core::overlay::toast_position(work, w, h);
+        if log_it {
+            log(&format!(
+                "ready toast position game monitor work={},{},{},{} dpi={dpi} physical={x},{y} logical={:.0},{:.0}",
+                work.left, work.top, work.right, work.bottom,
+                x as f32 / scale, y as f32 / scale));
+        }
+        Some([x as f32 / scale, y as f32 / scale])
     }
 }
 
@@ -9157,17 +9173,6 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
     }
     #[link(name = "kernel32")]
     extern "system" { fn GetLastError() -> u32; }
-    if logical_size == TOAST_SIZE {
-        // Toast only over the game (Leonardo): if PoE2 is not
-        // the foreground window, showing now would put it on
-        // the wrong monitor. The pending poll retries.
-        let (exe, title, pid) = foreground_snapshot();
-        if hotkeys::classify_foreground(exe.as_deref(), title.as_deref(),
-            pid, std::process::id()) != hotkeys::Foreground::Poe2 {
-            log(&format!("win32 show ({reason}) held: PoE2 not foreground"));
-            return;
-        }
-    }
     OVERLAY_FORCE_HIDE.store(false, Ordering::SeqCst);
     // Fresh show: mouse-leave watcher starts un-entered, so the
     // cursor sitting on the item outside the overlay can never
@@ -9237,7 +9242,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let anchor_tmp = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) } else { None };
         let work_tmp = vaal_core::overlay::RectI { left: work.left, top: work.top, right: work.right, bottom: work.bottom };
-        let full_height = logical_size != SETTINGS_SIZE && logical_size != TOAST_SIZE;
+        let full_height = logical_size != SETTINGS_SIZE;
         let (w, h) = vaal_core::overlay::responsive_size_for(anchor_tmp, work_tmp, logical_size, scale, full_height);
         let anchor = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) }
@@ -9258,10 +9263,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let pos_cursor = if reason == "ctrl+d after copy" {
             ctrl_d_cursor()
         } else { None };
-        let (mut x, mut y) = if logical_size == TOAST_SIZE {
-            // Bottom center of the work area (Leonardo).
-            vaal_core::overlay::toast_position(work_i, w, h)
-        } else if logical_size == SETTINGS_SIZE {
+        let (mut x, mut y) = if logical_size == SETTINGS_SIZE {
             // Settings opens centered on the user's screen
             // (Leonardo 2026-12-25), never beside the inventory
             // like the price check overlay.
@@ -10604,7 +10606,7 @@ fn main() -> eframe::Result {
     SETTINGS_OPEN.store(open_settings_first, std::sync::atomic::Ordering::SeqCst);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(if open_settings_first { SETTINGS_SIZE }
-            else if show_toast_first { TOAST_SIZE } else { OVERLAY_SIZE })
+            else { OVERLAY_SIZE })
         // egui default minimum restored the tray menu to 256x256
         // physical (log rect_after) over the Win32 168x92 rect:
         // huge empty space under Settings/Quit (Leonardo).
@@ -10614,8 +10616,9 @@ fn main() -> eframe::Result {
         .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
         .with_transparent(false)
         .with_always_on_top()
-        // Background only: no taskbar button in any mode (overlay,
-        // settings, tray menu share this window), tray icon only.
+        // Background only: no taskbar button in any mode (overlay
+        // and settings share this root window; the ready toast
+        // and quick view are separate viewports), tray only.
         .with_taskbar(false)
         .with_visible(open_settings_first)
         .with_title("Vaal Value");
@@ -10687,7 +10690,7 @@ fn main() -> eframe::Result {
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
     let app = App { settings, state, show_settings: open_settings_first,
-        show_ready_toast: false, toast_pending: show_toast_first, toast_until_ms: 0, toast_placed: false, settings_show_pending: 0, settings_expected_size: SETTINGS_SIZE, settings_pending_since_ms: 0, clear_frame_pending: 0, settings_tab: "General".into(),
+        toast: ToastState::pending(show_toast_first), settings_show_pending: 0, settings_expected_size: SETTINGS_SIZE, settings_pending_since_ms: 0, clear_frame_pending: 0, settings_tab: "General".into(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
@@ -10947,9 +10950,32 @@ mod embedded_icon_tests {
         // on non-Windows test hosts it is the fixed fallback.
         #[cfg(not(windows))]
         assert_eq!(super::startup_position(true), [280.0, 140.0]);
-        assert!(super::toast_pending_renders_blank(true, false));
-        assert!(!super::toast_pending_renders_blank(true, true));
-        assert!(!super::toast_pending_renders_blank(false, false));
+        assert!(super::root_renders_blank(false, false));
+        assert!(!super::root_renders_blank(true, false));
+        assert!(!super::root_renders_blank(false, true));
+    }
+
+    #[test] fn ready_toast_is_own_viewport_never_root_content() {
+        // Leonardo 2026-12-27: toast drawn inside the overlay
+        // root coupled the two surfaces, one HWND resizing
+        // between toast, overlay and Settings. It is a
+        // separate immediate viewport now, like quick view.
+        let src = include_str!("main.rs");
+        let render = src.split("fn render_ready_toast(").nth(1).unwrap()
+            .split("fn ready_toast_ui(").next().unwrap();
+        assert!(render.contains("vaal-ready-toast"));
+        assert!(render.contains("show_viewport_immediate"));
+        assert!(render.contains("with_taskbar(false)"));
+        assert!(render.contains("with_active(false)"));
+        assert!(render.contains("with_mouse_passthrough(true)"));
+        assert!(render.contains("with_always_on_top()"));
+        // Root panel never draws the toast card, and showing
+        // the toast never marks the overlay visible.
+        assert!(!src.contains(concat!("self.", "ready_toast_ui(ui)")));
+        let pending = src.split("if self.toast.is_pending() {").nth(1).unwrap()
+            .split("if self.toast.expire(").next().unwrap();
+        assert!(!pending.contains("overlay.show"));
+        assert!(!pending.contains("win32_show"));
     }
 
     #[test] fn background_window_has_no_taskbar_button() {

@@ -408,7 +408,7 @@ fn download_image(url: &str) -> Option<Vec<u8>> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES || !is_image_bytes(&bytes) {
         return None;
     }
-    Some(bytes.to_vec())
+    Some(bytes)
 }
 
 /// Drop a cached icon that failed texture decode so the next

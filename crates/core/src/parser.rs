@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 fn default_true() -> bool { true }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Origin { Implicit, Prefix, Suffix, Fractured, Forgemark, Bloodmark, Breach, Desecrated, Essence, Crafted, Corrupted, Enchant, Rune, GrantsSkill, Unique, Unknown }
 impl Origin {
     pub fn label(&self) -> &'static str {
@@ -14,9 +14,9 @@ impl Origin {
 
 impl Modifier {
     pub fn all_origins(&self) -> Vec<Origin> {
-        if self.origins.is_empty() { vec![self.origin.clone()] } else { self.origins.clone() }
+        if self.origins.is_empty() { vec![self.origin] } else { self.origins.clone() }
     }
-    pub fn has_origin(&self, o: &Origin) -> bool { self.all_origins().contains(o) }
+    pub fn has_origin(&self, o: &Origin) -> bool { if self.origins.is_empty() { self.origin == *o } else { self.origins.contains(o) } }
     /// Consecutive stat lines from one advanced-description
     /// header are one hybrid modifier, not several affixes:
     /// Accuracy Rating + Light Radius under one Suffix Tier 1
@@ -1561,28 +1561,6 @@ fn property_row(key: &str, label: String, value: f64, bound_min: f64,
         elemental_any: false, elemental_type_only: false }
 }
 
-/// True when a modifier is a component of a property total
-/// row (flat/inc defence, phys/ele damage, attack speed,
-/// crit, spirit): EE2 removes those rows, the total row is
-/// the comparable (shield increased Armour rows and bow
-/// increased Physical Damage row never show beside Armour /
-/// Physical DPS).
-/// Local increased defence percent (95% increased Energy
-/// Shield on Eagle Grasp gloves). Unlike flat components,
-/// this line is itself a comparable the buyer pays for: a
-/// T1 increased roll beside the ES total is what separates
-/// a 15 Divine glove from generic ES gloves, so it stays
-/// visible and can enter the entry search checked.
-pub fn is_local_defence_increased(m: &Modifier) -> bool {
-    let n = m.name.as_str();
-    n.contains("increased") && (n.contains("Armour")
-        || n.contains("Evasion") || n.contains("Block chance")
-        || n.contains("Ward")
-        || (n.contains("Energy Shield")
-            && !n.contains("maximum Energy Shield")
-            && !n.contains("Recharge")
-            && !n.contains("from Equipped")))
-}
 
 pub fn is_property_component(m: &Modifier, property_filters: &[PropertyFilter]) -> bool {
     if property_filters.is_empty() { return false; }

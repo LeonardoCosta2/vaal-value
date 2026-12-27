@@ -632,7 +632,6 @@ mod tests {
 }
 #[cfg(test)]
 mod suite_entry_tests {
-    use super::*;
     use crate::parser::{apply_entry_filter_defaults, parse_item};
     #[test]
     fn full_suite_entry_defaults() {

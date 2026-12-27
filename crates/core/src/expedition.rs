@@ -541,7 +541,7 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
     candidates.dedup_by(|a, b| normalize_ocr(&a.0) == normalize_ocr(&b.0));
 
     let mut found: Vec<PillarReward> = Vec::new();
-    let mut push = |found: &mut Vec<PillarReward>, cand_in: &(String, String, Option<f64>), qty: u32| {
+    let push = |found: &mut Vec<PillarReward>, cand_in: &(String, String, Option<f64>), qty: u32| {
         // Portuguese alias displays and dedups as its English
         // canonical name.
         let canonical = PILLAR_NAMES_PT.iter()

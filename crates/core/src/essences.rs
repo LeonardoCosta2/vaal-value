@@ -46,9 +46,6 @@ pub fn all_essences() -> Vec<EssenceKind> {
     ]
 }
 
-pub fn essence_icon(label: &str) -> Option<&'static [u8]> {
-    all_essences().into_iter().find(|e| e.label == label).map(|e| e.icon)
-}
 
 /// Fracturing Orb art for fractured mods, current 1.0 item.
 /// Verified against the official 2D art (FracturingOrb.webp).

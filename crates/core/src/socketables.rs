@@ -185,7 +185,7 @@ fn download_image(url: &str) -> Option<Vec<u8>> {
     let bytes = crate::trade::read_response_limited(
         resp, MAX_ICON_BYTES).ok()?;
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES { return None; }
-    Some(bytes.to_vec())
+    Some(bytes)
 }
 
 fn prune_cache() {

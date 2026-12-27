@@ -23,7 +23,6 @@ pub const APP_BORDER: Rgb = (0x4a, 0x3f, 0x28); // moldura dourada mockup aprova
 pub const SELECTION_PURPLE: Rgb = (0xa1, 0x6b, 0xea); // roxo só selecionado
 pub const SURFACE_SECONDARY: Rgb = (0x22, 0x2d, 0x3b);
 pub const RESULTS_BG: Rgb = (0x1a, 0x23, 0x2f); // banda resultados mockup
-pub const MOD_SELECTED_BG: Rgb = (0x21, 0x2c, 0x3c);
 pub const FIELD_BG: Rgb = (0x18, 0x21, 0x2d);
 pub const APP_BORDER_WIDTH: f32 = 1.0;
 pub const APP_RADIUS: f32 = 0.0; // square corners
@@ -129,7 +128,6 @@ pub const TOP_ORB_SIZE: f32 = 28.0; // compact option B header (Leonardo 2026-12
 pub const LEAGUE_COLOR: Rgb = (0xd9, 0xb4, 0x4a);
 pub const LEAGUE_FONT_SIZE: f32 = 12.0; // weight 800
 pub const RATE_GAP: f32 = 6.0;
-pub const RATE_ICON_SIZE: f32 = 20.0;
 pub const RATE_VALUE_COLOR: Rgb = (0xff, 0xff, 0xff); // .rate b
 /// Leonardo later rule: X close slot reserved at the header right.
 /// Width 30, height matches the 26px orb row so the bar height
@@ -152,7 +150,6 @@ pub const ITEM_GRID_GAP: f32 = 14.0;
 /// as circles in the header labels (Leonardo 2026-12-25).
 pub const ITEM_IMG_BOX: f32 = 64.0;
 pub const ITEM_IMG_H: f32 = 82.0;
-pub const ITEM_IMG_MAX: f32 = 64.0;
 /// Small balls only (Leonardo screenshot 2026-12-25: 24px
 /// circles swallowed the whole 48x72 art). 15px keeps the
 /// rune readable without covering the item; the click
@@ -186,18 +183,12 @@ pub const ITEM_SUB_MARGIN_TOP: f32 = 2.0;
 pub const ITEM_SUB_FONT_SIZE: f32 = 12.5;
 pub const ITEM_SUB_COLOR: Rgb = (0xae, 0xb9, 0xc8);
 pub const META_FONT_SIZE: f32 = 11.0;
-pub const META_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 pub const META_LINE_HEIGHT: f32 = 1.5;
 /// .meta is `auto` in the grid; fixed budget for its longest line
 /// ("24 valid listings, 3 ignored" plus checked age) at 11px.
-pub const META_WIDTH: f32 = 154.0;
 
 // .props / .chip
 pub const PROPS_GAP: f32 = 8.0;
-pub const PROPS_PADDING_Y: f32 = 9.0;
-pub const PROPS_PADDING_X: f32 = 12.0;
-pub const PROPS_BG: Rgb = APP_BG;
-pub const PROPS_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
 pub const CHIP_BG: Rgb = SURFACE_SECONDARY;
 pub const CHIP_RADIUS: f32 = 4.0;
 pub const CHIP_PADDING_Y: f32 = 5.0;
@@ -209,29 +200,15 @@ pub const CHIP_HOT_COLOR: Rgb = (0xe3, 0xbc, 0x5e);
 pub const CHIP_CORRUPT_COLOR: Rgb = (0xff, 0x9a, 0x9a);
 
 // .price
-pub const PRICE_PADDING_Y: f32 = 12.0;
 pub const PRICE_PADDING_X: f32 = 14.0;
-pub const PRICE_BG: Rgb = (0x1d, 0x26, 0x33);
-pub const PRICE_BORDER_TOP: Rgb = (0x52, 0x48, 0x3a);
 pub const PRICE_GRID_GAP: f32 = 22.0;
-pub const PRICE_SMALL_SIZE: f32 = 9.5;
-pub const PRICE_SMALL_LETTER_SPACING_EM: f32 = 0.11;
-pub const PRICE_SMALL_COLOR: Rgb = (0xa9, 0xa4, 0x99);
 pub const PRICE_SMALL_MARGIN_BOTTOM: f32 = 3.0;
 pub const PRICE_MAIN_SIZE: f32 = 30.0; // weight 900
 pub const PRICE_MAIN_COLOR: Rgb = (0xff, 0xff, 0xff);
-pub const PRICE_MAIN_GAP: f32 = 7.0;
-pub const PRICE_MAIN_ICON: f32 = 30.0;
 pub const PRICE_SUB_SIZE: f32 = 11.0;
-pub const PRICE_SUB_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 pub const PRICE_SUB_MARGIN_TOP: f32 = 5.0;
 pub const PRICE_SUB_STRONG_COLOR: Rgb = (0x9e, 0xe6, 0xae); // .sub b
 pub const PRICE_ALT_SIZE: f32 = 17.0; // weight 900
-pub const PRICE_ALT_GAP: f32 = 5.0;
-pub const PRICE_ALT_ICON: f32 = 20.0;
-pub const PRICE_ALT_QUICK_COLOR: Rgb = (0x9e, 0xe6, 0xae);
-pub const PRICE_ALT_SPAN_SIZE: f32 = 10.0;
-pub const PRICE_ALT_SPAN_COLOR: Rgb = (0x96, 0x91, 0x84);
 /// .alt columns are `auto`; fixed budget each (icon 20 + gap 5 +
 /// amount + non-Divine currency name) so the 1fr main column is
 /// solved exactly, never percent widths.
@@ -258,9 +235,7 @@ pub const CURRENCY_SURFACE: Rgb = (0x18, 0x23, 0x31);
 pub const CURRENCY_BORDER: Rgb = (0x34, 0x40, 0x52);
 pub const CURRENCY_DIVIDER: Rgb = (0x29, 0x34, 0x46);
 pub const CURRENCY_DIVIDER_SOFT: Rgb = (0x2c, 0x37, 0x48);
-pub const CURRENCY_TEXT: Rgb = (0xdc, 0xe0, 0xe8);
 pub const CURRENCY_SECONDARY: Rgb = (0x92, 0x9e, 0xad);
-pub const CURRENCY_GOLD: Rgb = (0xd9, 0xb6, 0x5a);
 pub const CURRENCY_RED: Rgb = (0xd8, 0x6b, 0x70);
 pub const CURRENCY_HERO_PAD_X: f32 = 18.0;
 pub const CURRENCY_HERO_PAD_Y: f32 = 20.0;
@@ -285,25 +260,6 @@ pub const CURRENCY_TABLE_HEAD_SIZE: f32 = 13.0;
 pub const CURRENCY_ROW_H: f32 = 40.0;
 pub const CURRENCY_ROW_FONT: f32 = 14.5;
 pub const CURRENCY_ROW_ICON: f32 = 20.0;
-
-// .togglebar / .switchrow / .switch
-pub const TOGGLE_PADDING_Y: f32 = 10.0;
-pub const TOGGLE_PADDING_X: f32 = 14.0;
-pub const TOGGLE_BG: Rgb = (0x22, 0x2d, 0x3b);
-pub const TOGGLE_BORDER_BOTTOM: Rgb = (0x41, 0x43, 0x4d);
-pub const SWITCHROW_GAP: f32 = 9.0;
-pub const SWITCHROW_FONT_SIZE: f32 = 12.0;
-/// UA `small` inside the 12px row: 0.83em.
-pub const SWITCHROW_SMALL_SIZE: f32 = 10.0;
-pub const SWITCHROW_SMALL_COLOR: Rgb = (0x96, 0x91, 0x84);
-pub const SWITCH_WIDTH: f32 = 42.0;
-pub const SWITCH_HEIGHT: f32 = 23.0;
-pub const SWITCH_RADIUS: f32 = 999.0;
-pub const SWITCH_BG: Rgb = (0x45, 0x47, 0x50);
-pub const SWITCH_BORDER: Rgb = (0x5b, 0x5e, 0x6a);
-pub const SWITCH_KNOB_SIZE: f32 = 17.0;
-pub const SWITCH_KNOB_OFFSET: f32 = 2.0; // top 2, left 2
-pub const SWITCH_KNOB_COLOR: Rgb = (0xd8, 0xd2, 0xc2);
 
 // .panel (single column per Leonardo later rule, listings below)
 pub const PANEL_PADDING_Y: f32 = 6.0;
@@ -338,7 +294,6 @@ pub const MOD_PADDING_Y: f32 = 9.0; // mockup: linha respirando 9px
 pub const FIRST_MOD_TOP_GAP: f32 = 6.0;
 /// Light margin-bottom between modifier items (Leonardo v0.1.15),
 /// on top of the row padding, so mods breathe without gaps.
-pub const MOD_MARGIN_BOTTOM: f32 = 0.0;
 /// Compact option B (Leonardo 2026-12-26): one short line
 /// per modifier, short origin beside the text, so listings
 /// start near the middle of the overlay, with the respirando
@@ -353,8 +308,6 @@ pub const RANGE_COLOR: Rgb = (0xe9, 0xe5, 0xda);
 pub const MOD_BORDER_TOP: Rgb = (0x29, 0x34, 0x46);
 pub const CHECK_SIZE: f32 = 17.0; // mockup aprovado
 pub const CHECK_MARGIN_TOP: f32 = 1.5;
-pub const CHECK_BG: Rgb = (0x18, 0x21, 0x2d);
-pub const CHECK_COLOR: Rgb = SELECTION_PURPLE;
 pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
 /// Standardized modifier type scale (Leonardo 2026-12-26):
 /// 13px mod text in overlay and quick view. The 11px trial
@@ -374,10 +327,7 @@ pub const MOD_FONT_MIN_SIZE: f32 = MOD_FONT_SIZE;
 pub const MOD_VAL_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const ORIGIN_SIZE: f32 = 12.0;
 pub const ORIGIN_COLOR: Rgb = (0xae, 0xb9, 0xc8);
-pub const ORIGIN_MARGIN_TOP: f32 = 2.0;
-pub const TIER_MARGIN_LEFT: f32 = 7.0;
 pub const TIER_FONT_SIZE: f32 = 11.0; // Cinzel SemiBold digit readable
-pub const TIER_PADDING_Y: f32 = 2.0;
 pub const TIER_PADDING_X: f32 = 6.0;
 pub const TIER_BG: Rgb = (0xc9, 0x97, 0x1c);
 pub const TIER_COLOR: Rgb = (0xff, 0xff, 0xff);
@@ -502,14 +452,9 @@ pub const STATUS_LABEL_COLOR: Rgb = (0xd9, 0xb4, 0x5f);
 
 // .foot
 pub const FOOT_GAP: f32 = 10.0;
-pub const FOOT_PADDING_Y: f32 = 9.0;
 pub const FOOT_PADDING_X: f32 = 12.0;
 pub const FOOT_BG: Rgb = FIELD_BG;
-pub const FOOT_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
-pub const FOOT_FONT_SIZE: f32 = 11.0;
-pub const FOOT_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 pub const FOOT_KEY_COLOR: Rgb = (0xe6, 0xe2, 0xd6); // .foot b
-pub const FOOT_READY_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 /// Fixed footer group budgets at 512 so Ready stays right on one
 /// line (key bold + space + label at 11px), gaps FOOT_GAP.
 pub const FOOT_GROUP_WIDTHS: [f32; 4] = [80.0, 96.0, 50.0, 76.0];
@@ -557,12 +502,10 @@ pub fn compare_panel_height(rune_rows: usize, groups: usize,
     COMPARE_PADDING * 2.0 + title + header + group_h + mods + empty
 }
 pub const COMPARE_GROUP_H: f32 = 34.0; // Modifiers label margin-bottom, never glued to rows
-pub const COMPARE_VALUE_COL: f32 = 52.0;
 pub const COMPARE_TIER_COL: f32 = 30.0;
 pub const COMPARE_TIER_GAP: f32 = 6.0;
 pub const COMPARE_TIER_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
 pub const COMPARE_TIER_PADDING_X: f32 = 4.0;
-pub const COMPARE_FOOTER_H: f32 = 32.0;
 /// Travel to Hideout row in quick preview, only on securable
 /// instant listings carrying a live hideout token.
 pub const COMPARE_TRAVEL_ROW_H: f32 = 48.0;
@@ -908,8 +851,6 @@ mod tests {
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (0x1d, 0x26, 0x33)); assert_eq!(SELECTION_PURPLE, (0xa1,0x6b,0xea));
-        assert_eq!(SWITCH_WIDTH, 42.0); assert_eq!(SWITCH_HEIGHT, 23.0);
-        assert_eq!(SWITCH_KNOB_OFFSET + SWITCH_KNOB_SIZE + SWITCH_KNOB_OFFSET, 21.0);
         assert_eq!(CHECK_SIZE, 17.0); assert_eq!(TIER_BG, (0xc9, 0x97, 0x1c));
         assert_eq!(META_LINE_HEIGHT, 1.5);
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
