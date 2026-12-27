@@ -515,9 +515,10 @@ struct App {
     texture_failures: std::collections::HashSet<String>,
     compare: Option<CompareData>,
     compare_panel_hovered: bool,
-    compare_last_hover_ms: u64,
-    /// Quick view pinned by clicking the eye: stays until clicked
-    /// again or a new check starts. Hover alone is transient.
+    /// Quick view opens only by clicking the eye (Leonardo
+    /// 2026-12-27): hover just turns the eye white, it never
+    /// opens the panel. Once clicked it stays until the same
+    /// eye is clicked again or a new check starts.
     compare_pinned: bool,
     compare_last_size: [f32; 2],
     /// Editable item copy cached across frames keyed by the
@@ -1850,9 +1851,12 @@ fn decode_rgba(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
 /// -3.5 7-10 7-10-7-10-7Z, circle cx12 cy12 r3, stroke 2), drawn
 /// as vector paths scaled to `size`, inside a padded hit area so
 /// it never sits glued to the price (Leonardo v0.1.40).
-fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32) -> egui::Response {
+fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32,
+              hover_color: egui::Color32) -> egui::Response {
     let hit = size + d::EYE_PADDING * 2.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(hit, hit), egui::Sense::click());
+    // White on hover (Leonardo 2026-12-27), resting color else.
+    let color = if resp.hovered() { hover_color } else { color };
     let p = ui.painter();
     let c = rect.center();
     let k = size / 24.0;
@@ -4645,7 +4649,7 @@ impl App {
             state.checked_at_unix, state.search_attempted);
         if !search_visible { self.search_hover.reset(); }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
-        let mut hovered_eye: Option<(Listing, egui::Rect, bool)> = None;
+        let mut clicked_eye: Option<(Listing, egui::Rect)> = None;
         band(ui, col(d::RESULTS_BG), 16.0, 12.0,
              Some(col(d::PANEL_BORDER)), |ui| {
             ui.set_width(total - 32.0);
@@ -4726,8 +4730,8 @@ impl App {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     for idx in range {
                         let l = &state.listings[idx];
-                        if let Some((rect, clicked)) = self.listing_row(ui, total, l, idx) {
-                            hovered_eye = Some((l.clone(), rect, clicked));
+                        if let Some(rect) = self.listing_row(ui, total, l, idx) {
+                            clicked_eye = Some((l.clone(), rect));
                         }
                     }
                     if state.listings.is_empty() && !state.checking {
@@ -4766,48 +4770,37 @@ impl App {
                 ui.label(txt("Fresh listings, instant buyout weighted most, asking price included. Inflated, duplicate and stale listings removed. Exact resistances by type. Chance and time are estimates, never a guarantee.", 11.0, col(d::TOP_TEXT)));
             });
         }
-        // Eye hover compare state: show while eye or panel hovered,
-        // 300ms grace across the gap, one scheduled wake to close.
-        let now = now_ms();
+        // Eye click compare state (Leonardo 2026-12-27): hover
+        // only turns the eye white, it never opens the panel,
+        // it was getting in the way. Clicking an eye opens that
+        // listing and it stays; clicking the same eye again
+        // closes it; clicking another eye switches to it.
         if self.compare.as_ref().map(|c| c.generation != state.generation).unwrap_or(false) {
             self.compare = None; self.compare_pinned = false;
         }
-        if let Some((listing, eye_rect, clicked)) = hovered_eye {
+        if let Some((listing, eye_rect)) = clicked_eye {
             let same = self.compare.as_ref()
                 .map(|c| c.listing.id == listing.id && c.generation == state.generation)
                 .unwrap_or(false);
-            if clicked && same && self.compare_pinned {
+            if same && self.compare_pinned {
                 self.compare = None; self.compare_pinned = false;
-                ui.ctx().request_repaint();
-            } else if clicked || !self.compare_pinned || same {
-                if clicked { self.compare_pinned = true; }
+            } else {
+                self.compare_pinned = true;
                 self.compare = Some(CompareData {
                     generation: state.generation, eye_rect,
                     item: (**item).clone(), listing });
-                self.compare_last_hover_ms = now;
-                if !same { ui.ctx().request_repaint(); }
             }
-        } else if self.compare_pinned && self.compare.is_some() {
-            self.compare_last_hover_ms = now;
-        } else if self.compare_panel_hovered {
-            self.compare_last_hover_ms = now;
-        } else if self.compare.is_some() {
-            let elapsed = now.saturating_sub(self.compare_last_hover_ms);
-            if elapsed >= d::COMPARE_HOVER_GRACE_MS {
-                self.compare = None; self.compare_pinned = false;
-                ui.ctx().request_repaint();
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(
-                    d::COMPARE_HOVER_GRACE_MS - elapsed));
-            }
+            ui.ctx().request_repaint();
         }
     }
 
     /// .listing grid 1fr 42px 82px gap 7, padding 7/0, no per-listing arrow link (only Open in Trade full search),
-    /// border-top. Returns the eye rect while hovered.
+    /// border-top. Returns the eye rect only when clicked:
+    /// hover turns the eye white but never opens quick view
+    /// (Leonardo 2026-12-27).
     fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing, idx: usize)
-                   -> Option<(egui::Rect, bool)> {
-        let mut eye_hover = None;
+                   -> Option<egui::Rect> {
+        let mut eye_clicked = None;
         if idx % 2 == 0 {
             let r = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(total - d::PANEL_PADDING_X * 2.0, d::LISTING_ICON_SIZE + d::LISTING_PADDING_Y * 2.0));
             ui.painter().rect_filled(r, 0.0, egui::Color32::from_rgb(0x28,0x34,0x49));
@@ -4818,8 +4811,9 @@ impl App {
             cell(ui, d::listing_price_width(total), d::LISTING_ICON_SIZE,
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let eye = pointer(lucide_eye(ui, d::EYE_SIZE, col(d::EYE_COLOR)));
-                if eye.hovered() || eye.clicked() { eye_hover = Some((eye.rect, eye.clicked())); }
+                let eye = pointer(lucide_eye(ui, d::EYE_SIZE,
+                    col(d::EYE_COLOR), col(d::EYE_HOVER_COLOR)));
+                if eye.clicked() { eye_clicked = Some(eye.rect); }
                 ui.add_space(d::LISTING_PRICE_GAP);
                 self.listing_money(ui, l);
                 // Own listing label: seller is the logged-in
@@ -4880,13 +4874,13 @@ impl App {
             egui::Rangef::new(row_rect.left(), row_rect.left() + total - d::PANEL_PADDING_X * 2.0),
             row_rect.top() - d::LISTING_PADDING_Y + 0.5,
             egui::Stroke::new(1.0_f32, col(d::LISTING_BORDER_TOP)));
-        eye_hover
+        eye_clicked
     }
 
-    /// Eye hover compare panel: separate frameless viewport left of
+    /// Eye click compare panel: separate frameless viewport left of
     /// the overlay (right side only when no room on the left), two
     /// cards Your item vs Listing, aligned modifier rows. Rendered
-    /// after the central panel; hover on eye or panel keeps it up.
+    /// after the central panel; stays until the eye is re-clicked.
     fn render_compare(&mut self, ctx: &egui::Context) {
         let Some(compare) = self.compare.clone() else {
             self.compare_panel_hovered = false;
@@ -5049,9 +5043,6 @@ impl App {
             ctx.request_repaint();
         }
         self.compare_panel_hovered = hovered.get();
-        if self.compare_panel_hovered {
-            self.compare_last_hover_ms = now_ms();
-        }
     }
 
 
@@ -10360,7 +10351,7 @@ fn main() -> eframe::Result {
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
         texture_failures: Default::default(), filters_dirty: false, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(), last_frame_start_ms: 0,
-        compare: None, compare_panel_hovered: false, compare_last_hover_ms: 0, compare_pinned: false,
+        compare: None, compare_panel_hovered: false, compare_pinned: false,
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], edit_cache: None,
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: 0, socket_editing: false, gem_level_input: String::new(), gem_level_input_for: 0, gem_level_editing: false, trade_hold: Default::default(),

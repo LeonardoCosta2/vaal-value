@@ -469,6 +469,9 @@ pub const EYE_SIZE: f32 = 13.0;
 /// EYE_SIZE + 2*EYE_PADDING, icon itself stays small.
 pub const EYE_PADDING: f32 = 6.0;
 pub const EYE_COLOR: Rgb = (0x96, 0x91, 0x84);
+/// Quick view eye turns white on hover (Leonardo 2026-12-27):
+/// hover only highlights the eye, the panel opens on click.
+pub const EYE_HOVER_COLOR: Rgb = (0xff, 0xff, 0xff);
 pub const AGE_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 /// Listing level and listed time use the same #F5F5F5 as the
 /// modifier text (Leonardo 2026-12-26).
@@ -493,7 +496,7 @@ pub const FOOT_READY_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 /// line (key bold + space + label at 11px), gaps FOOT_GAP.
 pub const FOOT_GROUP_WIDTHS: [f32; 4] = [80.0, 96.0, 50.0, 76.0];
 
-// Eye hover compare panel (new surface, same design language)
+// Eye click compare panel (new surface, same design language)
 pub const COMPARE_WIDTH: f32 = 560.0;
 pub const COMPARE_GAP_FROM_OVERLAY: f32 = 8.0;
 pub const COMPARE_PADDING: f32 = 16.0; // general padding around whole quick preview (Leonardo)
@@ -506,7 +509,6 @@ pub const COMPARE_ROW_BORDER_TOP: Rgb = (0x3a, 0x3c, 0x46);
 pub const COMPARE_MOD_SIZE: f32 = MOD_FONT_SIZE;
 pub const COMPARE_BETTER_COLOR: Rgb = (0x9e, 0xe6, 0xae);
 pub const COMPARE_WORSE_COLOR: Rgb = (0xff, 0x9a, 0x9a);
-pub const COMPARE_HOVER_GRACE_MS: u64 = 300;
 pub const COMPARE_HEADER_H: f32 = 96.0;
 /// Quick view header: art+name block, then Sockets count line,
 /// then one aligned rune row (icon+name, one line) per socket.
@@ -757,6 +759,12 @@ mod tests {
         // Eight mods still save 160px against the old
         // two-line ~50px rows, listings near mid-overlay.
         assert!(MOD_ROW_H < 50.0);
+    }
+    #[test] fn quick_view_eye_hover_is_white() {
+        // Leonardo 2026-12-27: hover only highlights the eye
+        // white, quick view itself opens on click.
+        assert_eq!(EYE_HOVER_COLOR, (0xff, 0xff, 0xff));
+        assert_ne!(EYE_COLOR, EYE_HOVER_COLOR);
     }
     #[test] fn default_mod_text_is_f5f5f5() {
         assert_eq!(MOD_LINE_COLOR, (0xf5, 0xf5, 0xf5));
