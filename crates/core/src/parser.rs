@@ -422,7 +422,7 @@ pub fn supports_sockets(item_class: &str) -> bool {
     matches!(item_class.trim(), "Helmets" | "Body Armours" | "Gloves" | "Boots"
         | "Shields" | "Tower Shields" | "Crest Shields" | "Targes" | "Bucklers"
         | "Foci" | "Quivers" | "Bows" | "Claws" | "Daggers" | "Rune Daggers"
-        | "Sceptres" | "Staves" | "Warstaves" | "Wands" | "Crossbows" | "Spears"
+        | "Sceptres" | "Staves" | "Warstaves" | "Quarterstaves" | "Wands" | "Crossbows" | "Spears"
         | "Flails" | "Talismans" | "Traps" | "One Hand Axes" | "One Hand Maces"
         | "One Hand Swords" | "Two Hand Axes" | "Two Hand Maces" | "Two Hand Swords")
 }
@@ -1209,7 +1209,7 @@ pub fn parse_item(text: &str) -> Item {
                     // rare weapons key on every strong explicit.
                     Origin::Prefix | Origin::Suffix | Origin::Desecrated =>
                         tier.map(|t| t <= 2 || matches!(item.item_class.as_str(),
-                            "Staves" | "Warstaves" | "Wands" | "Sceptres" | "Bows"
+                            "Staves" | "Warstaves" | "Quarterstaves" | "Wands" | "Sceptres" | "Bows"
                             | "Crossbows" | "Spears" | "Flails" | "Daggers"
                             | "Rune Daggers" | "Claws" | "Talismans"
                             | "One Hand Axes" | "One Hand Maces" | "One Hand Swords"
@@ -1378,7 +1378,7 @@ pub fn parse_item(text: &str) -> Item {
         }
         if !base.is_empty() && base != item.base {
             item.base = base;
-            if matches!(item.item_class.as_str(), "Flasks" | "Charms") {
+            if matches!(item.item_class.as_str(), "Flasks" | "Life Flasks" | "Mana Flasks" | "Charms") {
                 item.name = item.base.clone();
             }
         }
@@ -1650,13 +1650,13 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
                 let bound = base * (1.0 + inc_min / 100.0);
                 out.push(property_row("block",
                     format!("Block: {:.0}%", p.value), p.value, bound,
-                    true, false));
+                    false, false));
             }
         }
     }
     let weapon_class = matches!(item.item_class.as_str(),
         "Bows" | "Claws" | "Daggers" | "Rune Daggers" | "Sceptres"
-        | "Staves" | "Warstaves" | "Wands" | "Crossbows" | "Spears"
+        | "Staves" | "Warstaves" | "Quarterstaves" | "Wands" | "Crossbows" | "Spears"
         | "Flails" | "Talismans" | "Traps" | "One Hand Axes"
         | "One Hand Maces" | "One Hand Swords" | "Two Hand Axes"
         | "Two Hand Maces" | "Two Hand Swords");
@@ -1735,15 +1735,14 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
                 format!("Elemental DPS: {:.0}", edps.floor()),
                 edps, edps_bound,
                 total_dps > 0.0 && edps / total_dps >= 0.15, true);
-            edps_row.elemental_any = elemental_types.is_empty()
-                || elemental_types.len() >= 3;
+            edps_row.elemental_any = true;
             edps_row.elemental_types = elemental_types;
             out.push(edps_row);
         }
         if phys_avg > 0.0 && aps > 0.0 {
             let important = matches!(item.item_class.as_str(),
                 "Bows" | "Crossbows" | "Spears" | "Flails" | "Traps"
-                | "Warstaves" | "One Hand Axes" | "One Hand Maces"
+                | "Warstaves" | "Quarterstaves" | "One Hand Axes" | "One Hand Maces"
                 | "One Hand Swords" | "Two Hand Axes" | "Two Hand Maces"
                 | "Two Hand Swords");
             out.push(property_row("pdps",
@@ -1841,7 +1840,12 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
             && !m.name.to_lowercase().contains("reduced tribute")
             && !m.name.to_lowercase()
                 .contains("reduced attribute requirements") {
-            m.min = m.value;
+            m.min = if m.name.starts_with("Adds ") {
+                let nums: Vec<f64> = m.name.split_whitespace()
+                    .filter_map(|w| w.parse::<f64>().ok()).collect();
+                if nums.len() >= 2 { Some((nums[0] + nums[1]) / 2.0) }
+                else { m.value }
+            } else { m.value };
         }
     }
     item.pseudo_mana_enabled = false;
@@ -1863,7 +1867,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         }
         return;
     }
-    if matches!(item.item_class.as_str(), "Flasks" | "Charms") {
+    if matches!(item.item_class.as_str(), "Flasks" | "Life Flasks" | "Mana Flasks" | "Charms") {
         item.pseudo_resistance_enabled = false;
         item.pseudo_life_enabled = false;
         item.pseudo_chaos_enabled = false;
@@ -1873,6 +1877,20 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
                 && m.tier.map(|t| t <= 2).unwrap_or(false)
                 && m.all_origins().iter().any(|o| matches!(o,
                     Origin::Prefix | Origin::Suffix | Origin::Implicit));
+        }
+        return;
+    }
+    if matches!(item.item_class.as_str(), "Relics" | "Tablets" | "Coins" | "Coin") {
+        // Every mod counts on relics, tablets and coins; a
+        // tablet implicit comes with its base and stays off.
+        item.pseudo_resistance_enabled = false;
+        item.pseudo_life_enabled = false;
+        item.pseudo_chaos_enabled = false;
+        item.pseudo_movement_enabled = false;
+        for m in &mut item.modifiers {
+            m.enabled = m.value.is_some()
+                && !(item.item_class == "Tablets"
+                    && m.all_origins().contains(&Origin::Implicit));
         }
         return;
     }
@@ -2370,15 +2388,16 @@ mod fresh_validation_tests {
         assert!(pf(&shield, "ar").enabled);
         assert_eq!((pf(&shield, "block").value, pf(&shield, "block").min),
             (26.0, Some(26.0)));
-        assert!(pf(&shield, "block").enabled);
+        assert!(!pf(&shield, "block").enabled, "block starts unchecked");
         assert!(crate::stats::pseudo_resistance(&shield.modifiers).is_none(),
             "maximum resistance is never pseudo elemental");
         assert!(shield.modifiers.iter()
             .filter(|m| m.name.contains("increased Armour"))
             .all(|m| is_property_component(m, &shield.property_filters)));
         apply_entry_filter_defaults(&mut shield);
-        assert!(shield.property_filters.iter().all(|p| p.enabled),
-            "defence rows stay checked on entry");
+        assert!(shield.property_filters.iter()
+            .filter(|p| p.key != "block").all(|p| p.enabled),
+            "defence rows stay checked on entry, block off");
         // Value core (2026-12-26): +2 Maximum Lightning
         // Resistance is the one explicit core roll beside
         // Armour and Block; stun, physical reduction and
@@ -2424,7 +2443,7 @@ mod fresh_validation_tests {
         assert!(pf(&dagger, "edps").enabled);
         assert_eq!(pf(&dagger, "edps").elemental_types,
             vec!["Fire".to_string(), "Lightning".to_string()]);
-        assert!(!pf(&dagger, "edps").elemental_any);
+        assert!(pf(&dagger, "edps").elemental_any, "entry Any, no NOT group");
         assert!(dagger.modifiers.iter()
             .filter(|m| m.name.starts_with("Adds "))
             .all(|m| is_property_component(m, &dagger.property_filters)),

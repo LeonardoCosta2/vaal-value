@@ -364,7 +364,7 @@ impl StatIndex {
             | "Boots" | "Shields" | "Tower Shields" | "Crest Shields"
             | "Targes" | "Bucklers" | "Foci" | "Quivers");
         let weapon = matches!(item_class, "Bows" | "Claws" | "Daggers"
-            | "Rune Daggers" | "Sceptres" | "Staves" | "Warstaves" | "Wands"
+            | "Rune Daggers" | "Sceptres" | "Staves" | "Warstaves" | "Quarterstaves" | "Wands"
             | "Crossbows" | "Spears" | "Flails" | "Talismans" | "Traps"
             | "One Hand Axes" | "One Hand Maces" | "One Hand Swords"
             | "Two Hand Axes" | "Two Hand Maces" | "Two Hand Swords");

@@ -375,7 +375,7 @@ pub fn rune_socket_layout(item_class: &str, count: usize)
     if count == 0 { return Vec::new(); }
     let tall = matches!(item_class.trim(),
         "Wands" | "Sceptres" | "Daggers" | "Rune Daggers"
-        | "Claws" | "Staves" | "Warstaves" | "Bows"
+        | "Claws" | "Staves" | "Warstaves" | "Quarterstaves" | "Bows"
         | "Crossbows" | "Spears" | "Flails" | "Talismans"
         | "Traps" | "Two Hand Axes" | "Two Hand Maces"
         | "Two Hand Swords");

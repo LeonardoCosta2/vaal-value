@@ -161,6 +161,8 @@ pub struct Listing {
     pub gone: bool,
     pub seller: String,
     #[serde(default)] pub stock: f64,
+    /// Copies of this row grouped from the same seller.
+    #[serde(default)] pub count: u32,
     /// Bulk exchange ratio exactly as listed: pay bulk_have of
     /// `currency` for bulk_want units. Price per unit is
     /// bulk_have / bulk_want, never rounded to 1 (v0.1.46 Omen).
@@ -194,6 +196,36 @@ impl std::fmt::Debug for Listing {
             .finish_non_exhaustive()
     }
 }
+/// Group listings like the comparable search: same seller
+/// at the same price anywhere, or at any price in one of
+/// the last two rows, is one row with a copy count.
+pub fn group_listings(rows: Vec<Listing>) -> Vec<Listing> {
+    let mut out: Vec<Listing> = Vec::new();
+    for r in rows {
+        let at = out.iter().enumerate()
+            .find(|(i, o)| o.seller == r.seller
+                && !o.seller.is_empty()
+                && ((o.currency == r.currency
+                    && o.amount == r.amount)
+                    || out.len() - i <= 2))
+            .map(|(i, _)| i);
+        match at {
+            Some(i) => out[i].count = out[i].count.max(1) + 1,
+            None => { let mut r = r; r.count = r.count.max(1); out.push(r); }
+        }
+    }
+    out
+}
+
+/// Keep fetching pages while few rows show (one seller
+/// listing many copies) and the site still has more.
+pub fn need_more_pages(grouped: &[Listing], fetched: usize,
+                       total_ids: usize) -> bool {
+    let not_grouped = grouped.iter().filter(|r| r.count <= 2).count();
+    (not_grouped < 7 || grouped.len() < 10)
+        && fetched < total_ids && fetched < 100
+}
+
 /// A hideout token is usable only as the exact JWT the trade
 /// fetch issued for travel: three segments, payload tok=hideout
 /// when the claim is present, and not expired. A whisper token
@@ -633,7 +665,17 @@ mod tests {
     use super::*;
     fn l(price: f64, age: f64, seller: &str) -> Listing {
         Listing { price_divine: price, amount: price, currency: "divine".into(), age_minutes: age, bulk_have: 0.0, bulk_want: 0.0,
-            instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), stock: 0.0, id: seller.into(), icon: String::new(), item: ListingItem::default(), hideout_token: String::new() }
+            instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), stock: 0.0, count: 1, id: seller.into(), icon: String::new(), item: ListingItem::default(), hideout_token: String::new() }
+    }
+    #[test] fn group_listings_same_seller_and_fetch_more() {
+        let rows = vec![l(5.0, 10.0, "a"), l(5.0, 20.0, "a"),
+            l(6.0, 10.0, "b"), l(7.0, 10.0, "b"), l(8.0, 10.0, "c")];
+        let g = group_listings(rows);
+        assert_eq!(g.len(), 3, "{g:?}");
+        assert_eq!(g[0].count, 2);
+        assert_eq!(g[1].count, 2, "last two rows group at any price");
+        assert!(need_more_pages(&g, 20, 100));
+        assert!(!need_more_pages(&g, 100, 100));
     }
     #[test] fn travel_only_securable_live_hideout_token() {
         // JWT payload {"tok":"hideout","exp":2000000000}.

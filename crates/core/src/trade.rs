@@ -1,5 +1,5 @@
 use crate::parser::Item;
-use crate::pricing::{Listing, ListingItem};
+use crate::pricing::{group_listings, need_more_pages, Listing, ListingItem};
 use crate::expedition::MarketPrice;
 use crate::stats::{load_stat_index, StatIndex};
 use serde_json::{json, Value};
@@ -1168,7 +1168,7 @@ pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_d
             instant_buyout: !l["fee"].is_null(),
             in_demand: l["in_demand"].as_bool().unwrap_or(false),
             gone: r["gone"].as_bool().unwrap_or(false),
-            seller: l["account"]["name"].as_str().unwrap_or("").into(), stock: 0.0, bulk_have: 0.0, bulk_want: 0.0,
+            seller: l["account"]["name"].as_str().unwrap_or("").into(), stock: 0.0, count: 1, bulk_have: 0.0, bulk_want: 0.0,
             id: r["id"].as_str().unwrap_or("").into(),
             icon: r["item"]["icon"].as_str().unwrap_or("").into(),
             item: parse_listing_item(&r["item"]),
@@ -1212,7 +1212,7 @@ pub fn parse_exchange_listings_rated(v: &Value, divine_in_exalted: f64, chaos_pe
                 age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
                 instant_buyout: true, in_demand: false, gone: false,
                 seller: l["account"]["name"].as_str().unwrap_or("").into(),
-                stock: offer["item"]["stock"].as_f64().unwrap_or(item_amt),
+                stock: offer["item"]["stock"].as_f64().unwrap_or(item_amt), count: 1,
                 bulk_have: ex_amt, bulk_want: item_amt,
                 id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() },
                 icon: offer["item"]["icon"].as_str().or_else(|| offer["item"]["image"].as_str())
@@ -1248,14 +1248,15 @@ pub fn category_trade_id(item_class: &str) -> Option<&'static str> {
         "Bows" => "weapon.bow", "Claws" => "weapon.claw",
         "Daggers" => "weapon.dagger", "Rune Daggers" => "weapon.runedagger",
         "Sceptres" => "weapon.sceptre", "Staves" => "weapon.staff",
-        "Warstaves" => "weapon.warstaff", "Wands" => "weapon.wand",
+        "Warstaves" | "Quarterstaves" => "weapon.warstaff", "Wands" => "weapon.wand",
         "Crossbows" => "weapon.crossbow", "Spears" => "weapon.spear",
         "Flails" => "weapon.flail", "Talismans" => "weapon.talisman",
         "One Hand Axes" => "weapon.oneaxe", "One Hand Maces" => "weapon.onemace",
         "One Hand Swords" => "weapon.onesword", "Two Hand Axes" => "weapon.twoaxe",
         "Two Hand Maces" => "weapon.twomace", "Two Hand Swords" => "weapon.twosword",
         "Jewels" => "jewel", "Abyss Jewels" => "jewel.abyss",
-        "Flasks" => "flask", "Charms" => "flask.charm",
+        "Flasks" => "flask", "Life Flasks" => "flask.life",
+        "Mana Flasks" => "flask.mana", "Charms" => "flask.charm",
         "Waystones" => "map.waystone", "Tablets" | "Tablet" => "map.tablet",
         "Relics" => "sanctum.relic", "Shields" => "armour.shield",
         "Traps" => "weapon.trap",
@@ -1269,7 +1270,7 @@ pub fn category_trade_id(item_class: &str) -> Option<&'static str> {
 /// Display category like EE2 (Staves -> Staff).
 pub fn category_label(item_class: &str) -> String {
     match item_class.trim() {
-        "Staves" => "Staff".into(), "Warstaves" => "Warstaff".into(),
+        "Staves" => "Staff".into(), "Warstaves" | "Quarterstaves" => "Warstaff".into(),
         "Rings" => "Ring".into(), "Amulets" => "Amulet".into(),
         "Belts" => "Belt".into(), "Helmets" => "Helmet".into(),
         "Body Armours" => "Body Armour".into(), "Gloves" => "Gloves".into(),
@@ -1526,19 +1527,15 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         // ALL rare/magic by EE2 category (Leonardo 16:20): ring
         // exact Pearl Ring base zeroed Fate Nail, category
         // accessory.ring finds the market like staff did.
-        if item.rarity == "Magic" && !item.unidentified && !matches!(item.item_class.trim(), "Flasks" | "Charms") && !item.base.is_empty()
+        if item.rarity == "Magic" && !item.unidentified && !matches!(item.item_class.trim(), "Flasks" | "Life Flasks" | "Mana Flasks" | "Charms" | "Relics" | "Coins" | "Coin") && !item.base.is_empty()
             && !CLASSES.contains(&item.base.as_str()) {
             query["type"] = json!(trade_type_base(&item.base));
-        } else if matches!(item.item_class.trim(), "Flasks" | "Charms")
+        } else if matches!(item.item_class.trim(), "Flasks" | "Life Flasks" | "Mana Flasks" | "Charms" | "Relics" | "Coins" | "Coin")
             && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
             // Flask/charm like EE2: exact base type (Ultimate
             // Mana Flask, 2887 matched), category alone mixes
             // every life/mana flask and charm base.
             query["type"] = json!(trade_type_base(&item.base));
-            if let Some(cat) = category {
-                query["filters"]["type_filters"]["filters"]["category"] =
-                    json!({ "option": cat });
-            }
         } else if item.unidentified && !item.base.is_empty()
             && !CLASSES.contains(&item.base.as_str()) {
             // Exact base above wins; category would reopen the
@@ -1791,9 +1788,26 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // sockets>=2 matched 271). Base mode from a rare/magic
     // item keeps name + ilvl only, and an explicit user
     // socket edit always wins over the item count.
+    // More sockets than the class normally carries, or a
+    // corrupted item that can no longer change, searches
+    // its socket count; an ordinary count stays a chip.
+    let base_sockets = match item.item_class.trim() {
+        "Body Armours" | "Two Hand Axes" | "Two Hand Maces"
+        | "Two Hand Swords" | "Crossbows" | "Bows"
+        | "Quarterstaves" | "Warstaves" | "Staves"
+        | "Talismans" | "Traps" => 2,
+        "Helmets" | "Shields" | "Tower Shields" | "Crest Shields"
+        | "Targes" | "Gloves" | "Boots" | "One Hand Axes"
+        | "One Hand Maces" | "One Hand Swords" | "Claws"
+        | "Daggers" | "Rune Daggers" | "Foci" | "Spears"
+        | "Flails" | "Wands" | "Bucklers" | "Sceptres" => 1,
+        _ => 0,
+    };
     let socket_min = match item.socket_filter_min {
         Some(v) => v,
         None if item.rarity == "Normal" && item.sockets > 0 => Some(item.sockets),
+        None if item.sockets > base_sockets
+            || (item.corrupted && item.sockets > 0) => Some(item.sockets),
         None => None,
     };
     if let Some(min) = socket_min {
@@ -1939,6 +1953,18 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                     }
                 }
             }
+        }
+    }
+    // A grenade-only crossbow base is worth another price:
+    // a category crossbow search never mixes it in, unless
+    // the item itself is that base.
+    if query["filters"]["type_filters"]["filters"]["category"]["option"]
+        == "weapon.crossbow"
+        && !item.base.contains("Trarthan Cannon") {
+        if let Some(groups) = query["stats"].as_array_mut() {
+            groups.push(json!({ "type": "not", "filters": [
+                { "id": "implicit.stat_3663551379",
+                  "value": {}, "disabled": false }] }));
         }
     }
     (json!({ "query": query, "sort": { "price": "asc" } }), unmapped)
@@ -2118,7 +2144,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     }
     let id = v["id"].as_str().unwrap_or_default().to_string();
     let total = v["total"].as_u64().unwrap_or(0);
-    let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(FETCH_SAMPLE_IDS)
+    let ids: Vec<String> = v["result"].as_array().map(|a| a.iter().take(100)
         .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     crate::log::log(&format!("trade search http={status} total={total} result_ids={} unmapped={}",
         ids.len(), unmapped.len()));
@@ -2136,19 +2162,38 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!(
         "trade fetch sample={} of total={total} in chunks of {FETCH_MAX_IDS} path=/api/trade2/fetch/<ids>?query={}&realm=poe2", ids.len(), id));
     let t_fetch = std::time::Instant::now();
-    // One fetch of 10, EE2 style. No extra request.
-    let mut listings = Vec::new();
+    // First two pages together, then one page at a time
+    // while one seller fills the list (grouped rows under
+    // 10, or under 7 rows with at most 2 copies), up to
+    // 100 fetched. A failed extra page just ends it; the
+    // first pages failing is a real error.
+    let mut raw: Vec<Listing> = Vec::new();
     let mut skipped = 0usize;
     let mut fstatus = 200u16;
-    for chunk in ids.chunks(FETCH_MAX_IDS) {
+    let mut fetched = 0usize;
+    let first = ids.len().min(FETCH_SAMPLE_IDS);
+    for chunk in ids[..first].chunks(FETCH_MAX_IDS) {
         let TradeResponse { status, body: fv, retry_after_secs } = trade_get_json(&fetch_url(chunk, &id))?;
         fstatus = status;
         if !(200..300).contains(&status) {
             return Err(http_error_status(status, &fv, "fetch", retry_after_secs));
         }
         let (rows, skip) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
-        listings.extend(rows); skipped += skip;
+        raw.extend(rows); skipped += skip;
     }
+    fetched = first;
+    while need_more_pages(&group_listings(raw.clone()), fetched, ids.len()) {
+        let page = &ids[fetched..(fetched + FETCH_MAX_IDS).min(ids.len())];
+        let resp = trade_get_json(&fetch_url(page, &id));
+        let Ok(TradeResponse { status, body: fv, .. }) = resp else { break };
+        if !(200..300).contains(&status) { break; }
+        fstatus = status;
+        let (rows, skip) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
+        if rows.is_empty() { break; }
+        raw.extend(rows); skipped += skip;
+        fetched += FETCH_MAX_IDS;
+    }
+    let listings = group_listings(raw);
     crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={} sample_rows={}",
         t_fetch.elapsed().as_millis(), t0.elapsed().as_millis(), listings.len()));
     crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
@@ -2887,19 +2932,22 @@ mod waystone_currency_tests {
             ("Targes","armour.targe"),("Crest Shields","armour.crestshield"),("Shields","armour.shield"),
             ("Bows","weapon.bow"),("Claws","weapon.claw"),("Daggers","weapon.dagger"),
             ("Rune Daggers","weapon.runedagger"),("Sceptres","weapon.sceptre"),("Staves","weapon.staff"),
-            ("Warstaves","weapon.warstaff"),("Wands","weapon.wand"),("Crossbows","weapon.crossbow"),
+            ("Warstaves","weapon.warstaff"),("Quarterstaves","weapon.warstaff"),("Wands","weapon.wand"),("Crossbows","weapon.crossbow"),
             ("Spears","weapon.spear"),("Flails","weapon.flail"),("Talismans","weapon.talisman"),
             ("Traps","weapon.trap"),("One Hand Axes","weapon.oneaxe"),("One Hand Maces","weapon.onemace"),
             ("One Hand Swords","weapon.onesword"),("Two Hand Axes","weapon.twoaxe"),
             ("Two Hand Maces","weapon.twomace"),("Two Hand Swords","weapon.twosword"),
-            ("Jewels","jewel"),("Abyss Jewels","jewel.abyss"),("Flasks","flask"),
+            ("Jewels","jewel"),("Abyss Jewels","jewel.abyss"),("Flasks","flask"),("Life Flasks","flask.life"),("Mana Flasks","flask.mana"),
             ("Charms","flask.charm"),("Waystones","map.waystone"),("Tablets","map.tablet"),
             ("Relics","sanctum.relic"),("Wombgifts","currency"),("Skill Gems","gem.activegem"),
             ("Support Gems","gem.supportgem"),("Meta Gems","gem.metagem")] {
             assert_eq!(category_trade_id(class), Some(cat), "{class}");
             let it=parse_item(&format!("Item Class: {class}\nRarity: Rare\nX\nSome Base\n--------\nItem Level: 80"));
             let body=search_body(&it);
-            if class=="Tablets" {
+            if matches!(class,"Tablets"|"Flasks"|"Life Flasks"|"Mana Flasks"|"Charms"|"Relics") {
+                // Exact base type, never the category pool.
+                assert_eq!(body["query"]["type"],"Some Base","{class} {body}");
+            } else if class=="Tablets" {
                 // Tablet searches exact base type like EE2,
                 // never the map.tablet category pool.
                 assert_eq!(body["query"]["type"],"Some Base","{body}");
@@ -3380,7 +3428,7 @@ mod waystone_currency_tests {
         let (body,_)=search_body_with_stats(&shield,None);
         let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
         assert_eq!(eq["ar"]["min"],516.0,"{body}");
-        assert_eq!(eq["block"]["min"],26.0,"{body}");
+        assert!(eq["block"].is_null(), "block starts unchecked {body}");
         let bow=parse_item("Item Class: Bows\nRarity: Rare\nBramble Strike\nIronwood Shortbow\n--------\nPhysical Damage: 56-112 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.25\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 5) }\n43(35-44)% increased Physical Damage");
         let (body,_)=search_body_with_stats(&bow,None);
         let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
@@ -3404,6 +3452,13 @@ mod waystone_currency_tests {
             {"id":"rune","entries":[
                 {"id":"rune.cold","text":"Adds # to # Cold Damage","type":"augment"}]}]}));
         let mut dagger=parse_item("Item Class: Daggers\nRarity: Rare\nMiracle Fang\nCinquedea\n--------\nPhysical Damage: 15-45 (augmented)\nElemental Damage: 32-51 (fire), 1-70 (lightning) (augmented)\nCritical Hit Chance: 15.00%\nAttacks per Second: 1.75\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 5) }\nAdds 1 to 70 Lightning Damage\n{ Prefix Modifier (Tier: 5) }\nAdds 32 to 51 Fire Damage");
+        // Entry is Any: no NOT group until chips are picked.
+        let (body,_)=search_body_with_stats(&dagger,Some(&idx));
+        assert_eq!(body["query"]["stats"].as_array().unwrap().len(),1,
+            "entry Any carries no restriction {body}");
+        for pf in &mut dagger.property_filters {
+            if pf.key=="edps" { pf.elemental_any=false; }
+        }
         let (body,_)=search_body_with_stats(&dagger,Some(&idx));
         let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
         assert_eq!(eq["dps"]["min"],197.75,"{body}");
@@ -4458,7 +4513,7 @@ mod named_rates_tests {
         assert!(!base_item_applies(&it));
         let body = search_body(&it);
         assert_eq!(body["query"]["type"], "Ultimate Mana Flask");
-        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "flask");
+        assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(), "exact base only {body}");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "magic");
     }
 }

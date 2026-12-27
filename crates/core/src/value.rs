@@ -299,8 +299,24 @@ fn pseudo_score(item: &Item, pred: &dyn Fn(&Modifier) -> bool) -> f64 {
 pub fn apply_value_core_defaults(item: &mut Item) {
     if item.unidentified || item.rarity != "Rare"
         || !scored_class(item) {
-        item.pseudo_chaos_enabled = false;
-        item.pseudo_movement_enabled = false;
+        // No score table for this class: the starting
+        // pseudos stay checked at their exact totals and
+        // explicit mods stay off.
+        if let Some((total, _)) =
+            pseudo_resistance_for(&item.modifiers, &item.item_class) {
+            item.pseudo_resistance_min = Some(total);
+        }
+        if let Some((total, _)) = pseudo_life(&item.modifiers) {
+            item.pseudo_life_min = Some(total);
+        }
+        if let Some((total, _)) =
+            pseudo_chaos_resistance(&item.modifiers) {
+            item.pseudo_chaos_min = Some(total);
+        }
+        if let Some((total, _)) =
+            pseudo_movement_speed(&item.modifiers) {
+            item.pseudo_movement_min = Some(total);
+        }
         return;
     }
     // Exact pseudo mins, the total itself.
@@ -400,7 +416,17 @@ pub fn apply_value_core_defaults(item: &mut Item) {
                 .map(|(j, _)| j).collect();
             for j in competing {
                 item.modifiers[j].enabled = true;
-                item.modifiers[j].min = item.modifiers[j].value;
+                // Adds X to Y searches the average hit.
+                item.modifiers[j].min =
+                    if item.modifiers[j].name.starts_with("Adds ") {
+                        let nums: Vec<f64> = item.modifiers[j].name
+                            .split_whitespace()
+                            .filter_map(|w| w.parse::<f64>().ok())
+                            .collect();
+                        if nums.len() >= 2 {
+                            Some((nums[0] + nums[1]) / 2.0)
+                        } else { item.modifiers[j].value }
+                    } else { item.modifiers[j].value };
             }
         }
     }
@@ -444,6 +470,17 @@ mod tests {
     const F08: &str = "Item Class: Helmets\nRarity: Rare\nDire Crown\nCryptic Helm\n--------\nArmour: 400 (augmented)\nEvasion Rating: 364 (augmented)\n--------\nRequires: Level 70, 54 Str, 54 Dex\n--------\nSockets: S\n--------\nItem Level: 79\n--------\n{ Prefix Modifier \"Aggressor's\" (Tier: 2) — Life, Armour, Evasion }\n33(33-38)% increased Armour and Evasion\n{ Prefix Modifier \"Hero's\" (Tier: 2) — Armour, Evasion }\n80(80-91)% increased Armour and Evasion\n{ Prefix Modifier \"Stalwart\" (Tier: 2) — Life }\n+39(33-41) to maximum Life\n{ Suffix Modifier \"of Archaeology\" (Tier: 1) — Rarity }\n17(15-18)% increased Rarity of Items found\n{ Suffix Modifier \"of Magma\" (Tier: 2) — Elemental, Fire, Resistance }\n+40(36-40)% to Fire Resistance";
     const F09: &str = "Item Class: Belts\nRarity: Rare\nVictory Tether\nUtility Belt\n--------\nItem Level: 80\n--------\n{ Implicit Modifier — Charm }\nHas 2 Charm Slots (implicit)\n{ Prefix Modifier (Tier: 1) — Life }\n+150(130-160) to maximum Life\n{ Suffix Modifier (Tier: 1) — Rarity }\n18(16-20)% increased Rarity of Items found\n{ Suffix Modifier (Tier: 1) — Elemental, Fire, Resistance }\n+40(36-42)% to Fire Resistance\n{ Suffix Modifier (Tier: 2) — Damage, Caster }\n25(20-30)% increased Spell Damage during any Flask Effect";
     const F10: &str = "Item Class: Jewels\nRarity: Rare\nOblivion Essence\nSapphire\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Damage, Chaos }\n18(15-20)% increased Chaos Damage\n{ Prefix Modifier (Tier: 1) — Energy Shield }\n12(10-14)% increased maximum Energy Shield\n{ Suffix Modifier (Tier: 1) — Critical }\n+15(12-16)% to Critical Damage Bonus\n{ Suffix Modifier (Tier: 1) }\n15% increased Light Radius";
+
+    const F11: &str = "Item Class: Wands\nRarity: Rare\nFate Spire\nVolatile Wand\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Gem, Chaos, Caster }\n+4(4-4) to Level of all Chaos Spell Skills\n{ Prefix Modifier (Tier: 1) — Damage, Chaos }\n45(40-50)% increased Chaos Damage\n{ Suffix Modifier (Tier: 1) — Caster, Speed }\n28(25-30)% increased Cast Speed\n{ Suffix Modifier (Tier: 1) — Critical }\n+32(30-36)% to Critical Damage Bonus\n{ Suffix Modifier (Tier: 2) — Mana }\n+80(70-90) to maximum Mana";
+    const F12: &str = "Item Class: Sceptres\nRarity: Rare\nRune Call\nShrine Sceptre\n--------\nSpirit: 120 (augmented)\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Spirit }\n+45(40-50) to Spirit\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Fire }\n40(35-45)% increased Fire Damage\n{ Suffix Modifier (Tier: 1) — Caster, Speed }\n24(22-27)% increased Cast Speed\n{ Suffix Modifier (Tier: 1) — Elemental, Fire, Resistance }\n+38(36-42)% to Fire Resistance";
+    const F13: &str = "Item Class: Daggers\nRarity: Rare\nMiracle Fang\nVile Dagger\n--------\nPhysical Damage: 40-90 (augmented)\nElemental Damage: 30-70 (augmented)\nCritical Hit Chance: 8.50%\nAttacks per Second: 1.60\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Fire, Attack }\nAdds 30(25-35) to 70(60-80) Fire Damage\n{ Prefix Modifier (Tier: 1) — Damage, Physical, Attack }\n80(70-90)% increased Physical Damage\n{ Suffix Modifier (Tier: 1) — Critical, Attack }\n+35(30-38)% to Critical Damage Bonus\n{ Suffix Modifier (Tier: 1) — Attack, Speed }\n22(20-25)% increased Attack Speed";
+    const F14: &str = "Item Class: Shields\nRarity: Rare\nEagle Barrier\nTower Shield\n--------\nArmour: 500 (augmented)\nBlock chance: 26%\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Armour }\n90(80-100)% increased Armour\n{ Prefix Modifier (Tier: 1) — Life }\n+120(100-130) to maximum Life\n{ Suffix Modifier (Tier: 1) — Elemental, Lightning, Resistance }\n+40(36-42)% to Lightning Resistance\n{ Suffix Modifier (Tier: 1) — Chaos, Resistance }\n+30(28-35)% to Chaos Resistance";
+    const F15: &str = "Item Class: Foci\nRarity: Rare\nStorm Eye\nCrystal Focus\n--------\nEnergy Shield: 180 (augmented)\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Energy Shield }\n+70(60-80) to maximum Energy Shield\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Lightning }\n42(38-48)% increased Lightning Damage\n{ Suffix Modifier (Tier: 1) — Caster, Speed }\n26(23-28)% increased Cast Speed\n{ Suffix Modifier (Tier: 1) — Critical }\n+30(28-34)% to Critical Damage Bonus";
+    const F16: &str = "Item Class: Quivers\nRarity: Rare\nHavoc Shaft\nBroadhead Quiver\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Damage, Physical, Attack }\nAdds 12(10-15) to 28(24-32) Physical Damage\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Cold, Attack }\nGain 30(25-35)% of Damage as Extra Cold Damage\n{ Suffix Modifier (Tier: 1) — Critical, Attack }\n+32(30-36)% to Critical Damage Bonus\n{ Suffix Modifier (Tier: 1) — Attack, Speed }\n18(16-20)% increased Attack Speed";
+    const F17: &str = "Item Class: Crossbows\nRarity: Rare\nDoom Bolt\nSiege Crossbow\n--------\nPhysical Damage: 120-260 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.40\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Damage, Physical, Attack }\n110(100-120)% increased Physical Damage\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Lightning, Attack }\nAdds 20(15-25) to 90(80-100) Lightning Damage\n{ Suffix Modifier (Tier: 1) — Attack, Speed }\n20(18-23)% increased Attack Speed\n{ Suffix Modifier (Tier: 1) — Critical, Attack }\n+30(28-34)% to Critical Damage Bonus";
+    const F18: &str = "Item Class: Quarterstaves\nRarity: Rare\nGale Song\nSlicing Quarterstaff\n--------\nPhysical Damage: 90-200 (augmented)\nCritical Hit Chance: 6.00%\nAttacks per Second: 1.50\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Damage, Physical, Attack }\n100(90-110)% increased Physical Damage\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Cold, Attack }\nGain 35(30-40)% of Damage as Extra Cold Damage\n{ Suffix Modifier (Tier: 1) — Attack, Speed }\n24(22-27)% increased Attack Speed\n{ Suffix Modifier (Tier: 1) — Critical, Attack }\n+34(30-38)% to Critical Damage Bonus";
+    const F19: &str = "Item Class: One Hand Maces\nRarity: Rare\nRage Maul\nWar Mace\n--------\nPhysical Damage: 70-150 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.30\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Damage, Physical, Attack }\n95(85-105)% increased Physical Damage\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Fire, Attack }\nAdds 25(20-30) to 65(55-75) Fire Damage\n{ Suffix Modifier (Tier: 1) — Attack, Speed }\n20(18-23)% increased Attack Speed\n{ Suffix Modifier (Tier: 2) — Attribute }\n+25(21-27) to Strength";
+    const F20: &str = "Item Class: Spears\nRarity: Rare\nStorm Pike\nWar Spear\n--------\nPhysical Damage: 80-170 (augmented)\nCritical Hit Chance: 6.50%\nAttacks per Second: 1.60\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Damage, Physical, Attack }\n105(95-115)% increased Physical Damage\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Lightning, Attack }\nGain 38(33-43)% of Damage as Extra Lightning Damage\n{ Suffix Modifier (Tier: 1) — Critical, Attack }\n+36(32-40)% to Critical Damage Bonus\n{ Suffix Modifier (Tier: 1) — Attack, Speed }\n22(20-25)% increased Attack Speed";
 
     #[test]
     fn staff_ghoul_chant_matches_guia() {
@@ -540,5 +577,56 @@ mod tests {
         assert!(checked(&it).iter().any(|n| n.contains("Chaos Damage")));
         assert!(checked(&it).iter().any(|n| n.contains("Critical Damage")));
         assert!(pseudos(&it).is_empty(), "{:?}", pseudos(&it));
+    }
+
+    // Leonardo 2026-12-26, second ten: wand, sceptre,
+    // dagger, shield, focus, quiver, crossbow,
+    // quarterstaff, mace and spear, same entry set.
+    #[test]
+    fn second_ten_match_guia() {
+        let wand = entry(F11);
+        assert_eq!(checked(&wand).len(), 4, "{:?}", checked(&wand));
+        let sceptre = entry(F12);
+        assert_eq!(checked(&sceptre).len(), 1, "{:?}", checked(&sceptre));
+        assert!(checked(&sceptre)[0].contains("Fire Damage"));
+        assert_eq!(pseudos(&sceptre), ["ele"]);
+        let spirit = sceptre.property_filters.iter()
+            .find(|p| p.key == "spirit").unwrap();
+        assert!(spirit.enabled && spirit.min == Some(120.0), "{spirit:?}");
+        let dagger = entry(F13);
+        assert_eq!(checked(&dagger).len(), 1, "{:?}", checked(&dagger));
+        assert!(checked(&dagger)[0].contains("Critical Damage"));
+        let edps = dagger.property_filters.iter()
+            .find(|p| p.key == "edps").unwrap();
+        assert!(edps.elemental_any, "entry Any, no NOT group");
+        let shield = entry(F14);
+        assert!(checked(&shield).is_empty(), "{:?}", checked(&shield));
+        assert_eq!(pseudos(&shield), ["ele", "chaos", "life"]);
+        let block = shield.property_filters.iter()
+            .find(|p| p.key == "block").unwrap();
+        assert!(!block.enabled, "block starts unchecked");
+        let focus = entry(F15);
+        assert_eq!(checked(&focus).len(), 3, "{:?}", checked(&focus));
+        let quiver = entry(F16);
+        assert_eq!(checked(&quiver).len(), 4, "{:?}", checked(&quiver));
+        let flat = quiver.modifiers.iter()
+            .find(|m| m.name.starts_with("Adds ")).unwrap();
+        assert_eq!(flat.min, Some(20.0), "Adds min is the average hit");
+        let crossbow = entry(F17);
+        assert_eq!(checked(&crossbow).len(), 1, "{:?}", checked(&crossbow));
+        assert!(checked(&crossbow)[0].contains("Critical Damage"));
+        let quarter = entry(F18);
+        assert_eq!(checked(&quarter).len(), 2, "{:?}", checked(&quarter));
+        assert!(checked(&quarter).iter().any(|n| n.contains("Extra Cold")));
+        assert!(checked(&quarter).iter().any(|n| n.contains("Critical Damage")));
+        let pdps = quarter.property_filters.iter()
+            .find(|p| p.key == "pdps").unwrap();
+        assert!(pdps.enabled && pdps.min == Some(261.0), "{pdps:?}");
+        assert_eq!(crate::trade::category_trade_id("Quarterstaves"),
+            Some("weapon.warstaff"));
+        let mace = entry(F19);
+        assert!(checked(&mace).is_empty(), "{:?}", checked(&mace));
+        let spear = entry(F20);
+        assert_eq!(checked(&spear).len(), 2, "{:?}", checked(&spear));
     }
 }

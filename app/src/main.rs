@@ -4612,7 +4612,7 @@ impl App {
                 // height is exact (7 + 18 + 7), so scrolling
                 // never lays out off-screen listings.
                 .show_rows(ui, d::LISTING_PADDING_Y * 2.0 + d::LISTING_ICON_SIZE,
-                    state.listings.len(), |ui, range| {
+                    state.listings.len().min(20), |ui, range| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     for idx in range {
                         let l = &state.listings[idx];
@@ -4714,6 +4714,12 @@ impl App {
                 self.listing_money(ui, l);
                 // Own listing label: seller is the logged-in
                 // account, so it never reads as a buy target.
+                if l.count > 1 {
+                    ui.add_space(8.0);
+                    centered_label(ui, &format!("x{}", l.count),
+                        inter_bold(d::STATUS_LABEL_SIZE),
+                        col(d::STATUS_LABEL_COLOR), d::LISTING_ICON_SIZE);
+                }
                 if l.is_own(&self.settings.poe_account) {
                     ui.add_space(8.0);
                     centered_label(ui, "Yours", inter_bold(d::STATUS_LABEL_SIZE),
