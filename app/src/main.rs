@@ -3922,9 +3922,11 @@ impl App {
         // band always grows to fit them and the chips row
         // below never overlaps or clips them.
         let header_sub = if trade::is_wombgift(item) {
+            // Ilvl is a floor like EE2, never exact level:
+            // 79+ says listings at 80 belong (Leonardo).
             match item.item_level {
-                Some(il) => format!("Exact {} · Item Level {il}", item.name),
-                None => format!("Exact {}", item.name),
+                Some(il) => format!("Wombgift · Item Level {il}+"),
+                None => "Wombgift".into(),
             }
         } else { match item.item_level {
             Some(il) => format!("{} · Item Level {}", item.base, il),
@@ -3933,10 +3935,7 @@ impl App {
         let header_cat = {
             let cat = trade::category_label(&item.item_class);
             let mut parts = if trade::is_wombgift(item) {
-                vec![match item.item_level {
-                    Some(il) => format!("Item Level: {il}"),
-                    None => "Wombgift".into(),
-                }]
+                vec!["Category Wombgift".into()]
             } else if trade::is_tablet(item) {
                 vec![format!("Exact {} \u{b7} {}", item.base,
                     if item.twice_corrupted { "Twice Corrupted" }
@@ -4208,14 +4207,18 @@ impl App {
             }
             let mut header_labels: Vec<HeaderLabel> = Vec::new();
             if !item.rarity.is_empty() {
-                // Rarity label wears the same color as the
-                // item name (Leonardo screenshot: Magic name
-                // blue, Magic label still yellow).
+                // Real category chip: Wombgift clipboard
+                // rarity is Currency, category is Wombgift
+                // like EE2, never Currency (Leonardo).
                 header_labels.push(HeaderLabel::Chip(
-                    None, item.rarity.clone(),
+                    None, trade::header_category_chip(item),
                     col(d::rarity_name_color(&item.rarity))));
             }
-            if item.unidentified {
+            if !trade::header_state_chips_apply(item) {
+                // No identified/corrupted filter in the
+                // wombgift search, so no state chips lying
+                // about it.
+            } else if item.unidentified {
                 let v = match item.unidentified_tier {
                     Some(t) => format!("Unidentified Tier {t}"),
                     None => "Unidentified".into(),
@@ -4226,7 +4229,8 @@ impl App {
                 header_labels.push(HeaderLabel::Chip(
                     None, "Identified".into(), col(d::CHIP_COLOR)));
             }
-            if item.twice_corrupted {
+            if !trade::header_state_chips_apply(item) {
+            } else if item.twice_corrupted {
                 header_labels.push(HeaderLabel::Chip(
                     None, "Twice Corrupted".into(), col(d::CHIP_CORRUPT_COLOR)));
             } else if item.corrupted {

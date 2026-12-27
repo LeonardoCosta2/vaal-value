@@ -1336,7 +1336,9 @@ pub fn category_trade_id(item_class: &str) -> Option<&'static str> {
         "Traps" => "weapon.trap",
         "Skill Gems" => "gem.activegem", "Support Gems" => "gem.supportgem",
         "Meta Gems" => "gem.metagem", "Uncut Gems" => "gem.uncut",
-        "Augments" => "currency", "Wombgifts" => "currency", "Stackable Currency" => "currency",
+        // EE2 has no trade category for Wombgift, Augment or
+        // stackable currency: exact type or bulk exchange only,
+        // never category currency (Leonardo Signet Wombgift).
         _ => return None,
     })
 }
@@ -1352,8 +1354,33 @@ pub fn category_label(item_class: &str) -> String {
         "Sceptres" => "Sceptre".into(), "Bows" => "Bow".into(),
         "Crossbows" => "Crossbow".into(), "Spears" => "Spear".into(),
         "Waystones" => "Waystone".into(),
+        "Wombgifts" => "Wombgift".into(),
+        "Stackable Currency" => "Currency".into(),
         other => other.trim_end_matches('s').to_string(),
     }
+}
+
+/// First header chip: real category when clipboard rarity
+/// says Currency but the item is not currency. Wombgift is
+/// category Wombgift in EE2, never Currency. Other stackable
+/// classes keep their own category, true stackable currency
+/// stays Currency, gear keeps its rarity.
+pub fn header_category_chip(item: &Item) -> String {
+    if is_wombgift(item) { return "Wombgift".into(); }
+    if item.rarity.eq_ignore_ascii_case("Currency")
+        && !item.item_class.trim().is_empty() {
+        return category_label(&item.item_class);
+    }
+    item.rarity.clone()
+}
+
+/// Identified and corrupted state chips only when that state
+/// is a real search filter. Wombgift and other Currency
+/// rarity stackables send neither filter in EE2 or here, so
+/// the chips would lie about the search.
+pub fn header_state_chips_apply(item: &Item) -> bool {
+    !is_wombgift(item)
+        && !item.rarity.eq_ignore_ascii_case("Currency")
 }
 pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 }
 
@@ -2934,6 +2961,53 @@ mod waystone_currency_tests {
             .get("corrupted").is_none());
         assert!(!base_item_applies(&it));
         assert_eq!(base_item_target_rarity(&it), None);
+        // Category is Wombgift like EE2, never Currency,
+        // and no trade category id exists for it.
+        assert_eq!(header_category_chip(&it), "Wombgift");
+        assert_eq!(category_label(&it.item_class), "Wombgift");
+        assert_eq!(category_trade_id(&it.item_class), None);
+        assert!(!header_state_chips_apply(&it));
+        assert!(body["query"]["filters"]["misc_filters"]["filters"]
+            .get("identified").is_none());
+        // Signet photo fixture, ilvl floor 79.
+        let signet = parse_item("Item Class: Wombgifts\nRarity: Currency\nSignet Wombgift\n--------\nItem Level: 79");
+        assert_eq!(header_category_chip(&signet), "Wombgift");
+        assert_eq!(search_body(&signet)["query"]["filters"]
+            ["misc_filters"]["filters"]["ilvl"],
+            json!({"min": 79}), "floor only, no max");
+    }
+    #[test] fn header_chip_real_category_not_clipboard_currency() {
+        for (class, name, chip) in [
+            ("Wombgifts", "Signet Wombgift", "Wombgift"),
+            ("Augments", "Greater Iron Rune", "Augment"),
+            ("Essences", "Essence of Fire", "Essence"),
+            ("Omens", "Omen of Whittling", "Omen"),
+            ("Catalysts", "Flesh Catalyst", "Catalyst"),
+            ("Stackable Currency", "Divine Orb", "Currency"),
+        ] {
+            let it = parse_item(&format!(
+                "Item Class: {class}\nRarity: Currency\n{name}\n--------\nStack Size: 1/10"));
+            assert_eq!(header_category_chip(&it), chip, "{class}");
+            assert!(!header_state_chips_apply(&it), "{class}");
+        }
+        for class in ["Wombgifts", "Augments", "Stackable Currency"] {
+            assert_eq!(category_trade_id(class), None, "{class}");
+        }
+        // Gear, gem, flask, charm, waystone, tablet keep
+        // rarity chip and state chips.
+        for (class, rarity, base) in [
+            ("Rings", "Rare", "Gold Ring"),
+            ("Skill Gems", "Gem", "Spark"),
+            ("Flasks", "Magic", "Ultimate Mana Flask"),
+            ("Charms", "Magic", "Thawing Charm"),
+            ("Waystones", "Rare", "Waystone (Tier 15)"),
+            ("Tablets", "Rare", "Ritual Tablet"),
+        ] {
+            let it = parse_item(&format!(
+                "Item Class: {class}\nRarity: {rarity}\nX\n{base}\n--------\nItem Level: 80"));
+            assert_eq!(header_category_chip(&it), rarity, "{class}");
+            assert!(header_state_chips_apply(&it), "{class}");
+        }
     }
     #[test] fn godless_dictate_ritual_tablet_like_ee2() {
         // Leonardo screenshots: EE2 exact Ritual Tablet, Not
@@ -3185,7 +3259,7 @@ mod waystone_currency_tests {
             ("Two Hand Maces","weapon.twomace"),("Two Hand Swords","weapon.twosword"),
             ("Jewels","jewel"),("Abyss Jewels","jewel.abyss"),("Flasks","flask"),("Life Flasks","flask.life"),("Mana Flasks","flask.mana"),
             ("Charms","flask.charm"),("Waystones","map.waystone"),("Tablets","map.tablet"),
-            ("Relics","sanctum.relic"),("Wombgifts","currency"),("Skill Gems","gem.activegem"),
+            ("Relics","sanctum.relic"),("Skill Gems","gem.activegem"),
             ("Support Gems","gem.supportgem"),("Meta Gems","gem.metagem")] {
             assert_eq!(category_trade_id(class), Some(cat), "{class}");
             let it=parse_item(&format!("Item Class: {class}\nRarity: Rare\nX\nSome Base\n--------\nItem Level: 80"));
