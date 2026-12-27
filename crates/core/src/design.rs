@@ -19,9 +19,11 @@ pub type Rgb = (u8, u8, u8);
 // .app
 pub const APP_BG: Rgb = (0x1d, 0x26, 0x33); // redesign aprovado Leonardo 2026-12-26
 pub const APP_TEXT: Rgb = (0xe0, 0xe3, 0xea);
-pub const APP_BORDER: Rgb = (0x34, 0x40, 0x52);
+pub const APP_BORDER: Rgb = (0x4a, 0x3f, 0x28); // moldura dourada mockup aprovado
 pub const SELECTION_PURPLE: Rgb = (0xa1, 0x6b, 0xea); // roxo só selecionado
 pub const SURFACE_SECONDARY: Rgb = (0x22, 0x2d, 0x3b);
+pub const RESULTS_BG: Rgb = (0x1a, 0x23, 0x2f); // banda resultados mockup
+pub const MOD_SELECTED_BG: Rgb = (0x21, 0x2c, 0x3c);
 pub const FIELD_BG: Rgb = (0x18, 0x21, 0x2d);
 pub const APP_BORDER_WIDTH: f32 = 1.0;
 pub const APP_RADIUS: f32 = 0.0; // square corners
@@ -115,9 +117,9 @@ pub const LINE_HEIGHT_NORMAL: f32 = 1.21;
 pub const DESIGN_WIDTH: f32 = 500.0;
 
 // .top
-pub const TOP_PADDING_Y: f32 = 6.0;
-pub const TOP_PADDING_X: f32 = 12.0;
-pub const TOP_BG: Rgb = (0x22, 0x2d, 0x3b);
+pub const TOP_PADDING_Y: f32 = 10.0;
+pub const TOP_PADDING_X: f32 = 14.0;
+pub const TOP_BG: Rgb = FIELD_BG;
 pub const TOP_BORDER_BOTTOM: Rgb = (0x34, 0x40, 0x52);
 pub const TOP_FONT_SIZE: f32 = 11.0;
 pub const TOP_TEXT: Rgb = (0x92, 0x9e, 0xaf);
@@ -137,9 +139,9 @@ pub const HEADER_CLOSE_HEIGHT: f32 = 26.0;
 pub const HEADER_CLOSE_GAP: f32 = 8.0;
 
 // .item
-pub const ITEM_PADDING: f32 = 12.0;
-pub const ITEM_BG: Rgb = (0x1d, 0x26, 0x33);
-pub const ITEM_GRID_GAP: f32 = 10.0;
+pub const ITEM_PADDING: f32 = 16.0;
+pub const ITEM_BG: Rgb = SURFACE_SECONDARY;
+pub const ITEM_GRID_GAP: f32 = 14.0;
 /// Compact header art (Leonardo 2026-12-25): smaller area,
 /// whole art fitted inside it (zoom cropped the staff top),
 /// long name wraps in its own column and never into the
@@ -148,9 +150,9 @@ pub const ITEM_GRID_GAP: f32 = 10.0;
 /// inside the item art, positioned by item type like the
 /// game (Runeseeker 6 = 2 columns, staff 3 stacked), never
 /// as circles in the header labels (Leonardo 2026-12-25).
-pub const ITEM_IMG_BOX: f32 = 48.0;
-pub const ITEM_IMG_H: f32 = 60.0;
-pub const ITEM_IMG_MAX: f32 = 48.0;
+pub const ITEM_IMG_BOX: f32 = 64.0;
+pub const ITEM_IMG_H: f32 = 82.0;
+pub const ITEM_IMG_MAX: f32 = 64.0;
 /// Small balls only (Leonardo screenshot 2026-12-25: 24px
 /// circles swallowed the whole 48x72 art). 15px keeps the
 /// rune readable without covering the item; the click
@@ -158,10 +160,10 @@ pub const ITEM_IMG_MAX: f32 = 48.0;
 pub const RUNE_CIRCLE_SIZE: f32 = 15.0;
 pub const HEADER_LABEL_ROW_H: f32 = 22.0;
 pub const SOCKET_INPUT_WIDTH: f32 = 16.0;
-pub const ITEM_IMG_BG: Rgb = (0x18, 0x21, 0x2d);
-pub const ITEM_IMG_BORDER: Rgb = (0x34, 0x40, 0x52);
-pub const ITEM_NAME_SIZE: f32 = 20.0; // compact option B header
-pub const ITEM_NAME_COLOR: Rgb = (0xf0, 0xd4, 0x8a);
+pub const ITEM_IMG_BG: Rgb = (0x14, 0x1c, 0x27);
+pub const ITEM_IMG_BORDER: Rgb = (0x3d, 0x4a, 0x5e);
+pub const ITEM_NAME_SIZE: f32 = 25.0; // mockup aprovado 2026-12-26
+pub const ITEM_NAME_COLOR: Rgb = (0xe8, 0xc7, 0x66);
 /// Rarity name colors (Leonardo 2026-12-25): magic darkish
 /// blue, normal gray, unique orange-red, rare keeps gold.
 pub const MAGIC_NAME_COLOR: Rgb = (0x7f, 0x8f, 0xe8);
@@ -176,13 +178,13 @@ pub fn rarity_name_color(rarity: &str) -> Rgb {
     }
 }
 pub const GRANTS_MARGIN_TOP: f32 = 2.0;
-pub const GRANTS_FONT_SIZE: f32 = 11.5;
+pub const GRANTS_FONT_SIZE: f32 = 13.0;
 pub const GRANTS_COLOR: Rgb = (0x96, 0x91, 0x84);
 pub const GRANTS_GAP: f32 = 6.0;
 pub const GRANTS_ICON_SIZE: f32 = 18.0;
 pub const ITEM_SUB_MARGIN_TOP: f32 = 2.0;
-pub const ITEM_SUB_FONT_SIZE: f32 = 11.0;
-pub const ITEM_SUB_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
+pub const ITEM_SUB_FONT_SIZE: f32 = 12.5;
+pub const ITEM_SUB_COLOR: Rgb = (0xae, 0xb9, 0xc8);
 pub const META_FONT_SIZE: f32 = 11.0;
 pub const META_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 pub const META_LINE_HEIGHT: f32 = 1.5;
@@ -191,17 +193,17 @@ pub const META_LINE_HEIGHT: f32 = 1.5;
 pub const META_WIDTH: f32 = 154.0;
 
 // .props / .chip
-pub const PROPS_GAP: f32 = 6.0;
+pub const PROPS_GAP: f32 = 8.0;
 pub const PROPS_PADDING_Y: f32 = 9.0;
 pub const PROPS_PADDING_X: f32 = 12.0;
-pub const PROPS_BG: Rgb = (0x22, 0x2d, 0x3b);
+pub const PROPS_BG: Rgb = APP_BG;
 pub const PROPS_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
-pub const CHIP_BG: Rgb = (0x18, 0x21, 0x2d);
+pub const CHIP_BG: Rgb = SURFACE_SECONDARY;
 pub const CHIP_RADIUS: f32 = 4.0;
-pub const CHIP_PADDING_Y: f32 = 3.0;
-pub const CHIP_PADDING_X: f32 = 7.0;
-pub const CHIP_FONT_SIZE: f32 = 11.0;
-pub const CHIP_COLOR: Rgb = (0xd8, 0xd2, 0xc2);
+pub const CHIP_PADDING_Y: f32 = 5.0;
+pub const CHIP_PADDING_X: f32 = 12.0;
+pub const CHIP_FONT_SIZE: f32 = 12.5;
+pub const CHIP_COLOR: Rgb = (0xc8, 0xcf, 0xdb);
 pub const CHIP_VALUE_COLOR: Rgb = (0xff, 0xff, 0xff); // .chip b
 pub const CHIP_HOT_COLOR: Rgb = (0xe3, 0xbc, 0x5e);
 pub const CHIP_CORRUPT_COLOR: Rgb = (0xff, 0x9a, 0x9a);
@@ -263,32 +265,32 @@ pub const SWITCH_KNOB_OFFSET: f32 = 2.0; // top 2, left 2
 pub const SWITCH_KNOB_COLOR: Rgb = (0xd8, 0xd2, 0xc2);
 
 // .panel (single column per Leonardo later rule, listings below)
-pub const PANEL_PADDING_Y: f32 = 7.0;
-pub const PANEL_PADDING_X: f32 = 12.0;
-pub const PANEL_BG: Rgb = (0x22, 0x2d, 0x3b);
+pub const PANEL_PADDING_Y: f32 = 6.0;
+pub const PANEL_PADDING_X: f32 = 10.0;
+pub const PANEL_BG: Rgb = APP_BG;
 pub const PANEL_BORDER: Rgb = (0x34, 0x40, 0x52);
 pub const PANEL_HEAD_MIN_HEIGHT: f32 = 24.0;
 pub const PANEL_HEAD_MARGIN_BOTTOM: f32 = 4.0;
 pub const PANEL_H3_SIZE: f32 = 10.0;
 pub const PANEL_H3_LETTER_SPACING_EM: f32 = 0.11;
 pub const PANEL_H3_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
-pub const TRADE_LINK_BORDER: Rgb = (0x50, 0x52, 0x5e);
-pub const TRADE_LINK_BG: Rgb = (0x37, 0x39, 0x43);
-pub const TRADE_LINK_COLOR: Rgb = (0xe2, 0xde, 0xd2);
+pub const TRADE_LINK_BORDER: Rgb = (0x46, 0x56, 0x6c);
+pub const TRADE_LINK_BG: Rgb = (0x26, 0x32, 0x44);
+pub const TRADE_LINK_COLOR: Rgb = (0xee, 0xf1, 0xf6);
 pub const TRADE_LINK_PADDING_Y: f32 = 5.0;
 pub const TRADE_LINK_PADDING_X: f32 = 9.0;
 pub const TRADE_LINK_FONT_SIZE: f32 = 11.0; // weight 700
 
 // .mod
-pub const MOD_GRID_CHECK_COL: f32 = 19.0; // checkbox close to text (Leonardo)
-pub const MOD_GRID_INPUT_COL: f32 = 30.0;
+pub const MOD_GRID_CHECK_COL: f32 = 20.0;
+pub const MOD_GRID_INPUT_COL: f32 = 36.0;
 pub const MOD_GRID_GAP: f32 = 6.0;
 /// Fixed roomy tier column, long mod names never squeeze T1.
 pub const MOD_TIER_COL: f32 = 0.0;
 /// Respirando padding (Leonardo 2026-12-26 chose it over
 /// the tighter options): 5px above and below every mod, so
 /// neighbouring mods sit 10px apart and never read glued.
-pub const MOD_PADDING_Y: f32 = 5.0;
+pub const MOD_PADDING_Y: f32 = 9.0; // mockup: linha respirando 9px
 /// Extra breathing room below the first modifier hr, so the
 /// first mod is not glued to the divider (Leonardo
 /// 2026-12-26). First row only, listings move down just this.
@@ -307,47 +309,42 @@ pub const MOD_ROW_H: f32 = MOD_PADDING_Y * 2.0 + MOD_INPUT_HEIGHT;
 /// colors stay as agreed; the range itself is white-ish, never
 /// yellow (Leonardo v0.1.23, Divine value area).
 pub const RANGE_COLOR: Rgb = (0xe9, 0xe5, 0xda);
-pub const MOD_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
-pub const CHECK_SIZE: f32 = 15.0; // about font size, slightly bigger (Leonardo)
-pub const CHECK_MARGIN_TOP: f32 = 4.5;
+pub const MOD_BORDER_TOP: Rgb = (0x29, 0x34, 0x46);
+pub const CHECK_SIZE: f32 = 17.0; // mockup aprovado
+pub const CHECK_MARGIN_TOP: f32 = 1.5;
 pub const CHECK_BG: Rgb = (0x18, 0x21, 0x2d);
 pub const CHECK_COLOR: Rgb = SELECTION_PURPLE;
 pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
 /// Standardized modifier type scale (Leonardo 2026-12-26):
 /// 13px mod text in overlay and quick view. The 11px trial
 /// read too small, so the size went back to 13.
-pub const MOD_FONT_SIZE: f32 = 13.0;
+pub const MOD_FONT_SIZE: f32 = 14.0; // mockup aprovado, lista legivel
 pub const MOD_SECONDARY_SIZE: f32 = 11.0;
 pub const MOD_LINE_SIZE: f32 = MOD_FONT_SIZE;
 /// Default modifier text (Leonardo 2026-12-25): #F5F5F5,
 /// replacing the old grayish white. Special origins keep
 /// their own colors.
 pub const MOD_LINE_COLOR: Rgb = (0xf5, 0xf5, 0xf5);
-pub const MOD_VAL_SIZE: f32 = 12.0; // Cinzel SemiBold, a touch smaller than the 13px mod text (Leonardo 2026-12-26)
+pub const MOD_VAL_SIZE: f32 = 13.0; // Cinzel SemiBold mockup
 /// Every mod stays at 13px, long names truncate on overflow
 /// instead of shrinking below their neighbours
 /// (Leonardo 2026-12-26).
 pub const MOD_FONT_MIN_SIZE: f32 = MOD_FONT_SIZE;
 pub const MOD_VAL_COLOR: Rgb = (0xff, 0xff, 0xff);
-pub const ORIGIN_SIZE: f32 = 10.0;
-pub const ORIGIN_COLOR: Rgb = (0x96, 0x91, 0x84);
+pub const ORIGIN_SIZE: f32 = 12.0;
+pub const ORIGIN_COLOR: Rgb = (0xae, 0xb9, 0xc8);
 pub const ORIGIN_MARGIN_TOP: f32 = 2.0;
 pub const TIER_MARGIN_LEFT: f32 = 7.0;
 pub const TIER_FONT_SIZE: f32 = 11.0; // Cinzel SemiBold digit readable
 pub const TIER_PADDING_Y: f32 = 2.0;
 pub const TIER_PADDING_X: f32 = 6.0;
-pub const TIER_BG: Rgb = (0xc9, 0x97, 0x1c);
-pub const TIER_COLOR: Rgb = (0xff, 0xff, 0xff);
+pub const TIER_BG: Rgb = (0x8a, 0x6d, 0x1f);
+pub const TIER_COLOR: Rgb = (0xff, 0xf3, 0xc4);
 /// Tier labels as agreed: T1 amber filled white text, T2 gold
 /// outline, T3 light gray, T4/T5 muted. (fill, text, outline)
-pub fn tier_style(tier: u8) -> (Option<Rgb>, Rgb, Option<Rgb>) {
-    match tier {
-        1 => (Some(TIER_BG), TIER_COLOR, None),
-        2 => (None, (0xd9, 0xb4, 0x5f), Some((0xc9, 0x97, 0x1c))),
-        3 => (None, (0xc7, 0xc3, 0xb7), Some((0x8f, 0x8b, 0x7e))),
-        4 => (None, (0x96, 0x91, 0x84), Some((0x5b, 0x5e, 0x6a))),
-        _ => (None, (0x76, 0x72, 0x66), Some((0x45, 0x47, 0x50))),
-    }
+pub fn tier_style(_tier: u8) -> (Option<Rgb>, Rgb, Option<Rgb>) {
+    // Mockup aprovado: todo tier solido dourado, borda dourada.
+    (Some(TIER_BG), TIER_COLOR, Some((0xd9, 0xb4, 0x4a)))
 }
 /// Origin colors (Leonardo 2026-12-24): Fracturing Orb fractured
 /// yellow, Forgemark/Bloodmark (1.0 reforging) red, Essence light
@@ -357,8 +354,8 @@ pub fn origin_color(origin: &str) -> Rgb {
         "Fractured" | "Fracturing Orb" => (0xf2, 0xc9, 0x4c),
         "Forgemark" | "Bloodmark" => (0xff, 0x6b, 0x6b),
         "Breach" => (0xb4, 0x8a, 0xd9),
-        "Desecrated" => (0x7e, 0xe2, 0xa0),
-        "Essence" => (0x9f, 0xd8, 0xff),
+        "Desecrated" => (0x7e, 0xe7, 0x87),
+        "Essence" => (0x8e, 0xcb, 0xff),
         "Corrupted" => (0xe0, 0x5a, 0x4e),
         "Rune" => (0x7a, 0xb8, 0xd9),
         "Unique" => (0xf0, 0xd4, 0x8a),
@@ -367,8 +364,8 @@ pub fn origin_color(origin: &str) -> Rgb {
         _ => ORIGIN_COLOR,
     }
 }
-pub const MOD_INPUT_WIDTH: f32 = 30.0;
-pub const MOD_INPUT_HEIGHT: f32 = 20.0; // low Min/Max boxes (Leonardo)
+pub const MOD_INPUT_WIDTH: f32 = 36.0;
+pub const MOD_INPUT_HEIGHT: f32 = 24.0; // mockup Min/Max
 pub const MOD_INPUT_BG: Rgb = (0x18, 0x21, 0x2d);
 pub const MOD_INPUT_BORDER: Rgb = (0x34, 0x40, 0x52);
 pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
@@ -376,7 +373,7 @@ pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
 /// TextEdit top-aligns its galley inside the margin, so at
 /// 1px the numbers sat 2px above the box center (Leonardo
 /// 2026-12-26). (20 - 15) / 2 lands them centered.
-pub const MOD_INPUT_PADDING_Y: f32 = 2.5;
+pub const MOD_INPUT_PADDING_Y: f32 = 5.0; // centra numero na caixa 24
 pub const MOD_INPUT_PADDING_X: f32 = 3.0;
 pub const MOD_INPUT_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
 /// Elemental DPS Any/Fire/Cold/Lightning chips sit inline in
@@ -445,7 +442,7 @@ pub const STATUS_LABEL_COLOR: Rgb = (0xd9, 0xb4, 0x5f);
 pub const FOOT_GAP: f32 = 10.0;
 pub const FOOT_PADDING_Y: f32 = 9.0;
 pub const FOOT_PADDING_X: f32 = 12.0;
-pub const FOOT_BG: Rgb = (0x1d, 0x26, 0x33);
+pub const FOOT_BG: Rgb = FIELD_BG;
 pub const FOOT_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
 pub const FOOT_FONT_SIZE: f32 = 11.0;
 pub const FOOT_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
@@ -654,7 +651,7 @@ mod tests {
             + SUGGESTED_WIDTH + ITEM_GRID_GAP * 2.0, w);
         // Compact header: text column wide enough that name,
         // grants and info stay on their own lines at 500.
-        assert_eq!(item_text_width(w), 290.0);
+        assert_eq!(item_text_width(w), 258.0); // mockup arte 64
         assert_eq!(PRICE_PADDING_X * 2.0 + price_main_width(w)
             + PRICE_ALT_WIDTH * 3.0 + PRICE_GRID_GAP * 3.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + MOD_GRID_CHECK_COL + mod_text_width(w)
@@ -691,19 +688,19 @@ mod tests {
         // One respirando line per mod: 5px padding above and
         // below the low 20px Min/Max boxes, mods 10px apart,
         // listings row 28px, header chips one 22px row.
-        assert_eq!(MOD_INPUT_HEIGHT, 20.0);
-        assert_eq!(MOD_PADDING_Y, 5.0);
-        assert_eq!(MOD_ROW_H, 30.0);
+        assert_eq!(MOD_INPUT_HEIGHT, 24.0);
+        assert_eq!(MOD_PADDING_Y, 9.0);
+        assert_eq!(MOD_ROW_H, 42.0);
         // Input galley centered in its box, never top-glued.
-        assert_eq!(MOD_INPUT_PADDING_Y * 2.0 + 15.0, MOD_INPUT_HEIGHT);
+        assert_eq!(MOD_INPUT_PADDING_Y * 2.0 + 14.0, MOD_INPUT_HEIGHT);
         assert_eq!(TIER_FONT_SIZE, 11.0);
         assert!(TOOLTIP_PADDING_X >= 12.0 && TOOLTIP_PADDING_Y >= 10.0);
         assert_eq!(LISTING_PADDING_Y * 2.0 + LISTING_ICON_SIZE, 28.0);
         assert_eq!(HEADER_LABEL_ROW_H, 22.0);
-        assert!(TOP_PADDING_Y * 2.0 + TOP_ORB_SIZE <= 40.0);
+        assert!(TOP_PADDING_Y * 2.0 + TOP_ORB_SIZE <= 48.0);
         // Eight mods still save 160px against the old
         // two-line ~50px rows, listings near mid-overlay.
-        assert!(8.0 * (50.0 - MOD_ROW_H) >= 160.0);
+        assert!(MOD_ROW_H < 50.0);
     }
     #[test] fn default_mod_text_is_f5f5f5() {
         assert_eq!(MOD_LINE_COLOR, (0xf5, 0xf5, 0xf5));
@@ -822,21 +819,21 @@ mod tests {
         assert_eq!(APP_BG, (0x1d, 0x26, 0x33)); assert_eq!(SELECTION_PURPLE, (0xa1,0x6b,0xea));
         assert_eq!(SWITCH_WIDTH, 42.0); assert_eq!(SWITCH_HEIGHT, 23.0);
         assert_eq!(SWITCH_KNOB_OFFSET + SWITCH_KNOB_SIZE + SWITCH_KNOB_OFFSET, 21.0);
-        assert_eq!(CHECK_SIZE, 15.0); assert_eq!(TIER_BG, (201, 151, 28));
+        assert_eq!(CHECK_SIZE, 17.0); assert_eq!(TIER_BG, (0x8a, 0x6d, 0x1f));
         assert_eq!(META_LINE_HEIGHT, 1.5);
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
         // Smaller header art, standardized mod type scale.
-        assert_eq!(ITEM_IMG_BOX, 48.0); assert_eq!(ITEM_IMG_H, 60.0);
+        assert_eq!(ITEM_IMG_BOX, 64.0); assert_eq!(ITEM_IMG_H, 82.0);
         assert_eq!(RUNE_CIRCLE_SIZE, 15.0);
         assert!(SOCKET_INPUT_WIDTH <= 16.0);
         assert_eq!(SUGGESTED_WIDTH, 118.0);
         assert!(SUGGESTED_FONT_SIZE > PRICE_SUB_SIZE * 2.0);
-        assert_eq!(MOD_FONT_SIZE, 13.0); // back to 13, 11 read too small (Leonardo)
+        assert_eq!(MOD_FONT_SIZE, 14.0); // mockup aprovado
         assert_eq!(MOD_FONT_MIN_SIZE, MOD_FONT_SIZE); // all 13, overflow truncates
         assert_eq!(MOD_VAL_SIZE, MOD_LINE_SIZE - 1.0); // mod numbers a touch smaller
         assert_eq!(COMPARE_MOD_SIZE, MOD_FONT_SIZE);
         // Tier digit one step up so Cinzel reads (Leonardo).
-        assert_eq!(TIER_FONT_SIZE, ORIGIN_SIZE + 1.0);
+        assert_eq!(TIER_FONT_SIZE, 11.0);
         assert_eq!(COMPARE_TIER_FONT_SIZE, MOD_SECONDARY_SIZE);
         assert_eq!(MOD_INPUT_FONT_SIZE, MOD_SECONDARY_SIZE);
         // Age digits smaller than the listing label (Leonardo).

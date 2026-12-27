@@ -51,14 +51,14 @@ enum UpdateEvent {
 }
 // Colors come from vaal_core::design, extracted from the approved
 // reference HTML. These aliases are only for settings and chrome.
-const BG: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x27, 0x36);
+const BG: egui::Color32 = egui::Color32::from_rgb(0x1d, 0x26, 0x33);
 const SIDEBAR: egui::Color32 = egui::Color32::from_rgb(0x18, 0x20, 0x2f);
 const CARD: egui::Color32 = egui::Color32::from_rgb(0x26, 0x33, 0x4a);
 const INPUT_BG: egui::Color32 = egui::Color32::from_rgb(0x14, 0x1c, 0x29);
 const SOFT_GOLD: egui::Color32 = egui::Color32::from_rgb(0xd8, 0xb4, 0x5a);
 const SETTINGS_BORDER: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x4a, 0x66);
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
-const BORDER: egui::Color32 = egui::Color32::from_rgb(85, 81, 69);
+const BORDER: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x3f, 0x28); // moldura mockup
 const OVERLAY_SIZE: [f32; 2] = [500.0, 1100.0]; // slightly wider, long mods fit one line (Leonardo 2026-12-26)
 const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
 // Wide enough that the ready line never wraps/clips
@@ -2666,7 +2666,7 @@ impl App {
         // Wiki/PoEDB/Why fixed at the bottom with padding, never
         // glued to the edge and never scrolling away; the old
         // hotkey footer text under them is gone (Leonardo).
-        let bottom_h = 46.0; // compact option B bottom bar
+        let bottom_h = 52.0; // mockup footer band
         let body_h = (ui.available_height() - bottom_h).max(120.0);
         // No scrollbar on the overlay itself (Leonardo): header,
         // item, mods and bottom bar stay fixed; only the price
@@ -2699,7 +2699,7 @@ impl App {
         } else {
             &["Wiki", "PoEDB", "Craft of Exile", "Why this price?"]
         };
-        band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, 8.0,
+        band(ui, col(d::FOOT_BG), 12.0, 11.0,
              Some(col(d::PANEL_BORDER)), |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             let bw = (total - d::PANEL_PADDING_X * 2.0
@@ -2710,7 +2710,8 @@ impl App {
                     if i > 0 { ui.add_space(8.0); }
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 30.0), egui::Sense::click());
                     let resp = pointer(resp);
-                    ui.painter().rect_filled(rect, d::BUTTON_RADIUS, egui::Color32::from_rgb(0x3a,0x4a,0x63));
+                    ui.painter().rect_filled(rect, d::BUTTON_RADIUS, col(d::SURFACE_SECONDARY));
+                    ui.painter().rect_stroke(rect, d::BUTTON_RADIUS, egui::Stroke::new(1.0_f32, col(d::PANEL_BORDER)));
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
                         inter(if labels.len() > 3 { 12.0 } else { 13.0 }),
                         egui::Color32::WHITE);
@@ -3247,7 +3248,7 @@ impl App {
                     + if search_visible {
                         8.0 + trade_link_width("Search")
                     } else { 0.0 };
-                cell(ui, total - d::PANEL_PADDING_X * 2.0 - buttons_w,
+                cell(ui, total - 32.0 - buttons_w,
                     d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if state.listings.is_empty() && !state.checking {
@@ -3614,7 +3615,7 @@ impl App {
                 shown += 1;
             }
         }
-        band(ui, col(d::ITEM_BG), d::ITEM_PADDING, 8.0, None, |ui| {
+        band(ui, col(d::ITEM_BG), d::ITEM_PADDING, 13.0, None, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 // Compact option B header art, centered in the row.
@@ -3626,9 +3627,13 @@ impl App {
                 // tall art like a staff (Leonardo screenshot).
                 let rect = egui::Rect::from_center_size(cell_rect.center(),
                     egui::vec2(d::ITEM_IMG_BOX, d::ITEM_IMG_H));
-                ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
+                ui.painter().rect_filled(rect, 5.0, col(d::ITEM_IMG_BG));
+                ui.painter().rect_stroke(rect, 5.0,
+                    egui::Stroke::new(1.0_f32, col(d::ITEM_IMG_BORDER)));
+                ui.painter().rect_stroke(rect.shrink(3.0), 4.0,
+                    egui::Stroke::new(1.0_f32, col(d::APP_BG)));
                 if let Some((_, tex)) = &self.item_tex {
-                    draw_image_fit(ui, rect.shrink(2.0), tex);
+                    draw_image_fit(ui, rect.shrink(5.0), tex);
                 }
                 // Rune circles over the art, inside its
                 // field, positioned by item type (core
@@ -4090,16 +4095,19 @@ impl App {
                     // its own segment. One dark track, equal
                     // segments, selected soft gold with dark text.
                     let (track, _) = ui.allocate_exact_size(
-                        egui::vec2(220.0, 28.0), egui::Sense::hover());
-                    ui.painter().rect_filled(track, 6.0,
-                        egui::Color32::from_rgb(0x1b, 0x22, 0x30));
+                        egui::vec2(220.0, 34.0), egui::Sense::hover());
+                    ui.painter().hline(
+                        egui::Rangef::new(track.min.x - d::PANEL_PADDING_X,
+                            track.min.x - d::PANEL_PADDING_X + total),
+                        track.max.y - 0.5,
+                        egui::Stroke::new(1.0_f32, col(d::PANEL_BORDER)));
                     for (i, (label, base_tab)) in [("Pseudo", false),
                         ("Base item", true)].into_iter().enumerate() {
                         let selected = item_edit.base_item_enabled == base_tab;
                         let rect = egui::Rect::from_min_size(
-                            egui::pos2(track.min.x + 4.0 + i as f32 * 106.0,
-                                track.min.y + 3.0),
-                            egui::vec2(106.0, 22.0));
+                            egui::pos2(track.min.x + 6.0 + i as f32 * 96.0,
+                                track.min.y),
+                            egui::vec2(84.0, 34.0));
                         let resp = ui.interact(rect,
                             ui.id().with(("pseudo-base-segment", label)),
                             egui::Sense::click());
@@ -4107,20 +4115,15 @@ impl App {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         if selected {
-                            ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
-                                col(d::SURFACE_SECONDARY));
                             ui.painter().line_segment(
-                                [egui::pos2(rect.min.x + 6.0, rect.max.y - 1.5),
-                                 egui::pos2(rect.max.x - 6.0, rect.max.y - 1.5)],
+                                [egui::pos2(rect.min.x, rect.max.y - 1.0),
+                                 egui::pos2(rect.max.x, rect.max.y - 1.0)],
                                 egui::Stroke::new(2.0_f32, col(d::SELECTION_PURPLE)));
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
-                                egui::Color32::from_rgb(0x2a, 0x35, 0x48));
                         }
                         ui.painter().text(rect.center(),
                             egui::Align2::CENTER_CENTER, label,
-                            inter_bold(11.0),
-                            if selected { col(d::APP_TEXT) }
+                            inter_bold(13.5),
+                            if selected { egui::Color32::WHITE }
                             else { col(d::TOP_TEXT) });
                         if resp.clicked() && !selected {
                             if base_tab {
@@ -4539,9 +4542,9 @@ impl App {
         if !search_visible { self.search_hover.reset(); }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
         let mut hovered_eye: Option<(Listing, egui::Rect, bool)> = None;
-        band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y,
+        band(ui, col(d::RESULTS_BG), 16.0, 12.0,
              Some(col(d::PANEL_BORDER)), |ui| {
-            ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+            ui.set_width(total - 32.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let buttons_w = trade_link_width("Trade")
@@ -5883,7 +5886,12 @@ fn chip_width(ui: &egui::Ui, label: Option<&str>, value: &str, color: egui::Colo
         + d::CHIP_PADDING_X * 2.0 + 4.0
 }
 fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color32) {
-    egui::Frame::none().fill(col(d::CHIP_BG)).rounding(d::CHIP_RADIUS)
+    let rarity = matches!(value, "Rare" | "Magic" | "Unique" | "Normal");
+    let mut frame = egui::Frame::none().fill(col(d::CHIP_BG)).rounding(d::CHIP_RADIUS)
+        .stroke(egui::Stroke::new(1.0_f32,
+            if rarity { col(d::SELECTION_PURPLE) } else { col(d::PANEL_BORDER) }));
+    if rarity { frame = frame.fill(col(d::SURFACE_SECONDARY)); }
+    let resp = frame
         .inner_margin(egui::Margin::symmetric(d::CHIP_PADDING_X, d::CHIP_PADDING_Y))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -5893,10 +5901,17 @@ fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color3
                     ui.label(txt(label, d::CHIP_FONT_SIZE, color));
                     ui.label(bold(value, d::CHIP_FONT_SIZE, col(d::CHIP_VALUE_COLOR)));
                 } else {
-                    ui.label(txt(value, d::CHIP_FONT_SIZE, color));
+                    ui.label(txt(value, d::CHIP_FONT_SIZE,
+                        if rarity { egui::Color32::WHITE } else { color }));
                 }
             });
-        });
+        }).response;
+    if rarity {
+        ui.painter().line_segment(
+            [egui::pos2(resp.rect.min.x + 2.0, resp.rect.max.y - 1.5),
+             egui::pos2(resp.rect.max.x - 2.0, resp.rect.max.y - 1.5)],
+            egui::Stroke::new(2.0_f32, col(d::SELECTION_PURPLE)));
+    }
 }
 /// .switch exactly: 42x23, radius 999, bg #454750, border #5b5e6a,
 /// knob 17 #d8d2c2 at 2,2 off, mirrored on. Same colors both
@@ -5941,12 +5956,14 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     let toggled = pressed_down(ui, &resp);
     if toggled { *enabled = !*enabled; }
     // Square box, never round (Leonardo).
-    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1b,0x22,0x30));
-    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.5_f32,
-        if *enabled { col(d::SELECTION_PURPLE) } else { egui::Color32::from_rgb(0x6f,0x81,0x99) }));
+    ui.painter().rect_filled(rect, 3.0,
+        if *enabled { egui::Color32::from_rgb(0x2a,0x21,0x40) }
+        else { col(d::FIELD_BG) });
+    ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0_f32,
+        if *enabled { col(d::SELECTION_PURPLE) } else { egui::Color32::from_rgb(0x4b,0x5a,0x70) }));
     if *enabled {
         // Lucide check path M20 6 9 17l-5-5 scaled into 21px box.
-        let stroke = egui::Stroke::new(1.9_f32, col(d::SELECTION_PURPLE));
+        let stroke = egui::Stroke::new(1.9_f32, egui::Color32::from_rgb(0xc7,0x9b,0xff));
         let p = |x: f32, y: f32| egui::pos2(rect.center().x + (x - 12.0) / 24.0 * d::CHECK_SIZE * 0.62, rect.center().y + (y - 12.0) / 24.0 * d::CHECK_SIZE * 0.62);
         ui.painter().line_segment([p(20.0,6.0), p(9.0,17.0)], stroke);
         ui.painter().line_segment([p(9.0,17.0), p(4.0,12.0)], stroke);
@@ -6491,6 +6508,16 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
            extra_top: f32)
            -> bool {
     let mut elemental_clicked = false;
+    if m.enabled {
+        let top = ui.cursor().top();
+        let left = ui.cursor().left() - 6.0;
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(left, top),
+            egui::vec2(total - d::PANEL_PADDING_X * 2.0 + 12.0,
+                d::MOD_ROW_H + extra_top));
+        ui.painter().rect_filled(row_rect, 0.0,
+            egui::Color32::from_rgb(0x21, 0x2c, 0x3c));
+    }
     ui.add_space(d::MOD_PADDING_Y);
     // The hr sits at the row top; extra_top (first row only)
     // pushes the mod content below it without moving the hr.
@@ -6595,7 +6622,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         } else { 0.0 };
         let name_avail = (text_w - tier_reserve - origin_w
             - grants_icon_w - elemental_w).max(40.0);
-        // All mods at 13px, a long name truncates on
+        // All mods at 14px mod font, a long name truncates on
         // overflow instead of shrinking (Leonardo 2026-12-26).
         let fit_size = d::MOD_FONT_SIZE;
         let mut job = mod_line_job_sized(&m.name,
@@ -10299,8 +10326,8 @@ mod embedded_icon_tests {
         assert!(vaal_core::design::LISTING_AGE_RIGHT_INSET >= 6.0);
         // Respirando mod padding and Min/Max with no hover
         // effect (Leonardo 2026-12-26).
-        assert_eq!(vaal_core::design::MOD_PADDING_Y, 5.0);
-        assert_eq!(vaal_core::design::MOD_ROW_H, 30.0);
+        assert_eq!(vaal_core::design::MOD_PADDING_Y, 9.0);
+        assert_eq!(vaal_core::design::MOD_ROW_H, 42.0);
         assert!(src.matches("mod_input_visuals(").count() >= 3);
         assert!(src.contains("widget.expansion = 0.0;"));
         assert!(src.matches("paint_tier_galleys(").count() >= 4);
@@ -10699,18 +10726,18 @@ mod embedded_icon_tests {
         assert!(src.contains("Compact option B (Leonardo 2026-12-26): one respirando"));
         assert!(src.contains("job.wrap.max_rows = 1;"));
         assert!(src.contains("truncates on"));
-        assert_eq!(vaal_core::design::MOD_FONT_SIZE, 13.0);
-        assert_eq!(vaal_core::design::MOD_FONT_MIN_SIZE, 13.0);
-        assert_eq!(vaal_core::design::MOD_VAL_SIZE, 12.0);
-        assert!(src.contains("13px mod font"));
+        assert_eq!(vaal_core::design::MOD_FONT_SIZE, 14.0);
+        assert_eq!(vaal_core::design::MOD_FONT_MIN_SIZE, 14.0);
+        assert_eq!(vaal_core::design::MOD_VAL_SIZE, 13.0);
+        assert!(src.contains("14px mod font"));
         assert_eq!(vaal_core::design::ELEMENTAL_CHIP_HEIGHT, 16.0);
         assert!(src.contains("Short origin in a fixed right slot"));
         assert!(src.contains("on_hover_ui(|ui|"));
         assert!(src.contains("d::TOOLTIP_PADDING_X"));
         assert_eq!(vaal_core::design::DESIGN_WIDTH, 500.0);
-        assert_eq!(vaal_core::design::MOD_INPUT_HEIGHT, 20.0);
+        assert_eq!(vaal_core::design::MOD_INPUT_HEIGHT, 24.0);
         assert!(src.contains("no duplicate total line or big gap"));
-        assert_eq!(vaal_core::design::MOD_ROW_H, 30.0);
+        assert_eq!(vaal_core::design::MOD_ROW_H, 42.0);
     }
     #[test] fn compact_header_labels_one_line_sockets_editable() {
         // Leonardo 2026-12-25: labels all on one row, socket
