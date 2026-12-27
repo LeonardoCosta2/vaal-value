@@ -3059,41 +3059,6 @@ impl App {
                   d::SUGGESTED_ICON_SIZE, d::SUGGESTED_FONT_SIZE,
                   col(d::PRICE_MAIN_COLOR), 6.0, false, 11.0);
     }
-    /// Verisium price: currency image, number and short
-    /// currency name (Exalted, Divine, Chaos, never Orb),
-    /// all center-aligned on the exact same height so no
-    /// piece falls below another (Leonardo 2026-12-27:
-    /// a bare 40 beside an icon did not say the currency).
-    fn money_verisium(&self, ui: &mut egui::Ui, amount: f64,
-                      currency: &str, font_size: f32) {
-        let galley = ui.painter().layout_no_wrap(format_amount(amount),
-            inter_xbold(font_size), col(d::PRICE_MAIN_COLOR));
-        let name_galley = ui.painter().layout_no_wrap(
-            currency_name(currency),
-            inter_bold(d::VERISIUM_PRICE_NAME_SIZE),
-            col(d::PRICE_MAIN_COLOR));
-        let icon = d::VERISIUM_PRICE_ICON;
-        let has_icon = self.currency_tex(currency).is_some();
-        let mut width = galley.size().x + d::VERISIUM_PRICE_GAP
-            + name_galley.size().x;
-        if has_icon { width += icon + d::VERISIUM_PRICE_GAP; }
-        let height = icon.max(galley.size().y).max(name_galley.size().y);
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(width, height), egui::Sense::hover());
-        let mut x = rect.left();
-        if let Some(tex) = self.currency_tex(currency) {
-            draw_image_fit(ui, egui::Rect::from_min_size(
-                egui::pos2(x, rect.center().y - icon / 2.0),
-                egui::vec2(icon, icon)), tex);
-            x += icon + d::VERISIUM_PRICE_GAP;
-        }
-        let amount_w = galley.size().x;
-        paint_galley_centered_y(ui, x, rect.center().y, galley,
-            col(d::PRICE_MAIN_COLOR));
-        x += amount_w + d::VERISIUM_PRICE_GAP;
-        paint_galley_centered_y(ui, x, rect.center().y, name_galley,
-            col(d::PRICE_MAIN_COLOR));
-    }
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
         self.money(ui, l.amount, &l.currency, d::LISTING_ICON_SIZE,
                    d::LISTING_PRICE_FONT_SIZE, col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
@@ -3292,72 +3257,145 @@ impl App {
         } else { self.settings.divine_rate_exalted };
         let best_total = exp.rewards.iter()
             .filter_map(|r| r.total_divine()).fold(0.0f64, f64::max);
-        // Left and right breathing room like every panel:
-        // reward rows were glued to the overlay edge
-        // (Leonardo pillar screenshot).
-        band(ui, col(d::APP_BG), d::PANEL_PADDING_X, 0.0, None, |ui| {
-        ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+        // Equal margins both sides, card centered in the
+        // overlay (Leonardo 2026-12-27: cutting and
+        // decentralized). The position strip lives inside
+        // the left margin and never pushes the card.
+        band(ui, col(d::APP_BG), d::VERISIUM_LIST_PAD_X, 0.0, None, |ui| {
+        let (_, card_w, _) = d::verisium_card_geometry(total);
+        ui.set_width(card_w);
         ui.add_space(12.0);
-        // Dynamic list height anchored right under the stage
-        // pills: content height when it fits, scroll inside
-        // the available height only when it does not. The
-        // old full-height viewport inside a centered row
-        // floated a single card in the middle of empty space
-        // (Leonardo 2026-12-27 screenshot).
-        let best_flags: Vec<bool> = exp.rewards.iter().map(|r| {
-            r.total_divine()
+        // Measure every card before allocating the list:
+        // real price width first, then the name shrinks or
+        // wraps inside what is left, never truncates, and
+        // the card height follows the measured name.
+        struct CardLayout {
+            is_best: bool,
+            card_h: f32,
+            name_galley: std::sync::Arc<egui::Galley>,
+            price_galley: std::sync::Arc<egui::Galley>,
+            price_currency: Option<String>,
+            price_w: f32,
+        }
+        let layouts: Vec<CardLayout> = exp.rewards.iter().map(|reward| {
+            let is_best = reward.total_divine()
                 .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
-                .unwrap_or(false)
+                .unwrap_or(false);
+            let pad = if is_best { d::VERISIUM_BEST_CARD_PAD }
+                else { d::VERISIUM_CARD_PAD };
+            // Denomination follows the market cluster
+            // (Divine reads Divine, Chaos reads Chaos),
+            // magnitude only as poe.ninja fallback.
+            let (price_galley, price_currency) =
+                if let Some((amount, currency)) = &reward.unit_display {
+                    (ui.fonts(|f| f.layout_job(verisium_price_job(
+                        amount * reward.quantity as f64, currency))),
+                     Some(currency.clone()))
+                } else { match reward.total_divine() {
+                    Some(total_divine) if total_divine >= 0.5 => {
+                        (ui.fonts(|f| f.layout_job(verisium_price_job(
+                            total_divine, "divine"))),
+                         Some("divine".to_string()))
+                    }
+                    Some(total_divine) if rate > 0.0 => {
+                        (ui.fonts(|f| f.layout_job(verisium_price_job(
+                            total_divine * rate, "exalted"))),
+                         Some("exalted".to_string()))
+                    }
+                    Some(total_divine) => {
+                        (ui.fonts(|f| f.layout_job(mixed_number_job(
+                            &format_amount(total_divine),
+                            inter_xbold(d::SUGGESTED_FONT_SIZE),
+                            col(d::PRICE_MAIN_COLOR), 0.0))), None)
+                    }
+                    None if reward.no_price_reason().is_some() => {
+                        (ui.fonts(|f| f.layout_job(mixed_number_job(
+                            reward.no_price_reason().unwrap(),
+                            inter(12.0), col(d::TOP_TEXT), 0.0))), None)
+                    }
+                    None if reward.is_boon() => {
+                        (ui.fonts(|f| f.layout_job(mixed_number_job(
+                            "permanent, take it",
+                            inter(12.0), GREEN, 0.0))), None)
+                    }
+                    None => {
+                        (ui.fonts(|f| f.layout_job(mixed_number_job(
+                            "price unavailable",
+                            inter(12.0), col(d::TOP_TEXT), 0.0))), None)
+                    }
+                } };
+            let price_icon_w = if price_currency.as_deref()
+                .map(|c| self.currency_tex(c).is_some())
+                .unwrap_or(false) {
+                d::VERISIUM_PRICE_ICON + d::VERISIUM_PRICE_GAP
+            } else { 0.0 };
+            let price_w = price_icon_w + price_galley.size().x;
+            let price_h = d::VERISIUM_PRICE_ICON
+                .max(price_galley.mesh_bounds.height());
+            let has_icon = self.currency_tex(&reward.id).is_some();
+            let label = vaal_core::expedition::reward_display_label(
+                &reward.name, reward.quantity);
+            let name_w = d::verisium_name_width(
+                card_w - pad * 2.0, has_icon, price_w);
+            let name_galley = verisium_name_galley(
+                ui.ctx(), &label, name_w);
+            let card_h = d::verisium_card_height(
+                is_best, name_galley.size().y, price_h);
+            CardLayout { is_best, card_h, name_galley,
+                price_galley, price_currency, price_w }
         }).collect();
-        let content_h = d::verisium_content_height(&best_flags);
+        let card_heights: Vec<(bool, f32)> = layouts.iter()
+            .map(|l| (l.is_best, l.card_h)).collect();
+        let content_h = d::verisium_content_height_cards(&card_heights);
         let list_h = d::verisium_list_height(
             content_h, (ui.available_height() - 8.0).max(0.0));
         let positioned = exp.rewards.iter()
             .filter(|r| r.screen_y.is_some()).count();
         let strip_visible = d::verisium_strip_visible(positioned);
-        let card_w = total - d::PANEL_PADDING_X * 2.0
-            - if strip_visible { 24.0 } else { 0.0 };
-        ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        // Reserve the exact list rect first so the scroll
+        // clip, the strip and the card margins all share
+        // one geometry.
+        let (list_rect, _) = ui.allocate_exact_size(
+            egui::vec2(card_w, list_h), egui::Sense::hover());
         // Screen position strip, only when at least two
-        // lines can be compared on it: the overlay never
-        // draws over the game or steals mouse/focus, so
-        // each priced line is marked here at its capture
-        // height, best in green, beside the sorted cards.
-        // Its height is the list height, never the overlay.
+        // lines can be compared on it, drawn in the left
+        // margin at the list height, never over the card
+        // and never a stray line beside a single reward.
         if strip_visible {
-            let (strip, _) = ui.allocate_exact_size(
-                egui::vec2(16.0, list_h), egui::Sense::hover());
+            let strip_x = list_rect.left()
+                - d::VERISIUM_LIST_PAD_X + d::VERISIUM_STRIP_CENTER_X;
             ui.painter().rect_filled(
                 egui::Rect::from_min_size(
-                    egui::pos2(strip.center().x - 1.0, strip.top() + 4.0),
-                    egui::vec2(2.0, (strip.height() - 8.0).max(1.0))),
+                    egui::pos2(strip_x - 1.0, list_rect.top() + 4.0),
+                    egui::vec2(2.0, (list_h - 8.0).max(1.0))),
                 1.0, col(d::PANEL_BORDER));
             for reward in &exp.rewards {
                 if let Some(y) = reward.screen_y {
                     let is_best = reward.total_divine()
                         .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
                         .unwrap_or(false);
-                    let dot_y = strip.top() + 4.0
-                        + y.clamp(0.0, 1.0) * (strip.height() - 8.0).max(1.0);
+                    let dot_y = list_rect.top() + 4.0
+                        + y.clamp(0.0, 1.0) * (list_h - 8.0).max(1.0);
                     ui.painter().circle_filled(
-                        egui::pos2(strip.center().x, dot_y),
+                        egui::pos2(strip_x, dot_y),
                         if is_best { 5.0 } else { 3.0 },
                         if is_best { GREEN }
                         else if reward.ambiguous { col(d::TOP_TEXT) }
                         else { col(d::LEAGUE_COLOR) });
                 }
             }
-            ui.add_space(8.0);
         }
+        let mut list_ui = ui.new_child(egui::UiBuilder::new()
+            .max_rect(list_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)));
+        list_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         egui::ScrollArea::vertical().id_salt("expedition-rewards")
             .max_height(list_h)
-            .show(ui, |ui| {
+            .auto_shrink([false, false])
+            .show(&mut list_ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            for reward in &exp.rewards {
-                let is_best = reward.total_divine()
-                    .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
-                    .unwrap_or(false);
+            for (reward, layout) in exp.rewards.iter().zip(layouts.iter()) {
+                let is_best = layout.is_best;
                 let fill = if is_best {
                     col(d::VERISIUM_BEST_CARD_BG)
                 } else { col(d::VERISIUM_CARD_BG) };
@@ -3368,87 +3406,56 @@ impl App {
                     else { d::VERISIUM_CARD_RADIUS };
                 let pad = if is_best { d::VERISIUM_BEST_CARD_PAD }
                     else { d::VERISIUM_CARD_PAD };
-                let card_h = if is_best { d::VERISIUM_BEST_CARD_H }
-                    else { d::VERISIUM_CARD_H };
-                // Room for the BEST PICK pill overlapping the
-                // best card top edge, never clipped by the
-                // previous row.
-                if is_best { ui.add_space(d::VERISIUM_BEST_PICK_H / 2.0); }
-                // Exact one-row card (Leonardo screenshot: a
-                // single reward stretched the full overlay).
-                // Allocate and paint the card rect ourselves;
-                // a Frame inside the ScrollArea inherited the
-                // viewport height. Content lives in the inset
-                // rect and can never grow the card.
+                // Badge room inside the scroll clip: overlap
+                // plus breathing, BEST PICK never cut.
+                if is_best { ui.add_space(d::VERISIUM_BADGE_ROOM); }
                 let (card_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(card_w, card_h),
+                    egui::vec2(card_w, layout.card_h),
                     egui::Sense::hover());
                 ui.painter().rect_filled(card_rect, radius, fill);
                 ui.painter().rect_stroke(card_rect, radius,
                     egui::Stroke::new(1.0_f32, stroke_color));
-                let inner_rect = card_rect.shrink2(egui::vec2(pad, pad));
-                let mut card_ui = ui.new_child(egui::UiBuilder::new()
-                    .max_rect(inner_rect)
-                    .layout(egui::Layout::top_down(egui::Align::Min)));
-                card_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let frame_rect = {
-                    let ui = &mut card_ui;
-                    ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        if let Some(tex) = self.currency_tex(&reward.id) {
-                            image_fit(ui, d::VERISIUM_ROW_ICON, tex);
-                            ui.add_space(10.0);
-                        }
-                        let label = vaal_core::expedition::reward_display_label(
-                            &reward.name, reward.quantity);
-                        // One line only, price room reserved:
-                        // a long reward name truncates, never
-                        // wraps and grows the exact card.
-                        let name_w = (inner_rect.width()
-                            - d::VERISIUM_ROW_ICON - 10.0 - 168.0).max(60.0);
-                        truncated_label(ui, name_w, d::VERISIUM_ROW_ICON,
-                            &label, inter_bold(16.0), col(d::APP_TEXT));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            // Denomination follows the market
-                            // cluster (Divine reads Divine, Chaos
-                            // reads Chaos), magnitude only as
-                            // poe.ninja fallback.
-                            if let Some((amount, currency)) = &reward.unit_display {
-                                self.money_verisium(ui,
-                                    amount * reward.quantity as f64, currency,
-                                    d::VERISIUM_PRICE_FONT);
-                            } else { match reward.total_divine() {
-                                Some(total_divine) if total_divine >= 0.5 => {
-                                    self.money_verisium(ui, total_divine, "divine",
-                                        d::VERISIUM_PRICE_FONT);
-                                }
-                                Some(total_divine) if rate > 0.0 => {
-                                    self.money_verisium(ui, total_divine * rate, "exalted",
-                                        d::VERISIUM_PRICE_FONT);
-                                }
-                                Some(total_divine) => {
-                                    ui.label(xbold(&format_amount(total_divine),
-                                        d::SUGGESTED_FONT_SIZE, col(d::PRICE_MAIN_COLOR)));
-                                }
-                                None if reward.no_price_reason().is_some() => {
-                                    ui.label(txt(reward.no_price_reason().unwrap(),
-                                        12.0, col(d::TOP_TEXT)));
-                                }
-                                None if reward.is_boon() => {
-                                    ui.label(txt("permanent, take it", 12.0, GREEN));
-                                }
-                                None => {
-                                    ui.label(txt("price unavailable", 12.0, col(d::TOP_TEXT)));
-                                }
-                            } }
-                        });
-                    });
-                    card_rect
-                };
+                let inner = card_rect.shrink2(egui::vec2(pad, pad));
+                let center_y = card_rect.center().y;
+                let mut name_x = inner.left();
+                if let Some(tex) = self.currency_tex(&reward.id) {
+                    draw_image_fit(ui, egui::Rect::from_min_size(
+                        egui::pos2(name_x,
+                            center_y - d::VERISIUM_ROW_ICON / 2.0),
+                        egui::vec2(d::VERISIUM_ROW_ICON,
+                            d::VERISIUM_ROW_ICON)), tex);
+                    name_x += d::VERISIUM_ROW_ICON
+                        + d::VERISIUM_NAME_ICON_GAP;
+                }
+                // Full name, shrunk or wrapped by measurement,
+                // glyphs centered on the card center line.
+                let name_galley = layout.name_galley.clone();
+                ui.painter().galley(egui::pos2(name_x,
+                    center_y - name_galley.size().y / 2.0),
+                    name_galley, col(d::APP_TEXT));
+                // Price right aligned inside the card pad:
+                // icon, amount and currency name on one
+                // baseline, glyph center on the card center.
+                let price_left = inner.right() - layout.price_w;
+                let mut price_x = price_left;
+                if let Some(currency) = &layout.price_currency {
+                    if let Some(tex) = self.currency_tex(currency) {
+                        draw_image_fit(ui, egui::Rect::from_min_size(
+                            egui::pos2(price_x,
+                                center_y - d::VERISIUM_PRICE_ICON / 2.0),
+                            egui::vec2(d::VERISIUM_PRICE_ICON,
+                                d::VERISIUM_PRICE_ICON)), tex);
+                        price_x += d::VERISIUM_PRICE_ICON
+                            + d::VERISIUM_PRICE_GAP;
+                    }
+                }
+                paint_galley_centered_y(ui, price_x, center_y,
+                    layout.price_galley.clone(),
+                    col(d::PRICE_MAIN_COLOR));
                 if is_best {
                     // Dark-green BEST PICK pill, white text,
-                    // overlapping the card top edge (approved).
+                    // overlapping the card top edge, fully
+                    // inside the list clip by badge room.
                     let galley = ui.painter().layout_no_wrap(
                         if exp.partial { "BEST VISIBLE" } else { "BEST PICK" }
                             .to_string(), inter(12.0),
@@ -3456,24 +3463,22 @@ impl App {
                     let badge_w = galley.size().x
                         + d::VERISIUM_BEST_PICK_PAD_X * 2.0;
                     let badge = egui::Rect::from_min_size(egui::pos2(
-                        frame_rect.left() + d::VERISIUM_BEST_PICK_LEFT,
-                        frame_rect.top() - d::VERISIUM_BEST_PICK_H / 2.0),
+                        card_rect.left() + d::VERISIUM_BEST_PICK_LEFT,
+                        card_rect.top() - d::VERISIUM_BEST_PICK_H / 2.0),
                         egui::vec2(badge_w, d::VERISIUM_BEST_PICK_H));
                     ui.painter().rect_filled(badge,
                         d::VERISIUM_BEST_PICK_H / 2.0,
                         col(d::VERISIUM_BEST_PICK_BG));
-                    ui.painter().galley(egui::pos2(
+                    paint_galley_centered_y(ui,
                         badge.center().x - galley.size().x / 2.0,
-                        badge.center().y - galley.size().y / 2.0),
-                        galley, egui::Color32::WHITE);
+                        badge.center().y, galley,
+                        egui::Color32::WHITE);
                 }
                 ui.add_space(d::VERISIUM_LIST_GAP);
             }
         });
         });
-        });
     }
-
     /// Currency page redesign (Leonardo approved 2026-12-25,
     /// polish approved 2026-12-27): official item image
     /// centered and slightly bigger with a discreet frame,
@@ -7794,6 +7799,71 @@ fn paint_galley_centered_y(ui: &egui::Ui, x: f32, center_y: f32,
     } else { galley.size().y / 2.0 };
     ui.painter().galley(egui::pos2(x, center_y - glyph_center),
         galley, color);
+}
+/// Verisium price as one measured job: amount in Cinzel
+/// at price size, short currency name in Alegreya beside
+/// it, one baseline through the mixed number shift, so
+/// icon, number and name never sit on different heights
+/// (Leonardo 2026-12-27: 5.05 Exalted read decentralized).
+fn verisium_price_job(amount: f64, currency: &str)
+    -> egui::text::LayoutJob {
+    // Amount glyphs baseline at their font size, name
+    // glyphs at theirs: the amount section line height
+    // grows by twice the size difference so valign Center
+    // lands both baselines on the same line.
+    let name_line_h = d::VERISIUM_PRICE_NAME_SIZE
+        * d::LINE_HEIGHT_NORMAL;
+    let amount_line_h = name_line_h
+        + 2.0 * (d::VERISIUM_PRICE_FONT
+            - d::VERISIUM_PRICE_NAME_SIZE);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&format_amount(amount), 0.0, egui::TextFormat {
+        font_id: numbers_font(d::VERISIUM_PRICE_FONT),
+        color: col(d::PRICE_MAIN_COLOR),
+        line_height: Some(amount_line_h),
+        valign: egui::Align::Center,
+        extra_letter_spacing: 0.3,
+        ..Default::default() });
+    job.append(&format!(" {}", currency_name(currency)), 0.0,
+        egui::TextFormat {
+            font_id: inter_bold(d::VERISIUM_PRICE_NAME_SIZE),
+            color: col(d::PRICE_MAIN_COLOR),
+            line_height: Some(name_line_h),
+            valign: egui::Align::Center,
+            extra_letter_spacing: 0.3,
+            ..Default::default() });
+    job
+}
+/// Verisium reward name measured to fit: shrink one step
+/// at a time down to the minimum size, then wrap to two
+/// lines. The full name always shows, never an ellipsis
+/// cutting Warding Rune of Reinforcement (Leonardo).
+fn verisium_name_galley(ctx: &egui::Context, label: &str,
+                        width: f32) -> std::sync::Arc<egui::Galley> {
+    for size in [d::VERISIUM_NAME_MAX_SIZE, 15.0,
+                 d::VERISIUM_NAME_WRAP_SIZE,
+                 d::VERISIUM_NAME_MIN_SIZE] {
+        let galley = ctx.fonts(|f| f.layout_job(mixed_number_job(
+            label, inter_bold(size), col(d::APP_TEXT), 0.3)));
+        if galley.size().x <= width { return galley; }
+    }
+    for size in [d::VERISIUM_NAME_WRAP_SIZE,
+                 d::VERISIUM_NAME_MIN_SIZE] {
+        let mut job = mixed_number_job(
+            label, inter_bold(size), col(d::APP_TEXT), 0.3);
+        job.wrap.max_width = width;
+        job.wrap.max_rows = 2;
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        if galley.rows.len() <= 2
+            && galley.size().x <= width + 0.5 {
+            return galley;
+        }
+    }
+    let mut job = mixed_number_job(
+        label, inter_bold(d::VERISIUM_NAME_MIN_SIZE),
+        col(d::APP_TEXT), 0.3);
+    job.wrap.max_width = width;
+    ctx.fonts(|f| f.layout_job(job))
 }
 /// Label whose visible glyphs center in a fixed-height row,
 /// for text sitting beside a currency image.
@@ -12792,6 +12862,78 @@ mod embedded_icon_tests {
         assert!(panel.contains("egui::pos2(rect.right() - 89.0, button_y)"));
         assert!(!panel.contains(
             "paint_galley_centered_y(ui, price_left, line_y"));
+    }
+    #[test] fn verisium_card_centered_badge_name_price() {
+        // Leonardo 2026-12-27: BEST PICK cut at the card
+        // top, Warding Rune name truncated, price pieces
+        // decentralized, stray strip line, card glued to
+        // the right edge.
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        // Equal margins, strip inside the left margin.
+        let (left, card_w, right) =
+            super::d::verisium_card_geometry(480.0);
+        assert_eq!(left, right);
+        assert_eq!(left + card_w + right, 480.0);
+        assert!(super::d::VERISIUM_STRIP_CENTER_X + 5.0 < left);
+        assert!(!super::d::verisium_strip_visible(1));
+        assert!(super::d::verisium_strip_visible(2));
+        // Badge fully below the scroll clip top.
+        assert_eq!(super::d::VERISIUM_BADGE_ROOM
+            - super::d::VERISIUM_BEST_PICK_H / 2.0, 4.0);
+        // Real measured price, then the long name fits
+        // whole by shrinking or wrapping, never ellipsis.
+        let price = ctx.fonts(|f| f.layout_job(
+            super::verisium_price_job(5.05, "exalted")));
+        let price_w = super::d::VERISIUM_PRICE_ICON
+            + super::d::VERISIUM_PRICE_GAP + price.size().x;
+        let inner = card_w - super::d::VERISIUM_BEST_CARD_PAD * 2.0;
+        let name_w = super::d::verisium_name_width(inner, true, price_w);
+        for label in ["Warding Rune of Reinforcement",
+                      "Warding Rune of Reinforcement x3",
+                      "Exceptional Verisium x10", "Chaos x2"] {
+            let g = super::verisium_name_galley(&ctx, label, name_w);
+            assert!(g.rows.len() <= 2, "{label} rows {}", g.rows.len());
+            assert!(g.size().x <= name_w + 0.5,
+                "{label} width {} over {name_w}", g.size().x);
+            let shown: String = g.rows.iter()
+                .flat_map(|r| r.glyphs.iter().map(|gl| gl.chr))
+                .collect();
+            assert!(!shown.contains('\u{2026}'), "{label} truncated");
+            for word in label.split_whitespace() {
+                assert!(shown.contains(word),
+                    "{label} lost {word}: {shown}");
+            }
+            let card_h = super::d::verisium_card_height(
+                true, g.size().y, super::d::VERISIUM_PRICE_ICON);
+            assert!(card_h >= super::d::VERISIUM_BEST_CARD_H);
+        }
+        // Amount and currency name one baseline.
+        let ys: Vec<f32> = price.rows.iter()
+            .flat_map(|r| r.glyphs.iter())
+            .filter(|gl| !gl.chr.is_whitespace())
+            .map(|gl| gl.pos.y).collect();
+        let spread = ys.iter().cloned().fold(f32::MIN, f32::max)
+            - ys.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(spread <= 2.5, "price baselines {ys:?}");
+        assert!(price.mesh_bounds.height()
+            <= super::d::VERISIUM_PRICE_ICON + 2.0);
+        // Many cards: content height is measured cards,
+        // badge room and gaps, list scrolls only past it.
+        let cards = vec![(true, 78.0); 12];
+        let content = super::d::verisium_content_height_cards(&cards);
+        assert_eq!(super::d::verisium_list_height(content, 900.0), 900.0);
+        assert_eq!(super::d::verisium_list_height(content, 2000.0), content);
+        let src = include_str!("main.rs");
+        let panel = src.split("fn expedition_ui").nth(1).unwrap()
+            .split("fn currency_ui").next().unwrap();
+        assert!(panel.contains("verisium_card_geometry(total)"));
+        assert!(panel.contains("VERISIUM_BADGE_ROOM"));
+        assert!(panel.contains("verisium_name_galley"));
+        assert!(!panel.contains("168.0"));
+        assert!(!panel.contains("truncated_label"));
+        assert!(!panel.contains("horizontal_top"));
     }
     #[test] fn quick_higher_seller_price_line_and_tier_glyphs() {
         // Leonardo 2026-12-27 higher mockup: seller label

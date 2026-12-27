@@ -97,16 +97,65 @@ pub const VERISIUM_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_CARD_PAD * 2.0;
 pub const VERISIUM_BEST_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_BEST_CARD_PAD * 2.0;
 pub const VERISIUM_LIST_GAP: f32 = 12.0;
 pub const VERISIUM_PRICE_NAME_SIZE: f32 = 13.0;
+/// Equal list margins on both sides (Leonardo 2026-12-27:
+/// the card read decentralized and glued to the right edge).
+/// The capture-position strip lives inside the left margin,
+/// so it never pushes the card off center.
+pub const VERISIUM_LIST_PAD_X: f32 = 18.0;
+pub const VERISIUM_STRIP_CENTER_X: f32 = VERISIUM_LIST_PAD_X / 2.0;
+/// Room above the best card inside the scroll clip: badge
+/// overlap plus breathing, so BEST PICK is never cut by
+/// the list viewport top.
+pub const VERISIUM_BADGE_ROOM: f32 = VERISIUM_BEST_PICK_H / 2.0 + 4.0;
+pub const VERISIUM_NAME_ICON_GAP: f32 = 10.0;
+pub const VERISIUM_NAME_PRICE_GAP: f32 = 12.0;
+pub const VERISIUM_NAME_MAX_SIZE: f32 = 16.0;
+pub const VERISIUM_NAME_MIN_SIZE: f32 = 13.0;
+pub const VERISIUM_NAME_WRAP_SIZE: f32 = 14.0;
+/// Card geometry inside the overlay: left margin, card
+/// width and right margin, margins always equal.
+pub fn verisium_card_geometry(total_w: f32) -> (f32, f32, f32) {
+    let card_w = (total_w - VERISIUM_LIST_PAD_X * 2.0).max(0.0);
+    (VERISIUM_LIST_PAD_X, card_w, VERISIUM_LIST_PAD_X)
+}
+/// Name column left after the reward icon and the real
+/// measured price, never a fixed price reserve that
+/// truncates long rune names.
+pub fn verisium_name_width(inner_w: f32, has_icon: bool,
+                           price_w: f32) -> f32 {
+    let icon_w = if has_icon {
+        VERISIUM_ROW_ICON + VERISIUM_NAME_ICON_GAP
+    } else { 0.0 };
+    (inner_w - icon_w - VERISIUM_NAME_PRICE_GAP - price_w).max(60.0)
+}
+/// Card height from the real measured name and price:
+/// a wrapped long name grows the card instead of being
+/// cut, a short name keeps the compact one-row card.
+pub fn verisium_card_height(best: bool, name_h: f32,
+                            price_h: f32) -> f32 {
+    let pad = if best { VERISIUM_BEST_CARD_PAD }
+        else { VERISIUM_CARD_PAD };
+    pad * 2.0 + VERISIUM_ROW_ICON.max(name_h).max(price_h)
+}
+/// Exact height of the reward list content from measured
+/// card heights, badge room and gaps included.
+pub fn verisium_content_height_cards(cards: &[(bool, f32)]) -> f32 {
+    cards.iter().map(|(best, card_h)| {
+        card_h + if *best { VERISIUM_BADGE_ROOM } else { 0.0 }
+            + VERISIUM_LIST_GAP
+    }).sum()
+}
 /// Exact height of the reward list content, badge overlap
 /// room and gaps included. One reward is one short list
 /// anchored under the stage pills, never a full-height
 /// viewport that centers the card in empty space
 /// (Leonardo 2026-12-27 screenshot).
 pub fn verisium_content_height(best_flags: &[bool]) -> f32 {
-    best_flags.iter().map(|best| {
-        (if *best { VERISIUM_BEST_CARD_H + VERISIUM_BEST_PICK_H / 2.0 }
-         else { VERISIUM_CARD_H }) + VERISIUM_LIST_GAP
-    }).sum()
+    let cards: Vec<(bool, f32)> = best_flags.iter().map(|best| {
+        (*best, if *best { VERISIUM_BEST_CARD_H }
+         else { VERISIUM_CARD_H })
+    }).collect();
+    verisium_content_height_cards(&cards)
 }
 /// List viewport: content height when it fits, available
 /// height with internal scroll only when it does not.
@@ -1246,7 +1295,21 @@ mod tests {
         // One best reward: badge room + card + gap only,
         // far below a full overlay viewport.
         let one = verisium_content_height(&[true]);
-        assert_eq!(one, 11.0 + 70.0 + 12.0);
+        assert_eq!(one, VERISIUM_BADGE_ROOM + 70.0 + 12.0);
+        // Badge top sits 4px below the scroll clip top.
+        assert_eq!(VERISIUM_BADGE_ROOM - VERISIUM_BEST_PICK_H / 2.0, 4.0);
+        // Card margins equal, strip inside the left margin.
+        let (left, card_w, right) = verisium_card_geometry(480.0);
+        assert_eq!(left, right);
+        assert_eq!(left + card_w + right, 480.0);
+        assert!(VERISIUM_STRIP_CENTER_X + 5.0 < left);
+        // Wrapped name grows the card, short name stays compact.
+        assert_eq!(verisium_card_height(true, 20.0, 24.0),
+            VERISIUM_BEST_CARD_H);
+        assert!(verisium_card_height(true, 38.0, 24.0)
+            > VERISIUM_BEST_CARD_H);
+        assert_eq!(verisium_content_height_cards(&[(true, 78.0)]),
+            VERISIUM_BADGE_ROOM + 78.0 + VERISIUM_LIST_GAP);
         assert_eq!(verisium_list_height(one, 900.0), one);
         // Many rewards fill, then scroll inside available.
         let many = verisium_content_height(&[true; 12]);
