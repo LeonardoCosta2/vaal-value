@@ -609,6 +609,49 @@ pub fn quick_section_gap(previous: &str, current: &str) -> f32 {
 /// never detached near the bottom edge (Leonardo
 /// 2026-12-27). Seller meta keeps its own second line.
 pub const QUICK_FOOTER_CONVERSION_BELOW_PRICE: f32 = 19.0;
+/// Quick footer price and Hideout button share one optical
+/// center (Leonardo 2026-12-27 screenshot): the old price
+/// sat on the seller line at footer top plus 24 while the
+/// 42px button centered at top plus 34, so 2 Exalted read
+/// floating above the button. With a conversion glued
+/// below, price and conversion straddle the button center;
+/// without one, the price itself centers on the button.
+/// The icon matches the full 24px writing line height of
+/// the 20px price font, not the smaller visible cap box.
+pub const QUICK_FOOTER_BUTTON_H: f32 = 42.0;
+pub const QUICK_FOOTER_PRICE_FONT: f32 = 20.0;
+pub const QUICK_FOOTER_PRICE_LINE_H: f32 = 24.0;
+pub const QUICK_FOOTER_PRICE_ICON: f32 = QUICK_FOOTER_PRICE_LINE_H;
+pub const QUICK_FOOTER_PRICE_ICON_MAX_W: f32 = 32.0;
+pub fn quick_footer_price_centers(has_conversion: bool)
+    -> (f32, f32, Option<f32>) {
+    let button_center = QUICK_FOOTER_H / 2.0;
+    if has_conversion {
+        let half = QUICK_FOOTER_CONVERSION_BELOW_PRICE / 2.0;
+        (button_center, button_center - half,
+            Some(button_center + half))
+    } else {
+        (button_center, button_center, None)
+    }
+}
+/// Currency icon painted at the price writing height for
+/// every texture aspect. Wide art crops symmetrically in
+/// UV instead of shrinking below the writing height or
+/// stretching; narrow art keeps its natural width.
+pub fn quick_currency_icon_geometry(tex_w: f32, tex_h: f32)
+    -> (f32, f32, f32, f32) {
+    let height = QUICK_FOOTER_PRICE_ICON;
+    if tex_w <= 0.0 || tex_h <= 0.0 {
+        return (height, height, 0.0, 1.0);
+    }
+    let natural_w = tex_w / tex_h * height;
+    if natural_w <= QUICK_FOOTER_PRICE_ICON_MAX_W {
+        return (natural_w, height, 0.0, 1.0);
+    }
+    let visible = QUICK_FOOTER_PRICE_ICON_MAX_W / natural_w;
+    let left = (1.0 - visible) / 2.0;
+    (QUICK_FOOTER_PRICE_ICON_MAX_W, height, left, left + visible)
+}
 pub const QUICK_RED: Rgb = (0xff, 0x52, 0x52);
 pub const QUICK_RED_PANEL: Rgb = (0xc8, 0x28, 0x3c);
 pub const QUICK_GREEN: Rgb = (0x4a, 0xde, 0x80);
@@ -1045,8 +1088,31 @@ mod tests {
         // Conversion glued under the price, clear of the
         // detached second line near the footer bottom.
         assert_eq!(QUICK_FOOTER_CONVERSION_BELOW_PRICE, 19.0);
-        assert!(24.0 + QUICK_FOOTER_CONVERSION_BELOW_PRICE
+        // Price group optical center equals button center,
+        // with and without the glued conversion.
+        let (button, price, conversion) =
+            quick_footer_price_centers(false);
+        assert_eq!(button, QUICK_FOOTER_H / 2.0);
+        assert_eq!(price, button);
+        assert_eq!(conversion, None);
+        let (button, price, conversion) =
+            quick_footer_price_centers(true);
+        let conversion = conversion.unwrap();
+        assert_eq!((price + conversion) / 2.0, button);
+        assert_eq!(conversion - price,
+            QUICK_FOOTER_CONVERSION_BELOW_PRICE);
+        assert!(conversion
             < QUICK_FOOTER_H - QUICK_FOOTER_SECOND_LINE_FROM_BOTTOM);
+        assert_eq!(QUICK_FOOTER_PRICE_ICON,
+            QUICK_FOOTER_PRICE_LINE_H);
+        for (tex_w, tex_h) in [(108.0, 108.0), (64.0, 128.0),
+            (128.0, 64.0), (256.0, 64.0), (0.0, 0.0)] {
+            let (w, h, uv_l, uv_r) =
+                quick_currency_icon_geometry(tex_w, tex_h);
+            assert_eq!(h, QUICK_FOOTER_PRICE_LINE_H);
+            assert!(w <= QUICK_FOOTER_PRICE_ICON_MAX_W);
+            assert!(uv_l >= 0.0 && uv_r <= 1.0 && uv_r > uv_l);
+        }
     }
     #[test] fn quick_view_eye_hover_is_white() {
         // Leonardo 2026-12-27: hover only highlights the eye

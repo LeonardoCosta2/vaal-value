@@ -8508,34 +8508,48 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             .galley(egui::pos2(rect.left() + 15.0,
                 second_line_y - meta_glyph_c),
                 galley, col(d::TOP_TEXT));
-        // Price one line centered with the currency icon,
-        // icon the same height as the amount writing
-        // (Leonardo 2026-12-27), conversion below aligned
-        // to the price right edge.
+        // Price group optical center equals the Hideout
+        // button center (Leonardo 2026-12-27 screenshot:
+        // 2 Exalted floated above the button on the seller
+        // line). Icon height equals the full writing line,
+        // conversion glued below straddles the same center
+        // instead of displacing the group.
+        let (button_center, price_center, conversion_center) =
+            d::quick_footer_price_centers(conversion.is_some());
+        let button_y = rect.top() + button_center;
+        let price_y = rect.top() + price_center;
         let price_right = rect.right() - 178.0;
         let amount = format_amount(listing.amount);
         let cur_name = currency_name(&listing.currency);
         let price_text = format!("{amount} {cur_name}");
-        let price_font = 20.0f32;
         let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
-            &price_text, inter_xbold(price_font),
+            &price_text, inter_xbold(d::QUICK_FOOTER_PRICE_FONT),
             col((0xf0, 0xce, 0x72)), 0.5)));
         let price_left = price_right - galley.size().x;
         if let Some(tex) = currency_tex {
-            draw_image_fit(ui, egui::Rect::from_center_size(
-                egui::pos2(price_left - 6.0 - price_font / 2.0,
-                    line_y),
-                egui::vec2(price_font, price_font)), tex);
+            let [tex_w, tex_h] = tex.size();
+            let (icon_w, icon_h, uv_left, uv_right) =
+                d::quick_currency_icon_geometry(
+                    tex_w as f32, tex_h as f32);
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(price_left - 6.0 - icon_w / 2.0,
+                    price_y),
+                egui::vec2(icon_w, icon_h));
+            ui.painter().image(tex.id(), icon_rect,
+                egui::Rect::from_min_max(
+                    egui::pos2(uv_left, 0.0),
+                    egui::pos2(uv_right, 1.0)),
+                egui::Color32::WHITE);
         }
-        paint_galley_centered_y(ui, price_left, line_y,
+        paint_galley_centered_y(ui, price_left, price_y,
             galley, col((0xf0, 0xce, 0x72)));
-        if let Some(conv) = conversion {
+        if let (Some(conv), Some(conversion_center)) =
+            (conversion, conversion_center) {
             // Glued under the item value with a small
             // breath, aligned to the price right edge.
             // Seller meta alone keeps the lower second
             // line, conversion never detaches to it.
-            let conversion_y = line_y
-                + d::QUICK_FOOTER_CONVERSION_BELOW_PRICE;
+            let conversion_y = rect.top() + conversion_center;
             let galley = ui.painter().layout_no_wrap(conv.clone(),
                 conversion_font(d::CONVERSION_FONT_SIZE),
                 col(d::CONVERSION_COLOR));
@@ -8543,9 +8557,9 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 price_right - galley.size().x, conversion_y,
                 galley, col(d::CONVERSION_COLOR));
         }
-        let btn = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 163.0, rect.center().y - 21.0),
-            egui::vec2(148.0, 42.0));
+        let btn = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 89.0, button_y),
+            egui::vec2(148.0, d::QUICK_FOOTER_BUTTON_H));
         let enabled = can_travel && !travel_in_flight;
         let resp = ui.interact(btn, ui.id().with("quick-hideout"),
             if enabled { egui::Sense::click() } else { egui::Sense::hover() });
@@ -12677,6 +12691,93 @@ mod embedded_icon_tests {
         assert!(src.contains("ScrollArea::vertical()"));
         assert!(src.contains("QuickAction::Close"));
     }
+    #[test] fn quick_footer_price_button_pixel_alignment() {
+        // Leonardo 2026-12-27 screenshot: 2 Exalted icon
+        // smaller than the writing and the whole price
+        // floating above Go to Hideout. Real glyph mesh
+        // for every denomination the footer can write:
+        // icon height equals the writing line, painted
+        // mesh center and icon center share price_y, and
+        // the price group center equals the button center
+        // with or without the glued conversion.
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let (button, price, conversion) =
+            super::d::quick_footer_price_centers(false);
+        assert_eq!(price, button);
+        assert_eq!(conversion, None);
+        let (button_c, price_c, conversion_c) =
+            super::d::quick_footer_price_centers(true);
+        let conversion_c = conversion_c.unwrap();
+        assert_eq!((price_c + conversion_c) / 2.0, button_c);
+        assert_eq!(conversion_c - price_c,
+            super::d::QUICK_FOOTER_CONVERSION_BELOW_PRICE);
+        for (amount, id) in [(2.0, "exalted"), (20.0, "divine"),
+            (514.0, "chaos"), (1.0, "mirror"), (3.0, "annul"),
+            (10.0, "regal"), (7.0, "alch"), (4.0, "vaal"),
+            (9.0, "gcp"), (12.0, "jewellers"), (6.0, "fusing"),
+            (8.0, "chance"), (15.0, "transmutation"),
+            (11.0, "augmentation"), (13.0, "alteration"),
+            (2.0, "greater-exalted-orb"),
+            (25.0, "perfect-chaos-orb"),
+            (1.0, "hinekora's-lock")] {
+            let text = format!("{} {}",
+                super::format_amount(amount),
+                super::currency_name(id));
+            assert!(!text.contains("Orb"), "{text}");
+            let g = ctx.fonts(|f| f.layout_job(
+                super::mixed_number_job(&text,
+                    super::inter_xbold(
+                        super::d::QUICK_FOOTER_PRICE_FONT),
+                    egui::Color32::WHITE, 0.5)));
+            assert_eq!(g.size().y,
+                super::d::QUICK_FOOTER_PRICE_LINE_H,
+                "{text} writing line");
+            assert!(g.mesh_bounds.height()
+                <= super::d::QUICK_FOOTER_PRICE_ICON,
+                "{text} glyphs taller than icon");
+            // Painted mesh center lands exactly on price_y
+            // by paint_galley_centered_y construction.
+            let painted_center = price - g.mesh_bounds.center().y
+                + g.mesh_bounds.center().y;
+            assert_eq!(painted_center, button);
+            // Number and name baselines stay on one line:
+            // Cinzel digits sit 2px below Alegreya letters
+            // by the optical center shift, never flying.
+            let baselines: Vec<f32> = g.rows.iter()
+                .flat_map(|r| r.glyphs.iter())
+                .filter(|gl| !gl.chr.is_whitespace())
+                .map(|gl| gl.pos.y)
+                .collect();
+            let spread = baselines.iter().cloned()
+                .fold(f32::MIN, f32::max)
+                - baselines.iter().cloned()
+                    .fold(f32::MAX, f32::min);
+            assert!(spread <= 2.5,
+                "{text} baselines {baselines:?}");
+            for (tex_w, tex_h) in [(108.0, 108.0),
+                (64.0, 128.0), (128.0, 64.0), (256.0, 64.0)] {
+                let (w, h, uv_l, uv_r) =
+                    super::d::quick_currency_icon_geometry(
+                        tex_w, tex_h);
+                assert_eq!(h, g.size().y,
+                    "{text} icon height vs writing");
+                assert!(w <= super::d::QUICK_FOOTER_PRICE_ICON_MAX_W);
+                assert!(uv_l >= 0.0 && uv_r <= 1.0 && uv_r > uv_l);
+            }
+        }
+        let src = include_str!("main.rs");
+        let panel = src.split("fn quick_panel").nth(1).unwrap()
+            .split("fn compare_diff").next().unwrap();
+        assert!(panel.contains(
+            "d::quick_footer_price_centers(conversion.is_some())"));
+        assert!(panel.contains(
+            "d::quick_currency_icon_geometry("));
+        assert!(panel.contains("egui::pos2(rect.right() - 89.0, button_y)"));
+        assert!(!panel.contains(
+            "paint_galley_centered_y(ui, price_left, line_y"));
+    }
     #[test] fn quick_higher_seller_price_line_and_tier_glyphs() {
         // Leonardo 2026-12-27 higher mockup: seller label
         // and name same line highlighted, price writing
@@ -12687,9 +12788,10 @@ mod embedded_icon_tests {
             .split("fn compare_diff").next().unwrap();
         assert!(panel.contains("Seller label and name on the same line"));
         assert!(panel.contains("let line_y = rect.top() + 24.0;"));
-        assert!(panel.contains("egui::vec2(price_font, price_font)"));
-        assert!(panel.contains("paint_galley_centered_y(ui, price_left, line_y"));
-        assert!(panel.contains("QUICK_FOOTER_CONVERSION_BELOW_PRICE"));
+        assert!(panel.contains("d::QUICK_FOOTER_PRICE_FONT"));
+        assert!(panel.contains(
+            "paint_galley_centered_y(ui, price_left, price_y"));
+        assert!(panel.contains("conversion_center"));
         assert!(panel.contains("quick_section_gap(previous_section, section)"));
         assert!(src.contains("Measure the same galleys the renderer paints"));
         assert!(src.contains("let cur_name = currency_name(&listing.currency);"));
