@@ -1524,7 +1524,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         // ALL rare/magic by EE2 category (Leonardo 16:20): ring
         // exact Pearl Ring base zeroed Fate Nail, category
         // accessory.ring finds the market like staff did.
-        if item.rarity == "Magic" && !item.unidentified && !item.base.is_empty()
+        if item.rarity == "Magic" && !item.unidentified && !matches!(item.item_class.trim(), "Flasks" | "Charms") && !item.base.is_empty()
             && !CLASSES.contains(&item.base.as_str()) {
             query["type"] = json!(trade_type_base(&item.base));
         } else if matches!(item.item_class.trim(), "Flasks" | "Charms")
