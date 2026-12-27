@@ -1737,15 +1737,21 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
 }
 
 /// Overlay entry state (Leonardo 2026-12-25, property rows
-/// 2026-12-26): pseudo total Elemental Resistance, pseudo
-/// total maximum Life and the EE2 property rows (defence
-/// totals, Block, Physical/Total DPS, Spirit) start checked.
-/// Every other checkbox starts unchecked; the user marks
-/// what they want, then hovers Search. Parser defaults stay
-/// as the EE2 recommended set for query building/tests; the
-/// app applies this on Ctrl+D entry. The two pseudo flags
-/// are harmless when the item has no such row: no row
-/// renders and no pseudo filter is built.
+/// and mod value score 2026-12-26): pseudo total Elemental
+/// Resistance, pseudo total maximum Life and the EE2
+/// property rows (defence totals, Block, Physical/Total
+/// DPS, Spirit) start checked, and the value core of the
+/// item starts checked beside them: the mods a buyer
+/// actually pays for, scored by class, family, tier and
+/// roll in value.rs, at most four additions inside one
+/// shared filter budget. Noise rolls (essence/crafted,
+/// gain on kill, light radius, conditional mods) start
+/// unchecked; the user marks the rest, then hovers Search.
+/// Parser defaults stay as the EE2 recommended set for
+/// query building/tests; the app applies this on Ctrl+D
+/// entry. The pseudo flags are harmless when the item has
+/// no such row: no row renders and no pseudo filter is
+/// built.
 pub fn apply_entry_filter_defaults(item: &mut Item) {
     if item.is_gem() {
         item.gem_level_filter = None;
@@ -1777,6 +1783,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
     item.pseudo_strength_enabled = false;
     item.pseudo_dexterity_enabled = false;
     item.pseudo_intelligence_enabled = false;
+    crate::value::apply_value_core_defaults(item);
 }
 
 /// True when the overlay shows filter checkboxes for this item,
@@ -2231,17 +2238,19 @@ mod fresh_validation_tests {
         assert_eq!(staff.total_info_line().as_deref(), Some("Spirit: 100"));
     }
 
-    #[test] fn entry_defaults_only_pseudo_resistance_and_life_checked() {
-        // Leonardo 2026-12-25: EE2 always opens with pseudo
-        // elemental resistance and pseudo Life checked; every
-        // other checkbox starts unchecked, user marks the rest,
+    #[test] fn entry_defaults_pseudo_rows_and_value_core_checked() {
+        // Leonardo 2026-12-25 pseudo resistance and Life on
+        // entry, 2026-12-26 value score beside them: flat
+        // Mana 207 on a ring is core and enters as the pseudo
+        // total Mana row, never an explicit AND. Components
+        // themselves stay unchecked, user marks the rest,
         // hover Search searches.
         let mut it = parse_item("Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n+40% to Fire Resistance (suffix)\n+207 to maximum Mana (prefix)\n+95 to maximum Life (prefix)");
         assert!(has_filter_checkboxes(&it));
         apply_entry_filter_defaults(&mut it);
         assert!(it.modifiers.iter().all(|m| !m.enabled));
         assert!(it.pseudo_resistance_enabled);
-        assert!(!it.pseudo_mana_enabled);
+        assert!(it.pseudo_mana_enabled, "core flat Mana as pseudo total");
         assert!(!it.pseudo_es_enabled);
         assert!(it.pseudo_life_enabled);
         assert!(!it.grants_skill_enabled);
@@ -2273,7 +2282,15 @@ mod fresh_validation_tests {
         apply_entry_filter_defaults(&mut shield);
         assert!(shield.property_filters.iter().all(|p| p.enabled),
             "defence rows stay checked on entry");
-        assert!(shield.modifiers.iter().all(|m| !m.enabled));
+        // Value core (2026-12-26): +2 Maximum Lightning
+        // Resistance is the one explicit core roll beside
+        // Armour and Block; stun, physical reduction and
+        // Strength filler stay unchecked.
+        let shield_checked: Vec<&str> = shield.modifiers.iter()
+            .filter(|m| m.enabled).map(|m| m.name.as_str()).collect();
+        assert_eq!(shield_checked,
+            vec!["+2% to Maximum Lightning Resistance"],
+            "{shield_checked:?}");
         // Grim Keep helmet: EE2 Evasion 272 min 261 and ES 85
         // min 82 checked beside pseudo resistance/Life.
         let helmet = parse_item("Item Class: Helmets\nRarity: Rare\nGrim Keep\nDeath Mask\n--------\nEvasion Rating: 227 (augmented)\nEnergy Shield: 71 (augmented)\n--------\nSockets: S\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) }\n+169 to maximum Life\n{ Prefix Modifier \"Cherub's\" (Tier: 2) }\n+74(65-78) to Evasion Rating\n{ Suffix Modifier (Tier: 2) }\n+24(22-25) to maximum Energy Shield\n{ Suffix Modifier (Tier: 2) }\n+22% to Fire Resistance");
