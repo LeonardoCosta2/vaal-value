@@ -33,6 +33,10 @@ pub struct ListingItem {
     #[serde(default)] pub sockets: u32,
     /// Names of socketed runes/augments for quick view.
     #[serde(default)] pub socketed: Vec<String>,
+    /// Official icon URL per socketed rune, straight from
+    /// trade socketedItems, so quick view draws the real rune
+    /// art instead of an empty-looking circle.
+    #[serde(default)] pub socketed_icons: Vec<(String, String)>,
     /// Tier per modifier line from trade extended.mods, so the
     /// preview shows the listing tier beside ours.
     #[serde(default)] pub mod_tiers: Vec<(String, u8)>,

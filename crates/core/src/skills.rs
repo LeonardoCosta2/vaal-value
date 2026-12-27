@@ -279,14 +279,24 @@ pub const GRANTED_SKILLS_UNVERIFIED: &[&str] = &["Grasp of Darkness", "Holyflame
 /// Sigil of Power etc. are skills, never rune sockets, even when
 /// trade socketedItems carries them (Leonardo v0.1.42).
 pub fn is_granted_skill_name(name: &str) -> bool {
-    let key = normalize_skill_name(name);
+    // Trade socketedItems can carry "Level 18 Chaos Bolt":
+    // the level prefix must not turn a granted skill into a
+    // rune socket (Torment Spire screenshot 2026-12-27, chip
+    // read 2 Runes and the skill icon was a letter).
+    let bare = granted_skill_name_from_line(name)
+        .unwrap_or_else(|| name.trim().to_string());
+    let key = normalize_skill_name(&bare);
     KNOWN_ICONS.iter().any(|(k, _)| *k == key)
         || GRANTED_SKILLS_UNVERIFIED.iter()
             .any(|n| normalize_skill_name(n) == key)
 }
 /// "Grants Skill: Level 18 Sigil of Power" -> "Sigil of Power".
+/// Bare trade shapes count too: "Level 18 Chaos Bolt" and a
+/// plain known skill name, so the official icon resolves and
+/// the skill never lands in the rune socket list.
 pub fn granted_skill_name_from_line(line: &str) -> Option<String> {
-    let v = line.trim().strip_prefix("Grants Skill:")?.trim();
+    let v = line.trim();
+    let v = v.strip_prefix("Grants Skill:").unwrap_or(v).trim();
     let v = if let Some(rest) = v.strip_prefix("Level ") {
         rest.splitn(2, ' ').nth(1).unwrap_or(rest).trim()
     } else { v };
@@ -585,6 +595,19 @@ mod tests {
             .ends_with("skillicons/quantumfluxskill.webp"));
         assert_eq!(skill_page_url("Warmth"),
             "https://metabot.gg/en/path-of-exile-2/skill-gems/warmth");
+    }
+
+    #[test] fn bare_and_level_skill_shapes_resolve() {
+        // Torment Spire 2026-12-27: bare and Level-prefixed
+        // trade shapes must resolve to the skill, never a rune.
+        assert_eq!(granted_skill_name_from_line("Chaos Bolt").as_deref(),
+            Some("Chaos Bolt"));
+        assert_eq!(granted_skill_name_from_line("Level 18 Chaos Bolt").as_deref(),
+            Some("Chaos Bolt"));
+        assert!(is_granted_skill_name("Level 18 Chaos Bolt"));
+        assert!(is_granted_skill_name("Chaos Bolt"));
+        assert!(!is_granted_skill_name("Greater Glacial Rune"));
+        assert!(known_icon_url("Chaos Bolt").is_some());
     }
 
     #[test] fn purity_of_ice_maps_and_image_magic_validates() {

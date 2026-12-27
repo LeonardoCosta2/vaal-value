@@ -542,6 +542,10 @@ struct App {
     /// string) each frame capped scroll below 60fps.
     edit_cache: Option<(usize, Item)>,
     compare_last_pos: [f32; 2],
+    /// Price list band rect in overlay-local coordinates,
+    /// measured every overlay frame. Quick view opens top
+    /// aligned with this band at exactly its height.
+    listing_band_rect: Option<egui::Rect>,
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     unique_icons: std::collections::HashMap<String, egui::TextureHandle>,
@@ -1900,7 +1904,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 // Listing rune icons for quick view both sides.
                 {
                     let mut names: Vec<String> = Vec::new();
+                    let mut icon_urls: std::collections::HashMap<String, String> =
+                        std::collections::HashMap::new();
                     for l in lock_state(&state).listings.iter() {
+                        for (n, url) in &l.item.socketed_icons {
+                            icon_urls.entry(n.clone())
+                                .or_insert_with(|| url.clone());
+                        }
                         for g in &l.item.grants {
                             if let Some(n) = skills::granted_skill_name_from_line(g) {
                                 if !names.contains(&n) { names.push(n); }
@@ -1922,9 +1932,15 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                             }
                         }
                         if lock_state(&state).socketable_images.contains_key(&name) { continue; }
-                        let bytes = if skills::is_granted_skill_name(&name) {
-                            skills::fetch_skill_icon(&name)
-                        } else { socketables::fetch_socketable_icon(&name) };
+                        // Official art URL from the listing
+                        // itself first, name lookup as fallback.
+                        let bytes = icon_urls.get(&name)
+                            .and_then(|url| trade::fetch_image_bytes(url))
+                            .or_else(|| if skills::is_granted_skill_name(&name) {
+                                skills::fetch_skill_icon(&name)
+                            } else {
+                                socketables::fetch_socketable_icon(&name)
+                            });
                         if let Some(bytes) = bytes {
                             insert_bounded(&mut lock_state(&state).socketable_images, name, bytes);
                         }
@@ -3363,7 +3379,7 @@ impl App {
             // Summary and listings on the currency background,
             // sections separated by spacing and thin borders,
             // never one card per row (approved polish).
-            band(ui, col(d::CURRENCY_BG), 16.0, 14.0,
+            self.listing_band_rect = Some(band(ui, col(d::CURRENCY_BG), 16.0, 14.0,
                  Some(col(d::CURRENCY_BORDER)), |ui| {
                 let avail = total - 32.0;
                 ui.set_width(avail);
@@ -3480,7 +3496,7 @@ impl App {
                                 col(d::CURRENCY_DIVIDER)));
                     }
                 }
-            });
+            }));
         }
     }
 
@@ -5018,7 +5034,7 @@ impl App {
         if !search_visible { self.search_hover.reset(); }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
         let mut clicked_eye: Option<Listing> = None;
-        band(ui, col(d::RESULTS_BG), d::LISTING_BOX_MARGIN_X, 12.0,
+        self.listing_band_rect = Some(band(ui, col(d::RESULTS_BG), d::LISTING_BOX_MARGIN_X, 12.0,
              Some(col(d::PANEL_BORDER)), |ui| {
             ui.set_width(total - d::LISTING_BOX_MARGIN_X * 2.0);
             ui.horizontal(|ui| {
@@ -5116,7 +5132,7 @@ impl App {
                         ui.label(txt("No live listings.", 11.0, col(d::TOP_TEXT)));
                     }
                 });
-        });
+        }));
         if let Some(how) = search_trigger {
             // Clone the item Arc and DROP the state guard before
             // run_research locks state again on this UI thread.
@@ -5344,7 +5360,7 @@ impl App {
             .map(|m| m.y).unwrap_or(outer.height());
         let row_count = rows_implicit.len() + rows_explicit.len();
         let gear = quick_is_gear(&compare);
-        let height = if gear {
+        let content_height = if gear {
             let lines = compare.listing.item.quick_mod_lines();
             let center_w = d::QUICK_WIDTH - d::QUICK_SIDE_COL * 2.0;
             let q_rows_h: f32 = lines.iter().map(|line| {
@@ -5366,9 +5382,17 @@ impl App {
                 + if travel_status.is_empty() { 0.0 } else { 18.0 })
                 .clamp(250.0, monitor_h.max(outer.height()).max(760.0))
         };
+        // Always the price list height, top aligned with
+        // the list band (Leonardo 2026-12-27). Taller content
+        // scrolls inside with the footer fixed.
+        let band = self.listing_band_rect;
+        let height = d::quick_list_height(
+            band.map(|b| b.height()).unwrap_or(0.0), content_height)
+            .clamp(320.0, (monitor_h - 8.0).max(320.0));
         let mut x = outer.left() - d::COMPARE_WIDTH - d::COMPARE_GAP_FROM_OVERLAY;
         if x < 0.0 { x = outer.right() + d::COMPARE_GAP_FROM_OVERLAY; }
-        let y = outer.top().max(0.0);
+        let y = band.map(|b| outer.top() + b.top())
+            .unwrap_or_else(|| outer.top()).max(0.0);
         let your_tex = self.item_tex.as_ref().map(|(_, t)| t.clone());
         let listing_tex = self.listing_icons.get(&compare.listing.item.icon).cloned()
             .or_else(|| self.listing_icons.get(&compare.listing.icon).cloned());
@@ -7557,10 +7581,19 @@ fn quick_centered(ui: &mut egui::Ui, width: f32, height: f32,
                   text: &str, font: egui::FontId, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, height), egui::Sense::hover());
-    let mut job = mixed_number_job(text, font, color, 0.6);
-    job.wrap.max_width = width;
-    job.halign = egui::Align::Center;
-    let galley = ui.fonts(|f| f.layout_job(job));
+    // Measure real glyphs and shrink until the line fits:
+    // a centered galley wider than its rect clips both
+    // sides, which read as not centered (Torment Spire).
+    let mut scale = 1.0f32;
+    let galley = loop {
+        let f = egui::FontId::new(font.size * scale, font.family.clone());
+        let mut job = mixed_number_job(text, f, color, 0.6);
+        job.wrap.max_width = width;
+        job.halign = egui::Align::Center;
+        let g = ui.fonts(|f| f.layout_job(job));
+        if g.size().x <= width || scale <= 0.7 { break g; }
+        scale -= 0.06;
+    };
     let pos = egui::pos2(rect.center().x - galley.size().x / 2.0,
         rect.center().y - galley.size().y / 2.0);
     ui.painter().with_clip_rect(rect).galley(pos, galley, color);
@@ -7583,6 +7616,10 @@ fn quick_tooltip(resp: egui::Response, title: &str, body: Option<&str>) {
 /// roll range Inter Medium white with no space inside.
 fn quick_mod_job(text: &str, color: egui::Color32, width: f32)
     -> egui::text::LayoutJob {
+    quick_mod_job_sized(text, color, width, 1.0)
+}
+fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
+                       scale: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = width;
     job.halign = egui::Align::Center;
@@ -7595,7 +7632,7 @@ fn quick_mod_job(text: &str, color: egui::Color32, width: f32)
             if i < chars.len() { i += 1; }
             let seg: String = chars[start..i].iter().collect();
             job.append(&seg, 0.0, egui::TextFormat {
-                font_id: conversion_font(12.0),
+                font_id: conversion_font(12.0 * scale),
                 color: col((0xe2, 0xe8, 0xf2)),
                 line_height: Some(15.5 * d::LINE_HEIGHT_NORMAL),
                 valign: egui::Align::Center,
@@ -7610,7 +7647,7 @@ fn quick_mod_job(text: &str, color: egui::Color32, width: f32)
             if i < chars.len() && chars[i] == '%' { i += 1; }
             let seg: String = chars[start..i].iter().collect();
             job.append(&seg, 0.0, egui::TextFormat {
-                font_id: numbers_font(14.0),
+                font_id: numbers_font(14.0 * scale),
                 color: egui::Color32::WHITE,
                 line_height: Some(15.5 * d::LINE_HEIGHT_NORMAL),
                 valign: egui::Align::Center,
@@ -7627,7 +7664,7 @@ fn quick_mod_job(text: &str, color: egui::Color32, width: f32)
             }
             let seg: String = chars[start..i].iter().collect();
             job.append(&seg, 0.0, egui::TextFormat {
-                font_id: inter(15.5), color,
+                font_id: inter(15.5 * scale), color,
                 line_height: Some(15.5 * d::LINE_HEIGHT_NORMAL),
                 valign: egui::Align::Center,
                 extra_letter_spacing: 0.4,
@@ -7735,8 +7772,8 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         .show(&mut middle, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let w = ui.available_width();
-        ui.add_space(14.0);
-        // Art large in the center, runes only inside the image.
+        ui.add_space(10.0);
+        // Art in the center, smaller so the panel fits the list height, runes only inside the image.
         {
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(w, d::QUICK_ART_H), egui::Sense::hover());
@@ -7773,7 +7810,16 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                     if let Some(name) = rune {
                         if let Some(tex) = socketable_texes.get(
                             &socketables::canonical_socketable_name(name)) {
-                            draw_image_fit(ui, circle.shrink(4.0), tex);
+                            draw_image_fit(ui, circle.shrink(3.0), tex);
+                        } else {
+                            // Filled rune without resolved art:
+                            // solid colored disc, never the
+                            // hollow look of an empty socket.
+                            ui.painter().circle_filled(center,
+                                size / 2.0 - 3.0, border);
+                            ui.painter().circle_filled(center, 3.5,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    0x10, 0x17, 0x22, 230));
                         }
                     } else {
                         ui.painter().circle_stroke(center, 5.0,
@@ -7802,7 +7848,10 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             .cloned();
         let mut sub: Vec<String> = Vec::new();
         if let Some(q) = quality { sub.push(q); }
-        if li.sockets > 0 { sub.push(format!("Sockets {}", li.sockets)); }
+        let socket_total = li.sockets.max(li.socketed.len() as u32);
+        if socket_total > 0 {
+            sub.push(format!("Sockets {socket_total}"));
+        }
         if let Some(total) = li.total_info_line(&compare.item.item_class) {
             sub.push(total);
         }
@@ -7822,6 +7871,9 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 .unwrap_or_else(|| grant.clone());
             let title = grant.strip_prefix("Grants Skill: ")
                 .unwrap_or(grant).to_string();
+            // Official skill icon or nothing: a letter
+            // placeholder read as a broken icon (Torment).
+            if let Some(tex) = socketable_texes.get(&skill_name) {
             let (row, _) = ui.allocate_exact_size(
                 egui::vec2(w, d::QUICK_SKILL_ICON + 8.0),
                 egui::Sense::hover());
@@ -7830,19 +7882,12 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             ui.painter().rect_filled(icon_rect, 6.0, col(d::FIELD_BG));
             ui.painter().rect_stroke(icon_rect, 6.0,
                 egui::Stroke::new(1.0_f32, col((0x7a, 0xb8, 0xd9))));
-            if let Some(tex) = socketable_texes.get(&skill_name) {
-                draw_image_fit(ui, icon_rect.shrink(3.0), tex);
-            } else {
-                let initial = skill_name.chars().next()
-                    .unwrap_or('?').to_string();
-                ui.painter().text(icon_rect.center(),
-                    egui::Align2::CENTER_CENTER, initial,
-                    inter_xbold(20.0), col((0xbf, 0xe3, 0xff)));
-            }
+            draw_image_fit(ui, icon_rect.shrink(3.0), tex);
             let resp = ui.interact(icon_rect,
                 ui.id().with("quick-skill"), egui::Sense::hover());
             quick_tooltip(resp, &title,
                 skill_descriptions.get(&skill_name).map(String::as_str));
+            }
         }
         // Chips centered, rarity border only.
         {
@@ -7866,7 +7911,8 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             }
             let runes = li.socketed.len();
             if runes > 0 || li.sockets > 0 {
-                let empty = li.sockets.saturating_sub(runes as u32);
+                let empty = li.sockets.max(runes as u32)
+                    .saturating_sub(runes as u32);
                 let label = if empty > 0 {
                     format!("{runes} Runes \u{b7} {empty} Empty")
                 } else { format!("{runes} Runes") };
@@ -7924,14 +7970,27 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             let formatted = vaal_core::pricing::format_mod_ranges(
                 &line.text, &line.ranges);
             let center_w = (w - d::QUICK_SIDE_COL * 2.0).max(160.0);
-            let h = d::quick_mod_row_height(&formatted, center_w);
+            let style = d::quick_mod_style(line.origin.as_deref());
+            // Measure the real galley first: wrap inside the
+            // center column, shrink a step if a long word
+            // still overflows, row height from measured text.
+            // Never paint a centered galley wider than its
+            // column, that clipped the left edge (Torment).
+            let mut scale = 1.0f32;
+            let galley = loop {
+                let job = quick_mod_job_sized(&formatted,
+                    col(style.text), center_w, scale);
+                let g = ui.fonts(|f| f.layout_job(job));
+                if g.size().x <= center_w || scale <= 0.76 { break g; }
+                scale -= 0.06;
+            };
+            let h = (galley.size().y + 12.0).max(d::QUICK_MOD_ROW_H);
             let (rect, resp) = ui.allocate_exact_size(
                 egui::vec2(w, h), egui::Sense::hover());
             if resp.hovered() {
                 ui.painter().rect_filled(rect, 0.0,
                     col(d::SURFACE_SECONDARY));
             }
-            let style = d::quick_mod_style(line.origin.as_deref());
             if let Some(panel) = style.panel {
                 // Translucent side panels, stronger red and
                 // green, fading into the row, no hard box.
@@ -7968,19 +8027,31 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 _ => line.affix.as_deref().unwrap_or(""),
             }.to_string();
             if !label.is_empty() && label != last_label {
-                let galley = ui.painter().layout_no_wrap(
-                    label.to_uppercase(), inter_bold(9.0),
-                    col(d::ITEM_SUB_COLOR));
-                paint_galley_centered_y(ui, rect.left() + 9.0,
-                    rect.center().y, galley, col(d::ITEM_SUB_COLOR));
+                // Side label fits its own column, measured,
+                // never under the centered mod text.
+                let mut size = 9.0f32;
+                let galley = loop {
+                    let g = ui.painter().layout_no_wrap(
+                        label.to_uppercase(), inter_bold(size),
+                        col(d::ITEM_SUB_COLOR));
+                    if g.size().x <= d::QUICK_SIDE_COL - 16.0
+                        || size <= 7.0 { break g; }
+                    size -= 0.5;
+                };
+                let clip = egui::Rect::from_min_size(rect.min,
+                    egui::vec2(d::QUICK_SIDE_COL, rect.height()));
+                ui.painter().with_clip_rect(clip).galley(
+                    egui::pos2(rect.left() + 8.0,
+                        rect.center().y - galley.size().y / 2.0),
+                    galley, col(d::ITEM_SUB_COLOR));
                 last_label = label;
             }
-            let job = quick_mod_job(&formatted, col(style.text), center_w);
-            let galley = ui.fonts(|f| f.layout_job(job));
             let pos = egui::pos2(
                 rect.center().x - galley.size().x / 2.0,
                 rect.center().y - galley.size().y / 2.0);
-            ui.painter().with_clip_rect(rect).galley(
+            let center_clip = egui::Rect::from_center_size(
+                rect.center(), egui::vec2(center_w, rect.height()));
+            ui.painter().with_clip_rect(center_clip).galley(
                 pos, galley, col(style.text));
             // Right side: CoW red without tier, else plain
             // tier text, no label box around it.
@@ -8835,6 +8906,10 @@ impl eframe::App for App {
             // width, so fixed grids solve at the full 512 logical.
             ctx.style_mut(|st| {
                 st.animation_time = 0.0;
+                // Rune and skill hover names show the same
+                // frame, never after egui tooltip delay.
+                st.interaction.tooltip_delay = 0.0;
+                st.interaction.tooltip_grace_time = 0.0;
                 st.spacing.item_spacing = egui::Vec2::ZERO;
                 st.spacing.button_padding = egui::Vec2::ZERO;
                 st.spacing.window_margin = egui::Margin::ZERO;
@@ -11500,6 +11575,7 @@ fn main() -> eframe::Result {
         texture_failures: Default::default(), filters_dirty: false, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(), last_frame_start_ms: 0,
         compare: None, compare_panel_hovered: false, compare_pinned: false,
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], edit_cache: None,
+        listing_band_rect: None,
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: 0, socket_editing: false, gem_level_input: String::new(), gem_quality_input: String::new(), gem_sockets_input: String::new(), gem_level_input_for: 0, gem_level_editing: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(),
@@ -12074,6 +12150,60 @@ mod embedded_icon_tests {
         assert!(src.contains("ScrollArea::vertical()"));
         assert!(src.contains("QuickAction::Close"));
     }
+    #[test] fn quick_view_list_height_centered_no_clip() {
+        // Torment Spire 2026-12-27: mods clipped left, panel
+        // taller than the price list, rune hover delayed,
+        // Grants letter placeholder, empty-looking runes.
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let center_w = super::d::QUICK_WIDTH
+            - super::d::QUICK_SIDE_COL * 2.0;
+        for text in [
+            "+5(5-5) to Level of all Chaos Spell Skills",
+            "Gain 49(40-50)% of Damage as Extra Chaos Damage",
+            "Leech 7.35(7-7.9)% of Physical Attack Damage as Life",
+            "Gain 11(8-12)% of Elemental Damage as Extra Cold Damage",
+            "Adds 120(90-140) to 210(160-240) Physical Damage to Attacks",
+            "Can have 1 additional Crafted Modifier",
+        ] {
+            let mut scale = 1.0f32;
+            let galley = ctx.fonts(|fonts| loop {
+                let job = super::quick_mod_job_sized(text,
+                    egui::Color32::WHITE, center_w, scale);
+                let g = fonts.layout_job(job);
+                if g.size().x <= center_w || scale <= 0.76 { break g; }
+                scale -= 0.06;
+            });
+            assert!(galley.size().x <= center_w,
+                "{text} width {} over {center_w}", galley.size().x);
+            // Centered: left edge of the painted galley stays
+            // inside the side column, never clipped.
+            let left = super::d::QUICK_WIDTH / 2.0 - galley.size().x / 2.0;
+            assert!(left >= super::d::QUICK_SIDE_COL - 1.0,
+                "{text} left {left}");
+        }
+        for label in ["PREFIX", "SUFFIX", "ENCHANT", "IMPLICIT"] {
+            let mut size = 9.0f32;
+            let w = ctx.fonts(|fonts| loop {
+                let g = fonts.layout_no_wrap(label.into(),
+                    super::inter_bold(size), egui::Color32::WHITE);
+                if g.size().x <= super::d::QUICK_SIDE_COL - 16.0
+                    || size <= 7.0 { break g.size().x; }
+                size -= 0.5;
+            });
+            assert!(w <= super::d::QUICK_SIDE_COL - 16.0, "{label} {w}");
+        }
+        assert_eq!(super::d::quick_list_height(512.0, 980.0), 512.0);
+        let src = include_str!("main.rs");
+        assert!(src.contains("listing_band_rect"));
+        assert!(src.contains("st.interaction.tooltip_delay = 0.0"));
+        assert!(src.contains("Official skill icon or nothing"));
+        assert!(!src.contains(concat!("let initial = skill_name", ".chars()")));
+        assert!(src.contains("solid colored disc"));
+        assert!(src.contains("socketed_icons"));
+    }
+
     #[test] fn escape_closes_quick_view_before_overlay() {
         // Leonardo 2026-12-27: with the quick view open over
         // the overlay, Esc closes only the quick view; Esc

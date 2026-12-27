@@ -542,15 +542,15 @@ pub const COMPARE_TRAVEL_ROW_H: f32 = 48.0;
 /// green Desecrated a touch stronger than the overlay origin
 /// colors, everything else follows the overlay palette.
 pub const QUICK_WIDTH: f32 = 560.0;
-pub const QUICK_TOP_H: f32 = 34.0;
-pub const QUICK_PLAQUE_H: f32 = 82.0;
-pub const QUICK_ART_W: f32 = 196.0;
-pub const QUICK_ART_H: f32 = 232.0;
-pub const QUICK_SOCKET_SIZE: f32 = 34.0;
-pub const QUICK_SKILL_ICON: f32 = 42.0;
-pub const QUICK_SIDE_COL: f32 = 76.0;
-pub const QUICK_MOD_ROW_H: f32 = 37.0;
-pub const QUICK_FOOTER_H: f32 = 72.0;
+pub const QUICK_TOP_H: f32 = 30.0;
+pub const QUICK_PLAQUE_H: f32 = 72.0;
+pub const QUICK_ART_W: f32 = 150.0;
+pub const QUICK_ART_H: f32 = 176.0;
+pub const QUICK_SOCKET_SIZE: f32 = 28.0;
+pub const QUICK_SKILL_ICON: f32 = 36.0;
+pub const QUICK_SIDE_COL: f32 = 72.0;
+pub const QUICK_MOD_ROW_H: f32 = 34.0;
+pub const QUICK_FOOTER_H: f32 = 68.0;
 pub const QUICK_RED: Rgb = (0xff, 0x52, 0x52);
 pub const QUICK_RED_PANEL: Rgb = (0xc8, 0x28, 0x3c);
 pub const QUICK_GREEN: Rgb = (0x4a, 0xde, 0x80);
@@ -605,11 +605,19 @@ pub fn quick_mod_style(origin: Option<&str>) -> QuickModStyle {
 /// Quick content height from real row heights, capped by the
 /// monitor in the app with scroll inside when it does not fit.
 pub fn quick_panel_height(cat_h: f32, rows_h: f32) -> f32 {
-    QUICK_TOP_H + QUICK_PLAQUE_H + 14.0 + QUICK_ART_H + 10.0
+    QUICK_TOP_H + QUICK_PLAQUE_H + 10.0 + QUICK_ART_H + 8.0
         + cat_h + 18.0 + rows_h + 11.0 + QUICK_FOOTER_H
 }
+/// Quick view opens at the price list height, top aligned
+/// with the list band in the overlay (Leonardo 2026-12-27:
+/// the v13 panel was far taller than the list). Content
+/// taller than the list scrolls inside, footer fixed.
+/// Without a measured band, fall back to content height.
+pub fn quick_list_height(band_h: f32, content_h: f32) -> f32 {
+    if band_h > 0.0 { band_h } else { content_h }
+}
 pub fn quick_mod_row_height(text: &str, center_w: f32) -> f32 {
-    let chars_per_line = (center_w / 8.2).max(16.0);
+    let chars_per_line = (center_w / 10.4).max(16.0);
     let mut lines = 1.0f32; let mut used = 0.0f32;
     for word in text.split_whitespace() {
         let w = word.chars().count() as f32;
@@ -870,7 +878,10 @@ mod tests {
         assert!(ess.panel.is_none() && ess.show_tier);
         assert_eq!(ess.tier, QUICK_TIER_COLOR);
         assert_eq!(quick_mod_style(None).tier, QUICK_TIER_COLOR);
-        assert!(quick_panel_height(100.0, 300.0) > 700.0);
+        assert!(quick_panel_height(100.0, 300.0) > 600.0);
+        assert_eq!(quick_list_height(512.0, 900.0), 512.0);
+        assert_eq!(quick_list_height(0.0, 900.0), 900.0);
+        assert!(QUICK_ART_H < 200.0 && QUICK_ART_W < 170.0);
         assert!(quick_mod_row_height("short", 408.0) == QUICK_MOD_ROW_H);
         assert!(quick_mod_row_height(
             "Gain a very long modifier line that wraps onto another line here",

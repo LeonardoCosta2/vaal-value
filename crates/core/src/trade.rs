@@ -1020,6 +1020,7 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     // socketedItems can carry the granted skill (Sigil of Power):
     // it is a skill with icon, never a rune socket (v0.1.42).
     let mut socketed: Vec<String> = Vec::new();
+    let mut socketed_icons: Vec<(String, String)> = Vec::new();
     let mut skill_socketed = 0u32;
     if let Some(a) = item["socketedItems"].as_array() {
         for si in a {
@@ -1030,9 +1031,21 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             if v.is_empty() { continue; }
             if crate::skills::is_granted_skill_name(&v) {
                 skill_socketed += 1;
-                let line = format!("Grants Skill: {v}");
-                if !grants.iter().any(|g| g.contains(&v)) { grants.push(line); }
-            } else { socketed.push(v); }
+                let bare = crate::skills::granted_skill_name_from_line(&v)
+                    .unwrap_or_else(|| v.clone());
+                let line = if v.to_lowercase().starts_with("level ") {
+                    format!("Grants Skill: {v}")
+                } else { format!("Grants Skill: {bare}") };
+                if !grants.iter().any(|g| g.contains(&bare)) { grants.push(line); }
+            } else {
+                let icon = si["icon"].as_str().unwrap_or("").trim();
+                if !icon.is_empty() {
+                    socketed_icons.push((
+                        crate::socketables::canonical_socketable_name(&v),
+                        icon.to_string()));
+                }
+                socketed.push(v);
+            }
         }
     }
     // Rune mods naming a granted skill move to grants too.
@@ -1050,7 +1063,11 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
         .or_else(|| item["sockets"].as_array()
             .map(|a| (a.len() as u32).saturating_sub(skill_socketed))
             .filter(|n| *n > 0))
-        .unwrap_or(socketed.len() as u32);
+        .unwrap_or(socketed.len() as u32)
+        // Chip, circles and Sockets line must agree: a
+        // Sockets property under the real rune count (one
+        // empty S beside two filled runes) never shrinks it.
+        .max(socketed.len() as u32);
     let implicit_mods = parse_mod_array(&item["implicitMods"]);
     let fractured_mods = parse_mod_array(&item["fracturedMods"]);
     let desecrated_mods = parse_mod_array(&item["desecratedMods"]);
@@ -1218,7 +1235,7 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             if fractured_entries.len() > 1 { "Forgemark" }
             else { "Fractured" }).to_string())).collect();
     ListingItem {
-        sockets, socketed, mod_tiers, mod_origins,
+        sockets, socketed, socketed_icons, mod_tiers, mod_origins,
         mod_affixes, mod_ranges,
         name: strip_trade_markup(item["name"].as_str().unwrap_or("")),
         base: strip_trade_markup(item["typeLine"].as_str()
@@ -4984,6 +5001,25 @@ mod fetch_fixture_tests {
         assert_eq!(sigil.sockets, 2, "only real rune sockets");
         assert!(sigil.grants.iter().any(|g| g.contains("Sigil of Power")));
         assert_eq!(sigil.rune_mods, vec!["+1 to Level of all Spell Skills"]);
+        // Torment Spire 2026-12-27: Level-prefixed skill in
+        // socketedItems is a grant, one real rune with its
+        // official icon URL, sockets never under rune count.
+        let torment = parse_listing_item(&json!({"name":"Torment Spire",
+            "typeLine":"Sanctified Staff",
+            "properties":[{"name":"Sockets","values":[["S",0]]}],
+            "socketedItems":[
+                {"name":"","typeLine":"Level 18 Chaos Bolt",
+                 "icon":"https://example.invalid/chaosbolt.webp"},
+                {"name":"","typeLine":"Jiquani's Soul Core of Malediction",
+                 "icon":"https://example.invalid/jiquani.webp"}]}));
+        assert_eq!(torment.socketed,
+            vec!["Jiquani's Soul Core of Malediction"]);
+        assert_eq!(torment.socketed_icons, vec![(
+            "Jiquani's Soul Core of Malediction".to_string(),
+            "https://example.invalid/jiquani.webp".to_string())]);
+        assert_eq!(torment.sockets, 1);
+        assert!(torment.grants.iter().any(|g| g.contains("Chaos Bolt")),
+            "{:?}", torment.grants);
         assert_eq!(strip_trade_markup("<<set:S>>Widowhail"), "Widowhail");
         assert_eq!(strip_trade_markup("+20% to Maximum [Quality]"), "+20% to Maximum Quality");
         assert_eq!(strip_trade_markup("36% increased [Chaos] Damage"), "36% increased Chaos Damage");
