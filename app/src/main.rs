@@ -2898,11 +2898,11 @@ impl App {
     }
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
         self.money(ui, l.amount, &l.currency, d::LISTING_ICON_SIZE,
-                   d::LISTING_FONT_SIZE, col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
+                   d::LISTING_PRICE_FONT_SIZE, col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
         // Parenthetical conversion, option B approved by
         // Leonardo 2026-12-27: only the parentheses and
         // everything inside them use Inter Medium 500 in
-        // #D3DAE6, with no space inside either parenthesis:
+        // muted grey-blue, with no space inside either parenthesis:
         // (49 Chaos), (128 Exalted), (812 Divine). The main
         // price before it keeps Cinzel numerals and Alegreya
         // SC letters. This one listing_money path serves
@@ -8244,9 +8244,13 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         };
         let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
             &meta, inter(11.0), col(d::TOP_TEXT), 0.4)));
+        let second_line_y = rect.bottom()
+            - d::QUICK_FOOTER_SECOND_LINE_FROM_BOTTOM;
+        let meta_glyph_c = galley.mesh_bounds.center().y;
         ui.painter().with_clip_rect(egui::Rect::from_min_size(
             rect.min, egui::vec2(220.0, rect.height())))
-            .galley(egui::pos2(rect.left() + 15.0, rect.top() + 50.0),
+            .galley(egui::pos2(rect.left() + 15.0,
+                second_line_y - meta_glyph_c),
                 galley, col(d::TOP_TEXT));
         // Price one line centered with the currency icon,
         // icon the same height as the amount writing
@@ -8274,8 +8278,8 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             let galley = ui.painter().layout_no_wrap(conv.clone(),
                 conversion_font(d::CONVERSION_FONT_SIZE),
                 col(d::CONVERSION_COLOR));
-            ui.painter().galley(egui::pos2(
-                price_right - galley.size().x, rect.top() + 50.0),
+            paint_galley_centered_y(ui,
+                price_right - galley.size().x, second_line_y,
                 galley, col(d::CONVERSION_COLOR));
         }
         let btn = egui::Rect::from_min_size(
@@ -11864,7 +11868,9 @@ mod embedded_icon_tests {
 
     #[test] fn conversion_option_b_inter_medium_only_parentheses() {
         // Leonardo option B 2026-12-27: parentheses and all
-        // contents in Inter Medium 500 #D3DAE6 at 12.5px, no
+        // contents in Inter Medium 500, muted and smaller
+        // than the main price so conversion never outshines
+        // the item value, no
         // inner spaces. Main price digits stay Cinzel and
         // its letters Alegreya SC, so conversion glyphs must
         // differ from both at the same size.
@@ -11889,8 +11895,15 @@ mod embedded_icon_tests {
             assert!((conv_a - alegreya_a).abs() > 0.25,
                 "conversion letter still Alegreya {conv_a} {alegreya_a}");
         });
-        assert_eq!(super::d::CONVERSION_COLOR, (0xd3, 0xda, 0xe6));
+        assert_eq!(super::d::CONVERSION_COLOR, (0x93, 0xa0, 0xb4));
+        assert!(super::d::CONVERSION_FONT_SIZE
+            < super::d::LISTING_PRICE_FONT_SIZE);
+        assert!(super::d::CONVERSION_FONT_SIZE >= 10.0);
+        assert!(super::d::QUICK_FOOTER_SECOND_LINE_FROM_BOTTOM
+            >= 14.0);
         let src = include_str!("main.rs");
+        assert!(src.contains("second_line_y"));
+        assert!(src.contains("d::LISTING_PRICE_FONT_SIZE"));
         // One plain galley, never mixed_number_job splitting
         // conversion digits into Cinzel, and one shared path
         // for gear, tablet and gem listings.

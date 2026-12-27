@@ -48,8 +48,11 @@ pub const FONT_NUMBERS: &str = "VaalNumeralsSemiBold";
 /// it keeps Cinzel numerals and Alegreya SC letters. The
 /// embedded subset carries only conversion glyphs.
 pub const FONT_CONVERSION: &str = "InterMediumConversion";
-pub const CONVERSION_FONT_SIZE: f32 = 12.5;
-pub const CONVERSION_COLOR: Rgb = (0xd3, 0xda, 0xe6);
+/// Conversion stays visibly subordinate to the listing
+/// price (Leonardo 2026-12-27 screenshot): smaller and
+/// muted, while Inter Medium option B keeps it legible.
+pub const CONVERSION_FONT_SIZE: f32 = 10.5;
+pub const CONVERSION_COLOR: Rgb = (0x93, 0xa0, 0xb4);
 pub const CONVERSION_GAP: f32 = 7.0;
 /// Letter spacing for readable small-caps text (Leonardo
 /// v0.1.78): the Dark Route screenshot read cramped at zero.
@@ -441,6 +444,9 @@ pub const LISTING_GRID_GAP: f32 = 7.0;
 pub const LISTING_PADDING_Y: f32 = 5.0;
 pub const LISTING_BORDER_TOP: Rgb = (0x34, 0x40, 0x52);
 pub const LISTING_FONT_SIZE: f32 = 11.5;
+/// Main listing amount, larger than its conversion so the
+/// item price always carries the hierarchy.
+pub const LISTING_PRICE_FONT_SIZE: f32 = 13.0;
 /// Age digits a step under the label, Cinzel SemiBold: at
 /// full size they read big and unchanged beside "ago"
 /// (Leonardo 2026-12-26).
@@ -551,6 +557,10 @@ pub const QUICK_SKILL_ICON: f32 = 36.0;
 pub const QUICK_SIDE_COL: f32 = 72.0;
 pub const QUICK_MOD_ROW_H: f32 = 34.0;
 pub const QUICK_FOOTER_H: f32 = 68.0;
+/// Footer second line center above the bottom edge, so
+/// conversion and seller meta keep clear breathing room
+/// instead of sitting on the border (Leonardo screenshot).
+pub const QUICK_FOOTER_SECOND_LINE_FROM_BOTTOM: f32 = 15.0;
 pub const QUICK_RED: Rgb = (0xff, 0x52, 0x52);
 pub const QUICK_RED_PANEL: Rgb = (0xc8, 0x28, 0x3c);
 pub const QUICK_GREEN: Rgb = (0x4a, 0xde, 0x80);
@@ -836,8 +846,9 @@ mod tests {
             LISTING_INNER_PADDING_X);
         // Conversion option B stays scoped to parentheses.
         assert_eq!(FONT_CONVERSION, "InterMediumConversion");
-        assert_eq!(CONVERSION_FONT_SIZE, 12.5);
-        assert_eq!(CONVERSION_COLOR, (0xd3, 0xda, 0xe6));
+        assert_eq!(CONVERSION_FONT_SIZE, 10.5);
+        assert_eq!(CONVERSION_COLOR, (0x93, 0xa0, 0xb4));
+        assert!(CONVERSION_FONT_SIZE < LISTING_PRICE_FONT_SIZE);
         // Status slot + gap + age slot fill the status column
         // exactly; age text ends one inset inside the table
         // edge, under the Listed header (Leonardo 2026-12-26:
