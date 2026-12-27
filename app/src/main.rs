@@ -2596,7 +2596,16 @@ impl App {
     fn money(&self, ui: &mut egui::Ui, amount: f64, currency: &str,
              icon_size: f32, font_size: f32, color: egui::Color32, gap: f32) {
         money_row(ui, self.currency_tex(currency), amount, currency,
-                  icon_size, font_size, color, gap, true);
+                  icon_size, font_size, color, gap, true, 11.0);
+    }
+    /// Currency page main price (approved polish): official
+    /// currency icon, big number, currency name legible
+    /// beside it, all center-aligned by money_row.
+    fn money_big(&self, ui: &mut egui::Ui, amount: f64, currency: &str) {
+        money_row(ui, self.currency_tex(currency), amount, currency,
+                  d::CURRENCY_PRICE_ICON, d::CURRENCY_PRICE_FONT,
+                  col(d::PRICE_MAIN_COLOR), d::CURRENCY_PRICE_GAP,
+                  true, d::CURRENCY_PRICE_NAME_SIZE);
     }
     /// Suggested price only: currency image plus number, never
     /// the currency name written out (Leonardo: no "Chaos Orb"
@@ -2604,7 +2613,7 @@ impl App {
     fn money_suggested(&self, ui: &mut egui::Ui, amount: f64, currency: &str) {
         money_row(ui, self.currency_tex(currency), amount, currency,
                   d::SUGGESTED_ICON_SIZE, d::SUGGESTED_FONT_SIZE,
-                  col(d::PRICE_MAIN_COLOR), 6.0, false);
+                  col(d::PRICE_MAIN_COLOR), 6.0, false, 11.0);
     }
     /// Price as currency image plus number only, never the
     /// currency name, image and number center-aligned on the
@@ -2912,44 +2921,56 @@ impl App {
         });
     }
 
-    /// Currency page redesign (Leonardo approved 2026-12-25):
-    /// official item image centered, full name, big price,
-    /// chevron/percent/volume, have/stack, Best/Bulk/Stock
-    /// cards, then clean offers. Same essence, no weak table
-    /// header page and no truncated generic item header.
+    /// Currency page redesign (Leonardo approved 2026-12-25,
+    /// polish approved 2026-12-27): official item image
+    /// centered and slightly bigger with a discreet frame,
+    /// full name, main price in focus with the official
+    /// currency icon, chevron/percent/volume, have/stack,
+    /// Best/Bulk/Stock as one bordered section, then the
+    /// listings table breathing. Visual only.
     fn currency_ui(&mut self, ui: &mut egui::Ui, state: &CheckState,
                    item: &Item, total: f32) {
-        band(ui, col(d::ITEM_BG), d::ITEM_PADDING, 18.0, None, |ui| {
-            ui.set_width(total - d::ITEM_PADDING * 2.0);
+        band(ui, col(d::CURRENCY_HERO_BG), d::CURRENCY_HERO_PAD_X,
+             d::CURRENCY_HERO_PAD_Y, None, |ui| {
+            ui.set_width(total - d::CURRENCY_HERO_PAD_X * 2.0);
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                ui.add_space(4.0);
                 let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(112.0, 112.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 8.0,
-                    egui::Color32::from_rgb(0x1b,0x22,0x30));
+                    egui::vec2(d::CURRENCY_ART_W, d::CURRENCY_ART_H),
+                    egui::Sense::hover());
+                ui.painter().rect_filled(rect, 5.0, col(d::CURRENCY_ART_BG));
+                ui.painter().rect_stroke(rect, 5.0,
+                    egui::Stroke::new(1.0_f32, col(d::CURRENCY_ART_BORDER)));
                 if let Some((_, tex)) = &self.item_tex {
                     draw_image_fit(ui, egui::Rect::from_center_size(
-                        rect.center(), egui::vec2(96.0, 96.0)), tex);
+                        rect.center(), egui::vec2(d::CURRENCY_ART_IMG_W,
+                            d::CURRENCY_ART_IMG_H)), tex);
                 }
-                ui.add_space(14.0);
-                ui.label(bold(&item.name, 26.0, col(d::ITEM_NAME_COLOR)));
-                ui.add_space(4.0);
+                ui.add_space(16.0);
+                ui.label(bold(&item.name, d::CURRENCY_NAME_SIZE,
+                    col(d::ITEM_NAME_COLOR)));
+                ui.add_space(6.0);
                 ui.label(txt(&format!("Currency · {}",
                     trade::category_label(&item.item_class)),
-                    13.0, col(d::ITEM_SUB_COLOR)));
-                ui.add_space(16.0);
+                    d::CURRENCY_CAT_SIZE, col(d::ITEM_SUB_COLOR)));
+                ui.add_space(18.0);
                 if let Some((amount, cur)) = &state.currency_price {
-                    self.money(ui, *amount, cur, 34.0, 38.0,
-                        col(d::PRICE_MAIN_COLOR), 10.0);
+                    self.money_big(ui, *amount, cur);
                 } else {
                     ui.label(txt(&state.status, 14.0, col(d::TOP_TEXT)));
                 }
                 if let Some(trend) = &state.unique_trend {
-                    ui.add_space(10.0);
+                    ui.add_space(14.0);
                     let rising = trend.total_change >= 0.0;
                     let color = if rising { GREEN }
-                        else { egui::Color32::from_rgb(240, 120, 110) };
-                    ui.horizontal(|ui| {
+                        else { col(d::CURRENCY_RED) };
+                    // Volume row left-aligned like the mockup,
+                    // period and stack stay centered below.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(total - d::CURRENCY_HERO_PAD_X * 2.0, 18.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         let (rect, _) = ui.allocate_exact_size(
                             egui::vec2(15.0, 15.0), egui::Sense::hover());
@@ -2958,16 +2979,17 @@ impl App {
                             rect.center(), 15.0, color);
                         ui.add_space(1.0);
                         ui.label(bold(&format!("{:.0} %",
-                            trend.total_change.abs()), 13.0, color));
+                            trend.total_change.abs()), 14.0, color));
                         if let Some(volume) = trend.volume_per_hour {
                             ui.add_space(8.0);
                             ui.label(bold(&format!("Volume {} / hour",
                                 uniques::format_volume_per_hour(volume)),
-                                13.0, color));
+                                14.0, col(d::CHIP_COLOR)));
                         }
-                    });
-                    ui.add_space(4.0);
-                    ui.label(txt("Last 7 days", 11.0, col(d::TOP_TEXT)));
+                        });
+                    ui.add_space(12.0);
+                    ui.label(txt("Last 7 days", 13.0,
+                        col(d::CURRENCY_SECONDARY)));
                 }
                 if let Some((amount, cur)) = &state.currency_price {
                     let (have, stack) = item.raw_text.lines()
@@ -2976,13 +2998,13 @@ impl App {
                             (it.next().and_then(|n| n.trim().parse::<f64>().ok()).unwrap_or(1.0),
                              it.next().and_then(|n| n.trim().parse::<f64>().ok()).unwrap_or(1.0)) })
                         .unwrap_or((1.0, 1.0));
-                    ui.add_space(10.0);
+                    ui.add_space(7.0);
                     let unit = currency_label(cur).unwrap_or_else(|| "Divine".into());
                     ui.label(txt(&format!(
                         "You have x{have:.0}: {} {unit} · Stack x{stack:.0}: {} {unit}",
                         format_amount(amount * have),
                         format_amount(amount * stack)),
-                        12.0, col(d::TOP_TEXT)));
+                        13.5, col(d::ITEM_SUB_COLOR)));
                 }
             });
         });
@@ -3012,11 +3034,13 @@ impl App {
             }
         }
         if let Some(best) = best {
-            band(ui, col(d::PRICE_BG), d::PRICE_PADDING_X, 14.0,
-                 Some(col(d::PRICE_BORDER_TOP)), |ui| {
-                let avail = total - d::PRICE_PADDING_X * 2.0;
+            // Summary and listings on the currency background,
+            // sections separated by spacing and thin borders,
+            // never one card per row (approved polish).
+            band(ui, col(d::CURRENCY_BG), 16.0, 14.0,
+                 Some(col(d::CURRENCY_BORDER)), |ui| {
+                let avail = total - 32.0;
                 ui.set_width(avail);
-                let card_w = (avail - 20.0) / 3.0;
                 let ratio = if best.bulk_want > 0.0 {
                     format!("{} / {}", format_amount(best.bulk_have),
                         format_amount(best.bulk_want))
@@ -3028,24 +3052,34 @@ impl App {
                     ("Bulk", ratio),
                     ("Stock", format!("{:.0}", best.stock)),
                 ];
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    for (i, (label, value)) in cards.iter().enumerate() {
-                        if i > 0 { ui.add_space(10.0); }
-                        let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(card_w, 68.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 6.0,
-                            egui::Color32::from_rgb(0x1b,0x22,0x30));
-                        ui.painter().text(
-                            egui::pos2(rect.center().x, rect.min.y + 20.0),
-                            egui::Align2::CENTER_CENTER, *label,
-                            inter(12.0), col(d::TOP_TEXT));
-                        ui.painter().text(
-                            egui::pos2(rect.center().x, rect.min.y + 45.0),
-                            egui::Align2::CENTER_CENTER, value,
-                            inter_bold(16.0), col(d::APP_TEXT));
-                    }
-                });
+                // One delimited section, three equal columns,
+                // vertical dividers between them.
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(avail, d::CURRENCY_SUMMARY_H),
+                    egui::Sense::hover());
+                ui.painter().rect_filled(rect, 5.0, col(d::CURRENCY_SURFACE));
+                ui.painter().rect_stroke(rect, 5.0,
+                    egui::Stroke::new(1.0_f32, col(d::CURRENCY_BORDER)));
+                let col_w = avail / 3.0;
+                for i in 1..3 {
+                    let x = rect.min.x + col_w * i as f32;
+                    ui.painter().vline(x, rect.y_range(),
+                        egui::Stroke::new(1.0_f32,
+                            col(d::CURRENCY_DIVIDER_SOFT)));
+                }
+                for (i, (label, value)) in cards.iter().enumerate() {
+                    let cx = rect.min.x + col_w * (i as f32 + 0.5);
+                    ui.painter().text(
+                        egui::pos2(cx, rect.min.y + 22.0),
+                        egui::Align2::CENTER_CENTER, *label,
+                        inter(d::CURRENCY_SUMMARY_LABEL_SIZE),
+                        col(d::CURRENCY_SECONDARY));
+                    ui.painter().text(
+                        egui::pos2(cx, rect.min.y + 48.0),
+                        egui::Align2::CENTER_CENTER, value,
+                        inter_bold(d::CURRENCY_SUMMARY_VALUE_SIZE),
+                        egui::Color32::WHITE);
+                }
                 ui.add_space(16.0);
                 let mut curs: Vec<String> = vec![];
                 for l in state.listings.iter() {
@@ -3053,44 +3087,69 @@ impl App {
                 }
                 ui.label(mixed_number_job(&format!("{} matched · {}",
                     state.search_total, curs.join(" / ")),
-                    inter(11.0), col(d::TOP_TEXT),
-                    11.0 * d::LETTER_SPACING_EM));
-                ui.add_space(8.0);
-                let cols = [avail - 240.0, 80.0, 70.0, 90.0];
-                ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    for (i, h) in ["Price", "Bulk", "Stock", "Listed"].iter().enumerate() {
-                        let layout = if i == 3 {
-                            egui::Layout::right_to_left(egui::Align::Center)
-                        } else {
-                            egui::Layout::left_to_right(egui::Align::Center)
-                        };
-                        cell(ui, cols[i], 14.0, layout, |ui| {
-                            if *h == "Listed" {
-                                ui.add_space(d::LISTING_AGE_RIGHT_INSET);
-                            }
-                            ui.label(small_caps(h, 11.0, col(d::TOP_TEXT), 0.0, false)); });
-                    } });
-                for l in state.listings.iter().take(5) {
+                    inter(d::CURRENCY_MATCHED_SIZE), col(d::TRADE_LINK_COLOR),
+                    d::CURRENCY_MATCHED_SIZE * d::LETTER_SPACING_EM));
+                ui.add_space(10.0);
+                // Mockup column proportions 1.7 / .7 / .7 / .9.
+                let unit = avail / 4.0;
+                let cols = [unit * 1.7, unit * 0.7, unit * 0.7, unit * 0.9];
+                let (head, _) = ui.allocate_exact_size(
+                    egui::vec2(avail, d::CURRENCY_TABLE_HEAD_H),
+                    egui::Sense::hover());
+                ui.painter().rect_filled(head, 0.0, col(d::CURRENCY_HERO_BG));
+                ui.painter().hline(head.x_range(), head.top() + 0.5,
+                    egui::Stroke::new(1.0_f32, col(d::CURRENCY_BORDER)));
+                ui.painter().hline(head.x_range(), head.bottom() - 0.5,
+                    egui::Stroke::new(1.0_f32, col(d::CURRENCY_BORDER)));
+                let mut hx = head.min.x + 2.0;
+                for (i, h) in ["Price", "Bulk", "Stock", "Listed"].iter().enumerate() {
+                    let galley = ui.painter().layout_no_wrap(h.to_string(),
+                        inter(d::CURRENCY_TABLE_HEAD_SIZE),
+                        col(d::CURRENCY_SECONDARY));
+                    let x = if i == 3 {
+                        head.max.x - 2.0 - d::LISTING_AGE_RIGHT_INSET
+                            - galley.size().x
+                    } else { hx };
+                    paint_galley_centered_y(ui, x, head.center().y, galley,
+                        col(d::CURRENCY_SECONDARY));
+                    hx += cols[i];
+                }
+                let rows: Vec<&Listing> = state.listings.iter().take(5).collect();
+                for (ri, l) in rows.iter().enumerate() {
+                    let row_top = ui.cursor().top();
                     ui.horizontal(|ui| { ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        cell(ui, cols[0], 22.0,
+                        cell(ui, cols[0], d::CURRENCY_ROW_H,
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            self.money(ui, l.amount, &l.currency, 15.0, 13.0,
-                                col(d::APP_TEXT), 5.0); });
-                        cell(ui, cols[1], 22.0,
+                            ui.add_space(2.0);
+                            self.money(ui, l.amount, &l.currency,
+                                d::CURRENCY_ROW_ICON, d::CURRENCY_ROW_FONT,
+                                col(d::TRADE_LINK_COLOR), 8.0); });
+                        cell(ui, cols[1], d::CURRENCY_ROW_H,
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let ratio = if l.bulk_want > 0.0 {
                                 format!("{}/{}", format_amount(l.bulk_have),
                                     format_amount(l.bulk_want))
                             } else { "-".into() };
-                            centered_label(ui, &ratio, inter(11.0), col(d::TOP_TEXT), 22.0); });
-                        cell(ui, cols[2], 22.0,
+                            centered_label(ui, &ratio,
+                                inter(d::CURRENCY_ROW_FONT),
+                                col(d::CHIP_COLOR), d::CURRENCY_ROW_H); });
+                        cell(ui, cols[2], d::CURRENCY_ROW_H,
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             centered_label(ui, &format!("{:.0}", l.stock),
-                                inter(11.0), col(d::TOP_TEXT), 22.0); });
-                        cell(ui, cols[3], 22.0,
+                                inter(d::CURRENCY_ROW_FONT),
+                                col(d::CHIP_COLOR), d::CURRENCY_ROW_H); });
+                        cell(ui, cols[3], d::CURRENCY_ROW_H,
                             egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            age_label_right(ui, l.age_minutes, 22.0); });
+                            age_label_right(ui, l.age_minutes, d::CURRENCY_ROW_H); });
                     });
+                    if ri + 1 < rows.len() {
+                        ui.painter().hline(
+                            egui::Rangef::new(ui.min_rect().left(),
+                                ui.min_rect().left() + avail),
+                            row_top + d::CURRENCY_ROW_H - 0.5,
+                            egui::Stroke::new(1.0_f32,
+                                col(d::CURRENCY_DIVIDER)));
+                    }
                 }
             });
         }
@@ -6971,7 +7030,7 @@ fn age_label_right(ui: &mut egui::Ui, age_minutes: f64, height: f32) {
 fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
              amount: f64, currency: &str, icon_size: f32,
              font_size: f32, color: egui::Color32, gap: f32,
-             show_name: bool) {
+             show_name: bool, name_size: f32) {
     // Exact rect, image and every text centered on the same
     // center line (Leonardo 2026-12-25: header and currency
     // text fell below the currency image). egui horizontal
@@ -6980,7 +7039,7 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
         format_amount(amount), inter_xbold(font_size), color);
     let name_galley = if show_name {
         currency_label(currency).map(|name| ui.painter()
-            .layout_no_wrap(name, inter_bold(11.0), color))
+            .layout_no_wrap(name, inter_bold(name_size), color))
     } else { None };
     let mut width = amount_galley.size().x;
     if tex.is_some() { width += icon_size + gap; }

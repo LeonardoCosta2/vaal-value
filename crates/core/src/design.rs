@@ -245,6 +245,47 @@ pub const PRICE_SUB_ROW_H: f32 = 14.0;
 pub const PRICE_BLOCK_H: f32 = PRICE_LABEL_ROW_H + PRICE_SMALL_MARGIN_BOTTOM
     + PRICE_VALUE_ROW_H + PRICE_SUB_MARGIN_TOP + PRICE_SUB_ROW_H;
 
+/// Currency page polish (Leonardo approved 2026-12-27,
+/// mockup workspace/vaal-design/currency-redesign.html):
+/// same overlay language, official item and currency art,
+/// bigger art with a discreet frame, main price as the page
+/// focus, Best/Bulk/Stock as one bordered section with
+/// vertical dividers, listings table breathing. Visual
+/// only, no logic, data or calculation changes.
+pub const CURRENCY_BG: Rgb = (0x1d, 0x28, 0x36);
+pub const CURRENCY_HERO_BG: Rgb = (0x20, 0x2b, 0x39);
+pub const CURRENCY_SURFACE: Rgb = (0x18, 0x23, 0x31);
+pub const CURRENCY_BORDER: Rgb = (0x34, 0x40, 0x52);
+pub const CURRENCY_DIVIDER: Rgb = (0x29, 0x34, 0x46);
+pub const CURRENCY_DIVIDER_SOFT: Rgb = (0x2c, 0x37, 0x48);
+pub const CURRENCY_TEXT: Rgb = (0xdc, 0xe0, 0xe8);
+pub const CURRENCY_SECONDARY: Rgb = (0x92, 0x9e, 0xad);
+pub const CURRENCY_GOLD: Rgb = (0xd9, 0xb6, 0x5a);
+pub const CURRENCY_RED: Rgb = (0xd8, 0x6b, 0x70);
+pub const CURRENCY_HERO_PAD_X: f32 = 18.0;
+pub const CURRENCY_HERO_PAD_Y: f32 = 20.0;
+pub const CURRENCY_ART_W: f32 = 132.0;
+pub const CURRENCY_ART_H: f32 = 104.0;
+pub const CURRENCY_ART_BG: Rgb = (0x1a, 0x25, 0x34);
+pub const CURRENCY_ART_BORDER: Rgb = CURRENCY_DIVIDER_SOFT;
+pub const CURRENCY_ART_IMG_W: f32 = 122.0;
+pub const CURRENCY_ART_IMG_H: f32 = 94.0;
+pub const CURRENCY_NAME_SIZE: f32 = 27.0;
+pub const CURRENCY_CAT_SIZE: f32 = 14.0;
+pub const CURRENCY_PRICE_ICON: f32 = 38.0;
+pub const CURRENCY_PRICE_FONT: f32 = 47.0;
+pub const CURRENCY_PRICE_NAME_SIZE: f32 = 18.0;
+pub const CURRENCY_PRICE_GAP: f32 = 10.0;
+pub const CURRENCY_SUMMARY_H: f32 = 72.0;
+pub const CURRENCY_SUMMARY_LABEL_SIZE: f32 = 13.0;
+pub const CURRENCY_SUMMARY_VALUE_SIZE: f32 = 19.0;
+pub const CURRENCY_MATCHED_SIZE: f32 = 14.5;
+pub const CURRENCY_TABLE_HEAD_H: f32 = 32.0;
+pub const CURRENCY_TABLE_HEAD_SIZE: f32 = 13.0;
+pub const CURRENCY_ROW_H: f32 = 40.0;
+pub const CURRENCY_ROW_FONT: f32 = 14.5;
+pub const CURRENCY_ROW_ICON: f32 = 20.0;
+
 // .togglebar / .switchrow / .switch
 pub const TOGGLE_PADDING_Y: f32 = 10.0;
 pub const TOGGLE_PADDING_X: f32 = 14.0;
@@ -671,6 +712,21 @@ mod tests {
         let groups: f32 = FOOT_GROUP_WIDTHS.iter().sum();
         assert!(groups + FOOT_GAP * 4.0 + 110.0 <= w - FOOT_PADDING_X * 2.0,
             "footer {groups}");
+    }
+    #[test] fn currency_polish_approved_measures() {
+        // Approved mockup: art bigger, discreet frame, main
+        // price in focus, summary one section, table rows
+        // breathing, official icons only (art fits the box).
+        assert_eq!((CURRENCY_ART_W, CURRENCY_ART_H), (132.0, 104.0));
+        assert!(CURRENCY_ART_IMG_W < CURRENCY_ART_W);
+        assert!(CURRENCY_ART_IMG_H < CURRENCY_ART_H);
+        assert_eq!(CURRENCY_PRICE_FONT, 47.0);
+        assert_eq!(CURRENCY_PRICE_ICON, 38.0);
+        assert_eq!(CURRENCY_PRICE_NAME_SIZE, 18.0);
+        assert_eq!(CURRENCY_SUMMARY_H, 72.0);
+        assert_eq!(CURRENCY_ROW_H, 40.0);
+        assert_eq!(CURRENCY_BG, (0x1d, 0x28, 0x36));
+        assert_eq!(CURRENCY_BORDER, (0x34, 0x40, 0x52));
     }
     #[test] fn elemental_chips_fit_inline_at_design_width() {
         // Elemental DPS text budget 130px + gap + shrunk chips
