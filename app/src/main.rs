@@ -3438,7 +3438,7 @@ impl App {
                     if !curs.contains(&l.currency) { curs.push(l.currency.clone()); }
                 }
                 ui.label(mixed_number_job(&format!("{} matched · {}",
-                    state.search_total, curs.join(" / ")),
+                    trade::matched_count_label(state.search_total), curs.join(" / ")),
                     inter(d::CURRENCY_MATCHED_SIZE), col(d::TRADE_LINK_COLOR),
                     d::CURRENCY_MATCHED_SIZE * d::LETTER_SPACING_EM));
                 ui.add_space(10.0);
@@ -3666,7 +3666,7 @@ impl App {
                         sockets_input.parse::<u32>().ok()));
                 }
                 centered_label(ui, &format!("{} matched{}",
-                    state.search_total,
+                    trade::matched_count_label(state.search_total),
                     if state.listings.iter().any(|l| l.instant_buyout) {
                         " · Instant" } else { "" }),
                     inter(12.0), col(d::APP_TEXT), 24.0);
@@ -5056,7 +5056,7 @@ impl App {
                 cell(ui, total - d::LISTING_CONTENT_INSET_X * 2.0 - buttons_w,
                     d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(mixed_number_job(&format!("{} matched{}", state.search_total, if state.listings.iter().any(|l| l.instant_buyout) { " · Instant" } else { "" }), inter(12.0), col(d::APP_TEXT), 12.0 * d::LETTER_SPACING_EM)); });
+                    ui.label(mixed_number_job(&format!("{} matched{}", trade::matched_count_label(state.search_total), if state.listings.iter().any(|l| l.instant_buyout) { " · Instant" } else { "" }), inter(12.0), col(d::APP_TEXT), 12.0 * d::LETTER_SPACING_EM)); });
                 cell(ui, buttons_w, d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;

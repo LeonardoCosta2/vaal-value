@@ -2515,9 +2515,13 @@ pub fn urlencode(s: &str) -> String { s.replace(' ', "%20") }
 
 /// Plain total info, Leonardo v0.1.22: never "showing cheapest",
 /// that framing hid that a broadened pool was pricing the item.
+pub fn matched_count_label(total: u64) -> String {
+    if total >= 10_000 { "10000+".into() }
+    else { total.to_string() }
+}
+
 pub fn total_label(total: u64, _shown: usize) -> String {
-    if total >= 10_000 { "10000+ listings".into() }
-    else { format!("{total} listings") }
+    format!("{} listings", matched_count_label(total))
 }
 pub struct SearchResult { pub simplified: bool, pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8,
     /// Stage 2: exact base had zero, these are category similars
@@ -4697,6 +4701,9 @@ mod waystone_currency_tests {
         assert_eq!(base_empty_modifier(&it).unwrap().0,"pseudo.pseudo_number_of_empty_affix_mods");
     }
     #[test] fn total_label_10000_plus() {
+        assert_eq!(matched_count_label(9_999), "9999");
+        assert_eq!(matched_count_label(10_000), "10000+");
+        assert_eq!(matched_count_label(10_001), "10000+");
         assert_eq!(total_label(10_000, 10), "10000+ listings");
         assert_eq!(total_label(25_000, 10), "10000+ listings");
         assert_eq!(total_label(75, 10), "75 listings");
