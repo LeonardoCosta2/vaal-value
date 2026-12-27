@@ -7586,6 +7586,17 @@ fn quick_category(item_class: &str) -> String {
         other => other.trim_end_matches('s').to_string(),
     }
 }
+/// Paint origin for a halign Center galley. egui centers
+/// such a galley on x zero: rect is minus half width to
+/// plus half width, not zero to width. Subtracting half
+/// the width again shifted every line left by half its
+/// width and the center clip cut the start (Torment
+/// Spire v0.4.135, Additional, Level, Damage clipped).
+fn quick_galley_pos(rect: egui::Rect, galley: &egui::Galley)
+    -> egui::Pos2 {
+    egui::pos2(rect.center().x - galley.rect.center().x,
+        rect.center().y - galley.rect.center().y)
+}
 fn quick_centered(ui: &mut egui::Ui, width: f32, height: f32,
                   text: &str, font: egui::FontId, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(
@@ -7603,8 +7614,7 @@ fn quick_centered(ui: &mut egui::Ui, width: f32, height: f32,
         if g.size().x <= width || scale <= 0.7 { break g; }
         scale -= 0.06;
     };
-    let pos = egui::pos2(rect.center().x - galley.size().x / 2.0,
-        rect.center().y - galley.size().y / 2.0);
+    let pos = quick_galley_pos(rect, &galley);
     ui.painter().with_clip_rect(rect).galley(pos, galley, color);
 }
 fn quick_tooltip(resp: egui::Response, title: &str, body: Option<&str>) {
@@ -8055,9 +8065,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                     galley, col(d::ITEM_SUB_COLOR));
                 last_label = label;
             }
-            let pos = egui::pos2(
-                rect.center().x - galley.size().x / 2.0,
-                rect.center().y - galley.size().y / 2.0);
+            let pos = quick_galley_pos(rect, &galley);
             let center_clip = egui::Rect::from_center_size(
                 rect.center(), egui::vec2(center_w, rect.height()));
             ui.painter().with_clip_rect(center_clip).galley(
@@ -12186,11 +12194,31 @@ mod embedded_icon_tests {
             });
             assert!(galley.size().x <= center_w,
                 "{text} width {} over {center_w}", galley.size().x);
-            // Centered: left edge of the painted galley stays
-            // inside the side column, never clipped.
-            let left = super::d::QUICK_WIDTH / 2.0 - galley.size().x / 2.0;
+            // Painted bounds from the real galley rect: a
+            // halign Center galley spans minus half to plus
+            // half, so the origin is the panel center, never
+            // center minus half width (that double shift
+            // clipped Additional, Level, Damage, Gain).
+            let row = egui::Rect::from_min_size(egui::Pos2::ZERO,
+                egui::vec2(super::d::QUICK_WIDTH, 34.0));
+            let pos = super::quick_galley_pos(row, &galley);
+            let left = pos.x + galley.rect.left();
+            let right = pos.x + galley.rect.right();
             assert!(left >= super::d::QUICK_SIDE_COL - 1.0,
-                "{text} left {left}");
+                "{text} painted left {left}");
+            assert!(right <= super::d::QUICK_WIDTH
+                - super::d::QUICK_SIDE_COL + 1.0,
+                "{text} painted right {right}");
+            assert!(((left + right) / 2.0
+                - super::d::QUICK_WIDTH / 2.0).abs() < 0.6,
+                "{text} painted center {}", (left + right) / 2.0);
+            for r in &galley.rows {
+                assert!(pos.x + r.rect.left()
+                    >= super::d::QUICK_SIDE_COL - 1.0);
+                assert!(pos.x + r.rect.right()
+                    <= super::d::QUICK_WIDTH
+                        - super::d::QUICK_SIDE_COL + 1.0);
+            }
         }
         for label in ["PREFIX", "SUFFIX", "ENCHANT", "IMPLICIT"] {
             let mut size = 9.0f32;
