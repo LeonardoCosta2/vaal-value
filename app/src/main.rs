@@ -6574,9 +6574,24 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
         *dirty = true;
         wake_interaction(ui);
     }
-    ui.painter().rect_filled(rect, 6.0, egui::Color32::from_rgb(0x2b,0x35,0x48));
+    // Same approved hover as mod rows: background highlight
+    // over the card except the number box, whole-card click
+    // unchanged below.
+    let card_hovered = ui.input(|i| i.pointer.hover_pos())
+        .filter(|pos| ui.clip_rect().contains(*pos))
+        .is_some_and(|pos| rect.contains(pos)
+            && !input_rect.contains(pos));
+    ui.painter().rect_filled(rect, 6.0,
+        if card_hovered { col(d::MOD_HOVER_BG) }
+        else { egui::Color32::from_rgb(0x2b,0x35,0x48) });
     ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32,
-        egui::Color32::from_rgb(0x46,0x53,0x6a)));
+        if card_hovered { col(d::MOD_HOVER_BORDER) }
+        else { egui::Color32::from_rgb(0x46,0x53,0x6a) }));
+    if card_hovered {
+        ui.painter().rect_filled(egui::Rect::from_min_size(
+            rect.min, egui::vec2(3.0, rect.height())),
+            0.0, col(d::SELECTION_PURPLE));
+    }
     let inner = rect.shrink2(egui::vec2(8.0, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner)
         .layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -6589,10 +6604,27 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
         - d::MOD_INPUT_WIDTH - 6.0).max(40.0);
     cell(&mut child, label_w, d::WAYSTONE_STAT_CARD_H,
         egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.add(egui::Label::new(bold(
-            &d::waystone_stat_short_label(&st.label), 11.5,
-            if st.enabled { col(d::APP_TEXT) } else { col(d::ORIGIN_COLOR) }))
-            .truncate());
+        // Only a truncated label wraps onto a second line
+        // inside the same card height on hover, no tooltip.
+        let label = d::waystone_stat_short_label(&st.label);
+        let color = if st.enabled { col(d::APP_TEXT) }
+            else { col(d::ORIGIN_COLOR) };
+        let full_w = ui.painter().layout_no_wrap(label.clone(),
+            inter_bold(11.5), color).size().x;
+        let expanded = d::mod_hover_expands(full_w > label_w, card_hovered);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(&label, 0.0, egui::TextFormat {
+            font_id: inter_bold(11.5), color,
+            ..Default::default() });
+        job.wrap.max_width = label_w;
+        job.wrap.max_rows = if expanded { 2 } else { 1 };
+        job.wrap.break_anywhere = false;
+        let galley = ui.fonts(|f| f.layout_job(job));
+        let (lrect, _) = ui.allocate_exact_size(
+            egui::vec2(label_w, d::WAYSTONE_STAT_CARD_H),
+            egui::Sense::hover());
+        ui.painter().galley(egui::pos2(lrect.left(),
+            lrect.center().y - galley.size().y / 2.0), galley, color);
     });
     child.add_space(6.0);
     let mut text = st.min.map(|v| format!("{v:.0}")).unwrap_or_default();
@@ -6907,13 +6939,38 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
            extra_top: f32)
            -> bool {
     let mut elemental_clicked = false;
-    if m.enabled {
-        let top = ui.cursor().top();
-        let left = ui.cursor().left() - 6.0;
-        let row_rect = egui::Rect::from_min_size(
-            egui::pos2(left, top),
-            egui::vec2(total - d::PANEL_PADDING_X * 2.0 + 12.0,
-                d::MOD_ROW_H + extra_top));
+    // Approved hover geometry (Leonardo 2026-12-27): the
+    // row rect is known before painting, so hover paints
+    // its background under checkbox, name and inputs in
+    // this same frame, no delay and no sleep. Hover over
+    // the Min/Max boxes never expands the name, typing
+    // there stays untouched.
+    let row_rect = egui::Rect::from_min_size(
+        egui::pos2(ui.cursor().left() - 6.0, ui.cursor().top()),
+        egui::vec2(total - d::PANEL_PADDING_X * 2.0 + 12.0,
+            d::MOD_ROW_H + extra_top));
+    let text_rect = egui::Rect::from_min_size(
+        egui::pos2(ui.cursor().left() + d::MOD_GRID_CHECK_COL
+            + d::MOD_GRID_GAP,
+            ui.cursor().top() + d::MOD_PADDING_Y + extra_top),
+        egui::vec2(d::mod_text_width(total), d::MOD_INPUT_HEIGHT));
+    let inputs_rect = egui::Rect::from_min_size(
+        egui::pos2(text_rect.right() + d::MOD_GRID_GAP, text_rect.top()),
+        egui::vec2(d::MOD_INPUT_WIDTH * 2.0 + d::MOD_GRID_GAP,
+            d::MOD_INPUT_HEIGHT));
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos())
+        .filter(|pos| ui.clip_rect().contains(*pos));
+    let name_hovered = pointer_pos.is_some_and(|pos| text_rect.contains(pos));
+    let row_hovered = pointer_pos.is_some_and(|pos|
+        row_rect.contains(pos) && !inputs_rect.contains(pos));
+    if row_hovered {
+        ui.painter().rect_filled(row_rect, 0.0, col(d::MOD_HOVER_BG));
+        ui.painter().rect_stroke(row_rect, 0.0,
+            egui::Stroke::new(1.0_f32, col(d::MOD_HOVER_BORDER)));
+        ui.painter().rect_filled(egui::Rect::from_min_size(
+            row_rect.min, egui::vec2(3.0, row_rect.height())),
+            0.0, col(d::SELECTION_PURPLE));
+    } else if m.enabled {
         ui.painter().rect_filled(row_rect, 0.0,
             egui::Color32::from_rgb(0x21, 0x2c, 0x3c));
     }
@@ -6936,8 +6993,8 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         // Compact option B (Leonardo 2026-12-26): one respirando
         // line per modifier, short origin beside the text,
         // tier right after the text, long names elide on the
-        // one line and the full origin/affix/range detail
-        // stays on hover. Listings start near mid-overlay
+        // one line at rest and wrap in place on hover.
+        // Listings start near mid-overlay
         // instead of below two-line mod rows.
         let special = m.all_origins().iter().any(|o| matches!(o,
             Origin::Fractured | Origin::Forgemark | Origin::Bloodmark | Origin::Breach | Origin::Desecrated | Origin::Essence
@@ -6982,29 +7039,6 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             None => col(d::origin_color(priority_origin.as_ref()
                 .map(|o| o.label()).unwrap_or(m.origin.label()))),
         };
-        // Full detail the old second line carried, on hover:
-        // every origin, essence/socketable name, affix name
-        // and roll range, plus the unelided mod text.
-        let detail = {
-            let mut parts: Vec<String> = Vec::new();
-            if !is_pseudo && !is_grants {
-                for o in m.all_origins() {
-                    parts.push(if o == Origin::Essence {
-                        m.essence.clone().unwrap_or_else(|| o.label().into())
-                    } else { o.label().into() });
-                }
-            }
-            if let Some(name) = &m.socketable {
-                parts.push(name.clone());
-            } else if let Some(a) = &m.affix {
-                if !is_pseudo { parts.push(a.clone()); }
-            }
-            if let Some((lo, hi)) = m.range {
-                parts.push(format!("range {lo:.0} to {hi:.0}"));
-            }
-            if parts.is_empty() { m.name.clone() }
-            else { format!("{}\n{}", m.name, parts.join(" \u{b7} ")) }
-        };
         let grants_icon_w = if is_grants && !origin_texes.is_empty() {
             22.0 } else { 0.0 };
         let origin_icon_w = if origin_short.is_some()
@@ -7024,10 +7058,19 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         // All mods at 14px mod font, a long name truncates on
         // overflow instead of shrinking (Leonardo 2026-12-26).
         let fit_size = d::MOD_FONT_SIZE;
+        let full_w = ui.fonts(|f| f.layout_job(mod_line_job_sized(
+            &m.name, col(d::MOD_VAL_COLOR), rest, fit_size))).size().x;
+        let truncated = full_w > name_avail;
+        let expanded = d::mod_hover_expands(truncated, name_hovered);
         let mut job = mod_line_job_sized(&m.name,
             col(d::MOD_VAL_COLOR), rest, fit_size);
-        job.wrap.max_width = name_avail;
-        job.wrap.max_rows = 1;
+        // Expanded, origin and tier hide under the second
+        // line, so the name may use their room. Row height
+        // never grows and the next mod never moves.
+        job.wrap.max_width = if expanded {
+            (text_w - grants_icon_w - elemental_w).max(40.0)
+        } else { name_avail };
+        job.wrap.max_rows = if expanded { 2 } else { 1 };
         job.wrap.break_anywhere = false;
         let galley = ui.fonts(|f| f.layout_job(job));
         let name_h = d::MOD_INPUT_HEIGHT;
@@ -7047,9 +7090,8 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             let rect = egui::Rect::from_min_size(click_rect.min,
                 egui::vec2(text_w, name_h));
             let name_resp = pointer(name_resp);
-            let name_resp = name_resp.on_hover_ui(|ui| {
-                ui.label(txt(&detail, 12.0, col(d::MOD_LINE_COLOR)));
-            });
+            // No tooltip (Leonardo 2026-12-27): a truncated
+            // name shows its remainder in the row itself.
             if grants_icon_w > 0.0 {
                 if let Some(tex) = origin_texes.first() {
                     draw_image_fit(ui, egui::Rect::from_center_size(
@@ -7059,9 +7101,13 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
             }
             ui.painter().galley(
                 egui::pos2(rect.min.x + grants_icon_w,
-                    rect.center().y - galley.size().y / 2.0),
+                    if expanded {
+                        row_rect.center().y - galley.size().y / 2.0
+                    } else {
+                        rect.center().y - galley.size().y / 2.0
+                    }),
                 galley.clone(), rest);
-            if let Some(tier) = m.tier {
+            if !expanded { if let Some(tier) = m.tier {
                 let end_x = rect.min.x + grants_icon_w
                     + galley.rows.last().map(|r| r.rect.max.x)
                         .unwrap_or(galley.size().x);
@@ -7081,8 +7127,8 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 paint_tier_galleys(ui, chip.center().x - tw / 2.0,
                     chip.center().y, tier_letter, tier_digit, 0.0,
                     col(text));
-            }
-            if let Some(short) = &origin_short {
+            } }
+            if !expanded { if let Some(short) = &origin_short {
                 // Short origin in a fixed right slot of the
                 // text column, icon before it when the mod
                 // carries origin art, all on the name line.
@@ -7100,7 +7146,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 ui.painter().galley(
                     egui::pos2(x, rect.center().y - og.size().y / 2.0),
                     og, origin_color);
-            }
+            } }
             if let Some(pf) = elemental.as_deref_mut() {
                 // Shrunk chips inline in front of the text on
                 // the same line, Pseudo origin after them in
@@ -11392,7 +11438,9 @@ mod embedded_icon_tests {
         assert!(src.contains("14px mod font"));
         assert_eq!(vaal_core::design::ELEMENTAL_CHIP_HEIGHT, 16.0);
         assert!(src.contains("Short origin in a fixed right slot"));
-        assert!(src.contains("on_hover_ui(|ui|"));
+        assert!(src.contains("mod_hover_expands(truncated, name_hovered)"));
+        assert!(src.contains("No tooltip (Leonardo 2026-12-27)"));
+        assert!(!src.contains(concat!("on_hover_", "ui(|ui|")));
         assert!(src.contains("d::TOOLTIP_PADDING_X"));
         assert_eq!(vaal_core::design::DESIGN_WIDTH, 500.0);
         assert_eq!(vaal_core::design::MOD_INPUT_HEIGHT, 24.0);

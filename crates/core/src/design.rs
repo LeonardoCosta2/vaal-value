@@ -306,6 +306,16 @@ pub const MOD_ROW_H: f32 = MOD_PADDING_Y * 2.0 + MOD_INPUT_HEIGHT;
 /// yellow (Leonardo v0.1.23, Divine value area).
 pub const RANGE_COLOR: Rgb = (0xe9, 0xe5, 0xda);
 pub const MOD_BORDER_TOP: Rgb = (0x29, 0x34, 0x46);
+/// Approved mod hover (Leonardo 2026-12-27, EE2 behaviour):
+/// background highlight on the row, and only a name that
+/// truncates wraps its remainder onto a second line inside
+/// the same row height, hiding origin and tier there. A
+/// short name never expands and never hides origin/tier.
+pub const MOD_HOVER_BG: Rgb = (0x2c, 0x3a, 0x4d);
+pub const MOD_HOVER_BORDER: Rgb = (0x46, 0x57, 0x6e);
+pub fn mod_hover_expands(truncated: bool, hovered: bool) -> bool {
+    truncated && hovered
+}
 pub const CHECK_SIZE: f32 = 17.0; // mockup aprovado
 pub const CHECK_MARGIN_TOP: f32 = 1.5;
 pub const CHECK_FONT_SIZE: f32 = 10.0; // weight 900 glyph
@@ -609,6 +619,12 @@ pub fn header_league_width(total: f32, rate_width: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn mod_hover_only_truncated_text_expands() {
+        assert!(mod_hover_expands(true, true));
+        assert!(!mod_hover_expands(false, true));
+        assert!(!mod_hover_expands(true, false));
+        assert_eq!(MOD_ROW_H, 42.0);
+    }
     #[test] fn rarity_name_colors() {
         assert_eq!(rarity_name_color("Magic"), MAGIC_NAME_COLOR);
         assert_eq!(rarity_name_color("Normal"), NORMAL_NAME_COLOR);
