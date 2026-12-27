@@ -289,7 +289,7 @@ impl StatIndex {
             let mut total = 0usize;
             for g in groups.iter().take(64) {
                 let kind = g["id"].as_str().unwrap_or("");
-                if kind == "sanctum" || kind.len() > 64 { continue; }
+                if kind.len() > 64 { continue; }
                 if let Some(entries) = g["entries"].as_array() {
                     for e in entries.iter().take(8192) {
                         if total >= 32768 { break; }
@@ -359,7 +359,22 @@ impl StatIndex {
             .replace("# prefix modifiers allowed",
                      "# prefix modifier allowed")
             .replace("# suffix modifiers allowed",
-                     "# suffix modifier allowed");
+                     "# suffix modifier allowed")
+            .replace("has # charm slots", "has # charm slot");
+        // Tablet implicit prints two lines, official text
+        // carries the uses line: "Adds Ritual Altars to a
+        // Map \n# use remaining".
+        let template = if template.starts_with("adds ")
+            && template.ends_with("to a map") {
+            format!("{template} # use remaining")
+        } else { template };
+        if item_class == "Relics" {
+            if let Some(cands) = self.by_template.get(&template) {
+                if let Some(hit) = cands.iter().find(|c| c.kind == "sanctum") {
+                    return Some(hit.id.clone());
+                }
+            }
+        }
         let armour = matches!(item_class, "Helmets" | "Body Armours" | "Gloves"
             | "Boots" | "Shields" | "Tower Shields" | "Crest Shields"
             | "Targes" | "Bucklers" | "Foci" | "Quivers");
@@ -501,7 +516,7 @@ impl StatIndex {
                                pseudo_movement_min: Option<f64>,
                                attributes: &[(&str, bool, Option<f64>)],
                                item_class: &str) -> (Vec<Value>, Vec<String>) {
-        let (filters, _groups, unmapped) = self.stat_groups_pseudo_for(mods, pseudo_enabled, pseudo_min, pseudo_mana_enabled, pseudo_mana_min, pseudo_es_enabled, pseudo_es_min, pseudo_life_enabled, pseudo_life_min, pseudo_chaos_enabled, pseudo_chaos_min, pseudo_movement_enabled, pseudo_movement_min, attributes, item_class);
+        let (filters, _groups, unmapped) = self.stat_groups_pseudo_for(mods, pseudo_enabled, pseudo_min, pseudo_mana_enabled, pseudo_mana_min, pseudo_es_enabled, pseudo_es_min, pseudo_life_enabled, pseudo_life_min, pseudo_chaos_enabled, pseudo_chaos_min, pseudo_movement_enabled, pseudo_movement_min, attributes, item_class, true);
         (filters, unmapped)
     }
     pub fn stat_groups_pseudo_for(&self, mods: &[Modifier], pseudo_enabled: bool,
@@ -516,7 +531,9 @@ impl StatIndex {
                                pseudo_movement_enabled: bool,
                                pseudo_movement_min: Option<f64>,
                                attributes: &[(&str, bool, Option<f64>)],
-                               item_class: &str) -> (Vec<Value>, Vec<Value>, Vec<String>) {
+                               item_class: &str,
+                               emit_disabled_pseudos: bool)
+        -> (Vec<Value>, Vec<Value>, Vec<String>) {
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
         // Evasion rolls are one total stat on trade). Two filters with
         // the same id can AND into an impossible query returning 0.
@@ -539,52 +556,105 @@ impl StatIndex {
             let default_min = pseudo_resistance_for(mods, item_class)
                 .map(|(_, m)| m).unwrap_or_else(|| (total * 0.9).floor());
             merged.push((id, Some(pseudo_min.unwrap_or(default_min)), None, false));
+        } else if emit_disabled_pseudos {
+            if let Some((total, _)) = pseudo_resistance_for(mods, item_class) {
+                merged.push(("pseudo.pseudo_total_elemental_resistance".into(),
+                    Some(pseudo_min.unwrap_or(total)), None, true));
+            }
         }
-        let mana_pseudo = if pseudo_mana_enabled { pseudo_mana(mods) } else { None };
+        let mana_total = pseudo_mana(mods);
+        let mana_pseudo = if pseudo_mana_enabled { mana_total } else { None };
         if let Some((_, default_min)) = mana_pseudo {
             let id = self.by_template.values().flatten()
                 .find(|c| c.kind=="pseudo" && c.id=="pseudo.pseudo_total_mana")
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "pseudo.pseudo_total_mana".into());
             merged.push((id, Some(pseudo_mana_min.unwrap_or(default_min)), None, false));
+        } else if emit_disabled_pseudos {
+            if let Some((total, _)) = mana_total {
+                merged.push(("pseudo.pseudo_total_mana".into(),
+                    Some(pseudo_mana_min.unwrap_or(total)), None, true));
+            }
         }
-        let life_pseudo = if pseudo_life_enabled { pseudo_life(mods) } else { None };
+        let life_total = pseudo_life(mods);
+        let life_pseudo = if pseudo_life_enabled { life_total } else { None };
         if let Some((_, default_min)) = life_pseudo {
             let id = self.by_template.values().flatten()
                 .find(|c| c.kind=="pseudo" && c.id=="pseudo.pseudo_total_life")
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "pseudo.pseudo_total_life".into());
             merged.push((id, Some(pseudo_life_min.unwrap_or(default_min)), None, false));
+        } else if emit_disabled_pseudos {
+            if let Some((total, _)) = life_total {
+                merged.push(("pseudo.pseudo_total_life".into(),
+                    Some(pseudo_life_min.unwrap_or(total)), None, true));
+            }
         }
-        let es_pseudo = if pseudo_es_enabled { pseudo_es(mods) } else { None };
+        let es_total = pseudo_es(mods);
+        let es_pseudo = if pseudo_es_enabled { es_total } else { None };
         if let Some((_, default_min)) = es_pseudo {
             let id = self.by_template.values().flatten()
                 .find(|c| c.kind=="pseudo" && c.id=="pseudo.pseudo_increased_energy_shield")
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "pseudo.pseudo_increased_energy_shield".into());
             merged.push((id, Some(pseudo_es_min.unwrap_or(default_min)), None, false));
+        } else if emit_disabled_pseudos {
+            if let Some((total, _)) = es_total {
+                merged.push(("pseudo.pseudo_increased_energy_shield".into(),
+                    Some(pseudo_es_min.unwrap_or(total)), None, true));
+            }
         }
+        let chaos_total = pseudo_chaos_resistance(mods);
         let chaos_pseudo = if pseudo_chaos_enabled {
-            pseudo_chaos_resistance(mods) } else { None };
+            chaos_total } else { None };
         if let Some((total, _)) = chaos_pseudo {
             merged.push(("pseudo.pseudo_total_chaos_resistance".into(),
                 Some(pseudo_chaos_min.unwrap_or(total)), None, false));
+        } else if emit_disabled_pseudos {
+            if let Some((total, _)) = chaos_total {
+                merged.push(("pseudo.pseudo_total_chaos_resistance".into(),
+                    Some(pseudo_chaos_min.unwrap_or(total)), None, true));
+            }
         }
+        let movement_total = pseudo_movement_speed(mods);
         let movement_pseudo = if pseudo_movement_enabled {
-            pseudo_movement_speed(mods) } else { None };
+            movement_total } else { None };
         if let Some((total, _)) = movement_pseudo {
             merged.push(("pseudo.pseudo_increased_movement_speed".into(),
                 Some(pseudo_movement_min.unwrap_or(total)), None, false));
+        } else if emit_disabled_pseudos {
+            if let Some((total, _)) = movement_total {
+                merged.push(("pseudo.pseudo_increased_movement_speed".into(),
+                    Some(pseudo_movement_min.unwrap_or(total)), None, true));
+            }
         }
         let mut attribute_pseudos: Vec<&str> = Vec::new();
         for (attribute, enabled, min) in attributes {
-            if !enabled { continue; }
-            let Some((_, default_min)) = pseudo_attribute(mods, attribute)
+            let Some((total, default_min)) = pseudo_attribute(mods, attribute)
                 else { continue };
-            attribute_pseudos.push(attribute);
+            if *enabled { attribute_pseudos.push(attribute); }
+            else if !emit_disabled_pseudos
+                || (*attribute == "Strength" && life_total.is_some())
+                || (*attribute == "Intelligence" && mana_total.is_some()) {
+                continue;
+            }
             let id = format!(
                 "pseudo.pseudo_total_{}", attribute.to_lowercase());
-            merged.push((id, Some(min.unwrap_or(default_min)), None, false));
+            merged.push((id,
+                Some(min.unwrap_or(if *enabled { default_min } else { total })),
+                None, !enabled));
+        }
+        if emit_disabled_pseudos {
+            // Flat ES total row stays disabled beside the
+            // explicit line, like the Guia comparable.
+            let flat_es: f64 = mods.iter()
+                .filter(|m| m.name.contains("to maximum Energy Shield")
+                    && !m.all_origins().contains(&Origin::Rune))
+                .filter_map(|m| m.value).sum();
+            if flat_es > 0.0 {
+                merged.push(("pseudo.pseudo_total_energy_shield".into(),
+                    Some(flat_es), None, true));
+            }
         }
         for m in mods.iter() {
             if use_pseudo && is_elemental_resistance(m) { continue; }
@@ -594,6 +664,22 @@ impl StatIndex {
             if chaos_pseudo.is_some() && is_chaos_resistance(m) { continue; }
             if movement_pseudo.is_some() && is_movement_speed(m) { continue; }
             if attribute_pseudos.iter().any(|a| is_attribute(m, a)) { continue; }
+            // Strength inside pseudo total Life and
+            // Intelligence inside pseudo total Mana stay
+            // hidden, explicit line included.
+            if !m.enabled && ((life_total.is_some()
+                    && is_attribute(m, "Strength"))
+                || (mana_total.is_some()
+                    && is_attribute(m, "Intelligence"))) {
+                continue;
+            }
+            // Waystone explicit mods are hidden in the Guia
+            // comparable, never disabled rows on the site.
+            if item_class == "Waystones" && !m.enabled
+                && !m.all_origins().iter().any(|o| matches!(o,
+                    Origin::Desecrated | Origin::Implicit)) {
+                continue;
+            }
             match self.map_modifier_for(m, item_class) {
                 Some(id) => {
                     // Merge only the SAME full stat id (hybrid
@@ -604,7 +690,13 @@ impl StatIndex {
                     // Reduced tribute: min 27 reduced means the
                     // increased-tribute stat is at most -27, so
                     // bounds flip sign and swap sides.
-                    let (fmin, fmax) = if m.name.to_lowercase()
+                    let (fmin, fmax) = if m.name.starts_with("Adds ")
+                        && m.name.ends_with("to a Map") {
+                        (mods.iter()
+                            .find(|u| u.name.to_lowercase()
+                                .contains("uses remaining"))
+                            .and_then(|u| u.value), None)
+                    } else if m.name.to_lowercase()
                         .contains("reduced tribute")
                         || m.name.to_lowercase()
                             .contains("reduced attribute requirements") {
@@ -613,7 +705,7 @@ impl StatIndex {
                     let special = m.all_origins().iter().any(|o| matches!(o, Origin::Fractured|Origin::Desecrated|Origin::Crafted|Origin::Breach|Origin::Enchant|Origin::Corrupted));
                     // Local/global twin stats (bow Accuracy)
                     // also search as one OR count group.
-                    let local_twin = matches!(
+                    let local_twin = item_class != "Relics" && matches!(
                         normalize_template(&m.name).as_str(),
                         "# to maximum energy shield" | "# to armour"
                         | "# to evasion rating" | "# to accuracy rating"
@@ -631,6 +723,15 @@ impl StatIndex {
                             continue;
                         }
                     }
+                    // Disabled local twin rows carry the global
+                    // id on the site, enabled rows search the
+                    // local OR global count group above.
+                    let id = if !m.enabled && local_twin
+                        && m.all_origins().iter().all(|o| matches!(o,
+                            Origin::Prefix | Origin::Suffix)) {
+                        self.map_modifier_ids_for(m, item_class)
+                            .into_iter().nth(1).unwrap_or(id)
+                    } else { id };
                     if let Some(e) = merged.iter_mut().find(|e| e.0 == id && e.3 == !m.enabled) {
                         e.1 = match (e.1, fmin) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
                         e.2 = match (e.2, fmax) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
@@ -801,7 +902,7 @@ mod tests {
         assert!(cast.iter().any(|f| f["id"]=="explicit.stat_2891184298"));
         assert!(filters.iter().any(|f| f["id"]=="pseudo.pseudo_total_elemental_resistance" && f["value"]["min"]==52.0), "pseudo 58 min 52: {filters:?}");
         assert!(!filters.iter().any(|f| f["id"]=="explicit.stat_4220027924" || f["id"]=="explicit.stat_1671376347"), "no separate cold/lightning: {filters:?}");
-        let (filters, groups, _) = idx.stat_groups_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, true, None, true, None, &[], &item.item_class);
+        let (filters, groups, _) = idx.stat_groups_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, true, None, true, None, &[], &item.item_class, true);
         assert!(groups.iter().any(|g| g["type"]=="count" && g["filters"].as_array().unwrap().iter().any(|f| f["id"]=="explicit.stat_736967255") && g["filters"].as_array().unwrap().iter().any(|f| f["id"]=="desecrated.stat_736967255")), "desecrated OR explicit: {groups:?}");
         let _ = &mut v;
     }

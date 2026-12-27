@@ -637,7 +637,7 @@ fn is_phrase_line(line: &str) -> bool {
         // mods (Ultimate Mana Flask: Recovers/Currently has
         // checked as New zeroed the search, EE2 2887 matched).
         || l.starts_with("recovers ") || l.starts_with("currently has ")
-        || l.starts_with("lasts ") || l.starts_with("used when ")
+        || l.starts_with("lasts ")
         || l.starts_with("note:") || l.starts_with("requires")
 }
 
@@ -1654,6 +1654,24 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
             }
         }
     }
+    if item.item_class == "Quivers" {
+        // Guia parity (full suite 2026-12-26): a quiver defence
+        // line is a checked property at the shown value, never
+        // Q20 scaled (weapon quality does not raise defence).
+        for (name, key, label) in [
+            ("Armour", "ar", "Armour"),
+            ("Evasion Rating", "ev", "Evasion Rating"),
+            ("Energy Shield", "es", "Energy Shield"),
+        ] {
+            if let Some(p) = prop(name) {
+                if p.value > 0.0 {
+                    out.push(property_row(key,
+                        format!("{label}: {:.0}", p.value), p.value,
+                        p.value, true, true));
+                }
+            }
+        }
+    }
     let weapon_class = matches!(item.item_class.as_str(),
         "Bows" | "Claws" | "Daggers" | "Rune Daggers" | "Sceptres"
         | "Staves" | "Warstaves" | "Quarterstaves" | "Wands" | "Crossbows" | "Spears"
@@ -1797,6 +1815,136 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
 /// entry. The pseudo flags are harmless when the item has
 /// no such row: no row renders and no pseudo filter is
 /// built.
+/// Tablet entry selection, Guia behaviour (full suite
+/// 2026-12-26): every tablet mod is tier 1, so the checked
+/// set is a per-base strong list, at most three, weak list
+/// only when no strong mod is present, all mods when
+/// neither list matches. Uses remaining always checks.
+fn tablet_mod_key(name: &str) -> Option<&'static str> {
+    let n = name.to_lowercase();
+    let has = |s: &str| n.contains(s);
+    Some(if has("chance to be omens") { "omens" }
+    else if has("allow rerolling favours an additional") { "rerolls" }
+    else if has("additional random modifier") { "random" }
+    else if has("grant") && has("increased tribute") { "tribute_gain" }
+    else if has("deferring favours") { "defer" }
+    else if has("quantity of hiveblood") { "hiveblood" }
+    else if has("quantity of wombgifts") { "wombgifts" }
+    else if has("when stabilised") { "stabilised" }
+    else if has("unique bosses") { "unique_bosses" }
+    else if has("simulacrum splinters") { "splinters" }
+    else if has("fracturing mirrors") { "fracturing_mirrors" }
+    else if has("mirror shards") { "mirror_shards" }
+    else if has("deliriousness") { "deliriousness" }
+    else if has("four additional abysses") { "four_abysses" }
+    else if has("abyssal depths") { "abyssal_depths" }
+    else if has("rare monsters are spawned from abysses") { "abyss_rare_spawn" }
+    else if has("additional verisium remnant") { "verisium_remnant" }
+    else if has("additional runic modifier") { "runic_modifier" }
+    else if has("expedition monster rarity") { "expedition_monster_rarity" }
+    else if has("quantity of items dropped by map bosses") { "boss_quantity" }
+    else if has("additional strongbox") { "strongbox" }
+    else if has("additional azmeri spirit") { "azmeri" }
+    else if has("additional crystal") { "crystal" }
+    else if has("unique monsters have") && has("rare modifier") { "unique_rare" }
+    else if has("increased number of rare monsters") { "rare_monsters" }
+    else if has("increased monster rarity") { "monster_rarity" }
+    else if has("increased pack size") { "pack" }
+    else if has("increased rarity of items found in map") { "item_rarity" }
+    else if has("increased experience gain") { "experience" }
+    else if has("quantity of waystones found") { "waystones_qty" }
+    else if has("inhabited by") && has("rogue exile") { "rogue_exile" }
+    else if has("chance to contain rogue exiles") { "rogue_chance" }
+    else if has("effectiveness of rare breach monsters") { "breach_effectiveness" }
+    else if has("abyssal modifiers") { "abyssal_modifiers" }
+    else if has("desecrated currency from abysses") { "desecrated_currency" }
+    else if has("additional abyss") { "additional_abyss" }
+    else if has("effectiveness for each closed pit") { "pit_effectiveness" }
+    else if has("duplicate runic monsters") { "duplicate_runic" }
+    else if has("vaal relic") { "vaal_relics" }
+    else if has("buried strongbox") { "buried_strongboxes" }
+    else if has("boss encased in ice") { "ice_boss" }
+    else if has("rarity of items dropped by map bosses") { "boss_rarity" }
+    else if has("quantity of waystones dropped by map bosses") { "boss_waystones" }
+    else if has("additional summoning circle") { "summoning_circle" }
+    else if has("monsters have") && has("increased effectiveness") { "effectiveness" }
+    else { return None })
+}
+
+fn apply_tablet_entry_defaults(item: &mut Item) {
+    let (strong, weak): (&[&str], &[&str]) = match item.base.as_str() {
+        "Ritual Tablet" => (
+            &["omens", "rerolls", "random", "tribute_gain",
+              "defer", "monster_rarity", "pack"],
+            &["effectiveness", "experience", "item_rarity"]),
+        "Breach Tablet" => (
+            &["hiveblood", "wombgifts", "stabilised",
+              "effectiveness", "random", "unique_rare",
+              "experience", "rare_monsters", "monster_rarity"],
+            &["breach_effectiveness", "item_rarity"]),
+        "Delirium Tablet" => (
+            &["effectiveness", "unique_bosses", "splinters",
+              "fracturing_mirrors", "mirror_shards", "random",
+              "rare_monsters", "deliriousness", "unique_rare"],
+            &["monster_rarity", "item_rarity", "experience"]),
+        "Abyss Tablet" => (
+            &["effectiveness", "four_abysses", "rare_monsters",
+              "abyssal_depths", "random", "abyss_rare_spawn",
+              "rogue_exile", "pit_effectiveness",
+              "monster_rarity", "unique_rare"],
+            &["item_rarity", "abyssal_modifiers",
+              "desecrated_currency", "additional_abyss"]),
+        "Expedition Tablet" => (
+            &["verisium_remnant", "effectiveness", "random",
+              "rare_monsters", "runic_modifier", "experience",
+              "expedition_monster_rarity", "unique_rare"],
+            &["monster_rarity", "duplicate_runic", "item_rarity",
+              "vaal_relics", "buried_strongboxes", "ice_boss"]),
+        "Irradiated Tablet" => (
+            &["random", "effectiveness", "experience",
+              "item_rarity", "waystones_qty", "unique_rare",
+              "rogue_exile", "rogue_chance"],
+            &["monster_rarity", "rare_monsters", "pack"]),
+        "Overseer Tablet" => (
+            &["effectiveness", "boss_quantity", "strongbox",
+              "azmeri", "waystones_qty", "rogue_exile", "random",
+              "item_rarity", "rare_monsters", "unique_rare"],
+            &["boss_rarity", "boss_waystones", "monster_rarity",
+              "summoning_circle"]),
+        "Temple Tablet" => (
+            &["crystal", "effectiveness", "unique_rare", "random"],
+            &["experience", "item_rarity", "monster_rarity"]),
+        _ => (&[], &[]),
+    };
+    let pick = |keys: &[&str], item: &Item| -> Vec<usize> {
+        let mut out = Vec::new();
+        for key in keys {
+            for (i, m) in item.modifiers.iter().enumerate() {
+                if m.all_origins().iter().any(|o| matches!(o,
+                    Origin::Prefix | Origin::Suffix
+                    | Origin::Desecrated | Origin::Fractured
+                    | Origin::Crafted))
+                    && tablet_mod_key(&m.name) == Some(key)
+                    && !out.contains(&i) {
+                    out.push(i);
+                }
+            }
+        }
+        out.truncate(3);
+        out
+    };
+    let strong_pick = pick(strong, item);
+    let chosen = if !strong_pick.is_empty() { strong_pick }
+        else { pick(weak, item) };
+    for (i, m) in item.modifiers.iter_mut().enumerate() {
+        m.enabled = m.name.to_lowercase().contains("uses remaining")
+            || if chosen.is_empty() {
+                m.value.is_some()
+                    && !m.all_origins().contains(&Origin::Implicit)
+            } else { chosen.contains(&i) };
+    }
+}
+
 pub fn apply_entry_filter_defaults(item: &mut Item) {
     if item.is_gem() {
         item.gem_level_filter = None;
@@ -1859,11 +2007,23 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         item.pseudo_chaos_enabled = false;
         item.pseudo_movement_enabled = false;
         for m in &mut item.modifiers {
-            m.enabled = m.value.is_some() && m.all_origins().iter().any(|o|
-                matches!(o, Origin::Prefix | Origin::Suffix
-                    | Origin::Desecrated | Origin::Fractured
-                    | Origin::Crafted | Origin::Essence | Origin::Breach
-                    | Origin::Forgemark | Origin::Bloodmark));
+            // Guia parity: magic charm mods all start off;
+            // magic flask keeps tier 1/2 explicit + implicit.
+            m.enabled = if item.item_class == "Charms" { false }
+            else if matches!(item.item_class.as_str(),
+                "Flasks" | "Life Flasks" | "Mana Flasks") {
+                m.all_origins().contains(&Origin::Implicit)
+                    || (m.value.is_some()
+                        && m.tier.map(|t| t <= 2).unwrap_or(false)
+                        && m.all_origins().iter().any(|o| matches!(o,
+                            Origin::Prefix | Origin::Suffix)))
+            } else {
+                m.value.is_some() && m.all_origins().iter().any(|o|
+                    matches!(o, Origin::Prefix | Origin::Suffix
+                        | Origin::Desecrated | Origin::Fractured
+                        | Origin::Crafted | Origin::Essence | Origin::Breach
+                        | Origin::Forgemark | Origin::Bloodmark))
+            };
         }
         return;
     }
@@ -1873,24 +2033,27 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         item.pseudo_chaos_enabled = false;
         item.pseudo_movement_enabled = false;
         for m in &mut item.modifiers {
-            m.enabled = m.value.is_some()
-                && m.tier.map(|t| t <= 2).unwrap_or(false)
-                && m.all_origins().iter().any(|o| matches!(o,
-                    Origin::Prefix | Origin::Suffix | Origin::Implicit));
+            m.enabled = item.item_class != "Charms"
+                && (m.all_origins().contains(&Origin::Implicit)
+                    || (m.value.is_some()
+                        && m.tier.map(|t| t <= 2).unwrap_or(false)
+                        && m.all_origins().iter().any(|o| matches!(o,
+                            Origin::Prefix | Origin::Suffix))));
         }
         return;
     }
     if matches!(item.item_class.as_str(), "Relics" | "Tablets" | "Coins" | "Coin") {
-        // Every mod counts on relics, tablets and coins; a
-        // tablet implicit comes with its base and stays off.
         item.pseudo_resistance_enabled = false;
         item.pseudo_life_enabled = false;
         item.pseudo_chaos_enabled = false;
         item.pseudo_movement_enabled = false;
-        for m in &mut item.modifiers {
-            m.enabled = m.value.is_some()
-                && !(item.item_class == "Tablets"
-                    && m.all_origins().contains(&Origin::Implicit));
+        if item.item_class == "Tablets" {
+            apply_tablet_entry_defaults(item);
+        } else {
+            // Every mod counts on relics and coins.
+            for m in &mut item.modifiers {
+                m.enabled = m.value.is_some();
+            }
         }
         return;
     }

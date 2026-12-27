@@ -1596,7 +1596,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     if is_waystone {
         if let Some(o) = query.as_object_mut() { o.remove("type"); }
         query["filters"]["type_filters"] = json!({ "filters": {
-            "category": { "option": "map.waystone" } } });
+            "category": { "option": "map.waystone" },
+            "rarity": { "option": "nonunique" } } });
         // EE2 waystone search: exact tier plus the checked pseudo
         // map stats (pack size, drop chance, item/monster rarity,
         // effectiveness) as map_filters mins, explicit mods
@@ -1644,9 +1645,12 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         && item.base != "Tablet" && item.base != "Tablets" {
         query["type"] = json!(trade_type_base(&item.base));
         if let Some(o) = query.as_object_mut() { o.remove("name"); }
-        if let Some(f) = query["filters"].as_object_mut() {
-            f.remove("type_filters");
-        }
+        // Guia parity: exact base plus rarity rare, never the
+        // category pool.
+        query["filters"]["type_filters"] = json!({ "filters": {
+            "rarity": { "option": if item.rarity == "Magic" { "magic" }
+                else if item.rarity == "Normal" { "normal" }
+                else { "rare" } } } });
     }
     if plain_unidentified_jewel {
         if let Some(o) = query.as_object_mut() {
@@ -1682,9 +1686,11 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     } else {
         misc["corrupted"] = json!({ "option": "false" });
     }
-    // Tablet misc is corrupted state only, like the EE2
-    // "Not Corrupted" header; mirrored/sanctified never send.
-    if !tablet && !plain_unidentified_jewel {
+    // Waystone misc sends no mirrored/sanctified (Guia
+    // parity); tablet sends both false like ordinary gear.
+    if is_waystone {
+        // no mirrored/sanctified filter
+    } else if !plain_unidentified_jewel {
         if !item.mirrored { misc["mirrored"] = json!({ "option": "false" }); }
         if !item.sanctified { misc["sanctified"] = json!({ "option": "false" }); }
     } else if plain_unidentified_jewel {
@@ -1753,6 +1759,42 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             if let Some(il) = item.item_level {
                 misc["ilvl"] = json!({ "min": il });
             }
+        }
+    }
+    if item.item_class == "Relics" && item.rarity != "Unique" {
+        if let Some(il) = item.item_level {
+            if query["filters"]["type_filters"]["filters"].is_null() {
+                query["filters"]["type_filters"] =
+                    json!({ "filters": {} });
+            }
+            query["filters"]["type_filters"]["filters"]["ilvl"] =
+                json!({ "min": il.min(80) });
+        }
+    }
+    // Quality filter, Guia entry: charm from 10, flask above
+    // 20, exceptional equipment above 20 when not rare.
+    if let Some(q) = item.quality {
+        let aug = matches!(item.item_class.as_str(),
+            "Helmets" | "Body Armours" | "Gloves" | "Boots"
+            | "Shields" | "Tower Shields" | "Crest Shields"
+            | "Targes" | "Bucklers" | "Foci" | "Wands" | "Sceptres"
+            | "Staves" | "Bows" | "Crossbows" | "One Hand Maces"
+            | "Two Hand Maces" | "Quarterstaves" | "Spears"
+            | "Flails" | "Daggers" | "Claws" | "One Hand Swords"
+            | "Two Hand Swords" | "One Hand Axes" | "Two Hand Axes"
+            | "Talismans" | "Traps");
+        let send = (item.item_class == "Charms" && q >= 10)
+            || (matches!(item.item_class.as_str(),
+                "Flasks" | "Life Flasks" | "Mana Flasks") && q > 20)
+            || (aug && q > 20 && item.rarity != "Rare"
+                && item.quality_kind.is_none());
+        if send {
+            if query["filters"]["type_filters"]["filters"].is_null() {
+                query["filters"]["type_filters"] =
+                    json!({ "filters": {} });
+            }
+            query["filters"]["type_filters"]["filters"]["quality"] =
+                json!({ "min": q });
         }
     }
     // Equipment filters: user-chosen minimum rune sockets
@@ -1853,7 +1895,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                         && m.has_origin(&crate::parser::Origin::Implicit))
                     .cloned().collect();
                 mods.extend(base_checked_explicit(item));
-                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, false, None, false, None, &[], &item.item_class)
+                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, false, None, false, None, &[], &item.item_class, false)
             }
             // Unique searches explicit variable rolls only,
             // never pseudo totals (Doryani's Prototype EE2
@@ -1864,7 +1906,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 .stat_groups_pseudo_for(&item.modifiers,
                     false, None, false, None, false, None,
                     false, None, false, None, false, None,
-                    &[], &item.item_class),
+                    &[], &item.item_class, false),
             None => idx.stat_groups_pseudo_for(&item.modifiers,
                 item.pseudo_resistance_enabled, item.pseudo_resistance_min,
                 item.pseudo_mana_enabled, item.pseudo_mana_min,
@@ -1878,7 +1920,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                    item.pseudo_dexterity_min),
                   ("Intelligence", item.pseudo_intelligence_enabled,
                    item.pseudo_intelligence_min)],
-                &item.item_class),
+                &item.item_class, true),
         };
         unmapped = missing;
         or_groups = groups;
@@ -1966,6 +2008,11 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 { "id": "implicit.stat_3663551379",
                   "value": {}, "disabled": false }] }));
         }
+    }
+    // Empty filter groups never send (waystone misc).
+    if let Some(groups) = query["filters"].as_object_mut() {
+        groups.retain(|_, g| g["filters"].as_object()
+            .map(|f| !f.is_empty()).unwrap_or(true));
     }
     (json!({ "query": query, "sort": { "price": "asc" } }), unmapped)
 }
@@ -2737,12 +2784,13 @@ mod waystone_currency_tests {
         assert!(unmapped.is_empty(), "no New stats: {unmapped:?}");
         assert_eq!(body["query"]["type"], "Ritual Tablet");
         assert!(body["query"].get("name").is_none());
-        assert!(body["query"]["filters"].get("type_filters").is_none(),
-            "exact type, no category pool: {body}");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+            "rare", "exact type plus rarity, no category: {body}");
+        assert!(body["query"]["filters"]["type_filters"]["filters"].get("category").is_none());
         let misc = &body["query"]["filters"]["misc_filters"]["filters"];
         assert_eq!(misc["corrupted"]["option"], "false", "Not Corrupted");
-        assert!(misc.get("mirrored").is_none());
-        assert!(misc.get("sanctified").is_none());
+        assert_eq!(misc["mirrored"]["option"], "false");
+        assert_eq!(misc["sanctified"]["option"], "false");
         let filters = body["query"]["stats"][0]["filters"].as_array().unwrap();
         assert_eq!(filters.len(), 5, "5 of 5 stats: {filters:?}");
         let get = |id: &str| filters.iter().find(|f| f["id"] == id).unwrap();
