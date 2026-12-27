@@ -1527,6 +1527,23 @@ fn property_row(key: &str, label: String, value: f64, bound_min: f64,
 /// the comparable (shield increased Armour rows and bow
 /// increased Physical Damage row never show beside Armour /
 /// Physical DPS).
+/// Local increased defence percent (95% increased Energy
+/// Shield on Eagle Grasp gloves). Unlike flat components,
+/// this line is itself a comparable the buyer pays for: a
+/// T1 increased roll beside the ES total is what separates
+/// a 15 Divine glove from generic ES gloves, so it stays
+/// visible and can enter the entry search checked.
+pub fn is_local_defence_increased(m: &Modifier) -> bool {
+    let n = m.name.as_str();
+    n.contains("increased") && (n.contains("Armour")
+        || n.contains("Evasion") || n.contains("Block chance")
+        || n.contains("Ward")
+        || (n.contains("Energy Shield")
+            && !n.contains("maximum Energy Shield")
+            && !n.contains("Recharge")
+            && !n.contains("from Equipped")))
+}
+
 pub fn is_property_component(m: &Modifier, property_filters: &[PropertyFilter]) -> bool {
     if property_filters.is_empty() { return false; }
     let has = |key: &str| property_filters.iter().any(|p| p.key == key);

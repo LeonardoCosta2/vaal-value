@@ -6306,8 +6306,15 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
             && !m.has_origin(&Origin::Rune))
         // Allocates renders first in the panel, never again here.
         .filter(|(_, m)| !m.name.starts_with("Allocates "))
+        // Local increased defence stays visible beside the
+        // property total (Eagle Grasp 95% increased Energy
+        // Shield checked next to Energy Shield: 126): it is
+        // a comparable line of its own, flat components hide.
         .filter(|(_, m)| !vaal_core::parser::is_property_component(
-            m, &property_filters))
+            m, &property_filters)
+            || (matches!(item_edit.item_class.as_str(),
+                    "Gloves" | "Helmets" | "Boots")
+                && vaal_core::parser::is_local_defence_increased(m)))
         .filter(|(_, m)| !(hide_tablet_implicit
             && m.has_origin(&Origin::Implicit)))
         .filter(|(_, m)| pseudo.is_none()

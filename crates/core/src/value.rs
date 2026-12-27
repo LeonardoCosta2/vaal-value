@@ -19,7 +19,10 @@
 //! This is our own scoring, written from the comparable-set
 //! behaviour above; no third-party code or tables.
 
-use crate::parser::{is_property_component, Item, Modifier, Origin};
+use crate::parser::{
+    is_local_defence_increased, is_property_component, Item, Modifier,
+    Origin,
+};
 use crate::stats::{
     is_attribute, is_elemental_resistance, is_flat_life, is_flat_mana,
     is_increased_max_es, pseudo_attribute, pseudo_es, pseudo_life,
@@ -125,9 +128,26 @@ fn base_score(item: &Item, m: &Modifier) -> Option<i32> {
         return Some(80);
     }
     if n.contains("rarity of items") {
-        let mut s = if jewellery { 65 } else { 35 };
+        // Rarity is a core roll on every slot that rolls it,
+        // gloves included (Eagle Grasp T1 16% rarity beside
+        // T1 crit and T1 increased ES): magic-find buyers
+        // pay for it on armour exactly like on jewellery.
+        let mut s = if jewellery { 65 }
+            else if armour { 62 } else { 35 };
         if v >= 20.0 { s += 5; }
         return Some(s);
+    }
+    if matches!(item.item_class.as_str(),
+            "Gloves" | "Helmets" | "Boots")
+        && is_local_defence_increased(m)
+    {
+        // T1 local increased defence beside the property
+        // total on small armour slots: the total alone
+        // prices against any base that reaches it, the
+        // increased roll is the tier the buyer compares.
+        // Body and shield totals are already strict, and
+        // their duplicated increased lines stay components.
+        return Some(62);
     }
     if n.contains("cast speed") {
         let mut s = if caster || jewellery || armour { 70 } else { 45 };
@@ -375,7 +395,8 @@ pub fn apply_value_core_defaults(item: &mut Item) {
             || is_flat_mana(m) || is_increased_max_es(m)
             || ["Strength", "Dexterity", "Intelligence"].iter()
                 .any(|a| is_attribute(m, a))
-            || is_property_component(m, &item.property_filters)
+            || (is_property_component(m, &item.property_filters)
+                && !is_local_defence_increased(m))
         {
             continue;
         }
@@ -423,6 +444,21 @@ pub fn apply_value_core_defaults(item: &mut Item) {
             .collect();
     }
 
+    // Exact entry mins, line by line like the comparable
+    // search Leonardo approved 2026-12-26: a checked core
+    // line searches its own roll (crit 34 min 34, rarity 16
+    // min 16, increased ES 95 min 95, pseudo resistance 30
+    // min 30), never a 90% band that pulls in a cheaper
+    // tier and prices the item against it. Unchecked lines
+    // keep their editable default min for manual checking.
+    if let Some((total, _)) = pseudo_resistance_for(
+        &item.modifiers, &item.item_class)
+    {
+        item.pseudo_resistance_min = Some(total);
+    }
+    if let Some((total, _)) = pseudo_life(&item.modifiers) {
+        item.pseudo_life_min = Some(total);
+    }
     for candidate in selected {
         match candidate {
             Candidate::Explicit(i) => {
@@ -431,16 +467,38 @@ pub fn apply_value_core_defaults(item: &mut Item) {
                 for m in &mut item.modifiers {
                     if crate::stats::normalize_template(&m.name) == key {
                         m.enabled = true;
+                        m.min = m.value;
                     }
                 }
             }
-            Candidate::PseudoMana => item.pseudo_mana_enabled = true,
-            Candidate::PseudoEs => item.pseudo_es_enabled = true,
-            Candidate::PseudoAttribute(attribute) => match *attribute {
-                "Strength" => item.pseudo_strength_enabled = true,
-                "Dexterity" => item.pseudo_dexterity_enabled = true,
-                _ => item.pseudo_intelligence_enabled = true,
-            },
+            Candidate::PseudoMana => {
+                item.pseudo_mana_enabled = true;
+                item.pseudo_mana_min = pseudo_mana(&item.modifiers)
+                    .map(|(total, _)| total);
+            }
+            Candidate::PseudoEs => {
+                item.pseudo_es_enabled = true;
+                item.pseudo_es_min = pseudo_es(&item.modifiers)
+                    .map(|(total, _)| total);
+            }
+            Candidate::PseudoAttribute(attribute) => {
+                let total = pseudo_attribute(&item.modifiers, attribute)
+                    .map(|(total, _)| total);
+                match *attribute {
+                    "Strength" => {
+                        item.pseudo_strength_enabled = true;
+                        item.pseudo_strength_min = total;
+                    }
+                    "Dexterity" => {
+                        item.pseudo_dexterity_enabled = true;
+                        item.pseudo_dexterity_min = total;
+                    }
+                    _ => {
+                        item.pseudo_intelligence_enabled = true;
+                        item.pseudo_intelligence_min = total;
+                    }
+                }
+            }
         }
     }
 }
@@ -472,6 +530,34 @@ mod tests {
         assert!(!checked.iter().any(|n| n.contains("Cast Speed")
             || n.contains("per enemy killed")
             || n.contains("Extra Cold")));
+    }
+
+    #[test]
+    fn eagle_grasp_gloves_rarity_and_increased_es_core() {
+        // Leonardo 2026-12-26, same gloves in both apps:
+        // pseudo resistance 30, Energy Shield total, 95%
+        // increased Energy Shield T1, 34% crit T1 and 16%
+        // rarity T1 checked at exact mins matched 12 and
+        // priced near 15 Divine; ours left rarity unchecked,
+        // hid increased ES behind the total and searched
+        // 90% mins, matched 786 at 1.1 Divine.
+        let mut it = parse_item("Item Class: Gloves\nRarity: Rare\nEagle Grasp\nSirenscale Gloves\n--------\nEnergy Shield: 105 (augmented)\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) }\n95(90-100)% increased Energy Shield\n{ Prefix Modifier (Tier: 3) }\n+20(15-25) to maximum Energy Shield\n{ Suffix Modifier (Tier: 1) }\n34(30-36)% increased Critical Hit Chance\n{ Suffix Modifier (Tier: 1) }\n16(14-18)% increased Rarity of Items found\n{ Suffix Modifier (Tier: 2) }\n+30(26-32)% to Fire Resistance");
+        apply_entry_filter_defaults(&mut it);
+        let checked = checked_names(&it);
+        assert_eq!(checked.len(), 3, "{checked:?}");
+        for (name, min) in [("increased Energy Shield", 95.0),
+            ("Critical Hit Chance", 34.0), ("Rarity", 16.0)] {
+            let m = it.modifiers.iter()
+                .find(|m| m.name.contains(name)).unwrap();
+            assert!(m.enabled, "{name} checked");
+            assert_eq!(m.min, Some(min), "{name} exact min");
+        }
+        assert!(it.pseudo_resistance_enabled);
+        assert_eq!(it.pseudo_resistance_min, Some(30.0));
+        assert!(it.property_filters.iter()
+            .any(|p| p.key == "es" && p.enabled));
+        assert!(!checked.iter().any(|n| n.contains("maximum Energy Shield")
+            || n.contains("Fire Resistance")));
     }
 
     #[test]
