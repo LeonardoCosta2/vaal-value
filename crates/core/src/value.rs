@@ -641,10 +641,13 @@ mod suite_entry_tests {
         apply_entry_filter_defaults(&mut q);
         let es = q.property_filters.iter().find(|p| p.key == "es").unwrap();
         assert!(es.enabled && es.min == Some(180.0), "{es:?}");
-        // Magic charm opens with every mod unchecked.
+        // Magic charm checks its best explicit mod, never
+        // the implicit the exact base already carries.
         let mut c = parse_item("Item Class: Charms\nRarity: Magic\nMistbound Thawing Charm\n--------\nItem Level: 60\n--------\n{ Implicit Modifier }\nUsed when you become Frozen\n{ Prefix Modifier \"Mistbound\" (Tier: 3) — Charm, Mana }\nRecover 50(45-65) Mana when Used");
         apply_entry_filter_defaults(&mut c);
-        assert!(c.modifiers.iter().all(|m| !m.enabled), "{:?}", c.modifiers);
+        let on: Vec<&str> = c.modifiers.iter().filter(|m| m.enabled)
+            .map(|m| m.name.as_str()).collect();
+        assert_eq!(on, ["Recover 50 Mana when Used"], "{:?}", c.modifiers);
         // Ritual tablet: uses + pack + tribute, rarity out.
         let mut t = parse_item("Item Class: Tablets\nRarity: Rare\nTest\nRitual Tablet\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nAdds Ritual Altars to a Map\n10 uses remaining\n{ Prefix Modifier (Tier: 1) — Map }\n10(8-12)% increased Rarity of Items found in Map\n{ Prefix Modifier (Tier: 1) — Map }\n7(5-9)% increased Pack Size in Map\n{ Suffix Modifier (Tier: 1) — Map }\nDeferring Favours at Ritual Altars in Map costs 27(20-30)% reduced Tribute\n{ Suffix Modifier (Tier: 1) — Map }\nRerolling Favours at Ritual Altars in Map costs 30(20-30)% reduced Tribute");
         apply_entry_filter_defaults(&mut t);

@@ -568,9 +568,12 @@ struct App {
     socket_input: String,
     socket_input_for: usize,
     socket_editing: bool,
-    /// EE2 gem Level filter input: blank is Any, a typed
-    /// level is exact. Keyed by item Arc like sockets.
+    /// Gem Level, Quality and Sockets min filter inputs:
+    /// born filled at the protection thresholds, blank is
+    /// Any. Keyed by item Arc like sockets.
     gem_level_input: String,
+    gem_quality_input: String,
+    gem_sockets_input: String,
     gem_level_input_for: usize,
     gem_level_editing: bool,
     frame_count: u64,
@@ -2407,7 +2410,8 @@ impl App {
         self.filters_dirty = false; self.editing_filter = false;
         self.socket_input.clear(); self.socket_input_for = 0;
         self.socket_editing = false;
-        self.gem_level_input.clear(); self.gem_level_input_for = 0;
+        self.gem_level_input.clear(); self.gem_quality_input.clear();
+        self.gem_sockets_input.clear(); self.gem_level_input_for = 0;
         self.gem_level_editing = false;
         self.search_hover.reset();
         self.waystone_mods_expanded = false; self.waystone_mods_key.clear();
@@ -3187,18 +3191,26 @@ impl App {
     /// Exchange like currency, with the instant table below
     /// in EE2 columns Price, Level, Gem Sockets, Quality,
     /// Listed. No descriptive effect line is a modifier row.
-    /// Level starts blank (Any) exactly like EE2; typing a
-    /// level marks dirty and hover Search re-searches exact.
+    /// Level, Quality and Sockets boxes are born filled
+    /// at the protection thresholds (19, 16, 3), blank is
+    /// Any, editing marks dirty and hover Search re-searches
+    /// with mins, never exact.
     fn gem_ui(&mut self, ui: &mut egui::Ui, state: &CheckState,
               item: &Item, item_ptr: usize, total: f32) {
         if self.gem_level_input_for != item_ptr {
             self.gem_level_input_for = item_ptr;
             self.gem_level_input = item.gem_level_filter
                 .map(|n| n.to_string()).unwrap_or_default();
+            self.gem_quality_input = item.gem_quality_filter
+                .map(|n| n.to_string()).unwrap_or_default();
+            self.gem_sockets_input = item.gem_sockets_filter
+                .map(|n| n.to_string()).unwrap_or_default();
         }
         let mut level_input = std::mem::take(&mut self.gem_level_input);
+        let mut quality_input = std::mem::take(&mut self.gem_quality_input);
+        let mut sockets_input = std::mem::take(&mut self.gem_sockets_input);
         let mut level_editing = false;
-        let mut level_change: Option<Option<u32>> = None;
+        let mut gem_change: Option<(Option<u32>, Option<u32>, Option<u32>)> = None;
         band(ui, col(d::ITEM_BG), d::ITEM_PADDING, 18.0, None, |ui| {
             ui.set_width(total - d::ITEM_PADDING * 2.0);
             ui.vertical_centered(|ui| {
@@ -3272,7 +3284,7 @@ impl App {
             });
         });
         self.editing_filter = self.gem_level_editing;
-        // Level filter row, EE2 shape: label plus blank box.
+        // Level, Quality, Sockets min filter row.
         let mut search_trigger = false;
         let search_visible = search_button_visible(
             state.checking, self.filters_dirty,
@@ -3283,43 +3295,52 @@ impl App {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                centered_label(ui, "Level", inter_bold(12.0),
-                    col(d::APP_TEXT), 24.0);
-                ui.add_space(8.0);
-                let before = level_input.clone();
-                let output = egui::TextEdit::singleline(&mut level_input)
-                    .id_salt("gem-level-input")
-                    .hint_text("Any")
-                    .font(inter_bold(12.0))
-                    .horizontal_align(egui::Align::Center)
-                    .margin(egui::Margin::symmetric(4.0, 2.0))
-                    .desired_width(48.0)
-                    .show(ui);
-                let resp = output.response;
-                if resp.has_focus() { level_editing = true; }
-                if resp.gained_focus() && !level_input.is_empty() {
-                    let mut st = output.state;
-                    st.cursor.set_char_range(Some(
-                        egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(
-                                level_input.chars().count()))));
-                    st.store(ui.ctx(), resp.id);
-                }
-                if resp.has_focus()
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    resp.surrender_focus();
-                    level_editing = false;
-                }
-                if resp.changed() {
-                    level_input = normalize_gem_level_input(
-                        &level_input, &before);
-                    if level_input != before {
-                        level_change = Some(
-                            level_input.parse::<u32>().ok());
+                let mut changed = false;
+                for (label, input, salt) in [
+                    ("Level", &mut level_input, "gem-level-input"),
+                    ("Quality", &mut quality_input, "gem-quality-input"),
+                    ("Sockets", &mut sockets_input, "gem-sockets-input"),
+                ] {
+                    centered_label(ui, label, inter_bold(12.0),
+                        col(d::APP_TEXT), 24.0);
+                    ui.add_space(6.0);
+                    let before = input.clone();
+                    let output = egui::TextEdit::singleline(input)
+                        .id_salt(salt)
+                        .hint_text("Any")
+                        .font(inter_bold(12.0))
+                        .horizontal_align(egui::Align::Center)
+                        .margin(egui::Margin::symmetric(4.0, 2.0))
+                        .desired_width(44.0)
+                        .show(ui);
+                    let resp = output.response;
+                    if resp.has_focus() { level_editing = true; }
+                    if resp.gained_focus() && !input.is_empty() {
+                        let mut st = output.state;
+                        st.cursor.set_char_range(Some(
+                            egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(
+                                    input.chars().count()))));
+                        st.store(ui.ctx(), resp.id);
                     }
+                    if resp.has_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        resp.surrender_focus();
+                        level_editing = false;
+                    }
+                    if resp.changed() {
+                        *input = normalize_gem_level_input(input, &before);
+                        if *input != before { changed = true; }
+                    }
+                    ui.add_space(14.0);
                 }
-                ui.add_space(16.0);
+                if changed {
+                    gem_change = Some((
+                        level_input.parse::<u32>().ok(),
+                        quality_input.parse::<u32>().ok(),
+                        sockets_input.parse::<u32>().ok()));
+                }
                 centered_label(ui, &format!("{} matched{}",
                     state.search_total,
                     if state.listings.iter().any(|l| l.instant_buyout) {
@@ -3424,15 +3445,20 @@ impl App {
             }
         });
         self.gem_level_input = level_input;
+        self.gem_quality_input = quality_input;
+        self.gem_sockets_input = sockets_input;
         self.gem_level_editing = level_editing;
         self.editing_filter = level_editing;
-        if let Some(level) = level_change {
+        if let Some((level, quality, sockets)) = gem_change {
             let mut edited = item.clone();
             edited.gem_level_filter = level;
+            edited.gem_quality_filter = quality;
+            edited.gem_sockets_filter = sockets;
             let edited = Arc::new(edited);
             self.gem_level_input_for = Arc::as_ptr(&edited) as usize;
-            log(&format!("gem level filter edit input={:?} level={:?}",
-                self.gem_level_input, edited.gem_level_filter));
+            log(&format!("gem filter edit level={:?} quality={:?} sockets={:?}",
+                edited.gem_level_filter, edited.gem_quality_filter,
+                edited.gem_sockets_filter));
             lock_state(&self.state).item = Some(edited);
             self.filters_dirty = true;
             wake_interaction(ui);
@@ -10420,7 +10446,7 @@ fn main() -> eframe::Result {
         compare: None, compare_panel_hovered: false, compare_pinned: false,
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], edit_cache: None,
         mouse_leave: MouseLeaveTracker::default(),
-        dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: 0, socket_editing: false, gem_level_input: String::new(), gem_level_input_for: 0, gem_level_editing: false, trade_hold: Default::default(),
+        dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: 0, socket_editing: false, gem_level_input: String::new(), gem_quality_input: String::new(), gem_sockets_input: String::new(), gem_level_input_for: 0, gem_level_editing: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(),
         login_rx: None, login_status: String::new(), login_paste: String::new() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {

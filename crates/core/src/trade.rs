@@ -1698,9 +1698,10 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         if item.sanctified { misc["sanctified"] = json!({ "option": "true" }); }
     }
     if item.is_gem() {
-        // EE2 gem header is Not Corrupted (or Corrupted):
+        // Gem header is Not Corrupted (or Corrupted):
         // exact corrupted state, no mirrored/sanctified
-        // gear state, and the typed Level is exact.
+        // gear state. Level, Quality and Sockets are
+        // visible min filters born at the thresholds.
         misc.as_object_mut().map(|o| {
             o.remove("mirrored");
             o.remove("sanctified");
@@ -1716,8 +1717,14 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 "option": if item.corrupted { "true" } else { "false" } });
             misc.as_object_mut().map(|o| o.remove("twice_corrupted"));
         }
+        // Protection mins, never exact: a level 20 gem
+        // accepts 21, quality 20 accepts above, sockets 3
+        // accepts more. Blank box is Any, no key sent.
         if let Some(level) = item.gem_level_filter {
-            misc["gem_level"] = json!({ "min": level, "max": level });
+            misc["gem_level"] = json!({ "min": level });
+        }
+        if let Some(sockets) = item.gem_sockets_filter {
+            misc["gem_sockets"] = json!({ "min": sockets });
         }
     }
     // Fractured is chip only: trade misc_filters has no
@@ -1773,7 +1780,18 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     }
     // Quality filter, Guia entry: charm from 10, flask above
     // 20, exceptional equipment above 20 when not rare.
-    if let Some(q) = item.quality {
+    // Gem quality is the visible editable min box born
+    // from 16 up, blank sends nothing.
+    if item.is_gem() {
+        if let Some(q) = item.gem_quality_filter {
+            if query["filters"]["type_filters"]["filters"].is_null() {
+                query["filters"]["type_filters"] =
+                    json!({ "filters": {} });
+            }
+            query["filters"]["type_filters"]["filters"]["quality"] =
+                json!({ "min": q });
+        }
+    } else if let Some(q) = item.quality {
         let aug = matches!(item.item_class.as_str(),
             "Helmets" | "Body Armours" | "Gloves" | "Boots"
             | "Shields" | "Tower Shields" | "Crest Shields"
@@ -3237,12 +3255,12 @@ mod waystone_currency_tests {
             assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "gem.supportgem");
             assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "false");
             assert!(body["query"]["filters"]["misc_filters"]["filters"].get("gem_level").is_none(),
-                "EE2 Level starts blank: {name}");
+                "lineage level 1 stays Any: {name}");
             assert_eq!(body["query"]["stats"][0]["filters"], json!([]), "{name}");
             it.gem_level_filter = Some(1);
             let body = search_body(&it);
             assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["gem_level"],
-                json!({"min": 1, "max": 1}), "{name}");
+                json!({"min": 1}), "{name} typed level is a min");
         }
         // EE2 table columns from fetch properties.
         let li = parse_listing_item(&json!({
@@ -4563,5 +4581,186 @@ mod named_rates_tests {
         assert_eq!(body["query"]["type"], "Ultimate Mana Flask");
         assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(), "exact base only {body}");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "magic");
+    }
+}
+
+#[cfg(test)]
+mod gem_charm_protection_tests {
+    use super::*;
+    use crate::parser::{apply_entry_filter_defaults, parse_item};
+
+    fn gem(name: &str, class: &str, level: u32, quality: u32,
+           sockets: u32, corrupted: bool) -> Item {
+        let mut t = format!(
+            "Item Class: {class}\nRarity: Gem\n{name}\n--------\nLevel: {level}");
+        if quality > 0 { t += &format!("\nQuality: +{quality}%"); }
+        if sockets > 0 {
+            t += &format!("\nSockets: {}", vec!["S"; sockets as usize].join(" "));
+        }
+        t += "\n--------\nRequires: Level 70";
+        if corrupted { t += "\n--------\nCorrupted"; }
+        let mut it = parse_item(&t);
+        apply_entry_filter_defaults(&mut it);
+        it
+    }
+    fn charm(base: &str, quality: u32,
+             mods: &[(u8, &str, &str)]) -> Item {
+        let mut t = format!(
+            "Item Class: Charms\nRarity: Magic\n{base}\n--------");
+        if quality > 0 { t += &format!("\nQuality: +{quality}%"); }
+        t += "\nItem Level: 80\n--------\n{ Implicit Modifier }\nUsed when you become Frozen";
+        for (tier, kind, text) in mods {
+            t += &format!(
+                "\n{{ {kind} Modifier (Tier: {tier}) }}\n{text}");
+        }
+        let mut it = parse_item(&t);
+        apply_entry_filter_defaults(&mut it);
+        it
+    }
+    fn enabled(it: &Item) -> Vec<&str> {
+        it.modifiers.iter().filter(|m| m.enabled)
+            .map(|m| m.name.as_str()).collect()
+    }
+    fn misc<'a>(body: &'a Value, key: &str) -> &'a Value {
+        &body["query"]["filters"]["misc_filters"]["filters"][key]
+    }
+
+    #[test]
+    fn ten_gems_from_report_protected() {
+        // (name, class, level, quality, sockets, corrupted,
+        //  level filter, quality filter, sockets filter)
+        let cases = [
+            ("Spark", "Skill Gems", 20, 20, 3, false, Some(20), Some(20), Some(3)),
+            ("Spark", "Skill Gems", 19, 0, 2, false, Some(19), None, None),
+            ("Spark", "Skill Gems", 1, 0, 2, false, None, None, None),
+            ("Despair", "Skill Gems", 20, 20, 3, false, Some(20), Some(20), Some(3)),
+            ("Despair", "Skill Gems", 21, 20, 3, true, Some(21), Some(20), Some(3)),
+            ("Archmage", "Skill Gems", 20, 0, 3, false, Some(20), None, Some(3)),
+            ("Cast on Critical", "Meta Gems", 20, 20, 3, false, Some(20), Some(20), Some(3)),
+            ("Rakiata's Flow", "Support Gems", 1, 0, 0, false, None, None, None),
+            ("Lundara's Gale", "Support Gems", 1, 0, 0, false, None, None, None),
+            ("Martial Tempo", "Support Gems", 1, 0, 0, false, None, None, None),
+        ];
+        for (name, class, lvl, q, s, corr, lf, qf, sf) in cases {
+            let it = gem(name, class, lvl, q, s, corr);
+            assert_eq!(it.gem_level_filter, lf, "{name} level");
+            assert_eq!(it.gem_quality_filter, qf, "{name} quality");
+            assert_eq!(it.gem_sockets_filter, sf, "{name} sockets");
+            let body = search_body(&it);
+            // Mins only, never exact, blank sends no key.
+            match lf {
+                Some(v) => assert_eq!(misc(&body, "gem_level"),
+                    &json!({"min": v}), "{name} {body}"),
+                None => assert!(misc(&body, "gem_level").is_null(),
+                    "{name} {body}"),
+            }
+            match sf {
+                Some(v) => assert_eq!(misc(&body, "gem_sockets"),
+                    &json!({"min": v}), "{name} {body}"),
+                None => assert!(misc(&body, "gem_sockets").is_null(),
+                    "{name} {body}"),
+            }
+            let quality = &body["query"]["filters"]["type_filters"]
+                ["filters"]["quality"];
+            match qf {
+                Some(v) => assert_eq!(quality, &json!({"min": v}),
+                    "{name} {body}"),
+                None => assert!(quality.is_null(), "{name} {body}"),
+            }
+            // Corrupted state stays exact, our edge over EE2.
+            assert_eq!(misc(&body, "corrupted")["option"],
+                if corr { "true" } else { "false" }, "{name}");
+        }
+    }
+
+    #[test]
+    fn ten_charms_from_report_protected() {
+        let weak = (3, "Prefix", "Recover 50(45-65) Mana when Used");
+        let strong_a = (1, "Prefix", "40(35-45)% increased Charges gained");
+        let strong_b = (1, "Suffix", "30(25-35)% increased Charm Effect Duration");
+        // 9 magic from the report: enabled count is the
+        // protection, implicit never enabled.
+        let cases: Vec<(Item, usize)> = vec![
+            (charm("Thawing Charm", 0, &[weak]), 1),
+            (charm("Thawing Charm", 20, &[strong_a, strong_b]), 2),
+            (charm("Dousing Charm", 10, &[weak,
+                (4, "Suffix", "20(15-25)% increased Charm Effect Duration")]), 1),
+            (charm("Grounding Charm", 0, &[weak]), 1),
+            (charm("Staunching Charm", 20, &[
+                (1, "Prefix", "35(30-40)% reduced Charm Charges used"),
+                (2, "Suffix", "25(20-30)% increased Charm Effect")]), 2),
+            (charm("Stone Charm", 0, &[weak,
+                (5, "Suffix", "15(10-20)% increased Charm Effect Duration")]), 1),
+            (charm("Ruby Charm", 15, &[strong_a, weak]), 1),
+            (charm("Sapphire Charm", 0, &[weak,
+                (3, "Suffix", "22(18-28)% increased Charm Effect Duration")]), 1),
+            (charm("Topaz Charm", 20, &[strong_a]), 1),
+        ];
+        for (it, count) in &cases {
+            assert_eq!(enabled(it).len(), *count, "{:?}", it.modifiers);
+            assert!(it.modifiers.iter()
+                .filter(|m| m.has_origin(&crate::parser::Origin::Implicit))
+                .all(|m| !m.enabled), "implicit never: {:?}", it.modifiers);
+            for m in it.modifiers.iter().filter(|m| m.enabled) {
+                assert_eq!(m.min, m.value, "exact min: {m:?}");
+            }
+            let body = search_body(it);
+            assert_eq!(body["query"]["filters"]["type_filters"]
+                ["filters"]["rarity"]["option"], "magic", "{body}");
+            if it.quality.map(|q| q >= 10).unwrap_or(false) {
+                assert_eq!(body["query"]["filters"]["type_filters"]
+                    ["filters"]["quality"],
+                    json!({"min": it.quality.unwrap()}), "{body}");
+            }
+        }
+        // Unique charm keeps the unique path, no charm set.
+        let mut u = parse_item("Item Class: Charms\nRarity: Unique\nBeira's Anguish\nDousing Charm\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nUsed when you become Frozen\n30(20-40)% increased Charm Effect");
+        apply_entry_filter_defaults(&mut u);
+        assert_eq!(u.rarity, "Unique");
+    }
+
+    #[test]
+    fn ten_random_gems_and_charms_protected() {
+        // 5 random gems outside the report set.
+        let ice = gem("Ice Nova", "Skill Gems", 20, 0, 2, false);
+        assert_eq!((ice.gem_level_filter, ice.gem_quality_filter,
+            ice.gem_sockets_filter), (Some(20), None, None));
+        let empower = gem("Empower", "Support Gems", 3, 0, 0, false);
+        assert_eq!(empower.gem_level_filter, Some(3),
+            "special support counts from 3");
+        let enhance = gem("Enhance", "Support Gems", 4, 20, 5, false);
+        assert_eq!((enhance.gem_level_filter, enhance.gem_quality_filter,
+            enhance.gem_sockets_filter), (Some(4), Some(20), None),
+            "special support sockets never filter");
+        let fireball = gem("Fireball", "Skill Gems", 18, 20, 3, false);
+        assert_eq!((fireball.gem_level_filter, fireball.gem_quality_filter,
+            fireball.gem_sockets_filter), (None, Some(20), Some(3)),
+            "below 19 level stays Any, quality and sockets protect");
+        let enlighten = gem("Enlighten", "Support Gems", 2, 0, 0, false);
+        assert_eq!(enlighten.gem_level_filter, None,
+            "special support below 3 stays Any");
+        // 5 random charms outside the report set.
+        let amethyst = charm("Amethyst Charm", 0, &[
+            (2, "Prefix", "32(28-38)% increased Charges gained"),
+            (4, "Suffix", "18(12-22)% increased Charm Effect Duration")]);
+        assert_eq!(enabled(&amethyst).len(), 1, "strong only");
+        let jade = charm("Jade Charm", 12, &[
+            (5, "Prefix", "Recover 40(35-55) Life when Used"),
+            (5, "Suffix", "12(8-16)% increased Charm Effect Duration")]);
+        assert_eq!(enabled(&jade).len(), 1, "weak pair checks best one");
+        let silver = charm("Silver Charm", 20, &[
+            (2, "Prefix", "30(25-35)% reduced Charm Charges used"),
+            (2, "Suffix", "24(20-30)% increased Charm Effect")]);
+        assert_eq!(enabled(&silver).len(), 2, "tier 2 pair whole");
+        let gold = charm("Gold Charm", 0, &[
+            (1, "Suffix", "28(24-34)% increased Charm Effect Duration")]);
+        assert_eq!(enabled(&gold).len(), 1);
+        let granite = charm("Granite Charm", 9, &[
+            (3, "Prefix", "Recover 60(50-70) Life when Used"),
+            (2, "Suffix", "26(22-32)% increased Charm Effect")]);
+        assert_eq!(enabled(&granite).len(), 1, "one strong, one weak");
+        let body = search_body(&granite);
+        assert!(body["query"]["filters"]["type_filters"]["filters"]
+            ["quality"].is_null(), "quality 9 below charm floor: {body}");
     }
 }

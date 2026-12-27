@@ -153,10 +153,17 @@ pub struct Item {
     /// Support/skill/meta gems price like currency in EE2,
     /// never by their descriptive effect lines.
     #[serde(default)] pub gem_level: Option<u32>,
-    /// User typed EE2 Level filter. Blank is Any, exactly
-    /// like the EE2 gem page; typing a level searches that
-    /// exact gem level only.
+    /// Gem Level min filter. Born filled at the gem level
+    /// from 19 up (3 on Empower, Enlighten, Enhance),
+    /// blank is Any, typed value is a min, never exact,
+    /// so a better gem stays comparable (Leonardo
+    /// 2026-12-27, four-engine test).
     #[serde(default)] pub gem_level_filter: Option<u32>,
+    /// Gem Quality min filter, born filled from 16 up.
+    #[serde(default)] pub gem_quality_filter: Option<u32>,
+    /// Gem Sockets min filter, born filled from 3 up,
+    /// never on the special supports above.
+    #[serde(default)] pub gem_sockets_filter: Option<u32>,
     pub sockets: u32,
     pub corrupted: bool,
     pub twice_corrupted: bool,
@@ -249,7 +256,7 @@ impl Default for Item {
     fn default() -> Self { Self { name: String::new(), base: String::new(),
         item_class: String::new(), unidentified: false, unidentified_tier: None, rarity: String::new(),
         item_level: None, quality: None, quality_kind: None,
-        gem_level: None, gem_level_filter: None, sockets: 0,
+        gem_level: None, gem_level_filter: None, gem_quality_filter: None, gem_sockets_filter: None, sockets: 0,
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false, veiled_count: 0,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None,
@@ -1945,9 +1952,55 @@ fn apply_tablet_entry_defaults(item: &mut Item) {
     }
 }
 
+/// Charm magic entry set (Leonardo 2026-12-27): the mod is
+/// where charm price lives, base alone prices the floor in
+/// EE2, Guia and our old default alike. Explicit tier 1/2
+/// start checked at exact min, implicit never (exact base
+/// already carries it). One strong plus one weak checks
+/// only the strong; both weak checks only the best one,
+/// so a weak pair never zeroes the search.
+fn apply_charm_entry_defaults(item: &mut Item) {
+    let explicit: Vec<usize> = item.modifiers.iter().enumerate()
+        .filter(|(_, m)| m.value.is_some()
+            && m.all_origins().iter().any(|o| matches!(o,
+                Origin::Prefix | Origin::Suffix)))
+        .map(|(i, _)| i).collect();
+    let strong: Vec<usize> = explicit.iter().copied()
+        .filter(|&i| item.modifiers[i].tier.map(|t| t <= 2)
+            .unwrap_or(false)).collect();
+    let chosen: Vec<usize> = if !strong.is_empty() { strong }
+        else if let Some(&best) = explicit.iter().min_by(|&&a, &&b| {
+            let ta = item.modifiers[a].tier.unwrap_or(9);
+            let tb = item.modifiers[b].tier.unwrap_or(9);
+            ta.cmp(&tb).then_with(|| {
+                let va = item.modifiers[a].value.unwrap_or(0.0).abs();
+                let vb = item.modifiers[b].value.unwrap_or(0.0).abs();
+                vb.partial_cmp(&va).unwrap_or(std::cmp::Ordering::Equal)
+            })
+        }) { vec![best] } else { Vec::new() };
+    for (i, m) in item.modifiers.iter_mut().enumerate() {
+        m.enabled = chosen.contains(&i);
+    }
+}
+
 pub fn apply_entry_filter_defaults(item: &mut Item) {
     if item.is_gem() {
-        item.gem_level_filter = None;
+        // Four-engine protection: level counts from 19 up
+        // (3 on Empower, Enlighten, Enhance), quality from
+        // 16 up, gem sockets from 3 up except special
+        // supports. Below the thresholds the gem is floor
+        // priced and filters stay Any. Lineage level 1 and
+        // ordinary support level 1 stay Any by the same rule.
+        let special = matches!(item.name.trim(),
+            "Empower" | "Enlighten" | "Enhance");
+        let level_floor = if special { 3 } else { 19 };
+        item.gem_level_filter = item.gem_level
+            .filter(|l| *l >= level_floor);
+        item.gem_quality_filter = item.quality
+            .filter(|q| *q >= 16);
+        item.gem_sockets_filter = if !special && item.sockets >= 3 {
+            Some(item.sockets)
+        } else { None };
         return;
     }
     for w in &mut item.waystone_stats { w.enabled = false; }
@@ -1980,8 +2033,9 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
     // score at least 3. Property rows (defence totals, DPS,
     // Spirit) stay checked outside that cap, at exact Q20
     // mins. Magic searches its exact base with every
-    // explicit mod checked and no pseudo; flask and charm
-    // keep their tier 1/2 explicit set.
+    // explicit mod checked and no pseudo; flask keeps
+    // tier 1/2 explicit + implicit, charm checks tier 1/2
+    // explicit only (best one when both are weak).
     for m in &mut item.modifiers {
         m.enabled = false;
         if m.value.is_some()
@@ -2007,8 +2061,8 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         item.pseudo_chaos_enabled = false;
         item.pseudo_movement_enabled = false;
         for m in &mut item.modifiers {
-            // Guia parity: magic charm mods all start off;
-            // magic flask keeps tier 1/2 explicit + implicit.
+            // Magic charm checks its tier 1/2 explicit set
+            // below; magic flask keeps tier 1/2 + implicit.
             m.enabled = if item.item_class == "Charms" { false }
             else if matches!(item.item_class.as_str(),
                 "Flasks" | "Life Flasks" | "Mana Flasks") {
@@ -2025,6 +2079,9 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
                         | Origin::Forgemark | Origin::Bloodmark))
             };
         }
+        if item.item_class == "Charms" {
+            apply_charm_entry_defaults(item);
+        }
         return;
     }
     if matches!(item.item_class.as_str(), "Flasks" | "Life Flasks" | "Mana Flasks" | "Charms") {
@@ -2039,6 +2096,9 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
                         && m.tier.map(|t| t <= 2).unwrap_or(false)
                         && m.all_origins().iter().any(|o| matches!(o,
                             Origin::Prefix | Origin::Suffix))));
+        }
+        if item.item_class == "Charms" && item.rarity != "Unique" {
+            apply_charm_entry_defaults(item);
         }
         return;
     }
