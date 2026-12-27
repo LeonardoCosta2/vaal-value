@@ -438,7 +438,8 @@ fn weighted_median(mut rows: Vec<(f64, f64)>) -> f64 {
 /// proof of bait. Only noncomparable listings (filtered by
 /// estimate_comparable), gone listings and non-instant asking
 /// listings are exempt from that ceiling. Display currency
-/// follows the ceiling when it caps, else the fresh anchor.
+/// follows the dominant listing currency of the pricing
+/// sample, or a far-below-market unsold ceiling when it caps.
 pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let mut ignored = 0usize;
     // One vote per seller, cheapest price (Guia behaviour):
@@ -592,6 +593,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         quick = quick.min(suggested * 0.92).min(anchor * 0.95);
     }
     patient = patient.clamp(fair * 1.01, fair * 3.0);
+    let fair_before_cap = fair;
     // Unsold ceiling wins over the fresh cluster: while the
     // cheaper comparable securable listing remains available
     // unsold, fair cannot read above it and suggested must
@@ -631,19 +633,46 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         .min(suggested - step_rel(suggested))
         .min(anchor - step_rel(anchor));
     let chance = (78.0 + demand_boost * 30.0).min(94.0) as u32;
-    // Display currency follows the fresh anchor listing: stale
-    // Chaos listings outvoting fresh Divine ones by count is how
-    // a 4 Divine market suggested 14 Chaos. Magnitude guard: a
-    // Divine-scale suggestion shows Divine when Divine listings
-    // exist in the sample, never thousands of Exalted.
-    let mut currency = if capped_by_unsold {
+    // Display currency follows the dominant listing currency
+    // of the pricing sample, the denomination the market
+    // actually trades in (Leonardo 2026-12-27, Godless
+    // Resolve waystone: rows at 28/29/30 Chaos Orb, Suggested
+    // read 400 Exalted). The old anchor rule let one
+    // marginally cheaper 400 Exalted listing flip a Chaos
+    // market to Exalted. The sample here is already the
+    // cleaned one (one vote per seller, bait and aspirational
+    // tail out, stale rows out when fresh ones exist), so a
+    // stale Chaos tail cannot outvote a fresh Divine market.
+    // Ties keep the anchor currency. The one exception is an
+    // unsold ceiling far below the fresh market (Honour
+    // amulet: 5 Chaos unsold beside 4/5 Divine): the
+    // suggestion undercuts that ceiling, so it reads in the
+    // ceiling currency, never a fraction of a Divine. A
+    // ceiling at market level does not flip denomination.
+    let dominant_currency = {
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for l in &valid {
+            match counts.iter_mut().find(|(c, _)| *c == l.currency) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((l.currency.as_str(), 1)),
+            }
+        }
+        let best = counts.iter().map(|(_, n)| *n).max().unwrap_or(0);
+        if counts.iter().any(|(c, n)| *n == best
+            && *c == anchor_listing.currency) {
+            anchor_listing.currency.clone()
+        } else {
+            counts.iter().find(|(_, n)| *n == best)
+                .map(|(c, _)| c.to_string())
+                .unwrap_or_else(|| anchor_listing.currency.clone())
+        }
+    };
+    let currency = if capped_by_unsold
+        && unsold_ceiling.map(|c| c.price_divine < fair_before_cap * 0.5)
+            .unwrap_or(false) {
         unsold_ceiling.map(|l| l.currency.clone())
-            .unwrap_or_else(|| anchor_listing.currency.clone())
-    } else { anchor_listing.currency.clone() };
-    if !capped_by_unsold && suggested >= 2.0 && currency != "divine"
-        && valid.iter().any(|l| l.currency == "divine") {
-        currency = "divine".into();
-    }
+            .unwrap_or(dominant_currency)
+    } else { dominant_currency };
     let units_per_divine = if currency == "divine" { 1.0 } else {
         median(pool.iter()
             .filter(|l| l.currency == currency && l.price_divine > 0.0 && l.amount > 0.0)
@@ -1071,6 +1100,56 @@ mod tests {
             .map(|(i,p)| l(*p,30.0,&format!("s{i}"))).collect();
         let e=estimate(&v).unwrap();
         assert_eq!(e.currency,"divine"); assert!(e.suggested_amount>35.0);
+    }
+    #[test] fn denomination_follows_dominant_market_not_anchor() {
+        // Leonardo photo 2026-12-27, Godless Resolve waystone:
+        // listings read 28/28/28/29/30 Chaos Orb (408 Exalted
+        // conversion, 1 Divine = 375 Exalted) yet Suggested
+        // read 400 with the Exalted icon, Quick 363, Fair 450.
+        // One 400 Exalted anchor listing, marginally cheaper
+        // than 28 Chaos, flipped the whole denomination even
+        // though the market trades in Chaos. Denomination
+        // follows the dominant listing currency of the pricing
+        // sample, never the single anchor listing.
+        let ex_per_div = 375.0;
+        let chaos_per_div = 375.0 * 28.0 / 408.0;
+        let mut v = Vec::new();
+        let mut anchor = l(400.0 / ex_per_div, 60.0, "anchor");
+        anchor.amount = 400.0; anchor.currency = "exalted".into();
+        v.push(anchor);
+        for (i, (chaos, age)) in [(28.0, 60.0), (28.0, 48.0),
+            (28.0, 120.0), (29.0, 120.0), (29.0, 120.0),
+            (29.0, 780.0), (29.0, 480.0), (29.0, 120.0),
+            (29.0, 1440.0), (30.0, 420.0), (30.0, 360.0),
+            (30.0, 120.0), (30.0, 180.0), (30.0, 960.0),
+            (30.0, 4320.0)].iter().enumerate() {
+            let mut x = l(chaos / chaos_per_div, *age,
+                &format!("c{i}"));
+            x.amount = *chaos; x.currency = "chaos".into();
+            v.push(x);
+        }
+        let e = estimate(&v).unwrap();
+        assert_eq!(e.currency, "chaos",
+            "chaos market suggests in chaos, never 400 exalted: {e:?}");
+        assert!((24.0..=28.0).contains(&e.suggested_amount), "{e:?}");
+        assert!(e.quick_amount < e.suggested_amount
+            && e.suggested_amount < e.fair_amount, "{e:?}");
+        // Reverse: an exalted market with one marginally
+        // cheaper chaos anchor still suggests in exalted.
+        let mut v = Vec::new();
+        let mut anchor = l(27.0 / chaos_per_div, 60.0, "anchor");
+        anchor.amount = 27.0; anchor.currency = "chaos".into();
+        v.push(anchor);
+        for (i, ex) in [400.0, 408.0, 408.0, 423.0, 423.0,
+                        437.0, 437.0].iter().enumerate() {
+            let mut x = l(ex / ex_per_div, 60.0, &format!("x{i}"));
+            x.amount = *ex; x.currency = "exalted".into();
+            v.push(x);
+        }
+        let e = estimate(&v).unwrap();
+        assert_eq!(e.currency, "exalted",
+            "exalted market suggests in exalted: {e:?}");
+        assert!((350.0..=410.0).contains(&e.suggested_amount), "{e:?}");
     }
     #[test] fn mixed_divine_chaos_exalted_cluster() {
         let mut v=vec![l(1.0,30.0,"a"),l(1.1,30.0,"b")];
