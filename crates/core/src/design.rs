@@ -472,6 +472,17 @@ pub const EYE_COLOR: Rgb = (0x96, 0x91, 0x84);
 /// Quick view eye turns white on hover (Leonardo 2026-12-27):
 /// hover only highlights the eye, the panel opens on click.
 pub const EYE_HOVER_COLOR: Rgb = (0xff, 0xff, 0xff);
+/// The eye of the listing whose quick view is open stays white
+/// even without hover, so the user knows which one is active
+/// (Leonardo 2026-12-27). Same white as the hover state.
+pub const EYE_ACTIVE_COLOR: Rgb = EYE_HOVER_COLOR;
+/// Eye color by state: active or hovered reads white, resting
+/// grey otherwise.
+pub fn eye_color(active: bool, hovered: bool) -> Rgb {
+    if active { EYE_ACTIVE_COLOR }
+    else if hovered { EYE_HOVER_COLOR }
+    else { EYE_COLOR }
+}
 pub const AGE_COLOR: Rgb = (0xb3, 0xaf, 0xa3);
 /// Listing level and listed time use the same #F5F5F5 as the
 /// modifier text (Leonardo 2026-12-26).
@@ -765,6 +776,15 @@ mod tests {
         // white, quick view itself opens on click.
         assert_eq!(EYE_HOVER_COLOR, (0xff, 0xff, 0xff));
         assert_ne!(EYE_COLOR, EYE_HOVER_COLOR);
+    }
+    #[test] fn quick_view_eye_active_stays_white() {
+        // Leonardo 2026-12-27: the open listing eye stays white
+        // without hover, marking which quick view is active.
+        assert_eq!(EYE_ACTIVE_COLOR, (0xff, 0xff, 0xff));
+        assert_eq!(eye_color(true, false), EYE_ACTIVE_COLOR);
+        assert_eq!(eye_color(true, true), EYE_ACTIVE_COLOR);
+        assert_eq!(eye_color(false, true), EYE_HOVER_COLOR);
+        assert_eq!(eye_color(false, false), EYE_COLOR);
     }
     #[test] fn default_mod_text_is_f5f5f5() {
         assert_eq!(MOD_LINE_COLOR, (0xf5, 0xf5, 0xf5));

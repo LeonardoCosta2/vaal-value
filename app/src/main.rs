@@ -1851,12 +1851,13 @@ fn decode_rgba(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
 /// -3.5 7-10 7-10-7-10-7Z, circle cx12 cy12 r3, stroke 2), drawn
 /// as vector paths scaled to `size`, inside a padded hit area so
 /// it never sits glued to the price (Leonardo v0.1.40).
-fn lucide_eye(ui: &mut egui::Ui, size: f32, color: egui::Color32,
-              hover_color: egui::Color32) -> egui::Response {
+fn lucide_eye(ui: &mut egui::Ui, size: f32, active: bool) -> egui::Response {
     let hit = size + d::EYE_PADDING * 2.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(hit, hit), egui::Sense::click());
-    // White on hover (Leonardo 2026-12-27), resting color else.
-    let color = if resp.hovered() { hover_color } else { color };
+    // White on hover, and white while this listing quick view
+    // is open so the active eye is obvious (Leonardo
+    // 2026-12-27), resting color otherwise.
+    let color = col(d::eye_color(active, resp.hovered()));
     let p = ui.painter();
     let c = rect.center();
     let k = size / 24.0;
@@ -4730,7 +4731,11 @@ impl App {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     for idx in range {
                         let l = &state.listings[idx];
-                        if let Some(rect) = self.listing_row(ui, total, l, idx) {
+                        let eye_active = self.compare_pinned && self.compare.as_ref()
+                            .map(|c| c.listing.id == l.id
+                                && c.generation == state.generation)
+                            .unwrap_or(false);
+                        if let Some(rect) = self.listing_row(ui, total, l, idx, eye_active) {
                             clicked_eye = Some((l.clone(), rect));
                         }
                     }
@@ -4798,7 +4803,8 @@ impl App {
     /// border-top. Returns the eye rect only when clicked:
     /// hover turns the eye white but never opens quick view
     /// (Leonardo 2026-12-27).
-    fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing, idx: usize)
+    fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing, idx: usize,
+                   eye_active: bool)
                    -> Option<egui::Rect> {
         let mut eye_clicked = None;
         if idx % 2 == 0 {
@@ -4811,8 +4817,7 @@ impl App {
             cell(ui, d::listing_price_width(total), d::LISTING_ICON_SIZE,
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let eye = pointer(lucide_eye(ui, d::EYE_SIZE,
-                    col(d::EYE_COLOR), col(d::EYE_HOVER_COLOR)));
+                let eye = pointer(lucide_eye(ui, d::EYE_SIZE, eye_active));
                 if eye.clicked() { eye_clicked = Some(eye.rect); }
                 ui.add_space(d::LISTING_PRICE_GAP);
                 self.listing_money(ui, l);
