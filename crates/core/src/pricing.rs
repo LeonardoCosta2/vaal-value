@@ -15,6 +15,9 @@ pub struct ListingItem {
     #[serde(default)] pub rarity: String,
     #[serde(default)] pub corrupted: bool,
     #[serde(default)] pub twice_corrupted: bool,
+    #[serde(default = "default_true")] pub identified: bool,
+    #[serde(default)] pub mirrored: bool,
+    #[serde(default)] pub sanctified: bool,
     #[serde(default)] pub implicit_mods: Vec<String>,
     #[serde(default)] pub explicit_mods: Vec<String>,
     #[serde(default)] pub fractured_mods: Vec<String>,
@@ -22,6 +25,7 @@ pub struct ListingItem {
     #[serde(default)] pub crafted_mods: Vec<String>,
     #[serde(default)] pub enchant_mods: Vec<String>,
     #[serde(default)] pub rune_mods: Vec<String>,
+    #[serde(default)] pub mutated_mods: Vec<String>,
     #[serde(default)] pub properties: Vec<String>,
     #[serde(default)] pub requirements: Vec<String>,
     #[serde(default)] pub grants: Vec<String>,
@@ -36,6 +40,50 @@ pub struct ListingItem {
     /// Fractured (no source proof), Breach, Forgemark or
     /// Bloodmark.
     #[serde(default)] pub mod_origins: Vec<(String, String)>,
+    /// Prefix or Suffix per modifier line, from the P/S letter
+    /// trade carries in tier strings like P1 and S3. Empty when
+    /// trade gave no affix proof, never guessed.
+    #[serde(default)] pub mod_affixes: Vec<(String, String)>,
+    /// Roll ranges per modifier line from trade magnitudes,
+    /// in the order numbers appear in the line.
+    #[serde(default)] pub mod_ranges: Vec<(String, Vec<(f64, f64)>)>,
+}
+fn default_true() -> bool { true }
+
+/// One quick view modifier row, listing only, no comparison.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuickModLine {
+    pub text: String,
+    pub origin: Option<String>,
+    pub affix: Option<String>,
+    pub tier: Option<u8>,
+    pub ranges: Vec<(f64, f64)>,
+}
+/// Insert roll ranges right after each number, no space inside
+/// the parentheses: +78(65-79), 7.35(7-7.9)%.
+pub fn format_mod_ranges(text: &str, ranges: &[(f64, f64)]) -> String {
+    if ranges.is_empty() { return text.to_string(); }
+    let fmt = |v: f64| if v.fract() == 0.0 { format!("{v:.0}") }
+        else { format!("{v}") };
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0; let mut used = 0;
+    while i < chars.len() {
+        let sign = (chars[i] == '+' || chars[i] == '-')
+            && chars.get(i + 1).map(|c| c.is_ascii_digit()).unwrap_or(false);
+        if chars[i].is_ascii_digit() || sign {
+            let start = i;
+            if sign { i += 1; }
+            while i < chars.len() && (chars[i].is_ascii_digit()
+                || chars[i] == '.' || chars[i] == ',') { i += 1; }
+            out.extend(&chars[start..i]);
+            if let Some((lo, hi)) = ranges.get(used) {
+                out.push_str(&format!("({}-{})", fmt(*lo), fmt(*hi)));
+                used += 1;
+            }
+        } else { out.push(chars[i]); i += 1; }
+    }
+    out
 }
 impl ListingItem {
     /// Non-implicit modifier lines in display order.
@@ -43,7 +91,8 @@ impl ListingItem {
         let mut out = Vec::new();
         for group in [&self.explicit_mods, &self.fractured_mods,
                       &self.desecrated_mods, &self.crafted_mods,
-                      &self.enchant_mods, &self.rune_mods] {
+                      &self.enchant_mods, &self.rune_mods,
+                      &self.mutated_mods] {
             out.extend(group.iter().cloned());
         }
         out
@@ -84,6 +133,13 @@ impl ListingItem {
             if self.fractured_mods.len() > 1 { return Some("Forgemark"); }
             return Some("Fractured");
         }
+        if self.mutated_mods.iter().any(|l| l == line) {
+            return Some("Mutated");
+        }
+        if self.crafted_mods.iter().any(|l| l == line)
+            && crate::essences::essence_for_mod(line).is_some() {
+            return Some("Essence");
+        }
         for (label, group) in [("Fractured", &self.fractured_mods),
             ("Desecrated", &self.desecrated_mods),
             ("Crafted", &self.crafted_mods),
@@ -101,6 +157,56 @@ impl ListingItem {
                 .find(|(l, _)| mod_template(l) == mod_template(&clean)
                     && mod_numbers(l) == mod_numbers(&clean))
                 .map(|(_, t)| *t))
+    }
+    pub fn affix_of(&self, line: &str) -> Option<String> {
+        let clean = strip_mod_markup(line);
+        self.mod_affixes.iter()
+            .find(|(l, _)| strip_mod_markup(l) == clean)
+            .map(|(_, a)| a.clone())
+    }
+    pub fn ranges_of(&self, line: &str) -> Vec<(f64, f64)> {
+        let clean = strip_mod_markup(line);
+        self.mod_ranges.iter()
+            .find(|(l, _)| strip_mod_markup(l) == clean)
+            .map(|(_, r)| r.clone()).unwrap_or_default()
+    }
+    /// Quick view rows in tooltip order: implicit, enchant and
+    /// rune effects as item attributes, then Prefix group, then
+    /// Suffix group, unknown affix last. Grants Skill text is
+    /// never a row, it lives on the skill icon hover.
+    pub fn quick_mod_lines(&self) -> Vec<QuickModLine> {
+        let make = |text: &String, origin: Option<String>| QuickModLine {
+            text: text.clone(), origin,
+            affix: self.affix_of(text), tier: self.tier_of(text),
+            ranges: self.ranges_of(text),
+        };
+        let mut out = Vec::new();
+        for line in &self.implicit_mods {
+            out.push(make(line, Some("Implicit".into())));
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for line in self.enchant_mods.iter().chain(&self.rune_mods) {
+            if line.to_lowercase().starts_with("grants skill")
+                || seen.contains(line) { continue; }
+            seen.push(line.clone());
+            out.push(make(line, Some("Enchant".into())));
+        }
+        let mut explicit: Vec<QuickModLine> = Vec::new();
+        for group in [&self.explicit_mods, &self.fractured_mods,
+                      &self.desecrated_mods, &self.crafted_mods,
+                      &self.mutated_mods] {
+            for line in group {
+                if line.to_lowercase().starts_with("grants skill") { continue; }
+                explicit.push(make(line,
+                    self.origin_of(line).map(str::to_string)));
+            }
+        }
+        // Stable sort keeps trade order inside each affix group.
+        explicit.sort_by_key(|m| match m.affix.as_deref() {
+            Some("Prefix") => 0, Some("Suffix") => 1, _ => 2,
+        });
+        out.extend(explicit);
+        out
     }
     /// Total defence / weapon DPS line, same builder as our
     /// item so both quick view cards match (Leonardo).
@@ -1526,6 +1632,53 @@ mod currency_tests {
         // Listing with fewer uses never inflates the spent item.
         let fewer = estimate_comparable(&tablet(5), &rows(3)).unwrap();
         assert!(fewer.suggested_amount <= full.suggested_amount);
+    }
+    #[test] fn quick_mod_lines_origins_affix_ranges() {
+        let mut li = ListingItem::default();
+        li.implicit_mods = vec!["32% increased Lightning Damage".into()];
+        li.enchant_mods = vec!["+1 to Level of all Spell Skills".into()];
+        li.rune_mods = vec!["+1 to Level of all Spell Skills".into(),
+            "+1 to Level of all Curse Skills".into()];
+        li.explicit_mods = vec!["43% increased Cast Speed".into(),
+            "+5 to Level of all Chaos Spell Skills".into()];
+        li.desecrated_mods = vec![
+            "Gain 49% of Damage as Extra Chaos Damage".into()];
+        li.fractured_mods = vec!["Gain 38 Life per enemy killed".into()];
+        li.crafted_mods = vec![
+            "Gain 11% of Elemental Damage as Extra Cold Damage".into()];
+        li.grants = vec!["Grants Skill: Level 18 Lightning Bolt".into()];
+        li.mod_affixes = vec![
+            ("43% increased Cast Speed".into(), "Suffix".into()),
+            ("+5 to Level of all Chaos Spell Skills".into(), "Prefix".into()),
+            ("Gain 49% of Damage as Extra Chaos Damage".into(), "Prefix".into()),
+            ("Gain 38 Life per enemy killed".into(), "Suffix".into()),
+            ("Gain 11% of Elemental Damage as Extra Cold Damage".into(), "Suffix".into())];
+        li.mod_tiers = vec![
+            ("+5 to Level of all Chaos Spell Skills".into(), 1),
+            ("Gain 49% of Damage as Extra Chaos Damage".into(), 1)];
+        li.mod_ranges = vec![
+            ("Gain 49% of Damage as Extra Chaos Damage".into(),
+             vec![(40.0, 50.0)])];
+        let lines = li.quick_mod_lines();
+        assert_eq!(lines[0].origin.as_deref(), Some("Implicit"));
+        assert_eq!(lines[1].origin.as_deref(), Some("Enchant"));
+        assert_eq!(lines[2].text, "+1 to Level of all Curse Skills");
+        assert!(lines.iter().all(|l| !l.text.contains("Grants Skill")));
+        let prefix_at = lines.iter().position(|l|
+            l.text.contains("Chaos Spell")).unwrap();
+        let suffix_at = lines.iter().position(|l|
+            l.text.contains("Cast Speed")).unwrap();
+        assert!(prefix_at < suffix_at, "{lines:?}");
+        let des = lines.iter().find(|l|
+            l.origin.as_deref() == Some("Desecrated")).unwrap();
+        assert_eq!(format_mod_ranges(&des.text, &des.ranges),
+            "Gain 49(40-50)% of Damage as Extra Chaos Damage");
+        assert_eq!(format_mod_ranges("Leech 7.35% of Damage",
+            &[(7.0, 7.9)]), "Leech 7.35(7-7.9)% of Damage");
+        assert!(lines.iter().any(|l|
+            l.origin.as_deref() == Some("Essence")));
+        assert!(lines.iter().any(|l|
+            l.origin.as_deref() == Some("Fractured")));
     }
     #[test] fn naming_rule() {
         assert_eq!(currency_label("divine"),None);

@@ -478,10 +478,75 @@ pub fn fetch_skill_icon(name: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// Skill description from the skill page metadata, real source
+/// text only. None means the hover shows the skill title alone,
+/// never an invented description.
+pub fn parse_skill_description(html: &str) -> Option<String> {
+    for marker in ["property=\"og:description\" content=\"",
+                   "name=\"description\" content=\"",
+                   "property='og:description' content='"] {
+        let Some(i) = html.find(marker) else { continue };
+        let after = &html[i + marker.len()..];
+        let quote = marker.chars().last().unwrap_or('"');
+        let Some(end) = after.find(quote) else { continue };
+        let raw = &after[..end];
+        let text = raw.replace("&amp;", "&").replace("&quot;", "\"")
+            .replace("&#39;", "'").replace("&lt;", "<")
+            .replace("&gt;", ">");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Reject generic site blurbs that do not describe a skill.
+        if text.len() >= 24 && text.len() <= 600
+            && !text.to_lowercase().starts_with("path of exile") {
+            return Some(text);
+        }
+    }
+    None
+}
+fn description_cache_file(name: &str) -> PathBuf {
+    cache_dir().parent().map(|p| p.join("skill-descriptions"))
+        .unwrap_or_else(|| PathBuf::from("skill-descriptions"))
+        .join(format!("{}.txt", normalize_skill_name(name)))
+}
+pub fn fetch_skill_description(name: &str) -> Option<String> {
+    if normalize_skill_name(name).is_empty() { return None; }
+    let file = description_cache_file(name);
+    if let Ok(text) = std::fs::read_to_string(&file) {
+        let text = text.trim().to_string();
+        if text.len() >= 24 && text.len() <= 600 { return Some(text); }
+        let _ = std::fs::remove_file(&file);
+    }
+    let slug = name.trim().replace(' ', "_").replace('\'', "");
+    for url in [skill_page_url(name),
+                format!("https://poe2db.tw/us/{slug}")] {
+        let Ok(resp) = crate::trade::http_client().get(&url).send()
+            else { continue };
+        if !resp.status().is_success() { continue; }
+        let Ok(html) = crate::trade::read_response_text_limited(
+            resp, crate::trade::MAX_HTML_RESPONSE_BYTES) else { continue };
+        if let Some(text) = parse_skill_description(&html) {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&file, &text);
+            return Some(text);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test] fn skill_description_metadata_only_real_text() {
+        let html = "<meta property=\"og:description\" content=\"Unleashes a bolt of lightning that chains to nearby enemies.\">";
+        assert_eq!(parse_skill_description(html).as_deref(),
+            Some("Unleashes a bolt of lightning that chains to nearby enemies."));
+        assert_eq!(parse_skill_description(
+            "<meta property=\"og:description\" content=\"Path of Exile 2 is an action RPG.\">"),
+            None);
+        assert_eq!(parse_skill_description("<html></html>"), None);
+    }
     #[test] fn normalization_strips_level_punctuation_spaces() {
         assert_eq!(normalize_skill_name("Cast on Critical"), "castoncritical");
         assert_eq!(normalize_skill_name("Level 18 Cast on Critical"), "castoncritical");

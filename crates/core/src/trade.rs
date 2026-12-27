@@ -1056,11 +1056,27 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     let desecrated_mods = parse_mod_array(&item["desecratedMods"]);
     let crafted_mods = parse_mod_array(&item["craftedMods"]);
     let enchant_mods = parse_mod_array(&item["enchantMods"]);
+    let mutated_mods = parse_mod_array(&item["mutatedMods"]);
     // Listing tiers from extended.mods so preview compares tier
     // vs tier both sides. Trade tier strings carry the affix
     // letter, P4 prefix and S2 suffix (v0.1.52 screenshot: every
     // listing tier missing because only a bare number parsed).
     let mut mod_tiers: Vec<(String, u8)> = Vec::new();
+    let mut mod_affixes: Vec<(String, String)> = Vec::new();
+    let mut mod_ranges: Vec<(String, Vec<(f64, f64)>)> = Vec::new();
+    let affix_of = |v: &Value| -> Option<&'static str> {
+        match v["tier"].as_str().and_then(|t| t.chars().next()) {
+            Some('P') => Some("Prefix"), Some('S') => Some("Suffix"),
+            _ => None,
+        }
+    };
+    let ranges_of = |v: &Value| -> Vec<(f64, f64)> {
+        v["magnitudes"].as_array().map(|a| a.iter().filter_map(|m| {
+            let num = |x: &Value| x.as_f64()
+                .or_else(|| x.as_str().and_then(|t| t.parse().ok()));
+            Some((num(&m["min"])?, num(&m["max"])?))
+        }).collect()).unwrap_or_default()
+    };
     let tier_of = |v: &Value| -> Option<u8> {
         v["tier"].as_u64().map(|t| t as u8).filter(|t| *t > 0)
             .or_else(|| v["tier"].as_str().and_then(|t| {
@@ -1070,9 +1086,16 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             }))
     };
     let push_tiers = |lines: &[&String], ext: &[Value],
-                          out: &mut Vec<(String, u8)>| {
+                          out: &mut Vec<(String, u8)>,
+                          affixes: &mut Vec<(String, String)>,
+                          ranges: &mut Vec<(String, Vec<(f64, f64)>)>| {
         for (line, e) in lines.iter().zip(ext.iter()) {
             if let Some(t) = tier_of(e) { out.push(((*line).clone(), t)); }
+            if let Some(a) = affix_of(e) {
+                affixes.push(((*line).clone(), a.to_string()));
+            }
+            let r = ranges_of(e);
+            if !r.is_empty() { ranges.push(((*line).clone(), r)); }
         }
     };
     // Real fetch audit 2026-12-24: no extended.mods at all.
@@ -1081,16 +1104,28 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     //   mods:[{name, tier:"P3", level, magnitudes}]}]
     // Extract that first, every family, exact line text.
     for key in ["implicitMods","explicitMods","fracturedMods",
-                "desecratedMods","craftedMods","enchantMods"] {
+                "desecratedMods","craftedMods","enchantMods","mutatedMods"] {
         if let Some(a) = item[key].as_array() {
             for entry in a {
                 let Some(raw) = entry["description"].as_str()
                     .or_else(|| entry["name"].as_str()) else { continue };
                 let line = strip_trade_markup(raw);
-                if let Some(t) = entry["mods"].as_array()
-                    .and_then(|m| m.first()).and_then(|m| tier_of(m)) {
-                    if !mod_tiers.iter().any(|(l, _)| *l == line) {
-                        mod_tiers.push((line, t));
+                if let Some(m) = entry["mods"].as_array()
+                    .and_then(|m| m.first()) {
+                    if let Some(t) = tier_of(m) {
+                        if !mod_tiers.iter().any(|(l, _)| *l == line) {
+                            mod_tiers.push((line.clone(), t));
+                        }
+                    }
+                    if let Some(a) = affix_of(m) {
+                        if !mod_affixes.iter().any(|(l, _)| *l == line) {
+                            mod_affixes.push((line.clone(), a.to_string()));
+                        }
+                    }
+                    let r = ranges_of(m);
+                    if !r.is_empty()
+                        && !mod_ranges.iter().any(|(l, _)| *l == line) {
+                        mod_ranges.push((line.clone(), r));
                     }
                 }
             }
@@ -1099,7 +1134,7 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     let direct_tiers = !mod_tiers.is_empty();
     if !direct_tiers { if let Some(a) = item["extended"]["mods"]["implicit"].as_array() {
         let lines: Vec<&String> = implicit_mods.iter().collect();
-        push_tiers(&lines, a, &mut mod_tiers);
+        push_tiers(&lines, a, &mut mod_tiers, &mut mod_affixes, &mut mod_ranges);
     } }
     // Extended explicit sometimes covers every non-implicit family
     // in compare order, fractured and desecrated included, while
@@ -1115,21 +1150,21 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     if direct_tiers {
         // direct object tiers already exact, extended absent
     } else if explicit_covers_all {
-        push_tiers(&compare_lines, ext_explicit.unwrap(), &mut mod_tiers);
+        push_tiers(&compare_lines, ext_explicit.unwrap(), &mut mod_tiers, &mut mod_affixes, &mut mod_ranges);
     } else {
         for (key, lines) in [("explicit", &explicit),
             ("fractured", &fractured_mods), ("desecrated", &desecrated_mods),
             ("crafted", &crafted_mods), ("enchant", &enchant_mods)] {
             if let Some(a) = item["extended"]["mods"][key].as_array() {
                 let refs: Vec<&String> = lines.iter().collect();
-                push_tiers(&refs, a, &mut mod_tiers);
+                push_tiers(&refs, a, &mut mod_tiers, &mut mod_affixes, &mut mod_ranges);
             }
         }
         // No per family tiers at all: fall back to extended
         // explicit over compare order.
         if mod_tiers.iter().all(|(l, _)| implicit_mods.contains(l)) {
             if let Some(a) = ext_explicit {
-                push_tiers(&compare_lines, a, &mut mod_tiers);
+                push_tiers(&compare_lines, a, &mut mod_tiers, &mut mod_affixes, &mut mod_ranges);
             }
         }
     }
@@ -1184,6 +1219,7 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             else { "Fractured" }).to_string())).collect();
     ListingItem {
         sockets, socketed, mod_tiers, mod_origins,
+        mod_affixes, mod_ranges,
         name: strip_trade_markup(item["name"].as_str().unwrap_or("")),
         base: strip_trade_markup(item["typeLine"].as_str()
             .or_else(|| item["baseType"].as_str()).unwrap_or("")),
@@ -1192,9 +1228,12 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
         rarity: item["rarity"].as_str().unwrap_or("").into(),
         corrupted: item["corrupted"].as_bool().unwrap_or(false),
         twice_corrupted: item["twiceCorrupted"].as_bool().unwrap_or(false),
+        identified: item["identified"].as_bool().unwrap_or(true),
+        mirrored: item["duplicated"].as_bool().unwrap_or(false),
+        sanctified: item["sanctified"].as_bool().unwrap_or(false),
         implicit_mods, explicit_mods: explicit, fractured_mods,
         desecrated_mods, crafted_mods, enchant_mods,
-        rune_mods,
+        rune_mods, mutated_mods,
         properties,
         requirements: parse_named_values(&item["requirements"]),
         grants,
@@ -4999,12 +5038,18 @@ mod fetch_fixture_tests {
             "name":"Loath Bane","typeLine":"Rending Staff","ilvl":81,
             "explicitMods":[
               {"description":"+5 to Level of all [Chaos] [Spell|Spell] Skills","domain":"explicit","mods":[{"name":"x","tier":"P1"}]},
-              {"description":"41% increased Cast Speed","domain":"explicit","mods":[{"name":"y","tier":"S1"}]}],
+              {"description":"41% increased Cast Speed","domain":"explicit","mods":[{"name":"y","tier":"S1","magnitudes":[{"min":"39","max":"47"}]}]}],
             "desecratedMods":[
               {"description":"Gain 44% of Damage as Extra [Chaos] Damage","domain":"desecrated","mods":[{"name":"z","tier":"P1"}]}]}));
         assert_eq!(li.tier_of("+5 to Level of all Chaos Spell Skills"), Some(1));
         assert_eq!(li.tier_of("41% increased Cast Speed"), Some(1));
         assert_eq!(li.tier_of("Gain 44% of Damage as Extra Chaos Damage"), Some(1));
+        assert_eq!(li.affix_of("+5 to Level of all Chaos Spell Skills").as_deref(),
+            Some("Prefix"));
+        assert_eq!(li.affix_of("41% increased Cast Speed").as_deref(),
+            Some("Suffix"));
+        assert_eq!(li.ranges_of("41% increased Cast Speed"),
+            vec![(39.0, 47.0)]);
     }
     #[test] fn fetch_currency_ids_divine_vs_chaos_audit() {
         let v = json!({"result":[

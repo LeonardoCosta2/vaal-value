@@ -537,6 +537,89 @@ pub const COMPARE_TIER_PADDING_X: f32 = 4.0;
 /// Travel to Hideout row in quick preview, only on securable
 /// instant listings carrying a live hideout token.
 pub const COMPARE_TRAVEL_ROW_H: f32 = 48.0;
+/// Quick view v13 approved by Leonardo 2026-12-27: centered
+/// PoE tooltip, listing only, no comparison. Red CoW and
+/// green Desecrated a touch stronger than the overlay origin
+/// colors, everything else follows the overlay palette.
+pub const QUICK_WIDTH: f32 = 560.0;
+pub const QUICK_TOP_H: f32 = 34.0;
+pub const QUICK_PLAQUE_H: f32 = 82.0;
+pub const QUICK_ART_W: f32 = 196.0;
+pub const QUICK_ART_H: f32 = 232.0;
+pub const QUICK_SOCKET_SIZE: f32 = 34.0;
+pub const QUICK_SKILL_ICON: f32 = 42.0;
+pub const QUICK_SIDE_COL: f32 = 76.0;
+pub const QUICK_MOD_ROW_H: f32 = 37.0;
+pub const QUICK_FOOTER_H: f32 = 72.0;
+pub const QUICK_RED: Rgb = (0xff, 0x52, 0x52);
+pub const QUICK_RED_PANEL: Rgb = (0xc8, 0x28, 0x3c);
+pub const QUICK_GREEN: Rgb = (0x4a, 0xde, 0x80);
+pub const QUICK_GREEN_PANEL: Rgb = (0x16, 0x8a, 0x4c);
+pub const QUICK_TIER_COLOR: Rgb = (0xd8, 0xde, 0xe8);
+pub const QUICK_PANEL_ALPHA: u8 = 64;
+/// Quick mod origin style: text color, tier color, side panel
+/// color when the origin paints translucent borders, and
+/// whether tier shows. CoW red fractured hides tier, plain
+/// Fractured gold text no border tier visible, Essence pale
+/// blue text no border tier plain, Desecrated green text tier
+/// and translucent border, Enchant purple attribute.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuickModStyle {
+    pub text: Rgb, pub tier: Rgb,
+    pub panel: Option<Rgb>, pub show_tier: bool,
+}
+pub fn quick_mod_style(origin: Option<&str>) -> QuickModStyle {
+    match origin {
+        Some("Forgemark") | Some("Bloodmark") => QuickModStyle {
+            text: QUICK_RED, tier: QUICK_RED,
+            panel: Some(QUICK_RED_PANEL), show_tier: false },
+        Some("Desecrated") => QuickModStyle {
+            text: QUICK_GREEN, tier: QUICK_GREEN,
+            panel: Some(QUICK_GREEN_PANEL), show_tier: true },
+        Some("Fractured") => QuickModStyle {
+            text: origin_color("Fractured"), tier: QUICK_TIER_COLOR,
+            panel: None, show_tier: true },
+        Some("Essence") => QuickModStyle {
+            text: origin_color("Essence"), tier: QUICK_TIER_COLOR,
+            panel: None, show_tier: true },
+        Some("Crafted") => QuickModStyle {
+            text: origin_color("Crafted"), tier: QUICK_TIER_COLOR,
+            panel: None, show_tier: true },
+        Some("Enchant") => QuickModStyle {
+            text: origin_color("Enchant"), tier: QUICK_TIER_COLOR,
+            panel: None, show_tier: false },
+        Some("Implicit") => QuickModStyle {
+            text: CHIP_COLOR, tier: QUICK_TIER_COLOR,
+            panel: None, show_tier: false },
+        Some("Breach") => QuickModStyle {
+            text: origin_color("Breach"), tier: QUICK_TIER_COLOR,
+            panel: None, show_tier: true },
+        Some("Mutated") => QuickModStyle {
+            text: (0xd8, 0x7e, 0xe8), tier: QUICK_TIER_COLOR,
+            panel: None, show_tier: true },
+        _ => QuickModStyle {
+            text: MOD_LINE_COLOR, tier: QUICK_TIER_COLOR,
+            panel: None, show_tier: true },
+    }
+}
+/// Quick content height from real row heights, capped by the
+/// monitor in the app with scroll inside when it does not fit.
+pub fn quick_panel_height(cat_h: f32, rows_h: f32) -> f32 {
+    QUICK_TOP_H + QUICK_PLAQUE_H + 14.0 + QUICK_ART_H + 10.0
+        + cat_h + 18.0 + rows_h + 11.0 + QUICK_FOOTER_H
+}
+pub fn quick_mod_row_height(text: &str, center_w: f32) -> f32 {
+    let chars_per_line = (center_w / 8.2).max(16.0);
+    let mut lines = 1.0f32; let mut used = 0.0f32;
+    for word in text.split_whitespace() {
+        let w = word.chars().count() as f32;
+        if used > 0.0 && used + 1.0 + w > chars_per_line {
+            lines += 1.0; used = w;
+        } else { used += if used > 0.0 { 1.0 + w } else { w }; }
+        while used > chars_per_line { lines += 1.0; used -= chars_per_line; }
+    }
+    (lines * 19.0 + 10.0).max(QUICK_MOD_ROW_H)
+}
 /// Compare geometry solved from the ACTUAL available width
 /// (scrollbar included). Old code solved from COMPARE_WIDTH and
 /// then added card padding inside the row columns, overflowing
@@ -769,6 +852,29 @@ mod tests {
         // Eight mods still save 160px against the old
         // two-line ~50px rows, listings near mid-overlay.
         assert!(MOD_ROW_H < 50.0);
+    }
+    #[test] fn quick_v13_origin_styles_stronger_red_green() {
+        let cow = quick_mod_style(Some("Forgemark"));
+        assert_eq!(cow.text, QUICK_RED);
+        assert!(cow.panel.is_some() && !cow.show_tier);
+        assert!(QUICK_RED.1 < origin_color("Forgemark").1);
+        let des = quick_mod_style(Some("Desecrated"));
+        assert_eq!(des.text, QUICK_GREEN);
+        assert_eq!(des.tier, QUICK_GREEN);
+        assert!(des.panel.is_some() && des.show_tier);
+        assert!(QUICK_GREEN.0 < origin_color("Desecrated").0);
+        let frac = quick_mod_style(Some("Fractured"));
+        assert!(frac.panel.is_none() && frac.show_tier);
+        assert_eq!(frac.tier, QUICK_TIER_COLOR);
+        let ess = quick_mod_style(Some("Essence"));
+        assert!(ess.panel.is_none() && ess.show_tier);
+        assert_eq!(ess.tier, QUICK_TIER_COLOR);
+        assert_eq!(quick_mod_style(None).tier, QUICK_TIER_COLOR);
+        assert!(quick_panel_height(100.0, 300.0) > 700.0);
+        assert!(quick_mod_row_height("short", 408.0) == QUICK_MOD_ROW_H);
+        assert!(quick_mod_row_height(
+            "Gain a very long modifier line that wraps onto another line here",
+            200.0) > QUICK_MOD_ROW_H);
     }
     #[test] fn quick_view_eye_hover_is_white() {
         // Leonardo 2026-12-27: hover only highlights the eye
