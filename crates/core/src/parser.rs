@@ -59,6 +59,11 @@ pub struct Modifier {
     /// inferred from the guaranteed mod text, e.g.
     /// "Essence of Flames". Drives its own icon and label.
     #[serde(default)] pub essence: Option<String>,
+    /// Advanced-description header tags, e.g. ["Damage", "Chaos"]
+    /// from { Prefix Modifier (Tier: 1) — Damage, Chaos }.
+    /// Drives the entry mod score, like the comparable search
+    /// Leonardo approved 2026-12-26. Empty on plain copy.
+    #[serde(default)] pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +191,14 @@ pub struct Item {
     /// explicit flat Life alone matched 1).
     #[serde(default = "default_true")] pub pseudo_life_enabled: bool,
     #[serde(default)] pub pseudo_life_min: Option<f64>,
+    /// Pseudo total Chaos Resistance row: chaos resistance
+    /// searches the total (implicit plus explicit), never the
+    /// explicit line alone, and competes for the entry cap.
+    #[serde(default)] pub pseudo_chaos_enabled: bool,
+    #[serde(default)] pub pseudo_chaos_min: Option<f64>,
+    /// Pseudo increased Movement Speed row, same entry cap.
+    #[serde(default)] pub pseudo_movement_enabled: bool,
+    #[serde(default)] pub pseudo_movement_min: Option<f64>,
     /// EE2 pseudo total Strength/Dexterity/Intelligence rows
     /// (Bramble Strike: 32 total Dexterity min 31, unchecked;
     /// Grim Keep Intelligence and Eagle Barrier Strength the
@@ -243,6 +256,8 @@ impl Default for Item {
         pseudo_mana_enabled: true, pseudo_mana_min: None,
         pseudo_es_enabled: true, pseudo_es_min: None,
         pseudo_life_enabled: true, pseudo_life_min: None,
+        pseudo_chaos_enabled: false, pseudo_chaos_min: None,
+        pseudo_movement_enabled: false, pseudo_movement_min: None,
         pseudo_strength_enabled: false, pseudo_strength_min: None,
         pseudo_dexterity_enabled: false, pseudo_dexterity_min: None,
         pseudo_intelligence_enabled: false, pseudo_intelligence_min: None,
@@ -458,7 +473,7 @@ const PROPERTIES: &[&str] = &["Armour", "Evasion Rating", "Energy Shield", "Ward
     "Lightning Damage", "Critical Hit Chance", "Attacks per Second", "Spirit"];
 
 #[derive(Clone)]
-struct BraceHeader { origins: Vec<Origin>, affix: Option<String>, tier: Option<u8>, veiled: bool, group: u32 }
+struct BraceHeader { origins: Vec<Origin>, affix: Option<String>, tier: Option<u8>, veiled: bool, group: u32, tags: Vec<String> }
 
 /// Advanced description header line, e.g.
 /// { Prefix Modifier "Aggressor's" (Tier: 2) — Life, Armour, Evasion }
@@ -511,7 +526,12 @@ fn parse_brace_header(line: &str, group: u32) -> Option<BraceHeader> {
     let tier = inner.split("Tier:").nth(1)
         .and_then(|rest| first_number(rest)).map(|n| n as u8);
     let veiled = lower.contains("veiled") || affix.as_deref() == Some("Veiled");
-    Some(BraceHeader { origins, affix, tier, veiled, group })
+    // Header tags after the dash: "— Life, Armour, Evasion".
+    let tags: Vec<String> = inner.split(['\u{2014}', '\u{2013}']).nth(1)
+        .map(|rest| rest.split(',').map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()).collect())
+        .unwrap_or_default();
+    Some(BraceHeader { origins, affix, tier, veiled, group, tags })
 }
 
 /// Strip roll ranges and origin tags from a mod line:
@@ -844,7 +864,7 @@ pub fn parse_item(text: &str) -> Item {
                         raw: line.to_string(), value: None, name: line.to_string(),
                         origin: Origin::Rune, origins: vec![Origin::Rune], group: 0, tier: None, enabled: false,
                         min: None, max: None, affix: None, range: None,
-                        socketable: Some(name), essence: None,
+                        socketable: Some(name), essence: None, tags: Vec::new(),
                     });
                     continue;
                 }
@@ -859,7 +879,7 @@ pub fn parse_item(text: &str) -> Item {
                     raw: line.to_string(), value: None, name: line.to_string(),
                     origin: Origin::Rune, origins: vec![Origin::Rune], group: 0, tier: None, enabled: false,
                     min: None, max: None, affix: None, range: None,
-                    socketable: Some(socketable), essence: None,
+                    socketable: Some(socketable), essence: None, tags: Vec::new(),
                 });
                 continue;
             }
@@ -1250,6 +1270,8 @@ pub fn parse_item(text: &str) -> Item {
                     else { header.as_ref().and_then(|h| h.affix.clone()) }, range,
                 socketable,
                 essence,
+                tags: header.as_ref().map(|h| h.tags.clone())
+                    .unwrap_or_default(),
             });
         }
     }
@@ -1512,10 +1534,17 @@ fn component_sums(item: &Item, kind: &str) -> (f64, f64, f64, f64) {
 fn property_row(key: &str, label: String, value: f64, bound_min: f64,
                 enabled: bool, decimals: bool) -> PropertyFilter {
     let floor = |x: f64| if decimals {
-        (x * 100.0).floor() / 100.0
+        // Round to cents: 227 * 1.2 is 272.39999 in binary
+        // and must read 272.4, never 272.39.
+        (x * 100.0).round() / 100.0
     } else { x.floor() };
     let value = floor(value);
-    let min = floor(value * 0.9).max(floor(bound_min)).min(value);
+    // Exact entry min at the Q20 value (Leonardo 2026-12-26,
+    // Guia parity): ES 126 min 126, PDPS 187.2 min 187.2,
+    // never a 90% band pulling a cheaper tier in. bound_min
+    // is kept for the call sites' tier-low reconstruction.
+    let _ = bound_min;
+    let min = value;
     PropertyFilter { key: key.into(), label, value, enabled,
         min: Some(min), max: None, elemental_types: Vec::new(),
         elemental_any: false, elemental_type_only: false }
@@ -1611,7 +1640,7 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
                     * (1.0 + target_q / 100.0);
                 out.push(property_row(key,
                     format!("{label}: {:.0}", value.floor()), value, bound,
-                    key != "ward", false));
+                    key != "ward", true));
             }
         }
         if let Some(p) = prop("Block") {
@@ -1701,11 +1730,11 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
             // would pin it at 184 and starve other bases.
             out.push(property_row("dps",
                 format!("Total DPS: {:.0}", total_dps.floor()),
-                total_dps, total_dps * 0.9, true, false));
+                total_dps, total_dps * 0.9, true, true));
             let mut edps_row = property_row("edps",
                 format!("Elemental DPS: {:.0}", edps.floor()),
                 edps, edps_bound,
-                total_dps > 0.0 && edps / total_dps >= 0.15, false);
+                total_dps > 0.0 && edps / total_dps >= 0.15, true);
             edps_row.elemental_any = elemental_types.is_empty()
                 || elemental_types.len() >= 3;
             edps_row.elemental_types = elemental_types;
@@ -1721,7 +1750,7 @@ fn build_property_filters(item: &Item) -> Vec<PropertyFilter> {
                 format!("Physical DPS: {:.0}", pdps.floor()),
                 pdps, pdps_bound,
                 important && (total_dps <= 0.0
-                    || pdps / total_dps >= 0.67), false));
+                    || pdps / total_dps >= 0.67), true));
         }
         if aps > 0.0 {
             out.push(property_row("aps",
@@ -1777,29 +1806,80 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
     for w in &mut item.waystone_stats { w.enabled = false; }
     item.grants_skill_enabled = false;
     if item.rarity == "Unique" && !item.unidentified {
-        // EE2 unique preset enters with its variable rolls
-        // checked and no pseudo rows at all (Doryani's
-        // Prototype: explicit Life and Lightning Resistance,
-        // never pseudo total Life or a -33% total Elemental
-        // Resistance row at min 0 excluding the item itself).
-        // Parser defaults already carry that set.
+        // Unique preset enters with its variable rolls checked
+        // and no pseudo rows at all (Doryani's Prototype:
+        // explicit Life and Lightning Resistance, never pseudo
+        // total Life or a -33% total Elemental Resistance row
+        // at min 0 excluding the item itself). Parser defaults
+        // already carry that set.
         item.pseudo_resistance_enabled = false;
         item.pseudo_mana_enabled = false;
         item.pseudo_es_enabled = false;
         item.pseudo_life_enabled = false;
+        item.pseudo_chaos_enabled = false;
+        item.pseudo_movement_enabled = false;
         item.pseudo_strength_enabled = false;
         item.pseudo_dexterity_enabled = false;
         item.pseudo_intelligence_enabled = false;
         return;
     }
-    for m in &mut item.modifiers { m.enabled = false; }
-    item.pseudo_resistance_enabled = true;
+    // Guia do Exilado entry mechanism (Leonardo 2026-12-26,
+    // same items in both apps): every stat starts unchecked
+    // at its exact roll, the four total pseudos (elemental
+    // resistance, chaos resistance, life, movement speed)
+    // start checked, pseudo mana / increased ES / attributes
+    // never start checked, then the mod score in value.rs
+    // keeps at most four of {pseudos + explicit mods} with
+    // score at least 3. Property rows (defence totals, DPS,
+    // Spirit) stay checked outside that cap, at exact Q20
+    // mins. Magic searches its exact base with every
+    // explicit mod checked and no pseudo; flask and charm
+    // keep their tier 1/2 explicit set.
+    for m in &mut item.modifiers {
+        m.enabled = false;
+        if m.value.is_some()
+            && !m.name.to_lowercase().contains("reduced tribute")
+            && !m.name.to_lowercase()
+                .contains("reduced attribute requirements") {
+            m.min = m.value;
+        }
+    }
     item.pseudo_mana_enabled = false;
     item.pseudo_es_enabled = false;
-    item.pseudo_life_enabled = true;
     item.pseudo_strength_enabled = false;
     item.pseudo_dexterity_enabled = false;
     item.pseudo_intelligence_enabled = false;
+    if item.rarity == "Magic" && !item.unidentified {
+        item.pseudo_resistance_enabled = false;
+        item.pseudo_life_enabled = false;
+        item.pseudo_chaos_enabled = false;
+        item.pseudo_movement_enabled = false;
+        for m in &mut item.modifiers {
+            m.enabled = m.value.is_some() && m.all_origins().iter().any(|o|
+                matches!(o, Origin::Prefix | Origin::Suffix
+                    | Origin::Desecrated | Origin::Fractured
+                    | Origin::Crafted | Origin::Essence | Origin::Breach
+                    | Origin::Forgemark | Origin::Bloodmark));
+        }
+        return;
+    }
+    if matches!(item.item_class.as_str(), "Flasks" | "Charms") {
+        item.pseudo_resistance_enabled = false;
+        item.pseudo_life_enabled = false;
+        item.pseudo_chaos_enabled = false;
+        item.pseudo_movement_enabled = false;
+        for m in &mut item.modifiers {
+            m.enabled = m.value.is_some()
+                && m.tier.map(|t| t <= 2).unwrap_or(false)
+                && m.all_origins().iter().any(|o| matches!(o,
+                    Origin::Prefix | Origin::Suffix | Origin::Implicit));
+        }
+        return;
+    }
+    item.pseudo_resistance_enabled = true;
+    item.pseudo_life_enabled = true;
+    item.pseudo_chaos_enabled = true;
+    item.pseudo_movement_enabled = true;
     crate::value::apply_value_core_defaults(item);
 }
 
@@ -2267,7 +2347,7 @@ mod fresh_validation_tests {
         apply_entry_filter_defaults(&mut it);
         assert!(it.modifiers.iter().all(|m| !m.enabled));
         assert!(it.pseudo_resistance_enabled);
-        assert!(it.pseudo_mana_enabled, "core flat Mana as pseudo total");
+        assert!(!it.pseudo_mana_enabled, "pseudo Mana never starts checked");
         assert!(!it.pseudo_es_enabled);
         assert!(it.pseudo_life_enabled);
         assert!(!it.grants_skill_enabled);
@@ -2286,7 +2366,7 @@ mod fresh_validation_tests {
         let pf = |it: &Item, key: &str| it.property_filters.iter()
             .find(|p| p.key == key).unwrap().clone();
         assert_eq!((pf(&shield, "ar").value, pf(&shield, "ar").min),
-            (516.0, Some(505.0)));
+            (516.0, Some(516.0)));
         assert!(pf(&shield, "ar").enabled);
         assert_eq!((pf(&shield, "block").value, pf(&shield, "block").min),
             (26.0, Some(26.0)));
@@ -2312,9 +2392,9 @@ mod fresh_validation_tests {
         // min 82 checked beside pseudo resistance/Life.
         let helmet = parse_item("Item Class: Helmets\nRarity: Rare\nGrim Keep\nDeath Mask\n--------\nEvasion Rating: 227 (augmented)\nEnergy Shield: 71 (augmented)\n--------\nSockets: S\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) }\n+169 to maximum Life\n{ Prefix Modifier \"Cherub's\" (Tier: 2) }\n+74(65-78) to Evasion Rating\n{ Suffix Modifier (Tier: 2) }\n+24(22-25) to maximum Energy Shield\n{ Suffix Modifier (Tier: 2) }\n+22% to Fire Resistance");
         assert_eq!((pf(&helmet, "ev").value, pf(&helmet, "ev").min),
-            (272.0, Some(261.0)));
+            (272.4, Some(272.4)));
         assert_eq!((pf(&helmet, "es").value, pf(&helmet, "es").min),
-            (85.0, Some(82.0)));
+            (85.2, Some(85.2)));
         assert!(pf(&helmet, "ev").enabled && pf(&helmet, "es").enabled);
         // Bramble Strike bow: EE2 Physical DPS 126 min 118
         // checked, APS 1.25 and Crit 5% rows unchecked; ours
@@ -2322,7 +2402,7 @@ mod fresh_validation_tests {
         // component showing instead.
         let mut bow = parse_item("Item Class: Bows\nRarity: Rare\nBramble Strike\nIronwood Shortbow\n--------\nPhysical Damage: 56-112 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.25\n--------\nSockets: S S\n--------\nItem Level: 80\n--------\n{ Prefix Modifier \"Mercenary's\" (Tier: 5) }\n43(35-44)% increased Physical Damage\n{ Suffix Modifier (Tier: 1) }\n+32(31-33) to Dexterity");
         assert_eq!((pf(&bow, "pdps").value, pf(&bow, "pdps").min),
-            (126.0, Some(118.0)));
+            (126.0, Some(126.0)));
         assert!(pf(&bow, "pdps").enabled);
         assert!(!pf(&bow, "aps").enabled && !pf(&bow, "crit").enabled);
         assert_eq!(pf(&bow, "aps").min, Some(1.25));
@@ -2337,10 +2417,10 @@ mod fresh_validation_tests {
         // elemental row with Fire + Lightning selected.
         let dagger = parse_item("Item Class: Daggers\nRarity: Rare\nMiracle Fang\nCinquedea\n--------\nPhysical Damage: 15-45 (augmented)\nElemental Damage: 32-51 (fire), 1-70 (lightning) (augmented)\nCritical Hit Chance: 15.00%\nAttacks per Second: 1.75\n--------\nSockets: S\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nExtracts an additional Impale on Hit\n--------\n{ Prefix Modifier \"Arcing\" (Tier: 5) }\nAdds 1(1-4) to 70(63-82) Lightning Damage\n{ Prefix Modifier \"Amazon's\" (Tier: 1) }\n+523(451-550) to Accuracy Rating\n{ Prefix Modifier (Tier: 5) }\nAdds 32 to 51 Fire Damage\n{ Suffix Modifier \"of Siphoning\" (Tier: 3) }\nGain 27(21-27) Mana per enemy killed\n{ Suffix Modifier \"of the Apt\" (Tier: 4) }\n20% reduced Attribute Requirements\n{ Suffix Modifier \"of Legend\" (Tier: 1) }\nGain 75(69-84) Life per enemy killed");
         assert_eq!((pf(&dagger, "dps").value, pf(&dagger, "dps").min),
-            (197.0, Some(177.0)));
+            (197.75, Some(197.75)));
         assert!(pf(&dagger, "dps").enabled);
         assert_eq!((pf(&dagger, "edps").value, pf(&dagger, "edps").min),
-            (134.0, Some(121.0)));
+            (134.75, Some(134.75)));
         assert!(pf(&dagger, "edps").enabled);
         assert_eq!(pf(&dagger, "edps").elemental_types,
             vec!["Fire".to_string(), "Lightning".to_string()]);

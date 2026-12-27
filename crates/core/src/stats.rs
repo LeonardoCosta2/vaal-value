@@ -51,8 +51,13 @@ fn preferred_kinds(origin: &Origin) -> &'static [&'static str] {
         // when no explicit equivalent exists.
         Origin::Fractured => &["explicit", "fractured"],
         Origin::Desecrated => &["explicit", "desecrated"],
-        Origin::Crafted | Origin::Essence | Origin::Breach =>
+        Origin::Crafted | Origin::Breach =>
             &["crafted", "fractured", "explicit"],
+        // Essence guaranteed mods search the explicit stat,
+        // like the Guia comparable (Ghoul Chant essence cast
+        // speed 43 checked as explicit, matched with the
+        // ordinary cast-speed pool).
+        Origin::Essence => &["explicit", "crafted"],
         // Jewel enchant cast speed (Oblivion Essence Sapphire):
         // EE2 searches explicit cast speed and matched 217;
         // enchant.stat_2891184298 matched 0. Search contents,
@@ -62,6 +67,7 @@ fn preferred_kinds(origin: &Origin) -> &'static [&'static str] {
         Origin::Corrupted => &["enchant", "explicit"],
         Origin::Unique => &["explicit"],
         Origin::Rune => &["rune", "augment", "explicit"],
+        Origin::Prefix | Origin::Suffix => &["explicit"],
         _ => &["explicit", "implicit", "fractured", "desecrated", "crafted", "enchant", "augment"],
     }
 }
@@ -97,12 +103,14 @@ pub fn is_elemental_resistance(m: &Modifier) -> bool {
     && !m.name.contains("Maximum")
     && (m.name.contains("Fire Resistance") || m.name.contains("Cold Resistance")
      || m.name.contains("Lightning Resistance")
-     || m.name.contains("all Elemental Resistances"))
+     || m.name.contains("all Elemental Resistances")
+     || m.name.contains("to all Resistances"))
     && !m.all_origins().contains(&Origin::Rune)
 }
 fn elemental_contribution(m: &Modifier) -> f64 {
     let v = m.value.unwrap_or(0.0);
-    if m.name.contains("all Elemental Resistances") { v * 3.0 } else { v }
+    if m.name.contains("all Elemental Resistances")
+        || m.name.contains("to all Resistances") { v * 3.0 } else { v }
 }
 /// EE2 pseudo total maximum Mana row (Pain Hold: implicit +23
 /// and prefix +149 collapse to 172 total, min 154; Ghoul Cry
@@ -117,7 +125,13 @@ pub fn pseudo_mana(mods: &[Modifier]) -> Option<(f64, f64)> {
         m.name.contains("to maximum Mana")
         && !m.all_origins().contains(&Origin::Rune)).collect();
     if flat.is_empty() { return None; }
-    let total: f64 = flat.iter().filter_map(|m| m.value).sum();
+    // Total maximum Mana on trade also sums 2 per
+    // Intelligence when flat Mana is present.
+    let intelligence: f64 = mods.iter()
+        .filter(|m| is_attribute(m, "Intelligence"))
+        .filter_map(|m| m.value).sum();
+    let total: f64 = flat.iter().filter_map(|m| m.value).sum::<f64>()
+        + intelligence * 2.0;
     if total <= 0.0 { return None; }
     let tier_floor: f64 = flat.iter()
         .filter_map(|m| m.range.map(|(lo, _)| lo)).sum();
@@ -140,7 +154,13 @@ pub fn pseudo_life(mods: &[Modifier]) -> Option<(f64, f64)> {
     let flat: Vec<&Modifier> = mods.iter()
         .filter(|m| is_flat_life(m)).collect();
     if flat.is_empty() { return None; }
-    let total: f64 = flat.iter().filter_map(|m| m.value).sum();
+    // Total maximum Life on trade also sums 2 per Strength
+    // when flat Life is present.
+    let strength: f64 = mods.iter()
+        .filter(|m| is_attribute(m, "Strength"))
+        .filter_map(|m| m.value).sum();
+    let total: f64 = flat.iter().filter_map(|m| m.value).sum::<f64>()
+        + strength * 2.0;
     if total <= 0.0 { return None; }
     let tier_floor: f64 = flat.iter()
         .filter_map(|m| m.range.map(|(lo, _)| lo)).sum();
@@ -215,11 +235,52 @@ pub fn pseudo_resistance_for(mods: &[Modifier], item_class: &str)
         let tier_floor: f64 = res.iter().map(|m| {
             let lo = m.range.map(|(lo, _)| lo)
                 .unwrap_or_else(|| (m.value.unwrap_or(0.0) * 0.9).floor());
-            if m.name.contains("all Elemental Resistances") { lo * 3.0 } else { lo }
+            if m.name.contains("all Elemental Resistances")
+                || m.name.contains("to all Resistances") { lo * 3.0 } else { lo }
         }).sum();
         (total * 0.9).floor().max(tier_floor).min(total)
     };
     Some((total, min))
+}
+/// Pseudo total Chaos Resistance component: explicit,
+/// implicit, fractured and desecrated chaos resistance plus
+/// all-resistances, never maximum chaos resistance and
+/// never a rune roll (a rune-only chaos total starts off).
+pub fn is_chaos_resistance(m: &Modifier) -> bool {
+    m.value.is_some()
+        && !m.name.contains("Maximum")
+        && (m.name.contains("Chaos Resistance")
+            || m.name.contains("to all Resistances"))
+        && !m.all_origins().contains(&Origin::Rune)
+}
+pub fn pseudo_chaos_resistance(mods: &[Modifier])
+    -> Option<(f64, f64)> {
+    let parts: Vec<&Modifier> = mods.iter()
+        .filter(|m| is_chaos_resistance(m)).collect();
+    if parts.is_empty() { return None; }
+    let total: f64 = parts.iter().filter_map(|m| m.value).sum();
+    if total <= 0.0 { return None; }
+    Some((total, total))
+}
+/// Pseudo increased Movement Speed component. An
+/// implicit-only movement roll is base identity and never
+/// becomes a pseudo row.
+pub fn is_movement_speed(m: &Modifier) -> bool {
+    m.value.is_some()
+        && m.name.contains("increased Movement Speed")
+        && !m.all_origins().contains(&Origin::Rune)
+}
+pub fn pseudo_movement_speed(mods: &[Modifier])
+    -> Option<(f64, f64)> {
+    let parts: Vec<&Modifier> = mods.iter()
+        .filter(|m| is_movement_speed(m)).collect();
+    if parts.iter().all(|m| m.all_origins()
+        .contains(&Origin::Implicit)) {
+        return None;
+    }
+    let total: f64 = parts.iter().filter_map(|m| m.value).sum();
+    if total <= 0.0 { return None; }
+    Some((total, total))
 }
 impl StatIndex {
     pub fn from_stats_json(v: &Value) -> Self {
@@ -345,10 +406,16 @@ impl StatIndex {
         let Some(first) = self.map_modifier_for(m, item_class) else { return Vec::new() };
         let template = normalize_template(&m.name);
         let mut ids = vec![first];
-        if let Some(cands) = self.by_template.get(&template) {
-            let mut kinds: Vec<&str> = Vec::new();
-            for o in m.all_origins() { for k in preferred_kinds(&o) { if !kinds.contains(k) { kinds.push(k); } } }
-            for kind in kinds { if let Some(c)=cands.iter().find(|c|c.kind==kind) { if !ids.contains(&c.id) { ids.push(c.id.clone()); } } }
+        let mut kinds: Vec<&str> = Vec::new();
+        for o in m.all_origins() { for k in preferred_kinds(&o) { if !kinds.contains(k) { kinds.push(k); } } }
+        // Origin families of the same line, plus the local
+        // twin of a global stat and the global twin of a
+        // local stat: bow Accuracy searches local OR global
+        // in one count group, like the Guia comparable.
+        for key in [template.clone(), format!("{template} (local)")] {
+            if let Some(cands) = self.by_template.get(&key) {
+                for kind in &kinds { if let Some(c)=cands.iter().find(|c|&c.kind==kind) { if !ids.contains(&c.id) { ids.push(c.id.clone()); } } }
+            }
         }
         ids
     }
@@ -419,7 +486,7 @@ impl StatIndex {
     }
     pub fn stat_filters_pseudo(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>) -> (Vec<Value>, Vec<String>) {
-        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, true, None, true, None, true, None, &[], "")
+        self.stat_filters_pseudo_for(mods, pseudo_enabled, pseudo_min, true, None, true, None, true, None, true, None, true, None, &[], "")
     }
     pub fn stat_filters_pseudo_for(&self, mods: &[Modifier], pseudo_enabled: bool,
                                pseudo_min: Option<f64>, pseudo_mana_enabled: bool,
@@ -428,9 +495,13 @@ impl StatIndex {
                                pseudo_es_min: Option<f64>,
                                pseudo_life_enabled: bool,
                                pseudo_life_min: Option<f64>,
+                               pseudo_chaos_enabled: bool,
+                               pseudo_chaos_min: Option<f64>,
+                               pseudo_movement_enabled: bool,
+                               pseudo_movement_min: Option<f64>,
                                attributes: &[(&str, bool, Option<f64>)],
                                item_class: &str) -> (Vec<Value>, Vec<String>) {
-        let (filters, _groups, unmapped) = self.stat_groups_pseudo_for(mods, pseudo_enabled, pseudo_min, pseudo_mana_enabled, pseudo_mana_min, pseudo_es_enabled, pseudo_es_min, pseudo_life_enabled, pseudo_life_min, attributes, item_class);
+        let (filters, _groups, unmapped) = self.stat_groups_pseudo_for(mods, pseudo_enabled, pseudo_min, pseudo_mana_enabled, pseudo_mana_min, pseudo_es_enabled, pseudo_es_min, pseudo_life_enabled, pseudo_life_min, pseudo_chaos_enabled, pseudo_chaos_min, pseudo_movement_enabled, pseudo_movement_min, attributes, item_class);
         (filters, unmapped)
     }
     pub fn stat_groups_pseudo_for(&self, mods: &[Modifier], pseudo_enabled: bool,
@@ -440,6 +511,10 @@ impl StatIndex {
                                pseudo_es_min: Option<f64>,
                                pseudo_life_enabled: bool,
                                pseudo_life_min: Option<f64>,
+                               pseudo_chaos_enabled: bool,
+                               pseudo_chaos_min: Option<f64>,
+                               pseudo_movement_enabled: bool,
+                               pseudo_movement_min: Option<f64>,
                                attributes: &[(&str, bool, Option<f64>)],
                                item_class: &str) -> (Vec<Value>, Vec<Value>, Vec<String>) {
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
@@ -489,6 +564,18 @@ impl StatIndex {
                 .unwrap_or_else(|| "pseudo.pseudo_increased_energy_shield".into());
             merged.push((id, Some(pseudo_es_min.unwrap_or(default_min)), None, false));
         }
+        let chaos_pseudo = if pseudo_chaos_enabled {
+            pseudo_chaos_resistance(mods) } else { None };
+        if let Some((total, _)) = chaos_pseudo {
+            merged.push(("pseudo.pseudo_total_chaos_resistance".into(),
+                Some(pseudo_chaos_min.unwrap_or(total)), None, false));
+        }
+        let movement_pseudo = if pseudo_movement_enabled {
+            pseudo_movement_speed(mods) } else { None };
+        if let Some((total, _)) = movement_pseudo {
+            merged.push(("pseudo.pseudo_increased_movement_speed".into(),
+                Some(pseudo_movement_min.unwrap_or(total)), None, false));
+        }
         let mut attribute_pseudos: Vec<&str> = Vec::new();
         for (attribute, enabled, min) in attributes {
             if !enabled { continue; }
@@ -504,6 +591,8 @@ impl StatIndex {
             if mana_pseudo.is_some() && is_flat_mana(m) { continue; }
             if es_pseudo.is_some() && is_increased_max_es(m) { continue; }
             if life_pseudo.is_some() && is_flat_life(m) { continue; }
+            if chaos_pseudo.is_some() && is_chaos_resistance(m) { continue; }
+            if movement_pseudo.is_some() && is_movement_speed(m) { continue; }
             if attribute_pseudos.iter().any(|a| is_attribute(m, a)) { continue; }
             match self.map_modifier_for(m, item_class) {
                 Some(id) => {
@@ -521,8 +610,18 @@ impl StatIndex {
                             .contains("reduced attribute requirements") {
                         (m.max.map(|v| -v), m.min.map(|v| -v))
                     } else { (m.min, m.max) };
-                    let special = m.all_origins().iter().any(|o| matches!(o, Origin::Fractured|Origin::Desecrated|Origin::Crafted|Origin::Essence|Origin::Breach|Origin::Enchant|Origin::Corrupted));
-                    if m.enabled && special {
+                    let special = m.all_origins().iter().any(|o| matches!(o, Origin::Fractured|Origin::Desecrated|Origin::Crafted|Origin::Breach|Origin::Enchant|Origin::Corrupted));
+                    // Local/global twin stats (bow Accuracy)
+                    // also search as one OR count group.
+                    let local_twin = matches!(
+                        normalize_template(&m.name).as_str(),
+                        "# to maximum energy shield" | "# to armour"
+                        | "# to evasion rating" | "# to accuracy rating"
+                        | "#% increased armour" | "#% increased evasion rating"
+                        | "#% increased attack speed"
+                        | "#% to critical hit chance"
+                        | "#% increased block chance");
+                    if m.enabled && (special || local_twin) {
                         let ids = self.map_modifier_ids_for(m, item_class);
                         if ids.len() > 1 {
                             let mut value = json!({});
@@ -702,7 +801,7 @@ mod tests {
         assert!(cast.iter().any(|f| f["id"]=="explicit.stat_2891184298"));
         assert!(filters.iter().any(|f| f["id"]=="pseudo.pseudo_total_elemental_resistance" && f["value"]["min"]==52.0), "pseudo 58 min 52: {filters:?}");
         assert!(!filters.iter().any(|f| f["id"]=="explicit.stat_4220027924" || f["id"]=="explicit.stat_1671376347"), "no separate cold/lightning: {filters:?}");
-        let (filters, groups, _) = idx.stat_groups_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, &[], &item.item_class);
+        let (filters, groups, _) = idx.stat_groups_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, true, None, true, None, &[], &item.item_class);
         assert!(groups.iter().any(|g| g["type"]=="count" && g["filters"].as_array().unwrap().iter().any(|f| f["id"]=="explicit.stat_736967255") && g["filters"].as_array().unwrap().iter().any(|f| f["id"]=="desecrated.stat_736967255")), "desecrated OR explicit: {groups:?}");
         let _ = &mut v;
     }
@@ -730,7 +829,7 @@ mod tests {
             Some("explicit.stat_691932474"), "local accuracy");
         let (filters, unmapped) = idx.stat_filters_pseudo_for(
             &item.modifiers, true, None, true, None, true, None,
-            true, None, &[], "Helmets");
+            true, None, true, None, true, None, &[], "Helmets");
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let light = filters.iter()
             .find(|f| f["id"] == "explicit.stat_1263695895").unwrap();
@@ -835,7 +934,7 @@ mod tests {
         assert!(off.iter().any(|n| n.contains("Withered")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("Leech")), "{off:?}");
         assert!(off.iter().any(|n| n.contains("per Enemy Killed")), "{off:?}");
-        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, &[], &item.item_class);
+        let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, true, None, true, None, &[], &item.item_class);
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let ids: Vec<(&str, f64)> = filters.iter().filter(|f| f["disabled"]==false).map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 36.0)), "{ids:?}");
@@ -947,7 +1046,7 @@ mod tests {
         let item = parse_item(t);
         assert_eq!(pseudo_mana(&item.modifiers), Some((255.0, 249.0)));
         let (filters, unmapped) = idx.stat_filters_pseudo_for(
-            &item.modifiers, true, None, true, None, true, None, true, None, &[], &item.item_class);
+            &item.modifiers, true, None, true, None, true, None, true, None, true, None, true, None, &[], &item.item_class);
         assert!(unmapped.is_empty(), "reduced requirements mapped: {unmapped:?}");
         let get = |id: &str| filters.iter()
             .find(|f| f["id"] == id).unwrap_or_else(|| panic!("{id} in {filters:?}"));
@@ -1127,15 +1226,16 @@ mod tests {
         }
         let (filters, unmapped) = idx.stat_filters_pseudo_for(
             &item.modifiers, false, None, false, None, false, None,
-            false, None, &[("Dexterity", true, None)], "Bows");
+            false, None, false, None, false, None,
+            &[("Dexterity", true, None)], "Bows");
         assert!(unmapped.is_empty(), "{unmapped:?}");
         let ids: Vec<(&str, f64)> = filters.iter().map(|f| (
             f["id"].as_str().unwrap(),
             f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert!(ids.contains(&("pseudo.pseudo_total_dexterity", 31.0)),
             "{ids:?}");
-        assert!(ids.contains(&("explicit.stat_691932474", 129.0)),
-            "Accuracy 85 + 44 merged like EE2 Explicit x2: {ids:?}");
+        assert!(ids.contains(&("explicit.stat_691932474", 144.0)),
+            "Accuracy 95 + 49 exact merged: {ids:?}");
         assert!(!ids.iter().any(|(i, _)| *i == "explicit.stat_dex"),
             "no explicit Dexterity beside pseudo: {ids:?}");
     }

@@ -4182,7 +4182,7 @@ impl App {
                         origins: vec![Origin::GrantsSkill], group: 0, tier: None,
                         enabled: item_edit.grants_skill_enabled,
                         min: None, max: None, affix: None, range: None,
-                        socketable: None, essence: None };
+                        socketable: None, essence: None, tags: Vec::new() };
                     let texes: Vec<&egui::TextureHandle> = self.skill_icon.as_ref()
                         .filter(|(for_skill, _)| for_skill == &skill)
                         .map(|(_, tex)| tex).into_iter().collect();
@@ -4233,7 +4233,7 @@ impl App {
                     origin: Origin::Unknown, origins: vec![], group: 0, tier: None,
                     enabled: pf.enabled, min: pf.min, max: pf.max,
                     affix: Some("Pseudo".into()), range: None,
-                    socketable: None, essence: None };
+                    socketable: None, essence: None, tags: Vec::new() };
                 // EE2 Any/Fire/Cold/Lightning chips inline in
                 // front of the Elemental DPS text, shrunk to
                 // fit the same line (Leonardo 2026-12-26),
@@ -4272,7 +4272,7 @@ impl App {
                     enabled: item_edit.pseudo_resistance_enabled,
                     min: Some(item_edit.pseudo_resistance_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
-                    socketable: None, essence: None };
+                    socketable: None, essence: None, tags: Vec::new() };
                 mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
                 item_edit.pseudo_resistance_enabled = pm.enabled;
                 item_edit.pseudo_resistance_min = pm.min;
@@ -4291,7 +4291,7 @@ impl App {
                     enabled: item_edit.pseudo_mana_enabled,
                     min: Some(item_edit.pseudo_mana_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
-                    socketable: None, essence: None };
+                    socketable: None, essence: None, tags: Vec::new() };
                 mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
                 item_edit.pseudo_mana_enabled = pm.enabled;
                 item_edit.pseudo_mana_min = pm.min;
@@ -4310,7 +4310,7 @@ impl App {
                     enabled: item_edit.pseudo_es_enabled,
                     min: Some(item_edit.pseudo_es_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
-                    socketable: None, essence: None };
+                    socketable: None, essence: None, tags: Vec::new() };
                 mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
                 item_edit.pseudo_es_enabled = pm.enabled;
                 item_edit.pseudo_es_min = pm.min;
@@ -4329,10 +4329,47 @@ impl App {
                     enabled: item_edit.pseudo_life_enabled,
                     min: Some(item_edit.pseudo_life_min.unwrap_or(default_min)),
                     max: None, affix: Some("Pseudo".into()), range: None,
-                    socketable: None, essence: None };
+                    socketable: None, essence: None, tags: Vec::new() };
                 mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
                 item_edit.pseudo_life_enabled = pm.enabled;
                 item_edit.pseudo_life_min = pm.min;
+            }
+            // Pseudo total Chaos Resistance and Movement
+            // Speed rows: starting pseudos that compete for
+            // the entry cap of four checked filters.
+            let pseudo_chaos = if is_unique { None } else {
+                vaal_core::stats::pseudo_chaos_resistance(&item_edit.modifiers)
+            };
+            if let Some((total_chaos, default_min)) = pseudo_chaos {
+                let mut pm = vaal_core::parser::Modifier {
+                    raw: format!("{total_chaos:.0}% total Chaos Resistance"),
+                    value: Some(total_chaos),
+                    name: format!("{total_chaos:.0}% total Chaos Resistance"),
+                    origin: Origin::Unknown, origins: vec![], group: 0, tier: None,
+                    enabled: item_edit.pseudo_chaos_enabled,
+                    min: Some(item_edit.pseudo_chaos_min.unwrap_or(default_min)),
+                    max: None, affix: Some("Pseudo".into()), range: None,
+                    socketable: None, essence: None, tags: Vec::new() };
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
+                item_edit.pseudo_chaos_enabled = pm.enabled;
+                item_edit.pseudo_chaos_min = pm.min;
+            }
+            let pseudo_movement = if is_unique { None } else {
+                vaal_core::stats::pseudo_movement_speed(&item_edit.modifiers)
+            };
+            if let Some((total_move, default_min)) = pseudo_movement {
+                let mut pm = vaal_core::parser::Modifier {
+                    raw: format!("{total_move:.0}% increased Movement Speed"),
+                    value: Some(total_move),
+                    name: format!("{total_move:.0}% increased Movement Speed"),
+                    origin: Origin::Unknown, origins: vec![], group: 0, tier: None,
+                    enabled: item_edit.pseudo_movement_enabled,
+                    min: Some(item_edit.pseudo_movement_min.unwrap_or(default_min)),
+                    max: None, affix: Some("Pseudo".into()), range: None,
+                    socketable: None, essence: None, tags: Vec::new() };
+                mod_row(ui, total, &mut pm, &mut dirty, &mut editing_filter, &[], None, first_mod_gap!());
+                item_edit.pseudo_movement_enabled = pm.enabled;
+                item_edit.pseudo_movement_min = pm.min;
             }
             // EE2 pseudo total attribute rows, unchecked on
             // entry: Bramble Strike 32 total Dexterity min 31,
@@ -4359,7 +4396,7 @@ impl App {
                         tier: None, enabled,
                         min: Some(min.unwrap_or(default_min)), max: None,
                         affix: Some("Pseudo".into()), range: None,
-                        socketable: None, essence: None };
+                        socketable: None, essence: None, tags: Vec::new() };
                     mod_row(ui, total, &mut pm, &mut dirty,
                         &mut editing_filter, &[], None,
                         first_mod_gap!());
@@ -4380,6 +4417,8 @@ impl App {
             let pseudo_mana_arg = pseudo_mana.filter(|_| item_edit.pseudo_mana_enabled);
             let pseudo_es_arg = pseudo_es.filter(|_| item_edit.pseudo_es_enabled);
             let pseudo_life_arg = pseudo_life.filter(|_| item_edit.pseudo_life_enabled);
+            let pseudo_chaos_arg = pseudo_chaos.filter(|_| item_edit.pseudo_chaos_enabled);
+            let pseudo_movement_arg = pseudo_movement.filter(|_| item_edit.pseudo_movement_enabled);
             if is_waystone {
                 // Explicit mods collapsed behind one row; opened,
                 // only this mods area scrolls (capped height),
@@ -4406,6 +4445,7 @@ impl App {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 explicit_mod_rows(ui, total, &mut item_edit,
                                     pseudo_arg, pseudo_mana_arg, pseudo_es_arg, pseudo_life_arg,
+                                    pseudo_chaos_arg, pseudo_movement_arg,
                                     &mut dirty, &mut editing_filter,
                                     &self.socketable_icons, &self.essence_icons,
                                     &self.origin_icons, &mut first_mod_row);
@@ -4415,6 +4455,7 @@ impl App {
             } else {
                 explicit_mod_rows(ui, total, &mut item_edit,
                     pseudo_arg, pseudo_mana_arg, pseudo_es_arg, pseudo_life_arg,
+                    pseudo_chaos_arg, pseudo_movement_arg,
                     &mut dirty, &mut editing_filter,
                     &self.socketable_icons, &self.essence_icons,
                     &self.origin_icons, &mut first_mod_row);
@@ -6293,7 +6334,10 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                      pseudo: Option<(f64, f64)>,
                      pseudo_mana: Option<(f64, f64)>,
                      pseudo_es: Option<(f64, f64)>,
-                     pseudo_life: Option<(f64, f64)>, dirty: &mut bool,
+                     pseudo_life: Option<(f64, f64)>,
+                     pseudo_chaos: Option<(f64, f64)>,
+                     pseudo_movement: Option<(f64, f64)>,
+                     dirty: &mut bool,
                      editing_filter: &mut bool,
                      socketable_icons: &std::collections::HashMap<String, egui::TextureHandle>,
                      essence_icons: &std::collections::HashMap<String, egui::TextureHandle>,
@@ -6308,15 +6352,11 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
             && !m.has_origin(&Origin::Rune))
         // Allocates renders first in the panel, never again here.
         .filter(|(_, m)| !m.name.starts_with("Allocates "))
-        // Local increased defence stays visible beside the
-        // property total (Eagle Grasp 95% increased Energy
-        // Shield checked next to Energy Shield: 126): it is
-        // a comparable line of its own, flat components hide.
+        // Local defence components hide behind the property
+        // total (Eagle Grasp 95% increased Energy Shield
+        // inside Energy Shield: 126), like the Guia search.
         .filter(|(_, m)| !vaal_core::parser::is_property_component(
-            m, &property_filters)
-            || (matches!(item_edit.item_class.as_str(),
-                    "Gloves" | "Helmets" | "Boots")
-                && vaal_core::parser::is_local_defence_increased(m)))
+            m, &property_filters))
         .filter(|(_, m)| !(hide_tablet_implicit
             && m.has_origin(&Origin::Implicit)))
         .filter(|(_, m)| pseudo.is_none()
@@ -6327,6 +6367,10 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
             || !vaal_core::stats::is_increased_max_es(m))
         .filter(|(_, m)| pseudo_life.is_none()
             || !vaal_core::stats::is_flat_life(m))
+        .filter(|(_, m)| pseudo_chaos.is_none()
+            || !vaal_core::stats::is_chaos_resistance(m))
+        .filter(|(_, m)| pseudo_movement.is_none()
+            || !vaal_core::stats::is_movement_speed(m))
         .filter(|(_, m)| !pseudo_tab || !["Strength", "Dexterity",
             "Intelligence"].iter().any(|a|
                 vaal_core::stats::is_attribute(m, a)))

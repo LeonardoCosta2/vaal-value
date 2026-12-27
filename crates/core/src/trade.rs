@@ -1509,7 +1509,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         }
     } else if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
         query["filters"]["type_filters"] = json!({ "filters": {
-            "rarity": { "option": if item.rarity == "Magic" && !item.unidentified { "magic" } else { "nonunique" } } } });
+            "rarity": { "option": if item.rarity == "Magic" && !item.unidentified { "magic" }
+                else if item.rarity == "Rare" && !item.unidentified { "rare" }
+                else { "nonunique" } } } });
         // Unidentified magic/rare is a crafting-base gamble:
         // EE2 searches the exact base (Obsidian Dagger), never
         // the whole dagger category pool that matched 10000
@@ -1837,7 +1839,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                         && m.has_origin(&crate::parser::Origin::Implicit))
                     .cloned().collect();
                 mods.extend(base_checked_explicit(item));
-                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, &[], &item.item_class)
+                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, false, None, false, None, &[], &item.item_class)
             }
             // Unique searches explicit variable rolls only,
             // never pseudo totals (Doryani's Prototype EE2
@@ -1847,12 +1849,15 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             None if item.rarity == "Unique" => idx
                 .stat_groups_pseudo_for(&item.modifiers,
                     false, None, false, None, false, None,
-                    false, None, &[], &item.item_class),
+                    false, None, false, None, false, None,
+                    &[], &item.item_class),
             None => idx.stat_groups_pseudo_for(&item.modifiers,
                 item.pseudo_resistance_enabled, item.pseudo_resistance_min,
                 item.pseudo_mana_enabled, item.pseudo_mana_min,
                 item.pseudo_es_enabled, item.pseudo_es_min,
                 item.pseudo_life_enabled, item.pseudo_life_min,
+                item.pseudo_chaos_enabled, item.pseudo_chaos_min,
+                item.pseudo_movement_enabled, item.pseudo_movement_min,
                 &[("Strength", item.pseudo_strength_enabled,
                    item.pseudo_strength_min),
                   ("Dexterity", item.pseudo_dexterity_enabled,
@@ -2713,7 +2718,7 @@ mod waystone_currency_tests {
         // in type_filters; mirrored/sanctified/corrupted excluded.
         assert!(body["query"].get("type").is_none());
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.amulet");
-        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"nonunique");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],"rare");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["mirrored"]["option"],"false");
         assert!(body["query"].get("name").is_none(), "rare: no name filter");
         let (b3,_)=search_body_with_stats(&it,None);
@@ -3356,8 +3361,8 @@ mod waystone_currency_tests {
         let (body, unmapped)=search_body_with_stats(&item,Some(&idx));
         assert!(unmapped.is_empty(), "{unmapped:?}");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"armour.chest");
-        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],789.0,
-            "EE ES841 min 789 {body}");
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],841.0,
+            "exact ES841 min {body}");
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         let got: Vec<(&str,f64)>=filters.iter().filter(|f|f["disabled"]==false)
             .map(|f|(f["id"].as_str().unwrap(),f["value"]["min"].as_f64().unwrap())).collect();
@@ -3374,12 +3379,12 @@ mod waystone_currency_tests {
         let shield=parse_item("Item Class: Tower Shields\nRarity: Rare\nEagle Barrier\nFortress Tower Shield\n--------\nBlock chance: 26%\nArmour: 430 (augmented)\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 5) }\n58(56-67)% increased Armour\n{ Prefix Modifier (Tier: 2) }\n35(33-38)% increased Armour\n{ Suffix Modifier (Tier: 2) }\n+2% to Maximum Lightning Resistance");
         let (body,_)=search_body_with_stats(&shield,None);
         let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
-        assert_eq!(eq["ar"]["min"],505.0,"{body}");
+        assert_eq!(eq["ar"]["min"],516.0,"{body}");
         assert_eq!(eq["block"]["min"],26.0,"{body}");
         let bow=parse_item("Item Class: Bows\nRarity: Rare\nBramble Strike\nIronwood Shortbow\n--------\nPhysical Damage: 56-112 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.25\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 5) }\n43(35-44)% increased Physical Damage");
         let (body,_)=search_body_with_stats(&bow,None);
         let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
-        assert_eq!(eq["pdps"]["min"],118.0,"{body}");
+        assert_eq!(eq["pdps"]["min"],126.0,"{body}");
         assert!(eq["aps"].is_null() && eq["crit"].is_null(),
             "APS/Crit rows start unchecked {body}");
     }
@@ -3401,8 +3406,8 @@ mod waystone_currency_tests {
         let mut dagger=parse_item("Item Class: Daggers\nRarity: Rare\nMiracle Fang\nCinquedea\n--------\nPhysical Damage: 15-45 (augmented)\nElemental Damage: 32-51 (fire), 1-70 (lightning) (augmented)\nCritical Hit Chance: 15.00%\nAttacks per Second: 1.75\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 5) }\nAdds 1 to 70 Lightning Damage\n{ Prefix Modifier (Tier: 5) }\nAdds 32 to 51 Fire Damage");
         let (body,_)=search_body_with_stats(&dagger,Some(&idx));
         let eq=&body["query"]["filters"]["equipment_filters"]["filters"];
-        assert_eq!(eq["dps"]["min"],177.0,"{body}");
-        assert_eq!(eq["edps"]["min"],121.0,"{body}");
+        assert_eq!(eq["dps"]["min"],197.75,"{body}");
+        assert_eq!(eq["edps"]["min"],134.75,"{body}");
         let groups=body["query"]["stats"].as_array().unwrap();
         assert_eq!(groups.len(),2,"{body}");
         assert_eq!(groups[1]["type"],"not","{body}");
