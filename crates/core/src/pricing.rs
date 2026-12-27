@@ -348,6 +348,10 @@ pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate
     let comparable = comparable_listings(item, listings);
     let usable = comparable.iter()
         .filter(|l| l.price_divine > 0.0).count();
+    if comparable.len() > 3 && usable * 2 < comparable.len() {
+        crate::log::log("estimate withheld: mostly unpriced listings");
+        return None;
+    }
     if usable == 0 {
         crate::log::log(&format!(
             "estimate withheld: 0 comparable listings of {} fetched",
@@ -405,12 +409,16 @@ fn weighted_median(mut rows: Vec<(f64, f64)>) -> f64 {
 /// follows the ceiling when it caps, else the fresh anchor.
 pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let mut ignored = 0usize;
-    // Dedupe same seller + same price (price fixing / duplicates).
-    let mut seen = std::collections::HashSet::new();
+    // One vote per seller, cheapest price (Guia behaviour):
+    // same seller at 10, 11 and 12 Divine is one market voice.
     let mut pool: Vec<&Listing> = Vec::new();
     for l in listings {
         if l.price_divine <= 0.0 { ignored += 1; continue; }
-        if !seen.insert(format!("{}|{:.2}", l.seller, l.price_divine)) { ignored += 1; continue; }
+        if let Some(e) = pool.iter_mut().find(|e| e.seller == l.seller && !l.seller.is_empty()) {
+            ignored += 1;
+            if l.price_divine < e.price_divine { *e = l; }
+            continue;
+        }
         pool.push(l);
     }
     if pool.is_empty() { return None; }
@@ -608,7 +616,13 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         sell_chance: chance,
         expected: if chance >= 88 { "likely within 2h".into() } else { "likely within a day".into() },
         valid: valid_count, ignored: ignored_count,
-        confidence: if valid_count >= 10 { "high".into() } else if valid_count >= 4 { "medium".into() } else { "low".into() },
+        confidence: {
+            let mut ps = prices.clone(); ps.sort_by(|a,b| a.partial_cmp(b).unwrap());
+            let spread = if ps.len() >= 2 && ps[0] > 0.0 { ps[ps.len()-1] / ps[0] } else { 1.0 };
+            if valid_count >= 8 && spread <= 2.0 { "high".into() }
+            else if valid_count >= 4 && spread <= 4.0 { "medium".into() }
+            else { "low".into() }
+        },
         suggested_amount, quick_amount,
         fair_amount, patient_amount, currency, note,
     })

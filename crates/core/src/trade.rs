@@ -1509,7 +1509,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         }
     } else if matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare") {
         query["filters"]["type_filters"] = json!({ "filters": {
-            "rarity": { "option": "nonunique" } } });
+            "rarity": { "option": if item.rarity == "Magic" && !item.unidentified { "magic" } else { "nonunique" } } } });
         // Unidentified magic/rare is a crafting-base gamble:
         // EE2 searches the exact base (Obsidian Dagger), never
         // the whole dagger category pool that matched 10000
@@ -1524,7 +1524,10 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         // ALL rare/magic by EE2 category (Leonardo 16:20): ring
         // exact Pearl Ring base zeroed Fate Nail, category
         // accessory.ring finds the market like staff did.
-        if matches!(item.item_class.trim(), "Flasks" | "Charms")
+        if item.rarity == "Magic" && !item.unidentified && !item.base.is_empty()
+            && !CLASSES.contains(&item.base.as_str()) {
+            query["type"] = json!(trade_type_base(&item.base));
+        } else if matches!(item.item_class.trim(), "Flasks" | "Charms")
             && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
             // Flask/charm like EE2: exact base type (Ultimate
             // Mana Flask, 2887 matched), category alone mixes
@@ -1683,8 +1686,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // Tablet misc is corrupted state only, like the EE2
     // "Not Corrupted" header; mirrored/sanctified never send.
     if !tablet && !plain_unidentified_jewel {
-        misc["mirrored"] = json!({ "option": if item.mirrored { "true" } else { "false" } });
-        misc["sanctified"] = json!({ "option": if item.sanctified { "true" } else { "false" } });
+        if !item.mirrored { misc["mirrored"] = json!({ "option": "false" }); }
+        if !item.sanctified { misc["sanctified"] = json!({ "option": "false" }); }
     } else if plain_unidentified_jewel {
         if item.mirrored { misc["mirrored"] = json!({ "option": "true" }); }
         if item.sanctified { misc["sanctified"] = json!({ "option": "true" }); }
@@ -2849,7 +2852,11 @@ mod waystone_currency_tests {
             let t=format!("Item Class: Rings\nRarity: Rare\nX\nPearl Ring\n--------\nItem Level: 80\n--------\n20% increased Cast Speed (suffix)\n--------\n{line}");
             let it=crate::parser::parse_item(&t);
             let (body,_)=search_body_with_stats(&it,None);
-            assert_eq!(body["query"]["filters"]["misc_filters"]["filters"][key]["option"],val,"{line} {body}");
+            if matches!(line, "Mirrored"|"Sanctified") {
+                assert!(body["query"]["filters"]["misc_filters"]["filters"].get(key).is_none(),"{line} any {body}");
+            } else {
+                assert_eq!(body["query"]["filters"]["misc_filters"]["filters"][key]["option"],val,"{line} {body}");
+            }
             if line == "Unidentified" {
                 assert_eq!(body["query"]["type"],"Pearl Ring","exact base {body}");
                 assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(),"{body}");
@@ -4447,6 +4454,6 @@ mod named_rates_tests {
         let body = search_body(&it);
         assert_eq!(body["query"]["type"], "Ultimate Mana Flask");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "flask");
-        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "nonunique");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "magic");
     }
 }
