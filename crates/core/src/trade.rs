@@ -34,7 +34,8 @@ fn build_http_client() -> reqwest::blocking::Client {
         // Tray app: keep at most two idle sockets per host and
         // release them after a task, instead of a growing pool.
         .pool_max_idle_per_host(2)
-        .pool_idle_timeout(std::time::Duration::from_secs(30))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .tcp_nodelay(true)
         .user_agent(concat!("VaalValue/", env!("CARGO_PKG_VERSION"), " (+https://github.com/LeonardoCosta2/vaal-value; price check overlay)"));
     // Honour the system proxy when present (corporate networks, tests).
     if let Ok(proxy) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
@@ -2688,9 +2689,16 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     let t0 = std::time::Instant::now();
     let stats = load_stat_index();
     let t_stats = t0.elapsed().as_millis();
-    let rates = fetch_currency_rates_map(league);
-    crate::log::log(&format!("trade timing phase=prepare stats_ms={t_stats} rates_ms={}",
-        t0.elapsed().as_millis() - t_stats));
+    // Rates only convert fetched listing currencies, the
+    // search POST does not need them. Fetch in parallel
+    // with the POST instead of serially before it: first
+    // search of a session used to wait on poe.ninja before
+    // GGG even saw the query.
+    let rates_handle = {
+        let league = league.to_string();
+        std::thread::spawn(move || fetch_currency_rates_map(&league))
+    };
+    crate::log::log(&format!("trade timing phase=prepare stats_ms={t_stats} rates=parallel"));
     crate::log::log(&format!("trade search item={} base={} rarity={} corrupted={} mods_enabled={} stats_index={}",
         item.name, item.base, item.rarity, item.corrupted,
         item.modifiers.iter().filter(|m| m.enabled).count(),
@@ -2707,12 +2715,6 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // while the table below stays instant gem listings like
     // EE2. A normal gem has no exchange row and no price is
     // invented for it.
-    let gem_exchange_price = if item.is_gem() {
-        gem_exchange_id(item)
-            .and_then(|id| rates.get(&id).copied())
-            .filter(|per| *per > 0.0)
-            .and_then(|per| currency_display_price(per, divine_in_exalted))
-    } else { None };
     let (body, unmapped) = search_body_with_stats(item, stats.as_deref());
     crate::log::log(&format!("trade search single query path=/api/trade2/search/poe2/{} {} query_json={}",
         urlencode(league), body_summary(&body), body["query"].to_string()));
@@ -2726,6 +2728,14 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     }
     let TradeResponse { status, body: v, retry_after_secs } = resp;
     crate::log::log(&format!("trade timing phase=search ms={}", t_attempt.elapsed().as_millis()));
+    let rates = rates_handle.join()
+        .unwrap_or_else(|_| std::sync::Arc::new(CurrencyRates::new()));
+    let gem_exchange_price = if item.is_gem() {
+        gem_exchange_id(item)
+            .and_then(|id| rates.get(&id).copied())
+            .filter(|per| *per > 0.0)
+            .and_then(|per| currency_display_price(per, divine_in_exalted))
+    } else { None };
     if !(200..300).contains(&status) {
         return Err(http_error_status(status, &v, "search", retry_after_secs));
     }
@@ -5362,18 +5372,37 @@ pub fn fetch_named_currency_rates(league: &str)
 
 static RATES_MAP_CACHE: std::sync::Mutex<Option<(String, u64, std::sync::Arc<CurrencyRates>)>> =
     std::sync::Mutex::new(None);
+static RATES_REFRESHING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 pub fn fetch_currency_rates_map(league: &str) -> std::sync::Arc<CurrencyRates> {
-    // Cached 31 minutes like the Divine rate: this used to hit
-    // poe.ninja on every single price check.
+    // Stale-while-revalidate: a cached map returns instantly
+    // even past 31 minutes, refresh runs in background. The
+    // old path blocked the search POST for up to 3s on the
+    // slowest poe.ninja type every refresh window, which
+    // read as a slow market (Leonardo). Rates only convert
+    // listing currencies, a 31 minute old map never invents
+    // a listing price.
     if let Ok(cache) = RATES_MAP_CACHE.lock() {
         if let Some((cached_league, at_ms, rates)) = &*cache {
-            if cached_league == league
-                && crate::ratelimit::now_ms().saturating_sub(*at_ms) < 31 * 60 * 1000
-                && !rates.is_empty() {
+            if cached_league == league && !rates.is_empty() {
+                let fresh = crate::ratelimit::now_ms()
+                    .saturating_sub(*at_ms) < 31 * 60 * 1000;
+                if !fresh && !RATES_REFRESHING.swap(
+                    true, std::sync::atomic::Ordering::SeqCst) {
+                    let league = league.to_string();
+                    std::thread::spawn(move || {
+                        refresh_currency_rates_map(&league);
+                        RATES_REFRESHING.store(false,
+                            std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
                 return rates.clone();
             }
         }
     }
+    refresh_currency_rates_map(league)
+}
+fn refresh_currency_rates_map(league: &str) -> std::sync::Arc<CurrencyRates> {
     // Auric Gold / Sanguine Iron live under Forgemarks, not
     // Currency; Runes/Essences/etc cover other stackables.
     // Parallel with 3s timeout each: sequential 10s timeouts

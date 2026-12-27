@@ -1837,6 +1837,15 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 // frame and the search felt delayed after the
                 // market had already answered.
                 wake_ui();
+                // Post-price icons on a detached thread: this
+                // worker held one of two work permits while
+                // fetching up to 20 listing icons serially, so
+                // the NEXT Ctrl+D could drop or wait behind
+                // art that price never needed.
+                {
+                let state = state.clone();
+                let item = item.clone();
+                std::thread::spawn(move || {
                 // Embedded instant art is final: a listing icon
                 // overwriting it left Obsidian Dagger blank.
                 let mut got_icon = vaal_core::waystones::instant_item_icon(&item).is_some()
@@ -1898,15 +1907,25 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                         if !url.is_empty() && !urls.contains(url) { urls.push(url.clone()); }
                         if urls.len() >= 20 { break; }
                     }
-                    for url in urls {
-                        if lock_state(&state).listing_images.contains_key(&url) { continue; }
-                        if let Some(bytes) = trade::fetch_image_bytes(&url) {
-                            let mut st = lock_state(&state);
-                            if st.listing_images.len() < 20 {
-                                insert_bounded(&mut st.listing_images, url, bytes);
+                    let urls: Vec<String> = urls.into_iter()
+                        .filter(|u| !lock_state(&state)
+                            .listing_images.contains_key(u)).collect();
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = urls.into_iter().map(|url| {
+                            scope.spawn(move || {
+                                trade::fetch_image_bytes(&url)
+                                    .map(|b| (url, b))
+                            })
+                        }).collect();
+                        for h in handles {
+                            if let Ok(Some((url, bytes))) = h.join() {
+                                let mut st = lock_state(&state);
+                                if st.listing_images.len() < 20 {
+                                    insert_bounded(&mut st.listing_images, url, bytes);
+                                }
                             }
                         }
-                    }
+                    });
                 }
                 // Listing rune icons for quick view both sides.
                 {
@@ -1952,6 +1971,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                             insert_bounded(&mut lock_state(&state).socketable_images, name, bytes);
                         }
                     }
+                }
+                });
                 }
                 let s = lock_state(&state);
                 if s.generation != generation { return; }
@@ -7654,7 +7675,7 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
                 font_id: conversion_font(12.0 * scale),
                 color: col((0xe2, 0xe8, 0xf2)),
                 line_height: Some(15.5 * d::LINE_HEIGHT_NORMAL),
-                valign: egui::Align::Center,
+                valign: egui::Align::Max,
                 ..Default::default() });
         } else if chars[i].is_ascii_digit()
             || ((chars[i] == '+' || chars[i] == '-')
@@ -7669,7 +7690,7 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
                 font_id: numbers_font(14.0 * scale),
                 color: egui::Color32::WHITE,
                 line_height: Some(15.5 * d::LINE_HEIGHT_NORMAL),
-                valign: egui::Align::Center,
+                valign: egui::Align::Max,
                 extra_letter_spacing: 0.4,
                 ..Default::default() });
         } else {
@@ -7685,7 +7706,7 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
             job.append(&seg, 0.0, egui::TextFormat {
                 font_id: inter(15.5 * scale), color,
                 line_height: Some(15.5 * d::LINE_HEIGHT_NORMAL),
-                valign: egui::Align::Center,
+                valign: egui::Align::Max,
                 extra_letter_spacing: 0.4,
                 ..Default::default() });
         }
@@ -7706,32 +7727,6 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
     let li = &listing.item;
     let total_w = ui.available_width();
     let total_h = ui.available_height();
-    // Top bar: league left, X right.
-    {
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(total_w, d::QUICK_TOP_H), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 0.0, col(d::FIELD_BG));
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5,
-            egui::Stroke::new(1.0_f32, col(d::TOP_BORDER_BOTTOM)));
-        let label = format!("League: {league}");
-        let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
-            &label, inter(12.0), col(d::TOP_TEXT), 0.8)));
-        paint_galley_centered_y(ui, rect.left() + 13.0,
-            rect.center().y, galley, col(d::TOP_TEXT));
-        let close_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - 22.0, rect.center().y),
-            egui::vec2(30.0, 30.0));
-        let resp = ui.interact(close_rect,
-            ui.id().with("quick-close"), egui::Sense::click());
-        let resp = pointer(resp);
-        let c = if resp.hovered() { egui::Color32::WHITE }
-            else { col(d::CHIP_COLOR) };
-        ui.painter().text(close_rect.center(),
-            egui::Align2::CENTER_CENTER, "\u{d7}", inter(20.0), c);
-        if resp.clicked() { action = QuickAction::Close; }
-    }
-    // Plaque: name and base centered, rarity color, diamonds.
-    // quick view plaque diamonds are the only convex polygons.
     let rarity_raw = if li.rarity.is_empty() {
         compare.item.rarity.clone()
     } else { li.rarity.clone() };
@@ -7750,34 +7745,14 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         else { compare.item.name.clone() };
     let base = if li.base.is_empty() { compare.item.base.clone() }
         else { li.base.clone() };
-    {
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(total_w, d::QUICK_PLAQUE_H), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 0.0, col(d::SURFACE_SECONDARY));
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5,
-            egui::Stroke::new(1.0_f32, col((0x6b, 0x58, 0x30))));
-        for cx in [rect.left() + 22.0, rect.right() - 22.0] {
-            let center = egui::pos2(cx, rect.center().y);
-            let pts = vec![center + egui::vec2(0.0, -8.0),
-                center + egui::vec2(8.0, 0.0),
-                center + egui::vec2(0.0, 8.0),
-                center + egui::vec2(-8.0, 0.0)];
-            ui.painter().add(egui::Shape::convex_polygon(pts,
-                col((0x7e, 0x1f, 0x2d)),
-                egui::Stroke::new(2.0_f32, col((0xc9, 0xa4, 0x4c)))));
-        }
-        let mut child = ui.new_child(egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(46.0, 8.0)))
-            .layout(egui::Layout::top_down(egui::Align::Center)));
-        child.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        let w = rect.width() - 92.0;
-        quick_centered(&mut child, w, 36.0, &name,
-            inter_xbold(27.0), name_color);
-        if base != name {
-            quick_centered(&mut child, w, 24.0, &base,
-                inter_bold(16.0), name_color);
-        }
-    }
+    // Reserve fixed bands first, paint them AFTER the scroll
+    // middle: scroll content (item art, mods) must stay under
+    // the header plaque and footer, never paint over them
+    // while scrolling (Leonardo Ryslatha screenshot).
+    let (top_rect, _) = ui.allocate_exact_size(
+        egui::vec2(total_w, d::QUICK_TOP_H), egui::Sense::hover());
+    let (plaque_rect, _) = ui.allocate_exact_size(
+        egui::vec2(total_w, d::QUICK_PLAQUE_H), egui::Sense::hover());
     // Footer fixed, middle scrolls when mods do not fit.
     let middle_h = (total_h - d::QUICK_TOP_H - d::QUICK_PLAQUE_H
         - d::QUICK_FOOTER_H).max(120.0);
@@ -7787,6 +7762,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         .max_rect(middle_rect)
         .layout(egui::Layout::top_down(egui::Align::Min)));
     middle.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    middle.set_clip_rect(middle_rect);
     egui::ScrollArea::vertical().auto_shrink([false, false])
         .show(&mut middle, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -8089,6 +8065,58 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         }
         ui.add_space(11.0);
     });
+    // Top bar: league left, X right.
+    {
+        let rect = top_rect;
+        ui.painter().rect_filled(rect, 0.0, col(d::FIELD_BG));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5,
+            egui::Stroke::new(1.0_f32, col(d::TOP_BORDER_BOTTOM)));
+        let label = format!("League: {league}");
+        let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
+            &label, inter(12.0), col(d::TOP_TEXT), 0.8)));
+        paint_galley_centered_y(ui, rect.left() + 13.0,
+            rect.center().y, galley, col(d::TOP_TEXT));
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 22.0, rect.center().y),
+            egui::vec2(30.0, 30.0));
+        let resp = ui.interact(close_rect,
+            ui.id().with("quick-close"), egui::Sense::click());
+        let resp = pointer(resp);
+        let c = if resp.hovered() { egui::Color32::WHITE }
+            else { col(d::CHIP_COLOR) };
+        ui.painter().text(close_rect.center(),
+            egui::Align2::CENTER_CENTER, "\u{d7}", inter(20.0), c);
+        if resp.clicked() { action = QuickAction::Close; }
+    }
+    // Plaque: name and base centered, rarity color, diamonds.
+    // quick view plaque diamonds are the only convex polygons.
+    {
+        let rect = plaque_rect;
+        ui.painter().rect_filled(rect, 0.0, col(d::SURFACE_SECONDARY));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5,
+            egui::Stroke::new(1.0_f32, col((0x6b, 0x58, 0x30))));
+        for cx in [rect.left() + 22.0, rect.right() - 22.0] {
+            let center = egui::pos2(cx, rect.center().y);
+            let pts = vec![center + egui::vec2(0.0, -8.0),
+                center + egui::vec2(8.0, 0.0),
+                center + egui::vec2(0.0, 8.0),
+                center + egui::vec2(-8.0, 0.0)];
+            ui.painter().add(egui::Shape::convex_polygon(pts,
+                col((0x7e, 0x1f, 0x2d)),
+                egui::Stroke::new(2.0_f32, col((0xc9, 0xa4, 0x4c)))));
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(46.0, 8.0)))
+            .layout(egui::Layout::top_down(egui::Align::Center)));
+        child.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let w = rect.width() - 92.0;
+        quick_centered(&mut child, w, 36.0, &name,
+            inter_xbold(27.0), name_color);
+        if base != name {
+            quick_centered(&mut child, w, 24.0, &base,
+                inter_bold(16.0), name_color);
+        }
+    }
     // Footer: seller, price with conversion B, Go to Hideout.
     {
         let (rect, _) = ui.allocate_exact_size(
@@ -12166,6 +12194,29 @@ mod embedded_icon_tests {
         assert!(src.contains("skill_descriptions"));
         assert!(src.contains("ScrollArea::vertical()"));
         assert!(src.contains("QuickAction::Close"));
+    }
+    #[test] fn quick_scroll_under_header_numbers_baseline() {
+        // Ryslatha 2026-12-27: art painted over the fixed
+        // header while scrolling, range numbers flying.
+        let src = include_str!("main.rs");
+        let panel = src.split("fn quick_panel").nth(1).unwrap()
+            .split("fn compare_diff").next().unwrap();
+        let scroll = panel.find("ScrollArea::vertical()").unwrap();
+        let plaque = panel.find("let rect = plaque_rect;").unwrap();
+        let footer = panel.find("Footer: seller").unwrap();
+        assert!(scroll < plaque && plaque < footer,
+            "header plaque must paint after scroll middle");
+        assert!(panel.contains("middle.set_clip_rect(middle_rect);"));
+        let job = super::quick_mod_job(
+            "31(30-40)% more maximum Physical Attack Damage",
+            egui::Color32::WHITE, 416.0);
+        assert!(job.sections.iter().all(|sec|
+            sec.format.valign == egui::Align::Max),
+            "value range letters share one baseline");
+        // Search speed wiring: rates parallel, icons detached.
+        assert!(src.contains("Post-price icons on a detached thread"));
+        let cargo = include_str!("../../crates/core/Cargo.toml");
+        assert!(cargo.contains("\"gzip\"") && cargo.contains("\"http2\""));
     }
     #[test] fn quick_view_list_height_centered_no_clip() {
         // Torment Spire 2026-12-27: mods clipped left, panel

@@ -32,21 +32,38 @@ fn timestamp() -> String {
     format!("{secs} {h:02}:{m:02}:{s:02}Z")
 }
 
+static HANDLE: Mutex<Option<(PathBuf, std::fs::File, u64)>> =
+    Mutex::new(None);
 pub fn log(event: &str) {
+    // Cached append handle: every trade search logs several
+    // lines, and reopening plus metadata plus create_dir_all
+    // per line paid filesystem and antivirus cost inside
+    // the search path on Windows.
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = log_path();
-    if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
-    if let Ok(meta) = std::fs::metadata(&path) {
-        if meta.len() > MAX_LOG_BYTES {
-            // One current + one old file, never an archive chain.
-            // If rename is blocked, truncate rather than append forever.
+    let mut slot = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = slot.as_ref().map(|(p, _, bytes)|
+        p != &path || *bytes > MAX_LOG_BYTES).unwrap_or(true);
+    if stale {
+        *slot = None;
+        if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+        if std::fs::metadata(&path).map(|m| m.len() > MAX_LOG_BYTES)
+            .unwrap_or(false) {
             if std::fs::rename(&path, path.with_extension("log.old")).is_err() {
                 let _ = std::fs::File::create(&path);
             }
         }
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .create(true).append(true).open(&path) {
+            let bytes = f.metadata().map(|m| m.len()).unwrap_or(0);
+            *slot = Some((path, f, bytes));
+        }
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(f, "[{}] {}", timestamp(), bounded_event(event));
+    if let Some((_, f, bytes)) = slot.as_mut() {
+        let line = format!("[{}] {}\n", timestamp(), bounded_event(event));
+        *bytes += line.len() as u64;
+        let _ = f.write_all(line.as_bytes());
+        let _ = f.flush();
     }
 }
 
