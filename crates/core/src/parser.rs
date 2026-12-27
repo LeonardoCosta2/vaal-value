@@ -164,6 +164,10 @@ pub struct Item {
     /// Gem Sockets min filter, born filled from 3 up,
     /// never on the special supports above.
     #[serde(default)] pub gem_sockets_filter: Option<u32>,
+    /// Currency minimum-stock filter by the player's stack,
+    /// off by default (None). When set, the exchange query
+    /// carries it as "minimum" (Leonardo 2026-12-27).
+    #[serde(default)] pub currency_min_stock: Option<u32>,
     pub sockets: u32,
     pub corrupted: bool,
     pub twice_corrupted: bool,
@@ -256,7 +260,7 @@ impl Default for Item {
     fn default() -> Self { Self { name: String::new(), base: String::new(),
         item_class: String::new(), unidentified: false, unidentified_tier: None, rarity: String::new(),
         item_level: None, quality: None, quality_kind: None,
-        gem_level: None, gem_level_filter: None, gem_quality_filter: None, gem_sockets_filter: None, sockets: 0,
+        gem_level: None, gem_level_filter: None, gem_quality_filter: None, gem_sockets_filter: None, currency_min_stock: None, sockets: 0,
         corrupted: false, twice_corrupted: false, fractured_item: false,
         mirrored: false, sanctified: false, desecrated_item: false, veiled_count: 0,
         pseudo_resistance_enabled: true, pseudo_resistance_min: None,

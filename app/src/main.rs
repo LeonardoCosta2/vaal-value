@@ -2960,6 +2960,12 @@ impl App {
     /// listings table breathing. Visual only.
     fn currency_ui(&mut self, ui: &mut egui::Ui, state: &CheckState,
                    item: &Item, total: f32) {
+        let mut min_stock_toggle = false;
+        let mut search_trigger = false;
+        let search_visible = search_button_visible(
+            state.checking, self.filters_dirty,
+            state.checked_at_unix, state.search_attempted);
+        if !search_visible { self.search_hover.reset(); }
         band(ui, col(d::CURRENCY_HERO_BG), d::CURRENCY_HERO_PAD_X,
              d::CURRENCY_HERO_PAD_Y, None, |ui| {
             ui.set_width(total - d::CURRENCY_HERO_PAD_X * 2.0);
@@ -3036,8 +3042,58 @@ impl App {
                         format_amount(amount * stack)),
                         13.5, col(d::ITEM_SUB_COLOR)));
                 }
+                // Minimum-stock filter by the player's stack,
+                // off by default. Toggling is a filter edit:
+                // Search appears and hover re-searches with
+                // the exchange "minimum", same rule as gems.
+                if let Some(have) = trade::item_stack_have(item) {
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        let mut enabled = item.currency_min_stock.is_some();
+                        if settings_check(ui, &mut enabled,
+                            &format!("Min stock x{have}")) {
+                            min_stock_toggle = true;
+                        }
+                        if search_visible {
+                            ui.add_space(14.0);
+                            let pending = self.search_hover.pending();
+                            let resp = trade_link_enabled(ui, "Search", !pending);
+                            let entered = self.search_hover
+                                .on_hover_at(resp.hovered(), now_ms());
+                            if let Some(ms) = self.search_hover
+                                .remaining_ms(now_ms()) {
+                                ui.ctx().request_repaint_after(
+                                    std::time::Duration::from_millis(ms.max(1)));
+                            }
+                            if entered { search_trigger = true; }
+                        }
+                    });
+                }
             });
         });
+        if min_stock_toggle {
+            let mut edited = item.clone();
+            edited.currency_min_stock = if item.currency_min_stock.is_some() {
+                None
+            } else {
+                trade::item_stack_have(item)
+            };
+            log(&format!("currency min stock edit {:?}",
+                edited.currency_min_stock));
+            lock_state(&self.state).item = Some(Arc::new(edited));
+            self.filters_dirty = true;
+            wake_interaction(ui);
+        }
+        if search_trigger {
+            let item = { lock_state(&self.state).item.clone() };
+            if let Some(it) = item {
+                log("search triggered by hover");
+                self.filters_dirty = false;
+                run_research(self.state.clone(),
+                    self.settings.clone(), (*it).clone());
+            }
+        }
         if state.listings.is_empty() { return; }
         // Best is the modal offer cluster, never one isolated
         // bait row: most rows at the same amount/currency,
@@ -3080,7 +3136,8 @@ impl App {
                         currency_label(&best.currency)
                             .unwrap_or_else(|| "Divine".into()))),
                     ("Bulk", ratio),
-                    ("Stock", format!("{:.0}", best.stock)),
+                    ("Stock", format!("{:.0} · {} lots", best.stock,
+                        trade::fulfillable_lots(best.stock, best.bulk_want))),
                 ];
                 // One delimited section, three equal columns,
                 // vertical dividers between them.
@@ -3132,7 +3189,7 @@ impl App {
                 ui.painter().hline(head.x_range(), head.bottom() - 0.5,
                     egui::Stroke::new(1.0_f32, col(d::CURRENCY_BORDER)));
                 let mut hx = head.min.x + 2.0;
-                for (i, h) in ["Price", "Bulk", "Stock", "Listed"].iter().enumerate() {
+                for (i, h) in ["Price", "Bulk", "Stock/Lots", "Listed"].iter().enumerate() {
                     let galley = ui.painter().layout_no_wrap(h.to_string(),
                         inter(d::CURRENCY_TABLE_HEAD_SIZE),
                         col(d::CURRENCY_SECONDARY));
@@ -3165,7 +3222,9 @@ impl App {
                                 col(d::CHIP_COLOR), d::CURRENCY_ROW_H); });
                         cell(ui, cols[2], d::CURRENCY_ROW_H,
                             egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            centered_label(ui, &format!("{:.0}", l.stock),
+                            centered_label(ui, &format!("{:.0}/{}",
+                                l.stock,
+                                trade::fulfillable_lots(l.stock, l.bulk_want)),
                                 inter(d::CURRENCY_ROW_FONT),
                                 col(d::CHIP_COLOR), d::CURRENCY_ROW_H); });
                         cell(ui, cols[3], d::CURRENCY_ROW_H,
@@ -3299,7 +3358,7 @@ impl App {
                 for (label, input, salt) in [
                     ("Level", &mut level_input, "gem-level-input"),
                     ("Quality", &mut quality_input, "gem-quality-input"),
-                    ("Sockets", &mut sockets_input, "gem-sockets-input"),
+                    ("Gem sockets", &mut sockets_input, "gem-sockets-input"),
                 ] {
                     centered_label(ui, label, inter_bold(12.0),
                         col(d::APP_TEXT), 24.0);
@@ -11089,6 +11148,11 @@ mod embedded_icon_tests {
         // percent, space, Volume X / hour in trend color.
         assert!(src.contains("Volume {} / hour"));
         assert!(src.contains("format_volume_per_hour(volume)"));
+        // Gem sockets label (Leonardo 2026-12-27): the box
+        // filters support-gem sockets via gem_sockets min,
+        // named so it never reads as equipment sockets.
+        assert!(src.contains("\"Gem sockets\""));
+        assert!(!src.contains("(\"Sockets\", &mut sockets_input"));
     }
 
     #[test] fn compact_option_b_mod_rows_one_line() {

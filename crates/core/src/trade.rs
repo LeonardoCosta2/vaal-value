@@ -504,13 +504,83 @@ pub fn exchange_bodies(currency_ids: &[String]) -> Vec<Value> {
 /// left stale poe.ninja in charge (152 Exalted flake).
 pub fn exchange_bodies_for(currency_ids: &[String], chaos: bool,
     divine: bool) -> Vec<Value> {
+    exchange_bodies_min(currency_ids, chaos, divine, None)
+}
+
+/// Same denomination pages with an optional minimum stock
+/// (the stack-size filter, off by default): the exchange
+/// query carries it as "minimum", so the server only returns
+/// sellers holding at least the player's stack.
+pub fn exchange_bodies_min(currency_ids: &[String], chaos: bool,
+    divine: bool, minimum: Option<u32>) -> Vec<Value> {
     let mut sets: Vec<&[&str]> = Vec::new();
     if chaos { sets.push(&["chaos", "exalted"]); }
     if divine { sets.push(&["divine"]); }
-    sets.iter().map(|have| json!({ "query": {
-        "status": { "option": "online" },
-        "have": have, "want": currency_ids },
-        "sort": { "have": "asc" }, "engine": "new" })).collect()
+    sets.iter().map(|have| {
+        let mut query = json!({
+            "status": { "option": "online" },
+            "have": have, "want": currency_ids });
+        if let Some(min) = minimum.filter(|m| *m > 0) {
+            query["minimum"] = json!(min);
+        }
+        json!({ "query": query,
+            "sort": { "have": "asc" }, "engine": "new" })
+    }).collect()
+}
+
+/// Ordered exchange pages for one currency check (Leonardo
+/// 2026-12-27, currency proposal items 2 and 3): never pay
+/// in the checked currency itself, primary page follows the
+/// reference magnitude, and the second page exists only as
+/// a rescue the caller runs when the primary formed no
+/// cluster and the rescue denomination can plausibly price
+/// it. Cheap item with a reference (Preserved Jawbone) gets
+/// one page total. Divine Orb gets one page, paying Chaos
+/// and Exalted, never Divine for Divine.
+pub fn exchange_plan(id: &str, reference: Option<f64>,
+    minimum: Option<u32>) -> Vec<Value> {
+    let body = |have: &[&str]| {
+        let mut query = json!({
+            "status": { "option": "online" },
+            "have": have, "want": [id] });
+        if let Some(min) = minimum.filter(|m| *m > 0) {
+            query["minimum"] = json!(min);
+        }
+        json!({ "query": query,
+            "sort": { "have": "asc" }, "engine": "new" })
+    };
+    let cheap: Vec<&str> = ["chaos", "exalted"].into_iter()
+        .filter(|c| *c != id).collect();
+    let expensive = reference.is_some_and(|r| r >= 0.8);
+    if id == "divine" {
+        return vec![body(&cheap)];
+    }
+    if expensive {
+        return vec![body(&["divine"]), body(&cheap)];
+    }
+    match reference {
+        // Known cheap: the Divine page cannot price it and
+        // only spends rate limit.
+        Some(_) => vec![body(&cheap)],
+        // Unknown magnitude: cheap page first, Divine rescue
+        // only when nothing priced it.
+        None => vec![body(&cheap), body(&["divine"])],
+    }
+}
+
+/// Whole lots a bulk listing can actually fulfill.
+pub fn fulfillable_lots(stock: f64, lot: f64) -> u64 {
+    if stock <= 0.0 || lot <= 0.0 { return 0; }
+    (stock / lot).floor() as u64
+}
+
+/// Units the player holds, from the clipboard Stack Size
+/// line ("Stack Size: 37/40" reads 37). None when absent.
+pub fn item_stack_have(item: &Item) -> Option<u32> {
+    item.raw_text.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix("Stack Size:")?;
+        rest.trim().split('/').next()?.trim().parse::<u32>().ok()
+    }).filter(|n| *n > 0)
 }
 
 /// One exchange query for several stackables at once. The
@@ -583,7 +653,21 @@ pub fn pick_cluster_price(mut offers: Vec<(f64, f64)>,
     if let Some(idx) = winning_cluster(&offers) {
         return Some(offers[idx].0);
     }
-    if reference.is_some() { return None; }
+    if let Some(base) = reference.filter(|b| *b > 0.0) {
+        // Thin live market (Mirror 1990/2000 vs poe.ninja
+        // 2204): few fulfillable offers near the reference
+        // price it, second cheapest, never the stale
+        // reference above live offers. The tight band keeps
+        // denomination bait out (Auric Gold 1 Divine offers
+        // against a 1.69 reference stay excluded).
+        let near: Vec<f64> = offers.iter().map(|o| o.0)
+            .filter(|p| *p >= 0.75 * base && *p <= 1.25 * base)
+            .collect();
+        if (2..=4).contains(&near.len()) {
+            return Some(near[1]);
+        }
+        return None;
+    }
     let mut prices: Vec<f64> = offers.iter().map(|o| o.0).collect();
     while prices.len() >= 3 && prices[0] < 0.35 * prices[2] {
         prices.remove(0);
@@ -609,7 +693,17 @@ pub fn pick_cluster_offer(mut offers: Vec<(f64, f64, f64, String)>,
         return Some(MarketPrice { divine: o.0, amount: o.2,
             currency: canonical_currency_id(&o.3) });
     }
-    if reference.is_some() { return None; }
+    if let Some(base) = reference.filter(|b| *b > 0.0) {
+        let near: Vec<&(f64, f64, f64, String)> = offers.iter()
+            .filter(|o| o.0 >= 0.75 * base && o.0 <= 1.25 * base)
+            .collect();
+        if (2..=4).contains(&near.len()) {
+            let o = near[1];
+            return Some(MarketPrice { divine: o.0, amount: o.2,
+                currency: canonical_currency_id(&o.3) });
+        }
+        return None;
+    }
     while offers.len() >= 3 && offers[0].0 < 0.35 * offers[2].0 {
         offers.remove(0);
     }
@@ -643,7 +737,13 @@ pub fn parse_exchange_unit_prices_multi(vs: &[Value],
         _ => vec![],
     }).collect();
     for r in rows {
-        for offer in r["listing"]["offers"].as_array()
+        // An announcement with more than one offer can carry
+        // another pair entirely; both reference tools drop
+        // it, and reading every offer double-counted sellers
+        // in the cluster (currency proposal item 4).
+        let offers = r["listing"]["offers"].as_array();
+        if offers.map(|a| a.len()).unwrap_or(0) != 1 { continue; }
+        for offer in offers
             .map(|a| a.as_slice()).unwrap_or(&[]) {
             let item_id = offer["item"]["currency"].as_str().unwrap_or("");
             let ex_amt = offer["exchange"]["amount"].as_f64().unwrap_or(0.0);
@@ -1200,19 +1300,25 @@ pub fn parse_exchange_listings_rated(v: &Value, divine_in_exalted: f64, chaos_pe
     };
     for (row_id, r) in &rows {
         let l = &r["listing"];
-        for offer in l["offers"].as_array().cloned().unwrap_or_default() {
+        let offers = l["offers"].as_array().cloned().unwrap_or_default();
+        if offers.len() != 1 { continue; }
+        for offer in offers {
             let ex_amt = offer["exchange"]["amount"].as_f64().unwrap_or(0.0);
             let ex_cur = canonical_currency_id(offer["exchange"]["currency"].as_str().unwrap_or(""));
             let item_amt = offer["item"]["amount"].as_f64().unwrap_or(1.0).max(1.0);
             let amount = ex_amt / item_amt;
             if amount <= 0.0 || ex_cur.is_empty() { continue; }
+            // Table rows must be fulfillable: stock below one
+            // lot cannot be bought at the shown ratio.
+            let stock = offer["item"]["stock"].as_f64().unwrap_or(item_amt);
+            if stock < item_amt { continue; }
             let price_divine = currency_price_divine(&ex_cur, amount,
                 divine_in_exalted, chaos_per_divine, rates).unwrap_or(0.0);
             out.push(Listing { price_divine, amount, currency: ex_cur,
                 age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
                 instant_buyout: true, in_demand: false, gone: false,
                 seller: l["account"]["name"].as_str().unwrap_or("").into(),
-                stock: offer["item"]["stock"].as_f64().unwrap_or(item_amt), count: 1,
+                stock, count: 1,
                 bulk_have: ex_amt, bulk_want: item_amt,
                 id: if row_id.is_empty() { r["id"].as_str().unwrap_or("").into() } else { row_id.clone() },
                 icon: offer["item"]["icon"].as_str().or_else(|| offer["item"]["image"].as_str())
@@ -2101,15 +2207,61 @@ pub fn similar_body(item: &Item, body: &Value) -> Option<Value> {
         json!({ "option": cat });
     Some(b)
 }
-/// Approx NPC-exchange style price from poe.ninja divine-per-unit:
-/// >=1 Divine stays Divine, below shows Exalted amount.
+/// Fallback display denomination, unified with the general
+/// display rule (Divine from 2, Chaos only for tiny values,
+/// Exalted between), so the currency route and the gear
+/// route never disagree on magnitude thresholds.
 pub fn currency_display_price(divine_per_unit: f64, divine_in_exalted: f64)
     -> Option<(f64, String)> {
+    currency_display_price_market(divine_per_unit, divine_in_exalted, 0.0, None)
+}
+
+/// Fallback denomination follows the market when live offers
+/// inside the sanity band mostly pay in one currency: an
+/// item negotiating in Chaos reads in Chaos even when the
+/// poe.ninja reference ends up pricing it. Without a market
+/// signal the unified magnitude rule decides.
+pub fn currency_display_price_market(divine_per_unit: f64,
+    divine_in_exalted: f64, chaos_per_divine: f64,
+    market_currency: Option<&str>) -> Option<(f64, String)> {
     if divine_per_unit <= 0.0 { return None; }
-    if divine_per_unit >= 1.0 { Some((divine_per_unit, "divine".into())) }
-    else if divine_in_exalted > 0.0 {
-        Some((divine_per_unit * divine_in_exalted, "exalted".into()))
-    } else { None }
+    match market_currency {
+        Some("chaos") if chaos_per_divine > 0.0 => {
+            return Some((divine_per_unit * chaos_per_divine, "chaos".into()));
+        }
+        Some("exalted") if divine_in_exalted > 0.0 => {
+            return Some((divine_per_unit * divine_in_exalted, "exalted".into()));
+        }
+        Some("divine") => return Some((divine_per_unit, "divine".into())),
+        _ => {}
+    }
+    let d = crate::pricing::display_price(
+        divine_per_unit, divine_in_exalted, chaos_per_divine);
+    Some((d.amount, d.currency))
+}
+
+/// Dominant payment currency among fulfillable offers inside
+/// the sanity band around the reference. None on a tie or
+/// with no usable offer, so magnitude decides instead.
+pub fn dominant_offer_currency(listings: &[Listing],
+    reference: f64) -> Option<String> {
+    if reference <= 0.0 { return None; }
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for l in listings.iter().filter(|l| l.price_divine > 0.0
+        && l.stock >= l.bulk_want.max(1.0)
+        && l.price_divine >= 0.5 * reference
+        && l.price_divine <= 2.0 * reference) {
+        let cur = canonical_currency_id(&l.currency);
+        if let Some(e) = counts.iter_mut().find(|e| e.0 == cur) {
+            e.1 += 1;
+        } else { counts.push((cur, 1)); }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    match counts.as_slice() {
+        [(cur, n), (_, m), ..] if n > m => Some(cur.clone()),
+        [(cur, _)] => Some(cur.clone()),
+        _ => None,
+    }
 }
 
 fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
@@ -2312,6 +2464,11 @@ pub fn sort_bulk_offers(listings: &mut Vec<Listing>) {
 /// Bait offers in cheap currencies never price a Divine item.
 pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>,
                            divine_in_exalted: f64) -> Option<(f64, String)> {
+    currency_unit_price_rated(listings, ninja_divine, divine_in_exalted, 0.0)
+}
+pub fn currency_unit_price_rated(listings: &[Listing],
+    ninja_divine: Option<f64>, divine_in_exalted: f64,
+    chaos_per_divine: f64) -> Option<(f64, String)> {
     // poe.ninja primaryValue is Divine per unit at every magnitude:
     // Omen 0.218 Divine displays as ~66 Exalted, never 1 Divine.
     if let Some(per) = ninja_divine.filter(|p| *p > 0.0) {
@@ -2320,13 +2477,17 @@ pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>,
         // poe.ninja stale at 85). No cluster, poe.ninja stays.
         let offers: Vec<(f64, f64, f64, String)> = listings.iter()
             .filter(|l| l.price_divine > 0.0 && l.stock >= l.bulk_want.max(1.0))
-            .map(|l| (l.price_divine, l.stock,
-                      l.amount / l.bulk_want.max(1.0), l.currency.clone()))
+            // Listing.amount is already per unit on the
+            // exchange path; depth counts fulfillable lots.
+            .map(|l| (l.price_divine, l.stock / l.bulk_want.max(1.0),
+                      l.amount, l.currency.clone()))
             .collect();
         if let Some(cluster) = pick_cluster_offer(offers, Some(per)) {
             return Some((cluster.amount, cluster.currency));
         }
-        return currency_display_price(per, divine_in_exalted);
+        let market = dominant_offer_currency(listings, per);
+        return currency_display_price_market(per, divine_in_exalted,
+            chaos_per_divine, market.as_deref());
     }
     // No ninja value: third cheapest exact per-unit offer after
     // bait removal, converted by magnitude.
@@ -2334,8 +2495,7 @@ pub fn currency_unit_price(listings: &[Listing], ninja_divine: Option<f64>,
     sort_bulk_offers(&mut sorted);
     let pick = sorted.get(2).or_else(|| sorted.first())?;
     // Denomination follows the market offer itself.
-    Some((pick.amount / pick.bulk_want.max(1.0),
-          canonical_currency_id(&pick.currency)))
+    Some((pick.amount, canonical_currency_id(&pick.currency)))
 }
 
 /// Bulk exchange path for currency/stackables, by currency id.
@@ -2343,73 +2503,88 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     -> Result<SearchResult, TradeError> {
     let id = currency_id_for_item(item)
         .ok_or_else(|| TradeError::Network(format!("unknown currency {}", item.name)))?;
-    // Trade exchange live offers primary (Leonardo): poe.ninja
-    // missed Sevira/Bloodvial entirely, empty Live only.
     crate::log::log(&format!("trade exchange currency={} id={id} path=/api/trade2/exchange/poe2/{}",
         item.name, urlencode(league)));
-    let mut exchange_bodies_ok: Vec<Value> = Vec::new();
+    // Reference first (cached poe.ninja map): it decides the
+    // primary denomination page and whether a rescue page
+    // can change the price at all.
+    let rates = fetch_currency_rates_map(league);
+    let reference = rates.get(&id).copied().filter(|r| *r > 0.0)
+        .or(if id == "divine" { Some(1.0) } else { None });
+    let plan = exchange_plan(&id, reference, item.currency_min_stock);
+    let mut bodies_ok: Vec<Value> = Vec::new();
     let mut exchange_status = 0u16;
-    for body in exchange_bodies(&[id.clone()]) {
-        match trade_post_json(&exchange_url(league), &body) {
+    let mut total: u64 = 0;
+    for (page, body) in plan.iter().enumerate() {
+        match trade_post_json(&exchange_url(league), body) {
             Ok(TradeResponse { status, body: v, .. }) => {
                 exchange_status = status;
-                if (200..300).contains(&status) { exchange_bodies_ok.push(v); }
-                else {
+                if (200..300).contains(&status) {
+                    // Honest total: sum of the pages that
+                    // actually ran. Payment denominations are
+                    // disjoint and multi-offer rows are
+                    // dropped, so no listing counts twice.
+                    total += v["total"].as_u64().unwrap_or(0);
+                    bodies_ok.push(v);
+                } else {
                     crate::log::log(&format!("trade exchange http={status} body={}, poe.ninja fallback", snippet(&v)));
                     if status == 429 { break; }
                 }
             }
             Err(e) => crate::log::log(&format!("trade exchange failed {e:?}")),
         }
+        // Rescue page only when the primary formed no cluster
+        // or thin-market price. A priced primary never pays
+        // for a second search that cannot change the answer.
+        if page + 1 < plan.len() && !bodies_ok.is_empty() {
+            let priced = parse_exchange_unit_prices_multi(
+                &bodies_ok, divine_in_exalted, chaos_per_divine, &rates)
+                .contains_key(&id);
+            if priced { break; }
+        }
     }
-    if let Some(v) = exchange_bodies_ok.first() {
-        let status = &exchange_status;
-        if (200..300).contains(status) {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64).unwrap_or(0);
-            let rates = fetch_currency_rates_map(league);
-            let mut listings: Vec<Listing> = Vec::new();
-            for body in &exchange_bodies_ok {
-                for l in parse_exchange_listings_rated(body, divine_in_exalted, chaos_per_divine, now, &rates) {
-                    if !listings.iter().any(|x: &Listing| x.id == l.id
-                        && x.currency == l.currency
-                        && x.bulk_have == l.bulk_have
-                        && x.bulk_want == l.bulk_want) {
-                        listings.push(l);
-                    }
+    if !bodies_ok.is_empty() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64).unwrap_or(0);
+        let mut listings: Vec<Listing> = Vec::new();
+        for body in &bodies_ok {
+            for l in parse_exchange_listings_rated(body, divine_in_exalted, chaos_per_divine, now, &rates) {
+                if !listings.iter().any(|x: &Listing| x.id == l.id
+                    && x.currency == l.currency
+                    && x.bulk_have == l.bulk_have
+                    && x.bulk_want == l.bulk_want) {
+                    listings.push(l);
                 }
             }
-            sort_bulk_offers(&mut listings);
-            let total = v["total"].as_u64().unwrap_or(listings.len() as u64);
-            crate::log::log(&format!("trade exchange http={status} total={total} listings={}", listings.len()));
-            if !listings.is_empty() {
-                let ninja = rates.get(&id).copied();
-                // Full response cluster first: listings truncate
-                // to 20 Divine-first rows, which would hide the
-                // real 5-Chaos Medved's Saga cluster entirely.
-                let cluster = parse_exchange_unit_prices_multi(
-                    &exchange_bodies_ok, divine_in_exalted,
-                    chaos_per_divine, &rates).get(&id).cloned();
-                let price = cluster
-                    .map(|per| (per.amount, per.currency))
-                    .or_else(|| currency_unit_price(&listings, ninja, divine_in_exalted));
-                // No data/static fetch here: it blocked currency
-                // checks for seconds. Icon thread resolves art.
-                let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
-                    .or_else(|| currency_icon_url(&id).map(String::from));
-                crate::log::log(&format!("currency exchange price id={id} pick={price:?} icon={icon:?}"));
-                return Ok(SearchResult { simplified: false, id: v["id"].as_str().unwrap_or_default().into(),
-                    listings, total, unmapped: vec![], relaxed: 0, similar: false,
-                    currency_price: price, currency_icon_url: icon, generic: false });
-            }
+        }
+        sort_bulk_offers(&mut listings);
+        crate::log::log(&format!("trade exchange pages={} total={total} listings={}",
+            bodies_ok.len(), listings.len()));
+        if !listings.is_empty() {
+            // Full response cluster first: listings truncate
+            // to 20 rows per page, which would hide the real
+            // cluster entirely.
+            let cluster = parse_exchange_unit_prices_multi(
+                &bodies_ok, divine_in_exalted,
+                chaos_per_divine, &rates).get(&id).cloned();
+            let price = cluster
+                .map(|per| (per.amount, per.currency))
+                .or_else(|| currency_unit_price_rated(
+                    &listings, reference, divine_in_exalted, chaos_per_divine));
+            let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
+                .or_else(|| currency_icon_url(&id).map(String::from));
+            crate::log::log(&format!("currency exchange price id={id} pick={price:?} icon={icon:?}"));
+            return Ok(SearchResult { simplified: false,
+                id: bodies_ok[0]["id"].as_str().unwrap_or_default().into(),
+                listings, total, unmapped: vec![], relaxed: 0, similar: false,
+                currency_price: price, currency_icon_url: icon, generic: false });
         }
     }
     // poe.ninja fallback only.
-    let rates = fetch_currency_rates_map(league);
     let slug = item.name.to_lowercase().replace(' ', "-").replace('\'', "");
-    if let Some(per) = rates.get(&id).copied().or_else(|| rates.get(&slug).copied())
-        .or(if id == "divine" { Some(1.0) } else { None }) {
-        if let Some(price) = currency_display_price(per, divine_in_exalted) {
+    if let Some(per) = reference.or_else(|| rates.get(&slug).copied()) {
+        if let Some(price) = currency_display_price_market(
+            per, divine_in_exalted, chaos_per_divine, None) {
             return Ok(SearchResult { simplified: false, id: String::new(), listings: vec![],
                 total: 0, unmapped: vec![], relaxed: 0, similar: false,
                 currency_price: Some(price),
@@ -2622,14 +2797,46 @@ mod tests {
 /// endpoint 404s for PoE2 leagues, which is why the rate was unavailable.
 /// Returns None when unreachable; caller keeps the cached rate and marks
 /// it old in the header. Never invents a rate.
-pub fn parse_divine_rate(v: &Value) -> Option<f64> {
-    if let Some(rate) = v["core"]["rates"]["exalted"].as_f64() {
-        if rate > 0.0 { return Some(rate); }
+/// Multiplier from poe.ninja primary currency to Divine.
+/// Early league the overview can be quoted in Exalted or
+/// Chaos instead of Divine; reading primaryValue as Divine
+/// then errs the reference, the sanity band and the volume
+/// at once. None when the factor is unknowable, so callers
+/// show no price instead of a wrong one.
+pub fn ninja_divine_factor(v: &Value) -> Option<f64> {
+    match v["core"]["primary"].as_str() {
+        Some("divine") | None => Some(1.0),
+        Some(primary) => {
+            if let Some(rate) = v["core"]["rates"]["divine"].as_f64()
+                .filter(|r| *r > 0.0) {
+                return Some(rate);
+            }
+            // The Divine line itself is quoted in primary:
+            // primaryValue Divine-orbs worth of primary each,
+            // so one primary unit is 1/that in Divine.
+            let _ = primary;
+            let divine_line = v["lines"].as_array()?.iter()
+                .find(|l| l["id"].as_str() == Some("divine"))?;
+            let per = divine_line["primaryValue"].as_f64()
+                .filter(|x| *x > 0.0)?;
+            Some(1.0 / per)
+        }
     }
-    // Fallback: lines carry primaryValue in Divine per unit.
+}
+
+pub fn parse_divine_rate(v: &Value) -> Option<f64> {
+    let factor = ninja_divine_factor(v)?;
+    if v["core"]["primary"].as_str() == Some("divine")
+        || v["core"]["primary"].is_null() {
+        if let Some(rate) = v["core"]["rates"]["exalted"].as_f64() {
+            if rate > 0.0 { return Some(rate); }
+        }
+    }
+    // Lines carry primaryValue in primary per unit; rebase
+    // to Divine, then invert for Exalted per Divine.
     let lines = v["lines"].as_array()?;
     let exalted = lines.iter().find(|l| l["id"].as_str() == Some("exalted"))?;
-    let per_divine = exalted["primaryValue"].as_f64()?;
+    let per_divine = exalted["primaryValue"].as_f64()? * factor;
     if per_divine > 0.0 { Some(1.0 / per_divine) } else { None }
 }
 
@@ -2644,11 +2851,15 @@ pub fn fetch_divine_rate(league: &str) -> Option<f64> {
 
 pub fn parse_currency_rates(v: &Value) -> Option<(f64, f64)> {
     let exalted = parse_divine_rate(v)?;
-    let chaos = v["core"]["rates"]["chaos"].as_f64().filter(|r| *r > 0.0)
-        .or_else(|| v["lines"].as_array()?.iter()
-            .find(|l| l["id"].as_str() == Some("chaos"))
-            .and_then(|l| l["primaryValue"].as_f64())
-            .filter(|r| *r > 0.0).map(|r| 1.0 / r))?;
+    let factor = ninja_divine_factor(v)?;
+    let chaos = if v["core"]["primary"].as_str() == Some("divine")
+        || v["core"]["primary"].is_null() {
+        v["core"]["rates"]["chaos"].as_f64().filter(|r| *r > 0.0)
+    } else { None }
+    .or_else(|| v["lines"].as_array()?.iter()
+        .find(|l| l["id"].as_str() == Some("chaos"))
+        .and_then(|l| l["primaryValue"].as_f64())
+        .filter(|r| *r > 0.0).map(|r| 1.0 / (r * factor)))?;
     Some((exalted, chaos))
 }
 pub fn fetch_currency_rates(league: &str) -> Option<(f64, f64)> {
@@ -3978,6 +4189,131 @@ mod fetch_fixture_tests {
         assert_eq!(currency_display_price(2.5,300.0),Some((2.5,"divine".into())));
         assert_eq!(currency_display_price(0.0,300.0),None);
     }
+    #[test] fn currency_thin_live_market_beats_stale_reference() {
+        // Live 2026-12-27 Mirror: offers 1990 and 2000
+        // Divine, poe.ninja 2204. Second cheapest live wins.
+        let offers = vec![
+            (1990.0, 1.0, 1990.0, "divine".to_string()),
+            (2000.0, 1.0, 2000.0, "divine".to_string())];
+        let p = pick_cluster_offer(offers, Some(2204.0)).unwrap();
+        assert_eq!((p.amount, p.currency.as_str()), (2000.0, "divine"));
+        // One isolated offer never prices over the reference.
+        let one = vec![(1990.0, 1.0, 1990.0, "divine".to_string())];
+        assert!(pick_cluster_offer(one, Some(2204.0)).is_none());
+        // Denomination bait far under the reference stays out:
+        // Auric Gold 1 Divine offers vs 1.69 reference.
+        let bait = vec![
+            (1.0, 1.0, 1.0, "divine".to_string()),
+            (1.0, 2.0, 1.0, "divine".to_string()),
+            (2.0, 1.0, 2.0, "divine".to_string())];
+        assert!(pick_cluster_offer(bait, Some(1.69)).is_none());
+        // Many spread offers are not a thin market.
+        let spread: Vec<(f64, f64, f64, String)> = (0..9)
+            .map(|i| (0.8 + i as f64 * 0.1, 1.0, 1.0, "divine".into()))
+            .collect();
+        assert!(pick_cluster_offer(spread, Some(1.0)).is_none());
+    }
+    #[test] fn currency_exchange_plan_never_pays_itself() {
+        // Divine Orb: one page, Chaos and Exalted only.
+        let plan = exchange_plan("divine", Some(1.0), None);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0]["query"]["have"], json!(["chaos", "exalted"]));
+        // Chaos Orb: Exalted primary, Divine rescue page.
+        let plan = exchange_plan("chaos", Some(0.0402), None);
+        assert_eq!(plan[0]["query"]["have"], json!(["exalted"]));
+        // Exalted Orb: Chaos primary, never Exalted payment.
+        let plan = exchange_plan("exalted", Some(0.002672), None);
+        assert_eq!(plan[0]["query"]["have"], json!(["chaos"]));
+        // Known cheap (Preserved Jawbone 0.008265): one page,
+        // the Divine page cannot price it.
+        let plan = exchange_plan("preserved-jawbone", Some(0.008265), None);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0]["query"]["have"], json!(["chaos", "exalted"]));
+        // Expensive: Divine primary, cheap rescue second.
+        let plan = exchange_plan("mirror", Some(2204.0), None);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0]["query"]["have"], json!(["divine"]));
+        assert_eq!(plan[1]["query"]["have"], json!(["chaos", "exalted"]));
+        // Unknown magnitude keeps the Divine rescue.
+        assert_eq!(exchange_plan("cyclonic-alloy", None, None).len(), 2);
+        // Minimum stock rides the query only when set.
+        let plan = exchange_plan("chaos", Some(0.04), Some(37));
+        assert_eq!(plan[0]["query"]["minimum"], json!(37));
+        assert!(exchange_plan("chaos", Some(0.04), None)[0]["query"]
+            .get("minimum").is_none());
+    }
+    #[test] fn currency_multi_offer_and_unfulfillable_dropped() {
+        let v = json!({"id":"q","total":3,"result":{
+            "multi":{"listing":{"indexed":"2026-12-24T14:50:00Z",
+                "account":{"name":"a"},"offers":[
+                {"exchange":{"currency":"chaos","amount":5},
+                 "item":{"currency":"x","amount":1,"stock":9}},
+                {"exchange":{"currency":"divine","amount":1},
+                 "item":{"currency":"y","amount":1,"stock":9}}]}},
+            "thin":{"listing":{"indexed":"2026-12-24T14:50:00Z",
+                "account":{"name":"b"},"offers":[
+                {"exchange":{"currency":"chaos","amount":100},
+                 "item":{"currency":"x","amount":200,"stock":2}}]}},
+            "real":{"listing":{"indexed":"2026-12-24T14:50:00Z",
+                "account":{"name":"c"},"offers":[
+                {"exchange":{"currency":"chaos","amount":15},
+                 "item":{"currency":"x","amount":1,"stock":600}}]}}}});
+        let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
+        let l = parse_exchange_listings(&v, 374.2, 24.87, now);
+        assert_eq!(l.len(), 1, "multi-offer and stock<lot dropped: {l:?}");
+        assert_eq!(l[0].seller, "c");
+        assert_eq!(fulfillable_lots(600.0, 20.0), 30);
+        assert_eq!(fulfillable_lots(965.0, 1.0), 965);
+        assert_eq!(fulfillable_lots(2.0, 200.0), 0);
+        let rates = CurrencyRates::from([("x".to_string(), 0.6)]);
+        assert!(parse_exchange_unit_prices_multi(
+            std::slice::from_ref(&v), 374.2, 24.87, &rates).is_empty(),
+            "one real offer left, multi-offer never clusters");
+    }
+    #[test] fn currency_fallback_denomination_follows_market() {
+        // Chaos-negotiating item, reference prices it, display
+        // still reads Chaos. Unified magnitude otherwise.
+        assert_eq!(currency_display_price_market(
+            0.2, 374.2, 24.87, Some("chaos")),
+            Some((0.2 * 24.87, "chaos".into())));
+        assert_eq!(currency_display_price_market(
+            1.5, 374.2, 24.87, None).unwrap().1, "exalted",
+            "unified with display_price: Divine only from 2");
+        assert_eq!(currency_display_price_market(
+            0.002, 374.2, 24.87, None).unwrap().1, "chaos");
+        assert_eq!(currency_display_price_market(
+            2.5, 374.2, 24.87, None), Some((2.5, "divine".into())));
+    }
+    #[test] fn ninja_rebase_when_primary_is_exalted() {
+        // Early league quoted in Exalted: Divine line reads
+        // 374.2 Exalted, Chaos line 15 Exalted, Jawbone 3.09.
+        let v = json!({"core":{"primary":"exalted",
+                "rates":{"chaos":0.0664}},
+            "lines":[
+                {"id":"divine","primaryValue":374.2},
+                {"id":"chaos","primaryValue":15.0},
+                {"id":"preserved-jawbone","primaryValue":3.09},
+                {"id":"exalted","primaryValue":1.0}]});
+        let map = parse_currency_rates_map(&v);
+        assert!((map["chaos"] - 15.0 / 374.2).abs() < 0.0001, "{map:?}");
+        assert!((map["preserved-jawbone"] - 3.09 / 374.2).abs() < 0.0001);
+        assert!((map["exalted"] - 1.0 / 374.2).abs() < 0.00001);
+        assert_eq!(map["divine"], 1.0);
+        let (ex, chaos) = parse_currency_rates(&v).unwrap();
+        assert!((ex - 374.2).abs() < 0.1, "{ex}");
+        assert!((chaos - 374.2 / 15.0).abs() < 0.1, "{chaos}");
+        // Unknowable factor: no reference prices, never wrong.
+        let bad = json!({"core":{"primary":"exalted"},
+            "lines":[{"id":"chaos","primaryValue":15.0}]});
+        let map = parse_currency_rates_map(&bad);
+        assert!(!map.contains_key("chaos"), "{map:?}");
+    }
+    #[test] fn currency_stack_have_from_clipboard() {
+        let it = parse_item("Item Class: Stackable Currency\nRarity: Currency\nChaos Orb\n--------\nStack Size: 37/40");
+        assert_eq!(item_stack_have(&it), Some(37));
+        let bare = parse_item("Item Class: Stackable Currency\nRarity: Currency\nChaos Orb");
+        assert_eq!(item_stack_have(&bare), None);
+    }
     #[test] fn fetch_fixture_parses_listings() {
         // Recorded shape of GET /api/trade2/fetch/...&realm=poe2
         let v = json!({"result":[
@@ -4209,8 +4545,11 @@ mod fetch_fixture_tests {
         assert!(l[0].price_divine < 0.25, "cheapest per unit first: {l:?}");
         let bulk = l.iter().find(|x| x.bulk_want == 4.0).unwrap();
         assert_eq!((bulk.bulk_have, bulk.amount), (1.0, 0.25), "ratio kept exact");
+        // Thin live market near the reference prices it:
+        // second cheapest near offer is 66 Exalted, not the
+        // stale poe.ninja conversion and never 1 Divine.
         let (amt, cur) = currency_unit_price(&l, Some(0.2184), 301.0).unwrap();
-        assert_eq!(cur, "exalted"); assert!((amt - 65.7).abs() < 0.2, "{amt}");
+        assert_eq!(cur, "exalted"); assert!((amt - 66.0).abs() < 0.2, "{amt}");
         let (amt2, cur2) = currency_unit_price(&l, None, 301.0).unwrap();
         assert_eq!(cur2, "exalted"); assert!(amt2 < 100.0, "never 1 Divine: {amt2}");
     }
@@ -4249,10 +4588,16 @@ mod fetch_fixture_tests {
 pub fn parse_currency_rates_map(v: &Value) -> CurrencyRates {
     let mut out = CurrencyRates::new();
     out.insert("divine".into(), 1.0);
+    // Rebase to Divine when the league is quoted in another
+    // primary; unknowable factor means no reference prices
+    // from this overview, never wrong ones.
+    let Some(factor) = ninja_divine_factor(v) else { return out };
     if let Some(lines) = v["lines"].as_array() {
         for l in lines.iter().take(4096) {
             if let (Some(id), Some(val)) = (l["id"].as_str(), l["primaryValue"].as_f64()) {
-                if val > 0.0 && id.len() <= 128 { out.insert(id.to_string(), val); }
+                if val > 0.0 && id.len() <= 128 {
+                    out.insert(id.to_string(), val * factor);
+                }
             }
         }
     }
