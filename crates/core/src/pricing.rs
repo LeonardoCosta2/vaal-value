@@ -1452,6 +1452,13 @@ pub fn conversion_name(currency: &str) -> &'static str {
     match currency { "chaos" => "Chaos", "exalted" => "Exalted",
                      "divine" => "Divine", _ => "" }
 }
+/// Exact parenthetical conversion text, no space after the
+/// opening parenthesis or before the closing one (Leonardo
+/// 2026-12-27): `(41.5 Exalted)`, `(25.7 Chaos)`.
+pub fn conversion_text(amount: f64, currency: &str) -> String {
+    format!("({} {})", format_amount(amount),
+            conversion_name(currency))
+}
 pub fn format_amount(amount: f64) -> String {
     if amount >= 100.0 { format!("{amount:.0}") }
     else if amount >= 10.0 { format!("{amount:.1}").trim_end_matches(".0").to_string() }
@@ -1482,6 +1489,16 @@ mod currency_tests {
         assert_eq!(conversion_name("chaos"), "Chaos");
         assert_eq!(conversion_name("exalted"), "Exalted");
         assert_eq!(conversion_name("divine"), "Divine");
+        assert_eq!(conversion_text(41.5, "exalted"),
+                   "(41.5 Exalted)");
+        assert_eq!(conversion_text(25.7, "chaos"),
+                   "(25.7 Chaos)");
+        assert_eq!(conversion_text(514.0, "chaos"),
+                   "(514 Chaos)");
+        for text in [conversion_text(41.5, "exalted"),
+                     conversion_text(25.7, "chaos")] {
+            assert!(!text.contains("( ") && !text.contains(" )"));
+        }
         // Exalted and unknown rates never invent a conversion.
         assert_eq!(listing_conversion(50.0, "exalted", 0.16, 314.0, 24.5), None);
         assert_eq!(listing_conversion(2.0, "divine", 2.0, 0.0, 0.0), None);

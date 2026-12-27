@@ -7,7 +7,7 @@
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use vaal_core::parser::{clipboard_verdict, parse_item, ClipboardVerdict, Item, Origin};
-use vaal_core::pricing::{conversion_name, currency_label, estimate_comparable, format_amount, listing_conversion, Estimate, Listing};
+use vaal_core::pricing::{conversion_text, currency_label, estimate_comparable, format_amount, listing_conversion, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action, HotkeyStatus};
@@ -2824,23 +2824,21 @@ impl App {
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
         self.money(ui, l.amount, &l.currency, d::LISTING_ICON_SIZE,
                    d::LISTING_FONT_SIZE, col(d::LISTING_PRICE_COLOR), d::LISTING_PRICE_GAP);
-        // Parenthetical conversion (Leonardo v0.1.92): Divine
-        // reads ( 49  Chaos ), Chaos reads ( 128  Exalted ),
-        // Mirror/Hinekora read ( 812  Divine ). Text only inside
-        // the parentheses, no currency image, never ending in
-        // Orb, more breathing room after the price and between
-        // the number and the written currency.
+        // Parenthetical conversion, option B approved by
+        // Leonardo 2026-12-27: only the parentheses and
+        // everything inside them use Inter Medium 500 in
+        // #D3DAE6, with no space inside either parenthesis:
+        // (49 Chaos), (128 Exalted), (812 Divine). The main
+        // price before it keeps Cinzel numerals and Alegreya
+        // SC letters. This one listing_money path serves
+        // gear, tablet and gem listings; Suggested, Quick,
+        // Fair and the currency table show no conversion.
         if let Some((amt, cur)) = listing_conversion(l.amount, &l.currency,
                 l.price_divine, self.settings.divine_rate_exalted,
                 self.settings.chaos_per_divine) {
-            ui.add_space(10.0);
-            centered_label(ui, "(", inter_bold(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
-            ui.add_space(5.0);
-            centered_label(ui, &format_amount(amt), inter_bold(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
-            ui.add_space(8.0);
-            centered_label(ui, conversion_name(cur), inter(11.0), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
-            ui.add_space(5.0);
-            centered_label(ui, ")", inter_bold(d::LISTING_FONT_SIZE), col(d::AGE_COLOR), d::LISTING_ICON_SIZE);
+            ui.add_space(d::CONVERSION_GAP);
+            conversion_label(ui, &conversion_text(amt, cur),
+                             d::LISTING_ICON_SIZE);
         }
     }
 
@@ -5008,16 +5006,17 @@ impl App {
         if !search_visible { self.search_hover.reset(); }
         // .panel Similar listings BELOW modifiers (Leonardo rule).
         let mut clicked_eye: Option<Listing> = None;
-        band(ui, col(d::RESULTS_BG), 16.0, 12.0,
+        band(ui, col(d::RESULTS_BG), d::LISTING_BOX_MARGIN_X, 12.0,
              Some(col(d::PANEL_BORDER)), |ui| {
-            ui.set_width(total - 32.0);
+            ui.set_width(total - d::LISTING_BOX_MARGIN_X * 2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let buttons_w = trade_link_width("Trade")
                     + if search_visible {
                         8.0 + trade_link_width("Search")
                     } else { 0.0 };
-                cell(ui, total - d::PANEL_PADDING_X * 2.0 - buttons_w,
+                ui.add_space(d::LISTING_INNER_PADDING_X);
+                cell(ui, total - d::LISTING_CONTENT_INSET_X * 2.0 - buttons_w,
                     d::PANEL_HEAD_MIN_HEIGHT,
                     egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(mixed_number_job(&format!("{} matched{}", state.search_total, if state.listings.iter().any(|l| l.instant_buyout) { " · Instant" } else { "" }), inter(12.0), col(d::APP_TEXT), 12.0 * d::LETTER_SPACING_EM)); });
@@ -5051,6 +5050,7 @@ impl App {
                         if entered { search_trigger = Some("hover"); }
                     }
                 });
+                ui.add_space(d::LISTING_INNER_PADDING_X);
             });
             // Compact option B: matched header above is the
             // count, no duplicate total line or big gap
@@ -5058,6 +5058,9 @@ impl App {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                // Price header starts over the eye, both at
+                // the approved 18px content inset.
+                ui.add_space(d::LISTING_INNER_PADDING_X);
                 cell(ui, d::listing_price_width(total), 14.0, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(small_caps("Price", 11.0, col(d::TOP_TEXT), 0.0, false));
                 });
@@ -5070,6 +5073,7 @@ impl App {
                     ui.add_space(d::LISTING_AGE_RIGHT_INSET);
                     ui.label(small_caps("Listed", 11.0, col(d::TOP_TEXT), 0.0, false));
                 });
+                ui.add_space(d::LISTING_INNER_PADDING_X);
             });
             ui.add_space(4.0);
             // Only the price list scrolls (Leonardo): it takes the
@@ -5166,13 +5170,20 @@ impl App {
                    eye_active: bool) -> bool {
         let mut eye_clicked = false;
         if idx % 2 == 0 {
-            let r = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(total - d::PANEL_PADDING_X * 2.0, d::LISTING_ICON_SIZE + d::LISTING_PADDING_Y * 2.0));
+            let r = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(total - d::LISTING_BOX_MARGIN_X * 2.0, d::LISTING_ICON_SIZE + d::LISTING_PADDING_Y * 2.0));
             ui.painter().rect_filled(r, 0.0, egui::Color32::from_rgb(0x28,0x34,0x49));
         }
         ui.add_space(d::LISTING_PADDING_Y);
         let row_rect = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            cell(ui, d::listing_price_width(total), d::LISTING_ICON_SIZE,
+            // Eye glyph at the same 18px inset as the Price
+            // header: its 6px click padding sits inside the
+            // 8px inner breathing, and the price cell grows
+            // by that padding so Lvl keeps the header column.
+            // Listed time ends 18px from the right edge.
+            ui.add_space(d::LISTING_INNER_PADDING_X - d::EYE_PADDING);
+            cell(ui, d::listing_price_width(total) + d::EYE_PADDING,
+                d::LISTING_ICON_SIZE,
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let eye = pointer(lucide_eye(ui, d::EYE_SIZE, eye_active));
@@ -5230,11 +5241,12 @@ impl App {
                     age_label_right(ui, l.age_minutes, d::LISTING_ICON_SIZE);
                 });
             });
+            ui.add_space(d::LISTING_INNER_PADDING_X);
         }).response.rect;
         // padding 7/0 and border-top, explicit.
         ui.add_space(d::LISTING_PADDING_Y);
         ui.painter().hline(
-            egui::Rangef::new(row_rect.left(), row_rect.left() + total - d::PANEL_PADDING_X * 2.0),
+            egui::Rangef::new(row_rect.left(), row_rect.left() + total - d::LISTING_BOX_MARGIN_X * 2.0),
             row_rect.top() - d::LISTING_PADDING_Y + 0.5,
             egui::Stroke::new(1.0_f32, col(d::LISTING_BORDER_TOP)));
         eye_clicked
@@ -6063,6 +6075,12 @@ fn inter_bold(size: f32) -> egui::FontId {
 }
 fn inter_xbold(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name(d::FONT_XBOLD.into()))
+}
+/// Inter Medium 500, scoped only to the parenthetical
+/// conversion and its contents (Leonardo option B).
+fn conversion_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size,
+        egui::FontFamily::Name(d::FONT_CONVERSION.into()))
 }
 /// Alegreya SC Regular (400, extra weight reverted) with
 /// explicit line height and letter spacing so small caps read
@@ -7359,6 +7377,21 @@ fn centered_label(ui: &mut egui::Ui, text: &str, font: egui::FontId,
         egui::Sense::hover());
     paint_galley_centered_y(ui, rect.left(), rect.center().y, galley, color);
 }
+/// Parenthetical conversion painted as one plain Inter
+/// Medium galley. Never mixed_number_job: that would split
+/// its digits back into Cinzel, and Leonardo approved Inter
+/// Medium for parentheses, number and currency alike.
+fn conversion_label(ui: &mut egui::Ui, text: &str, height: f32) {
+    let color = col(d::CONVERSION_COLOR);
+    let galley = ui.painter().layout_no_wrap(text.to_string(),
+        conversion_font(d::CONVERSION_FONT_SIZE), color);
+    let width = galley.size().x;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, height.max(galley.mesh_bounds.height())),
+        egui::Sense::hover());
+    paint_galley_centered_y(ui, rect.left(), rect.center().y,
+                            galley, color);
+}
 /// Listed time painted one inset inside the right edge of
 /// its cell, vertically centered on the row: every age ends
 /// on one straight line under the Listed header, whatever
@@ -7891,6 +7924,7 @@ fn install_fonts(ctx: &egui::Context) {
         (d::FONT_XBOLD, include_bytes!("../../assets/fonts/AlegreyaSC-ExtraBold.ttf").as_slice()),
         (d::FONT_NUMBERS, include_bytes!("../../assets/fonts/VaalNumerals-SemiBold.ttf").as_slice()),
         ("InterFallback", include_bytes!("../../assets/fonts/Inter-Regular.ttf").as_slice()),
+        (d::FONT_CONVERSION, include_bytes!("../../assets/fonts/InterMedium-ConversionSubset.ttf").as_slice()),
     ] {
         fonts.font_data.insert(name.to_string(),
             egui::FontData::from_static(bytes));
@@ -7909,6 +7943,12 @@ fn install_fonts(ctx: &egui::Context) {
     }
     // Default egui text and inputs (settings fields, plain
     // labels) get the same numerals, never Alegreya digits.
+    // Conversion family has no Cinzel first: its digits are
+    // Inter Medium too, by Leonardo approved option B.
+    fonts.families.insert(
+        egui::FontFamily::Name(d::FONT_CONVERSION.into()),
+        vec![d::FONT_CONVERSION.to_string(),
+             "InterFallback".to_string()]);
     fonts.families.insert(egui::FontFamily::Proportional,
         chain(d::FONT_NUMBERS, d::FONT_FAMILY));
     fonts.families.insert(egui::FontFamily::Monospace,
@@ -10953,6 +10993,53 @@ mod embedded_icon_tests {
             < vaal_core::design::MOD_FONT_SIZE);
     }
 
+
+    #[test] fn conversion_option_b_inter_medium_only_parentheses() {
+        // Leonardo option B 2026-12-27: parentheses and all
+        // contents in Inter Medium 500 #D3DAE6 at 12.5px, no
+        // inner spaces. Main price digits stay Cinzel and
+        // its letters Alegreya SC, so conversion glyphs must
+        // differ from both at the same size.
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        ctx.fonts(|fonts| {
+            let conv = super::conversion_font(
+                super::d::CONVERSION_FONT_SIZE);
+            assert_eq!(conv.family, egui::FontFamily::Name(
+                super::d::FONT_CONVERSION.into()));
+            assert!(fonts.has_glyphs(&conv,
+                "(41.5 Exalted) (25.7 Chaos) (514 Divine)"));
+            let conv8 = fonts.glyph_width(&conv, '8');
+            let cinzel8 = fonts.glyph_width(
+                &super::inter_bold(super::d::CONVERSION_FONT_SIZE), '8');
+            assert!((conv8 - cinzel8).abs() > 0.25,
+                "conversion digit still Cinzel {conv8} {cinzel8}");
+            let conv_a = fonts.glyph_width(&conv, 'a');
+            let alegreya_a = fonts.glyph_width(
+                &super::inter(super::d::CONVERSION_FONT_SIZE), 'a');
+            assert!((conv_a - alegreya_a).abs() > 0.25,
+                "conversion letter still Alegreya {conv_a} {alegreya_a}");
+        });
+        assert_eq!(super::d::CONVERSION_COLOR, (0xd3, 0xda, 0xe6));
+        let src = include_str!("main.rs");
+        // One plain galley, never mixed_number_job splitting
+        // conversion digits into Cinzel, and one shared path
+        // for gear, tablet and gem listings.
+        assert!(src.contains("fn conversion_label"));
+        assert!(src.contains("conversion_text(amt, cur)"));
+        assert_eq!(src.matches(concat!("self.listing_money", "(ui, l)")).count(), 2);
+        // Approved list geometry and chip breathing room.
+        assert_eq!(super::d::LISTING_BOX_MARGIN_X, 10.0);
+        assert_eq!(super::d::LISTING_INNER_PADDING_X, 8.0);
+        assert_eq!(super::d::LISTING_CONTENT_INSET_X, 18.0);
+        assert!(src.contains(
+            "band(ui, col(d::RESULTS_BG), d::LISTING_BOX_MARGIN_X"));
+        assert!(src.contains(
+            "LISTING_INNER_PADDING_X - d::EYE_PADDING"));
+        assert!(src.contains(
+            "Breathing room between the chip track"));
+    }
 
     #[test] fn cinzel_digits_center_on_alegreya_letters() {
         // Leonardo 2026-12-26: mod text and its numbers read

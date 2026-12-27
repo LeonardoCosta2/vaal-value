@@ -42,6 +42,15 @@ pub const FONT_XBOLD: &str = "AlegreyaSCExtraBold";
 /// the same SemiBold 600 weight (Leonardo 2026-12-26), whatever
 /// weight the surrounding Alegreya letters use.
 pub const FONT_NUMBERS: &str = "VaalNumeralsSemiBold";
+/// Parenthetical listing conversion only (Leonardo option B
+/// 2026-12-27): Inter Medium 500 for the parentheses and
+/// everything inside them, digits included. The price before
+/// it keeps Cinzel numerals and Alegreya SC letters. The
+/// embedded subset carries only conversion glyphs.
+pub const FONT_CONVERSION: &str = "InterMediumConversion";
+pub const CONVERSION_FONT_SIZE: f32 = 12.5;
+pub const CONVERSION_COLOR: Rgb = (0xd3, 0xda, 0xe6);
+pub const CONVERSION_GAP: f32 = 7.0;
 /// Letter spacing for readable small-caps text (Leonardo
 /// v0.1.78): the Dark Route screenshot read cramped at zero.
 pub const LETTER_SPACING_EM: f32 = 0.04;
@@ -406,6 +415,15 @@ pub const TOOLTIP_PADDING_X: f32 = 12.0;
 pub const TOOLTIP_PADDING_Y: f32 = 10.0;
 
 // .listing
+/// Price list geometry approved by Leonardo 2026-12-27: the
+/// row box sits 10px from both overlay edges and its content
+/// breathes 8px inside the box, so eye and listed time both
+/// land 18px from their edge. Price and Listed headers use
+/// the same inset, Lvl shares the row column.
+pub const LISTING_BOX_MARGIN_X: f32 = 10.0;
+pub const LISTING_INNER_PADDING_X: f32 = 8.0;
+pub const LISTING_CONTENT_INSET_X: f32 =
+    LISTING_BOX_MARGIN_X + LISTING_INNER_PADDING_X;
 pub const LISTING_GRID_AGE_COL: f32 = 36.0; // Lvl column
 pub const LISTING_GRID_STATUS_COL: f32 = 140.0;
 /// Fixed status slot (dot / in demand / gone) right-aligned and
@@ -603,9 +621,11 @@ pub fn mod_text_width(total: f32) -> f32 {
     (total - PANEL_PADDING_X * 2.0 - MOD_GRID_CHECK_COL
         - MOD_TIER_COL - MOD_GRID_INPUT_COL * 2.0 - MOD_GRID_GAP * 3.0).max(80.0)
 }
-/// .listing grid 1fr price column inside panel padding.
+/// .listing grid 1fr price column inside the approved row
+/// box: 10px box margin plus 8px inner padding on both
+/// sides, then Lvl, status and the two grid gaps.
 pub fn listing_price_width(total: f32) -> f32 {
-    (total - PANEL_PADDING_X * 2.0 - LISTING_GRID_AGE_COL
+    (total - LISTING_CONTENT_INSET_X * 2.0 - LISTING_GRID_AGE_COL
         - LISTING_GRID_STATUS_COL
         - LISTING_GRID_GAP * 2.0).max(80.0)
 }
@@ -676,9 +696,22 @@ mod tests {
             + PRICE_ALT_WIDTH * 3.0 + PRICE_GRID_GAP * 3.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + MOD_GRID_CHECK_COL + mod_text_width(w)
             + MOD_TIER_COL + MOD_GRID_INPUT_COL * 2.0 + MOD_GRID_GAP * 3.0, w);
-        assert_eq!(PANEL_PADDING_X * 2.0 + listing_price_width(w)
+        assert_eq!(LISTING_CONTENT_INSET_X * 2.0
+            + listing_price_width(w)
             + LISTING_GRID_AGE_COL + LISTING_GRID_STATUS_COL
             + LISTING_GRID_GAP * 2.0, w);
+        // Approved list margins: 10px box plus 8px inner
+        // breathing equals 18px on both sides, and the age
+        // inset is that same inner breathing.
+        assert_eq!(LISTING_BOX_MARGIN_X, 10.0);
+        assert_eq!(LISTING_INNER_PADDING_X, 8.0);
+        assert_eq!(LISTING_CONTENT_INSET_X, 18.0);
+        assert_eq!(LISTING_AGE_RIGHT_INSET,
+            LISTING_INNER_PADDING_X);
+        // Conversion option B stays scoped to parentheses.
+        assert_eq!(FONT_CONVERSION, "InterMediumConversion");
+        assert_eq!(CONVERSION_FONT_SIZE, 12.5);
+        assert_eq!(CONVERSION_COLOR, (0xd3, 0xda, 0xe6));
         // Status slot + gap + age slot fill the status column
         // exactly; age text ends one inset inside the table
         // edge, under the Listed header (Leonardo 2026-12-26:
