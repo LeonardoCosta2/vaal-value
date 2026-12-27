@@ -1,3 +1,4 @@
+pub mod anointment;
 pub mod auth;
 pub mod design;
 pub mod essences;

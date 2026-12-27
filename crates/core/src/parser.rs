@@ -2210,6 +2210,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         if item.item_class == "Charms" {
             apply_charm_entry_defaults(item);
         }
+        crate::anointment::apply_anointment_defaults(item, None);
         return;
     }
     if matches!(item.item_class.as_str(), "Flasks" | "Life Flasks" | "Mana Flasks" | "Charms") {
@@ -2250,6 +2251,9 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
     item.pseudo_chaos_enabled = true;
     item.pseudo_movement_enabled = true;
     crate::value::apply_value_core_defaults(item);
+    // Anointment outside the value cap: expensive liquid
+    // recipe, pair identity or unmodifiable marks Allocates.
+    crate::anointment::apply_anointment_defaults(item, None);
 }
 
 /// True when the overlay shows filter checkboxes for this item,

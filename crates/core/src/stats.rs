@@ -392,6 +392,23 @@ impl StatIndex {
     /// Attack Speed / Critical Hit Chance / Block.
     pub fn map_modifier_for(&self, m: &Modifier, context: &str) -> Option<String> {
         let (item_class, base) = split_context(context);
+        // Allocates notable is an option stat: official text
+        // "Allocates #" never matches the printed name, so it
+        // stayed New and marking it searched nothing. Query
+        // id carries the notable option value after a pipe.
+        if let Some(notable) = crate::anointment::notable_of(&m.name) {
+            if let Some(option) = crate::anointment::option_value(notable) {
+                let kind = if m.has_origin(&Origin::Fractured) {
+                    "fractured"
+                } else if m.has_origin(&Origin::Crafted) {
+                    "crafted"
+                } else if m.all_origins().iter().any(|o| matches!(o,
+                    Origin::Prefix | Origin::Suffix)) {
+                    "explicit"
+                } else { "enchant" };
+                return Some(format!("{kind}.stat_2954116742|{option}"));
+            }
+        }
         // Tablet tribute mods print "costs 27% reduced Tribute"
         // but the official stat text is "costs #% increased
         // Tribute" with a negative roll (Godless Dictate).

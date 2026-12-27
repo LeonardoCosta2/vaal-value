@@ -2000,18 +2000,25 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     let mut stat_filters: Vec<Value> = Vec::new();
     let mut or_groups: Vec<Value> = Vec::new();
     if let Some(idx) = stats.filter(|_| !item.is_gem()) {
-        // Base mode: normal target carries no stat filters at
-        // all (base name + item level only). Magic target
-        // carries the checked implicit plus at most one checked
+        // Base mode: normal target is base name + item level
+        // plus any stat the user checked, a checkbox must
+        // never lie (Distorted Amulet Allocates pair,
+        // Leonardo 2026-12-27). Magic target carries checked
+        // implicit and enchant plus at most one checked
         // prefix and one checked suffix; pseudo resistance
         // stays out so a resistance suffix searches its exact
         // type. Unchecked mods never enter, nothing is forced.
         let (mut filters, groups, missing) = match base_target {
-            Some("normal") => (Vec::new(), Vec::new(), Vec::new()),
+            Some("normal") => {
+                let mods: Vec<crate::parser::Modifier> = item.modifiers.iter()
+                    .filter(|m| m.enabled).cloned().collect();
+                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, false, None, false, None, &[], &format!("{}|{}", item.item_class, item.base), false)
+            }
             Some(_) => {
                 let mut mods: Vec<crate::parser::Modifier> = item.modifiers.iter()
                     .filter(|m| m.enabled
-                        && m.has_origin(&crate::parser::Origin::Implicit))
+                        && (m.has_origin(&crate::parser::Origin::Implicit)
+                            || m.has_origin(&crate::parser::Origin::Enchant)))
                     .cloned().collect();
                 mods.extend(base_checked_explicit(item));
                 idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, false, None, false, None, &[], &format!("{}|{}", item.item_class, item.base), false)
@@ -2046,9 +2053,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         // Granted skill differential: always starts unchecked,
         // the user checks it to search the exact skill and
         // level (belt Purity of Ice). Base mode never forces
-        // it, and a normal base target stays name + ilvl only.
-        // Gems grant themselves and already search exact type.
-        if item.grants_skill_enabled && base_target != Some("normal")
+        // it. Gems grant themselves and already search exact type.
+        if item.grants_skill_enabled
             && !item.item_class.contains("Gems") {
             if let Some(skill) = &item.grants_skill {
                 match idx.granted_skill_filter(skill, item.grants_skill_level) {
@@ -3994,7 +4000,8 @@ mod waystone_currency_tests {
                 {"id":"skill.lightning_bolt","text":"Grants Skill: Level # Lightning Bolt","type":"skill"}]},
             {"id":"implicit","entries":[
                 {"id":"implicit.stat_1","text":"+# to Level of all Spell Skills","type":"implicit"},
-                {"id":"implicit.stat_9","text":"#% increased Cast Speed","type":"implicit"}]},
+                {"id":"implicit.stat_9","text":"#% increased Cast Speed","type":"implicit"},
+                {"id":"implicit.stat_10","text":"# Suffix Modifier allowed","type":"implicit"}]},
             {"id":"explicit","entries":[
                 {"id":"explicit.stat_2","text":"#% more Spell Damage","type":"explicit"},
                 {"id":"explicit.stat_3","text":"# to maximum Energy Shield (Local)","type":"explicit"},
@@ -4064,15 +4071,33 @@ mod waystone_currency_tests {
         let (body,_)=search_body_with_stats(&magic,Some(&idx));
         assert_eq!(rarity(&body),"magic","{body}");
         assert_eq!(ids(&body),vec!["explicit.stat_3","explicit.stat_5"],"{body}");
-        // Own normal item with an implicit: still base name +
-        // item level only, implicit never enters.
+        // Own normal item with an implicit: unchecked stays
+        // out, checked enters, a checkbox must never lie.
         let mut white=parse_item("Item Class: Rings\nRarity: Normal\nPearl Ring\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\n10% increased Cast Speed");
         white.base_item_enabled=true;
+        for m in &mut white.modifiers { m.enabled=false; }
         let (body,_)=search_body_with_stats(&white,Some(&idx));
         assert_eq!(body["query"]["type"],"Pearl Ring");
         assert_eq!(rarity(&body),"normal","{body}");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],80);
-        assert!(ids(&body).is_empty(),"normal is name + ilvl only {body}");
+        assert!(ids(&body).is_empty(),"unchecked implicit stays out {body}");
+        for m in &mut white.modifiers { m.enabled=true; }
+        let (body,_)=search_body_with_stats(&white,Some(&idx));
+        assert!(!ids(&body).is_empty(),"checked implicit enters {body}");
+        // Distorted Amulet pair: both Allocates marked by
+        // default and in the query as option stats, suffix
+        // implicit unchecked and out until checked by hand.
+        let mut distorted=parse_item("Item Class: Amulets\nRarity: Normal\nDistorted Amulet\n--------\nItem Level: 80\n--------\n{ Enchant Modifier }\nAllocates Redblade Discipline\n{ Enchant Modifier }\nAllocates Leeching Toxins\n{ Implicit Modifier }\n-1 Suffix Modifier allowed");
+        crate::parser::apply_entry_filter_defaults(&mut distorted); let (body,unmapped)=search_body_with_stats(&distorted,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(ids(&body),vec![
+            "enchant.stat_2954116742|61309",
+            "enchant.stat_2954116742|63431"],"{body}");
+        for m in &mut distorted.modifiers {
+            if m.name.contains("Suffix Modifier") { m.enabled=true; }
+        }
+        let (body,_)=search_body_with_stats(&distorted,Some(&idx));
+        assert_eq!(ids(&body).len(),3,"checked suffix enters {body}");
         // Normal chancing bases price themselves by default,
         // checkbox untouched: Utility Belt (Mageblood) and
         // Heavy Belt (Headhunter) sell as normal bases.
@@ -4796,6 +4821,59 @@ pub fn fetch_currency_rates_map(league: &str) -> std::sync::Arc<CurrencyRates> {
             shared }
         Err(e) => { crate::log::log(&format!("currency rates map FAILED {e}")); std::sync::Arc::new(CurrencyRates::new()) }
     }
+}
+/// Live liquid prices for anointment cost, Divine per unit
+/// by liquid id. Official exchange primary, poe.ninja
+/// fallback per liquid. Cached 15 minutes per league, at
+/// most the 13 liquids, so Ctrl+D never waits on this: the
+/// app refreshes in background and applies when it lands.
+static LIQUID_CACHE: std::sync::Mutex<Option<(
+    String, u64, std::sync::Arc<std::collections::HashMap<String, f64>>)>> =
+    std::sync::Mutex::new(None);
+pub fn cached_liquid_prices(league: &str)
+    -> Option<std::sync::Arc<std::collections::HashMap<String, f64>>> {
+    let cache = LIQUID_CACHE.lock().ok()?;
+    let (cached_league, at_ms, prices) = cache.as_ref()?;
+    (cached_league == league
+        && crate::ratelimit::now_ms().saturating_sub(*at_ms) < 15 * 60 * 1000
+        && !prices.is_empty()).then(|| prices.clone())
+}
+pub fn fetch_liquid_prices(league: &str, ids: &[String],
+    divine_in_exalted: f64) -> std::collections::HashMap<String, f64> {
+    if ids.is_empty() { return std::collections::HashMap::new(); }
+    if let Some(cached) = cached_liquid_prices(league) {
+        if ids.iter().all(|id| cached.contains_key(id)) {
+            return ids.iter().filter_map(|id|
+                cached.get(id).map(|p| (id.clone(), *p))).collect();
+        }
+    }
+    let rates = fetch_currency_rates_map(league);
+    let exchange = fetch_exchange_unit_prices(
+        league, ids, divine_in_exalted, &rates);
+    let mut prices: std::collections::HashMap<String, f64> =
+        std::collections::HashMap::new();
+    for id in ids.iter().take(13) {
+        let price = exchange.get(id).map(|p| p.divine)
+            .filter(|p| *p > 0.0)
+            .or_else(|| rates.get(id).copied().filter(|p| *p > 0.0));
+        if let Some(p) = price { prices.insert(id.clone(), p); }
+    }
+    if !prices.is_empty() {
+        if let Ok(mut cache) = LIQUID_CACHE.lock() {
+            let mut merged = cache.take()
+                .filter(|(l, _, _)| l == league)
+                .map(|(_, _, p)| (*p).clone())
+                .unwrap_or_default();
+            merged.extend(prices.clone());
+            merged.retain(|id, _| crate::anointment::LIQUIDS.iter()
+                .any(|(_, lid)| lid == id));
+            *cache = Some((league.to_string(),
+                crate::ratelimit::now_ms(), std::sync::Arc::new(merged)));
+        }
+    }
+    crate::log::log(&format!(
+        "anointment liquid prices league={league} priced={prices:?}"));
+    prices
 }
 type StaticCurrencyEntry = (String, String, String); // id, text, icon url
 static STATIC_CACHE: std::sync::Mutex<Option<std::sync::Arc<Vec<StaticCurrencyEntry>>>> =

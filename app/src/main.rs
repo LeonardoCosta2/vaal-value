@@ -1535,9 +1535,56 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
     true
 }
 
-fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, generation: u64, auto_search: bool) {
+fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item, generation: u64, auto_search: bool) {
         if run_unique_chooser(state.clone(), settings.clone(), item.clone(), generation) {
             return;
+        }
+        // Anointment liquid cost: fresh cache applies at once,
+        // stale cache refreshes in background and updates the
+        // Allocates checkbox only if the user has not edited
+        // filters or searched yet. Ctrl+D never waits on it.
+        {
+            let ids = vaal_core::anointment::price_liquid_ids(&item);
+            if !ids.is_empty() {
+                let cached = trade::cached_liquid_prices(&settings.league);
+                if let Some(prices) = &cached {
+                    vaal_core::anointment::apply_anointment_defaults(
+                        &mut item, Some(prices));
+                }
+                let complete = cached.as_ref().map(|p|
+                    ids.iter().all(|id| p.contains_key(id))).unwrap_or(false);
+                if !complete {
+                    let snapshot: Vec<(bool, Option<u64>, Option<u64>)> =
+                        item.modifiers.iter().map(|m| (m.enabled,
+                            m.min.map(f64::to_bits),
+                            m.max.map(f64::to_bits))).collect();
+                    let st = state.clone();
+                    let league = settings.league.clone();
+                    let rate = settings.divine_rate_exalted;
+                    std::thread::spawn(move || {
+                        let prices = trade::fetch_liquid_prices(
+                            &league, &ids, rate);
+                        if prices.is_empty() { return; }
+                        let mut s = lock_state(&st);
+                        if s.generation != generation || s.search_attempted {
+                            return;
+                        }
+                        if let Some(current) = s.item.clone() {
+                            let now: Vec<(bool, Option<u64>, Option<u64>)> =
+                                current.modifiers.iter().map(|m| (m.enabled,
+                                    m.min.map(f64::to_bits),
+                                    m.max.map(f64::to_bits))).collect();
+                            if now != snapshot { return; }
+                            let mut updated = (*current).clone();
+                            vaal_core::anointment::apply_anointment_defaults(
+                                &mut updated, Some(&prices));
+                            s.item = Some(Arc::new(updated));
+                            drop(s);
+                            wake_ui();
+                        }
+                    });
+                }
+            }
         }
         // 7-day trend in parallel, never blocking the live search.
         {
