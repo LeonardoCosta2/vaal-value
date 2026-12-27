@@ -814,6 +814,12 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // In the worker, never blocking the hotkey dispatch:
             // cursor and panel state at the press, then copy.
             capture_ctrl_d_cursor();
+            // Switching items with the overlay already open:
+            // clicking overlay controls made us foreground, so
+            // hand foreground back to PoE2 first or the
+            // synthetic Ctrl+C lands on our own window and the
+            // clipboard never changes (Leonardo 2026-12-27).
+            #[cfg(windows)] return_foreground_to_poe();
             let copied = copy_hovered_item();
             // Only now take foreground: copy needed PoE2 in front.
             #[cfg(windows)] win32_show("ctrl+d after copy", OVERLAY_SIZE, true);
@@ -9029,6 +9035,42 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
     }
 }
 
+/// Hand foreground back to PoE2 before the clipboard copy
+/// when our own overlay holds it. Switching items with the
+/// overlay already open (Leonardo 2026-12-27): clicking
+/// overlay controls activated our window, the gate ignored
+/// Ctrl+D entirely, and even past the gate the synthetic
+/// Ctrl+C would land on us instead of the hovered item.
+/// We own the foreground window in that case, so Windows
+/// lets us give it away; poll briefly in the worker (never
+/// the hook) until the game really is foreground, capped,
+/// so the copy that follows reaches the game. No-op when
+/// PoE2 already has foreground, the normal first Ctrl+D.
+#[cfg(windows)]
+fn return_foreground_to_poe() {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+        fn BringWindowToTop(hwnd: *mut c_void) -> i32;
+    }
+    let poe = LAST_POE_HWND.load(Ordering::SeqCst) as *mut c_void;
+    let ours = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if poe.is_null() || ours.is_null() { return; }
+    if GetForegroundWindow() != ours { return; }
+    let ok = SetForegroundWindow(poe);
+    BringWindowToTop(poe);
+    let mut waited_ms = 0;
+    while GetForegroundWindow() != poe && waited_ms < 200 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        waited_ms += 10;
+    }
+    log(&format!("foreground returned to PoE before copy: set={ok} waited_ms={waited_ms} poe_foreground={}",
+        GetForegroundWindow() == poe));
+}
+
 #[cfg(windows)]
 static CTRL_HELD_HOOK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -9667,8 +9709,24 @@ unsafe extern "system" fn keyboard_hook_proc(
             std::sync::atomic::Ordering::SeqCst);
     }
     let (process, title, pid) = foreground_snapshot();
-    let allowed = hotkeys::is_allowed_foreground(
-        &action, process.as_deref(), title.as_deref(), pid, std::process::id());
+    // Overlay open on screen (not Settings): clicking its
+    // controls made us the foreground app, and Ctrl+D over
+    // another item must still switch items without closing
+    // first (Leonardo 2026-12-27, log ignored x4 with
+    // foreground=Vaal Value.exe). The off-screen clear-frame
+    // park never counts as open.
+    let overlay_open = {
+        #[link(name = "user32")]
+        extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
+        let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst)
+            as *mut c_void;
+        !SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+            && !hwnd.is_null() && IsWindowVisible(hwnd) != 0
+            && win32_window_on_screen(hwnd)
+    };
+    let allowed = hotkeys::is_allowed_foreground_overlay(
+        &action, process.as_deref(), title.as_deref(), pid,
+        std::process::id(), overlay_open);
     let foreground = format!("{} ({})",
         process.as_deref().map(|p| p.rsplit(['\\','/']).next().unwrap_or(p)).unwrap_or("unknown"),
         title.as_deref().unwrap_or("no title"));

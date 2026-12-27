@@ -244,9 +244,34 @@ pub fn classify_foreground(process_name: Option<&str>, title: Option<&str>,
 pub fn is_allowed_foreground(action: &Action, process_name: Option<&str>,
                              title: Option<&str>, pid: Option<u32>,
                              own_pid: u32) -> bool {
+    is_allowed_foreground_overlay(action, process_name, title, pid,
+        own_pid, false)
+}
+
+/// Same gate, plus the price check overlay itself being open.
+/// Clicking overlay controls (checkbox, Search hover area, Min
+/// box) activates our window, so Vaal Value becomes the
+/// foreground app while the item panel is up. Leonardo then
+/// hovers another item in game and presses Ctrl+D to switch
+/// items without closing first: his 2026-12-27 log shows that
+/// press ignored four times with foreground=Vaal Value.exe,
+/// and only working after a click outside closed the overlay
+/// and gave the game foreground back. With the overlay open
+/// (never Settings, where Ctrl+D must stay a text key), price
+/// check, expedition and wiki therefore also fire from our own
+/// foreground; the app hands foreground back to PoE2 before
+/// the clipboard copy so the synthetic Ctrl+C reaches the
+/// hovered item. Chat commands stay PoE2 only.
+pub fn is_allowed_foreground_overlay(action: &Action,
+                             process_name: Option<&str>,
+                             title: Option<&str>, pid: Option<u32>,
+                             own_pid: u32, overlay_open: bool) -> bool {
     match classify_foreground(process_name, title, pid, own_pid) {
         Foreground::Poe2 => true,
-        Foreground::OwnApp => matches!(action, Action::PinToggle | Action::Menu),
+        Foreground::OwnApp => matches!(action,
+            Action::PinToggle | Action::Menu)
+            || (overlay_open && matches!(action,
+                Action::PriceCheck | Action::Expedition | Action::Wiki)),
         Foreground::Other => false,
     }
 }
@@ -428,5 +453,27 @@ mod tests {
         // Process query failed but exact game title present: allowed.
         assert!(is_allowed_foreground(&Action::PriceCheck, None,
             Some("Path of Exile 2"), Some(100), own));
+        // Overlay open and focused after clicking its controls:
+        // Ctrl+D switches to the newly hovered item without
+        // closing first (Leonardo 2026-12-27, log ignored x4).
+        for action in [Action::PriceCheck, Action::Expedition,
+                       Action::Wiki] {
+            assert!(is_allowed_foreground_overlay(&action,
+                Some("Vaal Value.exe"), Some("Vaal Value"),
+                Some(own), own, true), "{action:?}");
+            // Settings open (overlay_open false) stays strict.
+            assert!(!is_allowed_foreground_overlay(&action,
+                Some("Vaal Value.exe"), Some("Vaal Value"),
+                Some(own), own, false), "{action:?}");
+        }
+        // Chat commands never fire from our own foreground.
+        assert!(!is_allowed_foreground_overlay(
+            &Action::ChatCommand("/hideout".into()),
+            Some("Vaal Value.exe"), Some("Vaal Value"),
+            Some(own), own, true));
+        // Overlay open never rescues another app's foreground.
+        assert!(!is_allowed_foreground_overlay(&Action::PriceCheck,
+            Some("chrome.exe"), Some("Path of Exile 2 trade"),
+            Some(200), own, true));
     }
 }
