@@ -564,6 +564,27 @@ pub const QUICK_FOOTER_H: f32 = 68.0;
 /// conversion and seller meta keep clear breathing room
 /// instead of sitting on the border (Leonardo screenshot).
 pub const QUICK_FOOTER_SECOND_LINE_FROM_BOTTOM: f32 = 15.0;
+/// Light breathing room between quick sections only
+/// (Leonardo 2026-12-27 screenshot): Enchant block sits
+/// glued to Prefix mods and the compact panel leaves empty
+/// space below. A small gap separates sections without
+/// returning to the old spaced rows. Enchant or Implicit
+/// into explicit mods gets the larger step.
+pub const QUICK_SECTION_GAP: f32 = 6.0;
+pub const QUICK_ENCHANT_TO_MODS_GAP: f32 = 8.0;
+pub fn quick_section_gap(previous: &str, current: &str) -> f32 {
+    if previous.is_empty() || previous == current { return 0.0; }
+    if matches!(previous, "Enchant" | "Implicit")
+        && !matches!(current, "Enchant" | "Implicit") {
+        return QUICK_ENCHANT_TO_MODS_GAP;
+    }
+    QUICK_SECTION_GAP
+}
+/// Conversion center below the price center in the quick
+/// footer: glued under the item value with a small breath,
+/// never detached near the bottom edge (Leonardo
+/// 2026-12-27). Seller meta keeps its own second line.
+pub const QUICK_FOOTER_CONVERSION_BELOW_PRICE: f32 = 19.0;
 pub const QUICK_RED: Rgb = (0xff, 0x52, 0x52);
 pub const QUICK_RED_PANEL: Rgb = (0xc8, 0x28, 0x3c);
 pub const QUICK_GREEN: Rgb = (0x4a, 0xde, 0x80);
@@ -988,6 +1009,20 @@ mod tests {
         let few_h = quick_panel_height(staff_cat,
             3.0 * QUICK_MOD_ROW_H);
         assert!(few_h < staff_h - 100.0);
+        // Section spacing stays light and compact.
+        assert_eq!(quick_section_gap("Enchant", "Enchant"), 0.0);
+        assert_eq!(quick_section_gap("Enchant", "Prefix"),
+            QUICK_ENCHANT_TO_MODS_GAP);
+        assert_eq!(quick_section_gap("Implicit", "Enchant"),
+            QUICK_SECTION_GAP);
+        assert_eq!(quick_section_gap("Prefix", "Suffix"),
+            QUICK_SECTION_GAP);
+        assert!(QUICK_ENCHANT_TO_MODS_GAP <= 8.0);
+        // Conversion glued under the price, clear of the
+        // detached second line near the footer bottom.
+        assert_eq!(QUICK_FOOTER_CONVERSION_BELOW_PRICE, 19.0);
+        assert!(24.0 + QUICK_FOOTER_CONVERSION_BELOW_PRICE
+            < QUICK_FOOTER_H - QUICK_FOOTER_SECOND_LINE_FROM_BOTTOM);
     }
     #[test] fn quick_view_eye_hover_is_white() {
         // Leonardo 2026-12-27: hover only highlights the eye

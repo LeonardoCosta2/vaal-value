@@ -7,7 +7,7 @@
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use vaal_core::parser::{clipboard_verdict, parse_item, ClipboardVerdict, Item, Origin};
-use vaal_core::pricing::{conversion_text, currency_label, estimate_comparable, format_amount, listing_conversion, Estimate, Listing};
+use vaal_core::pricing::{conversion_text, currency_label, currency_name, estimate_comparable, format_amount, listing_conversion, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action, HotkeyStatus};
@@ -3045,7 +3045,7 @@ impl App {
                   true, d::CURRENCY_PRICE_NAME_SIZE);
     }
     /// Suggested price only: currency image plus number, never
-    /// the currency name written out (Leonardo: no "Chaos Orb"
+    /// the currency name written out (Leonardo: no Chaos
     /// before the number, the image says it).
     fn money_suggested(&self, ui: &mut egui::Ui, amount: f64, currency: &str) {
         money_row(ui, self.currency_tex(currency), amount, currency,
@@ -3657,8 +3657,11 @@ impl App {
                 for l in state.listings.iter() {
                     if !curs.contains(&l.currency) { curs.push(l.currency.clone()); }
                 }
+                let curs_label = curs.iter()
+                    .map(|c| currency_name(c)).collect::<Vec<_>>()
+                    .join(" / ");
                 ui.label(mixed_number_job(&format!("{} matched · {}",
-                    trade::matched_count_label(state.search_total), curs.join(" / ")),
+                    trade::matched_count_label(state.search_total), curs_label),
                     inter(d::CURRENCY_MATCHED_SIZE), col(d::TRADE_LINK_COLOR),
                     d::CURRENCY_MATCHED_SIZE * d::LETTER_SPACING_EM));
                 ui.add_space(10.0);
@@ -5617,15 +5620,50 @@ impl App {
         let content_height = if gear {
             let lines = compare.listing.item.quick_mod_lines();
             let center_w = d::QUICK_WIDTH - d::QUICK_SIDE_COL * 2.0;
-            let q_rows_h: f32 = lines.iter().map(|line| {
+            // Measure the same galleys the renderer paints,
+            // with the same shrink steps and section gaps.
+            // The old character estimate overcounted long
+            // Enchant lines as wrapped and counted a skill
+            // icon before its art existed, leaving empty
+            // space below the mods (Leonardo 2026-12-27).
+            let mut q_rows_h = if lines.is_empty() { 24.0 } else { 0.0 };
+            let mut previous_section = "";
+            for line in &lines {
+                let section = line.section_label();
+                q_rows_h += d::quick_section_gap(
+                    previous_section, section);
+                previous_section = section;
                 let formatted = vaal_core::pricing::format_mod_ranges(
                     &line.text, &line.ranges);
-                d::quick_mod_row_height(&formatted, center_w)
-            }).sum();
-            let cat_h = 19.0 + 19.0
-                + if compare.listing.item.requirements.is_empty() { 0.0 } else { 17.0 }
-                + if compare.listing.item.grants.is_empty() { 0.0 }
-                  else { d::QUICK_SKILL_ICON + 4.0 }
+                let style = d::quick_mod_style(line.origin.as_deref());
+                let mut scale = 1.0f32;
+                let galley = ctx.fonts(|fonts| loop {
+                    let job = quick_mod_job_sized(&formatted,
+                        col(style.text), center_w, scale);
+                    let g = fonts.layout_job(job);
+                    if g.size().x <= center_w || scale <= 0.76 {
+                        break g;
+                    }
+                    scale -= 0.06;
+                });
+                q_rows_h += (galley.size().y + 2.0)
+                    .max(d::QUICK_MOD_ROW_H);
+            }
+            let li = &compare.listing.item;
+            let has_sub = li.properties.iter().any(|p|
+                    p.to_lowercase().starts_with("quality"))
+                || li.sockets.max(li.socketed.len() as u32) > 0
+                || li.total_info_line(&compare.item.item_class).is_some();
+            let has_skill_icon = li.grants.first().map(|grant| {
+                let skill_name = skills::granted_skill_name_from_line(grant)
+                    .unwrap_or_else(|| grant.clone());
+                self.socketable_icons.contains_key(&skill_name)
+            }).unwrap_or(false);
+            let cat_h = 19.0
+                + if has_sub { 19.0 } else { 0.0 }
+                + if li.requirements.is_empty() { 0.0 } else { 17.0 }
+                + if has_skill_icon { d::QUICK_SKILL_ICON + 4.0 }
+                  else { 0.0 }
                 + 30.0;
             // Real content height, dynamic panel: few
             // mods make a short panel, many mods fill to
@@ -8222,7 +8260,15 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 inter(13.0), col(d::TOP_TEXT));
         }
         let mut last_label = String::new();
+        let mut previous_section = "";
         for (idx, line) in lines.iter().enumerate() {
+            // Light section breathing only: Enchant block
+            // separates from Prefix mods, Prefix from
+            // Suffix, rows inside a section stay compact.
+            let section = line.section_label();
+            let gap = d::quick_section_gap(previous_section, section);
+            if gap > 0.0 { ui.add_space(gap); }
+            previous_section = section;
             let formatted = vaal_core::pricing::format_mod_ranges(
                 &line.text, &line.ranges);
             let center_w = (w - d::QUICK_SIDE_COL * 2.0).max(160.0);
@@ -8277,11 +8323,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                                 panel.0, panel.1, panel.2, 150)));
                 }
             }
-            let label = match line.origin.as_deref() {
-                Some("Implicit") => "Implicit",
-                Some("Enchant") => "Enchant",
-                _ => line.affix.as_deref().unwrap_or(""),
-            }.to_string();
+            let label = line.section_label().to_string();
             if !label.is_empty() && label != last_label {
                 // Side label fits its own column, measured,
                 // never under the centered mod text.
@@ -8441,8 +8483,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         // to the price right edge.
         let price_right = rect.right() - 178.0;
         let amount = format_amount(listing.amount);
-        let cur_name = currency_label(&listing.currency)
-            .unwrap_or_else(|| listing.currency.clone());
+        let cur_name = currency_name(&listing.currency);
         let price_text = format!("{amount} {cur_name}");
         let price_font = 20.0f32;
         let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
@@ -8458,11 +8499,17 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         paint_galley_centered_y(ui, price_left, line_y,
             galley, col((0xf0, 0xce, 0x72)));
         if let Some(conv) = conversion {
+            // Glued under the item value with a small
+            // breath, aligned to the price right edge.
+            // Seller meta alone keeps the lower second
+            // line, conversion never detaches to it.
+            let conversion_y = line_y
+                + d::QUICK_FOOTER_CONVERSION_BELOW_PRICE;
             let galley = ui.painter().layout_no_wrap(conv.clone(),
                 conversion_font(d::CONVERSION_FONT_SIZE),
                 col(d::CONVERSION_COLOR));
             paint_galley_centered_y(ui,
-                price_right - galley.size().x, second_line_y,
+                price_right - galley.size().x, conversion_y,
                 galley, col(d::CONVERSION_COLOR));
         }
         let btn = egui::Rect::from_min_size(
@@ -12611,6 +12658,10 @@ mod embedded_icon_tests {
         assert!(panel.contains("let line_y = rect.top() + 24.0;"));
         assert!(panel.contains("egui::vec2(price_font, price_font)"));
         assert!(panel.contains("paint_galley_centered_y(ui, price_left, line_y"));
+        assert!(panel.contains("QUICK_FOOTER_CONVERSION_BELOW_PRICE"));
+        assert!(panel.contains("quick_section_gap(previous_section, section)"));
+        assert!(src.contains("Measure the same galleys the renderer paints"));
+        assert!(src.contains("let cur_name = currency_name(&listing.currency);"));
         assert!(panel.contains("tier_galleys(ui, t, 12.0"));
         assert!(panel.contains("paint_tier_galleys(ui,"));
         assert!(src.contains("d::quick_top_limit(b.top(), b.height())"));

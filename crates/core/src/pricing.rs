@@ -63,6 +63,18 @@ pub struct QuickModLine {
     pub tier: Option<u8>,
     pub ranges: Vec<(f64, f64)>,
 }
+impl QuickModLine {
+    /// Section shown at the left of the quick view. The
+    /// renderer and the dynamic height estimate share this
+    /// exact label so section spacing can never drift.
+    pub fn section_label(&self) -> &str {
+        match self.origin.as_deref() {
+            Some("Implicit") => "Implicit",
+            Some("Enchant") => "Enchant",
+            _ => self.affix.as_deref().unwrap_or(""),
+        }
+    }
+}
 /// Insert roll ranges right after each number, no space inside
 /// the parentheses: +78(65-79), 7.35(7-7.9)%.
 pub fn format_mod_ranges(text: &str, ranges: &[(f64, f64)]) -> String {
@@ -1501,6 +1513,12 @@ mod compare_tests {
 /// a chaos rate is known, else Exalted with decimals.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayPrice { pub amount: f64, pub currency: String }
+/// Denomination written beside a price, conversion, list
+/// row, Suggested value or currency summary. Leonardo
+/// 2026-12-27: never write Orb here, only Exalted, Chaos,
+/// Divine and the same short form for every other currency.
+/// This is not the official item name: a currency item in
+/// the overlay and a Verisium reward keep their real names.
 pub fn currency_name(id: &str) -> String {
     if let Some(tier) = id.strip_prefix("waystone") {
         if !tier.is_empty() && tier.chars().all(|c| c.is_ascii_digit()) {
@@ -1508,18 +1526,43 @@ pub fn currency_name(id: &str) -> String {
         }
     }
     match id {
-        "divine" => "Divine Orb".into(), "exalted" => "Exalted Orb".into(),
-        "chaos" => "Chaos Orb".into(), "mirror" => "Mirror of Kalandra".into(),
-        "annul" => "Orb of Annulment".into(), "regal" => "Regal Orb".into(),
-        "alch" => "Orb of Alchemy".into(), "vaal" => "Vaal Orb".into(),
-        "gcp" => "Gemcutter's Prism".into(), "jewellers" => "Jeweller's Orb".into(),
-        "fusing" => "Orb of Fusing".into(), "chance" => "Orb of Chance".into(),
-        "transmutation" => "Orb of Transmutation".into(),
-        "augmentation" => "Orb of Augmentation".into(),
-        "alteration" => "Orb of Alteration".into(),
-        other => other.split(['-','_']).map(|w| {
-            let mut c=w.chars(); match c.next(){Some(f)=>f.to_uppercase().collect::<String>()+c.as_str(),None=>String::new()}
-        }).collect::<Vec<_>>().join(" "),
+        "divine" => "Divine".into(), "exalted" => "Exalted".into(),
+        "chaos" => "Chaos".into(), "mirror" => "Mirror of Kalandra".into(),
+        "annul" => "Annulment".into(), "regal" => "Regal".into(),
+        "alch" => "Alchemy".into(), "vaal" => "Vaal".into(),
+        "gcp" => "Gemcutter's Prism".into(), "jewellers" => "Jeweller's".into(),
+        "fusing" => "Fusing".into(), "chance" => "Chance".into(),
+        "transmutation" => "Transmutation".into(),
+        "augmentation" => "Augmentation".into(),
+        "alteration" => "Alteration".into(),
+        other => {
+            // Generic trade ids keep their tier words and
+            // drop only the Orb wording: greater-exalted-orb
+            // reads Greater Exalted, orb-of-annulment reads
+            // Annulment, greater-orb-of-augmentation reads
+            // Greater Augmentation.
+            let words: Vec<&str> = other.split(['-','_'])
+                .filter(|w| !w.is_empty()).collect();
+            let mut kept: Vec<&str> = Vec::new();
+            for (i, w) in words.iter().enumerate() {
+                if w.eq_ignore_ascii_case("orb")
+                    || w.eq_ignore_ascii_case("orbs") { continue; }
+                if w.eq_ignore_ascii_case("of")
+                    && i > 0 && words[i - 1].eq_ignore_ascii_case("orb") {
+                    continue;
+                }
+                kept.push(w);
+            }
+            if kept.is_empty() { kept = words; }
+            kept.iter().map(|w| {
+                let mut c = w.chars();
+                match c.next() {
+                    Some(f) => f.to_uppercase().collect::<String>()
+                        + c.as_str(),
+                    None => String::new(),
+                }
+            }).collect::<Vec<_>>().join(" ")
+        }
     }
 }
 /// Name is mandatory for every currency except Divine (Leonardo rule).
@@ -1585,7 +1628,7 @@ mod currency_tests {
         assert_eq!(display_price(1.5,292.0,23.5).currency,"exalted");
     }
     #[test] fn listing_conversion_parentheses() {
-        // 2 Divine at 24.5 chaos/divine reads (49 Chaos Orb).
+        // 2 Divine at 24.5 chaos/divine reads (49 Chaos).
         assert_eq!(listing_conversion(2.0, "divine", 2.0, 314.0, 24.5),
                    Some((49.0, "chaos")));
         // 10 Chaos reads in Exalted: 10 * 314 / 24.5.
@@ -1685,11 +1728,37 @@ mod currency_tests {
             l.origin.as_deref() == Some("Fractured")));
     }
     #[test] fn naming_rule() {
+        // Leonardo 2026-12-27: denomination, conversion,
+        // price list, Suggested and currency summary never
+        // write Orb. Official currency item names elsewhere
+        // are untouched by this display rule.
         assert_eq!(currency_label("divine"),None);
-        assert_eq!(currency_label("chaos").as_deref(),Some("Chaos Orb"));
-        assert_eq!(currency_label("exalted").as_deref(),Some("Exalted Orb"));
+        assert_eq!(currency_name("divine"),"Divine");
+        assert_eq!(currency_label("chaos").as_deref(),Some("Chaos"));
+        assert_eq!(currency_label("exalted").as_deref(),Some("Exalted"));
         assert_eq!(currency_label("mirror").as_deref(),Some("Mirror of Kalandra"));
-        assert_eq!(currency_name("perfect-jewellers-orb"),"Perfect Jewellers Orb");
+        assert_eq!(currency_name("perfect-jewellers-orb"),"Perfect Jewellers");
+        for id in ["divine", "exalted", "chaos", "annul", "regal",
+                   "alch", "vaal", "jewellers", "fusing", "chance",
+                   "transmutation", "augmentation", "alteration",
+                   "greater-exalted-orb", "perfect-chaos-orb",
+                   "greater-regal-orb", "orb-of-annulment",
+                   "greater-orb-of-augmentation",
+                   "perfect-orb-of-transmutation", "artificers-orb"] {
+            let name = currency_name(id);
+            assert!(!name.split_whitespace().any(|w|
+                w.eq_ignore_ascii_case("orb")),
+                "{id} denomination still writes Orb: {name}");
+            if let Some(label) = currency_label(id) {
+                assert!(!label.split_whitespace().any(|w|
+                    w.eq_ignore_ascii_case("orb")),
+                    "{id} label still writes Orb: {label}");
+            }
+        }
+        assert_eq!(currency_name("greater-exalted-orb"),"Greater Exalted");
+        assert_eq!(currency_name("orb-of-annulment"),"Annulment");
+        assert_eq!(currency_name("greater-orb-of-augmentation"),
+            "Greater Augmentation");
     }
 }
 
