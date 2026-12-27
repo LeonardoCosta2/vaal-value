@@ -132,6 +132,18 @@ pub struct WaystoneStat {
     #[serde(default)] pub max: Option<f64>,
 }
 
+/// Filter selection saved per tab, so switching Pseudo
+/// and Base item never destroys the other tab marking.
+#[derive(Debug, Clone, Default)]
+pub struct SelectionSnapshot {
+    pub modifiers: Vec<Modifier>,
+    pub property_filters: Vec<PropertyFilter>,
+    pub pseudo: Vec<(bool, Option<f64>)>,
+    pub grants_skill_enabled: bool,
+    pub socket_filter_min: Option<Option<u32>>,
+    pub base_empty_side: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub name: String,
@@ -247,6 +259,8 @@ pub struct Item {
     /// Empty side chosen in Base item: "prefix", "suffix" or
     /// "any". Preselected to the side actually missing.
     #[serde(default)] pub base_empty_side: Option<String>,
+    #[serde(skip)] pub pseudo_selection: Option<SelectionSnapshot>,
+    #[serde(skip)] pub base_selection: Option<SelectionSnapshot>,
     #[serde(default)] pub waystone_tier: Option<u32>,
     /// EE2 waystone pseudo rows, checked by default with
     /// min = value; explicit waystone mods start unchecked.
@@ -274,7 +288,7 @@ impl Default for Item {
         pseudo_intelligence_enabled: false, pseudo_intelligence_min: None,
         socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_origin: None, grants_skill_enabled: false,
-        base_item_enabled: false, base_empty_side: None, waystone_tier: None, waystone_stats: Vec::new(),
+        base_item_enabled: false, base_empty_side: None, pseudo_selection: None, base_selection: None, waystone_tier: None, waystone_stats: Vec::new(),
         modifiers: Vec::new(), properties: Vec::new(), property_filters: Vec::new(),
         raw_text: String::new() } }
 }
@@ -530,16 +544,26 @@ fn parse_brace_header(line: &str, group: u32) -> Option<BraceHeader> {
         origins.push(Origin::Rune);
     }
     if lower.contains("unique") { origins.push(Origin::Unique); }
+    // Side is identity beside the special origin: a
+    // Fractured Suffix or Essence Suffix still occupies a
+    // suffix, which Base item empty counts need exact.
+    if lower.contains("implicit") {
+        if !origins.contains(&Origin::Implicit) {
+            origins.push(Origin::Implicit);
+        }
+    } else if lower.contains("prefix") {
+        origins.push(Origin::Prefix);
+    } else if lower.contains("suffix") {
+        origins.push(Origin::Suffix);
+    }
     if origins.is_empty() {
         // Breach ring mods arrive as { Breach Prefix Modifier } /
         // { Breach Suffix Modifier } / { Breach Implicit Modifier }:
         // they are ordinary searchable prefix/suffix/implicit rolls
         // on the exact Mnemonic/Breach base, never Unknown/New.
-        origins.push(if lower.contains("implicit") { Origin::Implicit }
-            else if lower.contains("prefix") { Origin::Prefix }
-            else if lower.contains("suffix") { Origin::Suffix }
-            else if lower.contains("corrupted") { Origin::Corrupted }
-            else { Origin::Unknown });
+        origins.push(if lower.contains("corrupted") {
+            Origin::Corrupted
+        } else { Origin::Unknown });
     }
     let affix = inner.split('"').nth(1).map(|s| s.to_string());
     let tier = inner.split("Tier:").nth(1)
@@ -2395,10 +2419,10 @@ mod tests {
     #[test] fn woe_beads_essence_fractured_and_desecrated_fractured() {
         let t = "Item Class: Amulets\nRarity: Rare\nWoe Beads\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Fractured Crafted Prefix Modifier }\n+20% to Maximum Quality\n{ Desecrated Fractured Suffix Modifier (Tier: 1) }\n+40(36-40)% to Fire Resistance";
         let it = parse_item(t);
-        assert_eq!(it.modifiers[0].all_origins(), vec![Origin::Breach]);
+        assert_eq!(it.modifiers[0].all_origins(), vec![Origin::Breach, Origin::Prefix]);
         assert_eq!(it.modifiers[0].essence.as_deref(), Some("Essence of the Breach"));
         // Two fractured sources only come from one reforge batch.
-        assert_eq!(it.modifiers[1].all_origins(), vec![Origin::Desecrated, Origin::Forgemark]);
+        assert_eq!(it.modifiers[1].all_origins(), vec![Origin::Desecrated, Origin::Forgemark, Origin::Suffix]);
     }
     #[test] fn fractured_source_orb_breach_forgemark_bloodmark() {
         // Leonardo: identify whether fractured came from
@@ -2562,7 +2586,7 @@ mod tests {
             let it = parse_item(&t);
             assert_eq!(it.base, "Gold Amulet");
             let m = it.modifiers.iter().find(|m| m.name.contains("Spell Skills")).unwrap();
-            assert_eq!(m.all_origins(), vec![Origin::Desecrated, Origin::Fractured], "{header}");
+            assert_eq!(m.all_origins(), vec![Origin::Desecrated, Origin::Fractured, Origin::Prefix], "{header}");
             assert!(m.has_origin(&Origin::Desecrated) && m.has_origin(&Origin::Fractured));
             assert!(!m.enabled, "fractured default off even when desecrated");
         }

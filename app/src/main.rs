@@ -4528,33 +4528,33 @@ impl App {
                     state.unmapped.len()), d::ORIGIN_SIZE, col(d::ORIGIN_COLOR)));
                 ui.add_space(d::PANEL_HEAD_MARGIN_BOTTOM);
             }
-            // Base item marking (Leonardo): search crafting
-            // bases, never rare listings. Normal target is base
-            // name + item level only; magic target adds the
-            // checked one prefix and/or one suffix. The label
-            // shows the target rarity the search will use, so a
-            // rare item reads normal/magic base, never rare.
-            // Uniques and currency search exact identity already.
+            // Base item tab only with craft value or a
+            // strong core (Leonardo 2026-12-27). Finished
+            // quality 20 hides it unless fractured, extra
+            // sockets or exceptional quality. If Base item
+            // is already active the tabs stay, so Pseudo is
+            // always one click back.
             if matches!(item_edit.rarity.as_str(), "Normal" | "Magic" | "Rare")
-                && trade::base_item_applies(&item_edit) {
+                && (trade::base_item_tab_applies(&item_edit)
+                    || item_edit.base_item_enabled) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(10.0, 0.0);
-                    // Segmented tabs (Leonardo chose segmented):
-                    // Pseudo is the default search, Base item is
-                    // its own segment. One dark track, equal
-                    // segments, selected soft gold with dark text.
+                    // Chips juntos, segmented track. Selected
+                    // is purple translucent with white text,
+                    // no purple border under the name
+                    // (Leonardo 2026-12-27).
                     let (track, _) = ui.allocate_exact_size(
                         egui::vec2(220.0, 34.0), egui::Sense::hover());
-                    // No full-width hr under the tabs above the
-                    // Grants Skill row (Leonardo 2026-12-26):
-                    // only the selected tab underline remains.
+                    ui.painter().rect_filled(track, 6.0, col(d::FIELD_BG));
+                    ui.painter().rect_stroke(track, 6.0,
+                        egui::Stroke::new(1.0_f32, col(d::PANEL_BORDER)));
                     for (i, (label, base_tab)) in [("Pseudo", false),
                         ("Base item", true)].into_iter().enumerate() {
                         let selected = item_edit.base_item_enabled == base_tab;
                         let rect = egui::Rect::from_min_size(
-                            egui::pos2(track.min.x + 6.0 + i as f32 * 96.0,
-                                track.min.y),
-                            egui::vec2(84.0, 34.0));
+                            egui::pos2(track.min.x + 3.0 + i as f32 * 107.0,
+                                track.min.y + 3.0),
+                            egui::vec2(107.0, 28.0));
                         let resp = ui.interact(rect,
                             ui.id().with(("pseudo-base-segment", label)),
                             egui::Sense::click());
@@ -4562,10 +4562,13 @@ impl App {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         if selected {
-                            ui.painter().line_segment(
-                                [egui::pos2(rect.min.x, rect.max.y - 1.0),
-                                 egui::pos2(rect.max.x, rect.max.y - 1.0)],
-                                egui::Stroke::new(2.0_f32, col(d::SELECTION_PURPLE)));
+                            let purple = col(d::SELECTION_PURPLE);
+                            ui.painter().rect_filled(rect, 4.0,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    purple.r(), purple.g(), purple.b(), 41));
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, 4.0,
+                                egui::Color32::from_rgb(0x26, 0x32, 0x44));
                         }
                         ui.painter().text(rect.center(),
                             egui::Align2::CENTER_CENTER, label,
@@ -4573,11 +4576,8 @@ impl App {
                             if selected { egui::Color32::WHITE }
                             else { col(d::TOP_TEXT) });
                         if resp.clicked() && !selected {
-                            if base_tab {
-                                trade::activate_base_item(&mut item_edit);
-                            } else {
-                                item_edit.base_item_enabled = false;
-                            }
+                            trade::switch_base_item(
+                                &mut item_edit, base_tab);
                             dirty = true;
                         }
                     }
@@ -4713,7 +4713,7 @@ impl App {
             // Leonardo 2026-12-26, EE2 matched 205 explicit
             // against our pseudo matched 3).
             let is_unique = item_edit.rarity == "Unique";
-            let pseudo = if is_unique { None } else {
+            let pseudo = if is_unique || item_edit.base_item_enabled { None } else {
                 vaal_core::stats::pseudo_resistance_for(&item_edit.modifiers, &item_edit.item_class)
             };
             if let Some((total_res, default_min)) = pseudo {
@@ -4732,7 +4732,7 @@ impl App {
             }
             // EE2 pseudo total maximum Mana row (Pain Hold:
             // implicit +23 and prefix +149 = 172, min 154).
-            let pseudo_mana = if is_unique { None } else {
+            let pseudo_mana = if is_unique || item_edit.base_item_enabled { None } else {
                 vaal_core::stats::pseudo_mana(&item_edit.modifiers)
             };
             if let Some((total_mana, default_min)) = pseudo_mana {
@@ -4751,7 +4751,7 @@ impl App {
             }
             // EE2 pseudo total increased maximum Energy Shield
             // row (Woe Beads prefix 29% tier 4, min 27).
-            let pseudo_es = if is_unique { None } else {
+            let pseudo_es = if is_unique || item_edit.base_item_enabled { None } else {
                 vaal_core::stats::pseudo_es(&item_edit.modifiers)
             };
             if let Some((total_es, default_min)) = pseudo_es {
@@ -4770,7 +4770,7 @@ impl App {
             }
             // EE2 pseudo total maximum Life row (Maelstrom
             // Knot +95 prefix, pseudo 95 min 85).
-            let pseudo_life = if is_unique { None } else {
+            let pseudo_life = if is_unique || item_edit.base_item_enabled { None } else {
                 vaal_core::stats::pseudo_life(&item_edit.modifiers)
             };
             if let Some((total_life, default_min)) = pseudo_life {
@@ -4790,7 +4790,7 @@ impl App {
             // Pseudo total Chaos Resistance and Movement
             // Speed rows: starting pseudos that compete for
             // the entry cap of four checked filters.
-            let pseudo_chaos = if is_unique { None } else {
+            let pseudo_chaos = if is_unique || item_edit.base_item_enabled { None } else {
                 vaal_core::stats::pseudo_chaos_resistance(&item_edit.modifiers)
             };
             if let Some((total_chaos, default_min)) = pseudo_chaos {
@@ -4807,7 +4807,7 @@ impl App {
                 item_edit.pseudo_chaos_enabled = pm.enabled;
                 item_edit.pseudo_chaos_min = pm.min;
             }
-            let pseudo_movement = if is_unique { None } else {
+            let pseudo_movement = if is_unique || item_edit.base_item_enabled { None } else {
                 vaal_core::stats::pseudo_movement_speed(&item_edit.modifiers)
             };
             if let Some((total_move, default_min)) = pseudo_movement {
@@ -4913,45 +4913,64 @@ impl App {
                     &self.socketable_icons, &self.essence_icons,
                     &self.origin_icons, &mut first_mod_row);
             }
-            if item_edit.base_item_enabled
-                && trade::base_empty_modifier(&item_edit).is_some() {
-                // Below the modifiers (Leonardo): label on its own
-                // line, segmented selector below it.
-                ui.add_space(10.0);
-                ui.label(txt("1 Empty Modifier", 12.0, col(d::TOP_TEXT)));
-                ui.add_space(6.0);
-                let (track, _) = ui.allocate_exact_size(
-                    egui::vec2(300.0, 28.0), egui::Sense::hover());
-                ui.painter().rect_filled(track, 6.0,
-                    egui::Color32::from_rgb(0x1b, 0x22, 0x30));
-                for (i, (label, side)) in [("Any", "any"),
-                    ("Prefix", "prefix"), ("Suffix", "suffix")]
-                    .into_iter().enumerate() {
-                    let selected = item_edit.base_empty_side.as_deref() == Some(side);
-                    let rect = egui::Rect::from_min_size(
-                        egui::pos2(track.min.x + 4.0 + i as f32 * 97.0,
-                            track.min.y + 4.0),
-                        egui::vec2(97.0, 26.0));
-                    let resp = ui.interact(rect,
-                        ui.id().with(("empty-side-segment", label)),
-                        egui::Sense::click());
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if item_edit.base_item_enabled {
+                if let Some((_id, count, label, _exact)) =
+                    trade::base_empty_modifier(&item_edit) {
+                    // Below the modifiers: exact empty count
+                    // label, then chips juntos Any, Prefix
+                    // and Suffix in one segmented track.
+                    // Selected purple translucent, white
+                    // text, no purple border under the name.
+                    ui.add_space(10.0);
+                    ui.label(txt(&format!("{count} {label}"),
+                        12.0, col(d::TOP_TEXT)));
+                    ui.add_space(6.0);
+                    let avail = total - d::PANEL_PADDING_X * 2.0;
+                    let (track, _) = ui.allocate_exact_size(
+                        egui::vec2(avail, 34.0), egui::Sense::hover());
+                    ui.painter().rect_filled(track, 6.0, col(d::FIELD_BG));
+                    ui.painter().rect_stroke(track, 6.0,
+                        egui::Stroke::new(1.0_f32, col(d::PANEL_BORDER)));
+                    let segment_w = (avail - 6.0) / 3.0;
+                    for (i, (label, side)) in [("Any", "any"),
+                        ("Prefix", "prefix"), ("Suffix", "suffix")]
+                        .into_iter().enumerate() {
+                        let selected = item_edit.base_empty_side.as_deref()
+                            == Some(side);
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(track.min.x + 3.0
+                                + i as f32 * segment_w,
+                                track.min.y + 3.0),
+                            egui::vec2(segment_w, 28.0));
+                        let resp = ui.interact(rect,
+                            ui.id().with(("empty-side-segment", label)),
+                            egui::Sense::click());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(
+                                egui::CursorIcon::PointingHand);
+                        }
+                        if selected {
+                            let purple = col(d::SELECTION_PURPLE);
+                            ui.painter().rect_filled(rect, 4.0,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    purple.r(), purple.g(), purple.b(), 41));
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, 4.0,
+                                egui::Color32::from_rgb(0x26, 0x32, 0x44));
+                        }
+                        ui.painter().text(rect.center(),
+                            egui::Align2::CENTER_CENTER, label,
+                            inter_bold(11.0),
+                            if selected { egui::Color32::WHITE }
+                            else { col(d::TOP_TEXT) });
+                        if resp.clicked() && !selected {
+                            item_edit.base_empty_side = Some(side.into());
+                            dirty = true;
+                        }
                     }
-                    if selected {
-                        ui.painter().rect_filled(rect, d::BUTTON_RADIUS, SOFT_GOLD);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
-                            egui::Color32::from_rgb(0x2a, 0x35, 0x48));
-                    }
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label,
-                        inter_bold(11.0),
-                        if selected { egui::Color32::from_rgb(0x11,0x18,0x27) }
-                        else { col(d::TOP_TEXT) });
-                    if resp.clicked() && !selected {
-                        item_edit.base_empty_side = Some(side.into());
-                        dirty = true;
-                    }
+                    // Breathing room between the chip track
+                    // and the price list hr below it.
+                    ui.add_space(12.0);
                 }
             }
         }); }

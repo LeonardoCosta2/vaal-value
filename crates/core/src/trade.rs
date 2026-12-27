@@ -1384,155 +1384,389 @@ pub fn header_state_chips_apply(item: &Item) -> bool {
 }
 pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 }
 
-/// Checked explicit affixes that can exist on a magic base:
-/// at most one prefix and one suffix (Leonardo). Special-origin
-/// headers (fractured, essence, crafted, desecrated) do not carry
-/// their affix side in the copy text, so those count as one
-/// unknown-side affix and the total still caps at two. Implicit,
-/// rune, enchant and corrupted lines are not explicit affixes.
-fn base_checked_explicit(item: &Item) -> Vec<crate::parser::Modifier> {
+/// Normal rune sockets for the class. More than this is
+/// exceptional identity and filters in Base item; the
+/// ordinary count stays Any unless Leonardo types a number.
+pub fn base_normal_sockets(item_class: &str) -> u32 {
+    match item_class.trim() {
+        "Body Armours" | "Two Hand Axes" | "Two Hand Maces"
+        | "Two Hand Swords" | "Crossbows" | "Bows"
+        | "Quarterstaves" | "Warstaves" | "Staves"
+        | "Talismans" | "Traps" => 2,
+        "Helmets" | "Shields" | "Tower Shields" | "Crest Shields"
+        | "Targes" | "Gloves" | "Boots" | "One Hand Axes"
+        | "One Hand Maces" | "One Hand Swords" | "Claws"
+        | "Daggers" | "Rune Daggers" | "Foci" | "Spears"
+        | "Flails" | "Wands" | "Bucklers" | "Sceptres" => 1,
+        _ => 0,
+    }
+}
+
+/// Highest item level that still changes the mod pool.
+/// Staff and wand stop at 81, relic at 80, ordinary gear
+/// at 82. Jewels carry no useful ilvl floor in either
+/// comparable engine, so Base item sends none there.
+pub fn base_item_level_cap(item: &Item) -> Option<u32> {
+    match item.item_class.trim() {
+        "Wands" | "Staves" => Some(81),
+        "Relics" => Some(80),
+        "Jewels" | "Abyss Jewels" => None,
+        _ => Some(82),
+    }
+}
+
+fn is_explicit_affix(m: &crate::parser::Modifier) -> bool {
     use crate::parser::Origin;
-    let mut out: Vec<crate::parser::Modifier> = Vec::new();
-    let mut groups = 0usize;
-    let mut prefix_taken = false;
-    let mut suffix_taken = false;
-    for m in item.modifiers.iter().filter(|m| m.enabled) {
-        if m.all_origins().iter().any(|o| matches!(o,
-            Origin::Implicit | Origin::Rune | Origin::Enchant
-            | Origin::Corrupted | Origin::GrantsSkill | Origin::Unique)) {
-            continue;
-        }
-        // Hybrid lines under one header are one affix with
-        // several searchable stats (Accuracy + Light Radius):
-        // both lines enter, the group counts once.
-        let same_group = out.last().is_some_and(|p| p.same_modifier_group(m));
-        let is_prefix = m.has_origin(&Origin::Prefix);
-        let is_suffix = m.has_origin(&Origin::Suffix);
-        if !same_group && (groups >= 2
-            || (is_prefix && prefix_taken)
-            || (is_suffix && suffix_taken)) {
-            continue;
-        }
-        if !same_group {
-            groups += 1;
-            prefix_taken |= is_prefix;
-            suffix_taken |= is_suffix;
-        }
-        out.push(m.clone());
-    }
-    out
+    !m.all_origins().iter().any(|o| matches!(o,
+        Origin::Implicit | Origin::Rune | Origin::Enchant
+        | Origin::Corrupted | Origin::GrantsSkill | Origin::Unique))
+        && m.socketable.is_none()
 }
 
-/// Distinct affix groups among checked explicit lines.
-fn explicit_group_count(mods: &[crate::parser::Modifier]) -> usize {
-    let mut groups = 0usize;
-    let mut previous: Option<&crate::parser::Modifier> = None;
-    for m in mods {
-        if !previous.is_some_and(|p| p.same_modifier_group(m)) {
-            groups += 1;
-        }
-        previous = Some(m);
-    }
-    groups
+fn is_fractured_mod(m: &crate::parser::Modifier) -> bool {
+    use crate::parser::Origin;
+    m.all_origins().iter().any(|o| matches!(o,
+        Origin::Fractured | Origin::Forgemark | Origin::Bloodmark))
 }
 
-/// Rarity the Base item search actually targets. Base item is for
-/// finding crafting bases, never rare listings (Leonardo
-/// screenshot: rare Vile Robe with one checked prefix matched
-/// 10000 rare bodies): a normal item searches normal bases, a
-/// magic item searches magic bases, and a rare item searches
-/// magic bases when the user checked an explicit affix (one
-/// prefix and/or one suffix) or plain normal bases when nothing
-/// explicit is checked.
-/// Base item only makes sense for crafting-base gear. Waystones,
-/// tablets, currency and gems have no crafting base to find
-/// (Leonardo: waystone showed Base item), so the row and the
-/// mode disappear for them.
-/// Tablet detection robust to the singular clipboard class
-/// "Tablet" and to a missing class line: exact base identity
-/// carries the search, never a crafting base.
+pub fn base_item_is_fractured(item: &Item) -> bool {
+    item.fractured_item || item.grants_skill_origin.is_some()
+        || item.modifiers.iter().any(is_fractured_mod)
+}
+
+/// A mod a buyer pays for even below tier 2: skill level,
+/// more damage, gain extra, spirit, movement, rarity,
+/// cast or attack speed, crit and the value score core.
+/// This is the part EE2 and Guia lose on a strong rare
+/// base when they only mark tier 1 and 2.
+fn base_strong_mod(item: &Item, m: &crate::parser::Modifier) -> bool {
+    if !is_explicit_affix(m) { return false; }
+    if is_fractured_mod(m) || m.tier.map(|t| t <= 2).unwrap_or(false) {
+        return true;
+    }
+    let n = m.name.to_lowercase();
+    let keyword = (n.contains("to level of all") && n.contains("skills"))
+        || n.contains("more spell damage")
+        || n.contains("more attack damage")
+        || n.contains("more physical damage")
+        || n.contains("more elemental damage")
+        || n.contains("more chaos damage")
+        || (n.contains("gain") && n.contains("as extra"))
+        || n.contains("to spirit") || n.contains("increased spirit")
+        || n.contains("increased movement speed")
+        || n.contains("rarity of items found")
+        || n.contains("increased cast speed")
+        || n.contains("increased attack speed")
+        || n.contains("critical damage bonus")
+        || n.contains("critical hit chance");
+    keyword || crate::value::mod_score(item, m) >= 3.0
+}
+
+/// Base item only makes sense for crafting-base gear.
+/// Waystones, tablets, currency and gems have no crafting
+/// base to find, so the mode disappears for them.
 pub fn is_tablet(item: &Item) -> bool {
     item.item_class.contains("Tablet")
         || item.base.trim().ends_with(" Tablet")
 }
 pub fn base_item_applies(item: &Item) -> bool {
     !item.unidentified && !is_tablet(item)
+        && matches!(item.rarity.as_str(), "Normal" | "Magic" | "Rare")
         && !matches!(item.item_class.trim(),
-            "Waystones" | "Wombgifts" | "Flasks" | "Charms")
+            "Waystones" | "Wombgifts" | "Flasks" | "Life Flasks"
+            | "Mana Flasks" | "Charms" | "Relics" | "Coins" | "Coin")
         && !item.item_class.contains("Gems")
         && item.waystone_tier.is_none()
         && !is_currency_item(item)
 }
 
-/// EE2 "# Empty Modifier": a revealed magic base with only a
-/// suffix still has its prefix open, and that open side is
-/// value. Official data/stats ids are pseudo counters, there
-/// is no item.has_empty_modifier domain: sending it returned
-/// HTTP 400 Unsupported stat domain (Leonardo Sapphire Ring).
-/// Returns (stat id, count, label) for the Base item target.
-pub fn base_empty_modifier(item: &Item) -> Option<(&'static str, u32, &'static str)> {
-    if base_item_target_rarity(item) != Some("magic") { return None; }
-    let explicit = base_checked_explicit(item);
-    if explicit.is_empty() || explicit_group_count(&explicit) >= 2 { return None; }
-    let has_prefix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Prefix));
-    let has_suffix = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Suffix));
-    match item.base_empty_side.as_deref() {
-        Some("prefix") => return Some(("pseudo.pseudo_number_of_empty_prefix_mods", 1, "Empty Prefix")),
-        Some("suffix") => return Some(("pseudo.pseudo_number_of_empty_suffix_mods", 1, "Empty Suffix")),
-        Some("any") => return Some(("pseudo.pseudo_number_of_empty_affix_mods", 1, "Empty Modifier")),
-        _ => {}
+/// The Base item tab only appears with craft value or a
+/// strong reusable core. A finished quality 20 item hides
+/// it unless fractured, extra sockets or exceptional
+/// quality make the base itself the value. Normal items
+/// keep their exact-base default search either way; this
+/// gate is only the tab Leonardo sees.
+pub fn base_item_tab_applies(item: &Item) -> bool {
+    if !base_item_applies(item) { return false; }
+    let fractured = base_item_is_fractured(item);
+    let extra_sockets = item.sockets > base_normal_sockets(&item.item_class);
+    let exceptional_quality = item.quality.map(|q| q > 20).unwrap_or(false)
+        && item.quality_kind.is_none();
+    if item.quality == Some(20) && item.quality_kind.is_none()
+        && !fractured && !extra_sockets && !exceptional_quality {
+        return false;
     }
-    match (has_prefix, has_suffix) {
-        (false, true) => Some(("pseudo.pseudo_number_of_empty_prefix_mods", 1, "Empty Prefix")),
-        (true, false) => Some(("pseudo.pseudo_number_of_empty_suffix_mods", 1, "Empty Suffix")),
-        _ => Some(("pseudo.pseudo_number_of_empty_affix_mods", 1, "Empty Modifier")),
+    let cap = base_item_level_cap(item).unwrap_or(82);
+    let high_ilvl = item.item_level
+        .map(|il| il >= cap.saturating_sub(15)).unwrap_or(false);
+    let modifier_allowed = item.modifiers.iter().any(|m|
+        m.name.contains("Modifier allowed")
+        || m.name.contains("Modifiers allowed"));
+    let craft_value = fractured || extra_sockets || exceptional_quality
+        || high_ilvl || modifier_allowed
+        || (matches!(item.item_class.trim(), "Jewels" | "Abyss Jewels")
+            && item.rarity == "Magic");
+    let strong_core = item.modifiers.iter()
+        .any(|m| base_strong_mod(item, m));
+    craft_value || strong_core
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EmptyCounts {
+    prefix: u32,
+    suffix: u32,
+    total: u32,
+    unknown_side: u32,
+}
+
+fn base_empty_counts(item: &Item) -> Option<EmptyCounts> {
+    if !matches!(item.rarity.as_str(), "Magic" | "Rare") {
+        return None;
+    }
+    let per_side = if item.rarity == "Magic" { 1 }
+        else if matches!(item.item_class.trim(),
+            "Jewels" | "Abyss Jewels" | "Relics") { 2 }
+        else { 3 };
+    let mut max_prefix = per_side as i32;
+    let mut max_suffix = per_side as i32;
+    for m in &item.modifiers {
+        let n = m.name.to_lowercase();
+        if !(n.contains("prefix modifier") || n.contains("suffix modifier"))
+            || !n.contains("allowed") {
+            continue;
+        }
+        let delta = m.value.map(|v| v.round() as i32).unwrap_or(0);
+        if n.contains("prefix") { max_prefix += delta; }
+        if n.contains("suffix") { max_suffix += delta; }
+    }
+    let mut prefixes = 0u32;
+    let mut suffixes = 0u32;
+    let mut unknown = item.veiled_count;
+    let mut previous: Option<&crate::parser::Modifier> = None;
+    for m in item.modifiers.iter().filter(|m| is_explicit_affix(m)) {
+        if previous.is_some_and(|p| p.same_modifier_group(m)) {
+            continue;
+        }
+        previous = Some(m);
+        if m.has_origin(&crate::parser::Origin::Prefix) {
+            prefixes += 1;
+        } else if m.has_origin(&crate::parser::Origin::Suffix) {
+            suffixes += 1;
+        } else {
+            unknown += 1;
+        }
+    }
+    let occupied = prefixes + suffixes + unknown;
+    if occupied == 0 { return None; }
+    let max_prefix = max_prefix.max(0) as u32;
+    let max_suffix = max_suffix.max(0) as u32;
+    let empty_prefix = max_prefix.saturating_sub(prefixes + unknown);
+    let empty_suffix = max_suffix.saturating_sub(suffixes + unknown);
+    let empty_total = (max_prefix + max_suffix).saturating_sub(occupied);
+    if empty_total == 0 { return None; }
+    Some(EmptyCounts {
+        prefix: empty_prefix,
+        suffix: empty_suffix,
+        total: empty_total,
+        unknown_side: unknown,
+    })
+}
+
+fn base_default_empty_side(item: &Item) -> &'static str {
+    let Some(counts) = base_empty_counts(item) else { return "any" };
+    if counts.unknown_side > 0 { return "any"; }
+    if counts.prefix == 0 && counts.suffix > 0 { "suffix" }
+    else if counts.suffix == 0 && counts.prefix > 0 { "prefix" }
+    else { "any" }
+}
+
+/// Empty Modifier with the exact count for the chosen
+/// side. Official pseudo counters, never the unsupported
+/// item.has_empty_modifier domain. A plain copy that does
+/// not say which side a special mod sits on only proves
+/// the total, so Any is exact and a chosen side sends a
+/// floor instead of pretending precision.
+pub fn base_empty_modifier(item: &Item)
+    -> Option<(&'static str, u32, &'static str, bool)> {
+    let counts = base_empty_counts(item)?;
+    let side = item.base_empty_side.as_deref()
+        .filter(|s| matches!(*s, "any" | "prefix" | "suffix"))
+        .unwrap_or_else(|| base_default_empty_side(item));
+    Some(match side {
+        "prefix" => ("pseudo.pseudo_number_of_empty_prefix_mods",
+            counts.prefix, "Empty Prefix", counts.unknown_side == 0),
+        "suffix" => ("pseudo.pseudo_number_of_empty_suffix_mods",
+            counts.suffix, "Empty Suffix", counts.unknown_side == 0),
+        _ => ("pseudo.pseudo_number_of_empty_affix_mods",
+            counts.total, "Empty Modifier", true),
+    })
+}
+
+/// Entering Base item applies the superior base set:
+/// exact identity rows, tier 1 and 2 plus strong core
+/// below tier 2, fractured identity, property totals
+/// instead of their components, and no pseudo totals
+/// duplicating the explicit lines. Cheap Allocates keeps
+/// the anointment rule; modifier-allowed stays visible
+/// and unchecked because the exact base carries it and
+/// the empty count already accounts for it.
+fn capture_selection(item: &Item) -> crate::parser::SelectionSnapshot {
+    crate::parser::SelectionSnapshot {
+        modifiers: item.modifiers.clone(),
+        property_filters: item.property_filters.clone(),
+        pseudo: vec![
+            (item.pseudo_resistance_enabled, item.pseudo_resistance_min),
+            (item.pseudo_mana_enabled, item.pseudo_mana_min),
+            (item.pseudo_es_enabled, item.pseudo_es_min),
+            (item.pseudo_life_enabled, item.pseudo_life_min),
+            (item.pseudo_chaos_enabled, item.pseudo_chaos_min),
+            (item.pseudo_movement_enabled, item.pseudo_movement_min),
+            (item.pseudo_strength_enabled, item.pseudo_strength_min),
+            (item.pseudo_dexterity_enabled, item.pseudo_dexterity_min),
+            (item.pseudo_intelligence_enabled, item.pseudo_intelligence_min),
+        ],
+        grants_skill_enabled: item.grants_skill_enabled,
+        socket_filter_min: item.socket_filter_min,
+        base_empty_side: item.base_empty_side.clone(),
+    }
+}
+fn restore_selection(item: &mut Item,
+    snap: crate::parser::SelectionSnapshot) {
+    item.modifiers = snap.modifiers;
+    item.property_filters = snap.property_filters;
+    let p = snap.pseudo;
+    if p.len() == 9 {
+        (item.pseudo_resistance_enabled, item.pseudo_resistance_min) = p[0];
+        (item.pseudo_mana_enabled, item.pseudo_mana_min) = p[1];
+        (item.pseudo_es_enabled, item.pseudo_es_min) = p[2];
+        (item.pseudo_life_enabled, item.pseudo_life_min) = p[3];
+        (item.pseudo_chaos_enabled, item.pseudo_chaos_min) = p[4];
+        (item.pseudo_movement_enabled, item.pseudo_movement_min) = p[5];
+        (item.pseudo_strength_enabled, item.pseudo_strength_min) = p[6];
+        (item.pseudo_dexterity_enabled, item.pseudo_dexterity_min) = p[7];
+        (item.pseudo_intelligence_enabled, item.pseudo_intelligence_min) = p[8];
+    }
+    item.grants_skill_enabled = snap.grants_skill_enabled;
+    item.socket_filter_min = snap.socket_filter_min;
+    item.base_empty_side = snap.base_empty_side;
+}
+/// Switch tabs keeping each tab selection separate, like
+/// presets. First Base item entry uses superior defaults,
+/// later entries restore what the user marked there.
+pub fn switch_base_item(item: &mut Item, base_tab: bool) {
+    if item.base_item_enabled == base_tab { return; }
+    if base_tab {
+        item.pseudo_selection = Some(capture_selection(item));
+        if let Some(snap) = item.base_selection.take() {
+            restore_selection(item, snap);
+            item.base_item_enabled = true;
+        } else {
+            activate_base_item(item);
+        }
+    } else {
+        item.base_selection = Some(capture_selection(item));
+        item.base_item_enabled = false;
+        if let Some(snap) = item.pseudo_selection.take() {
+            restore_selection(item, snap);
+        }
     }
 }
 
-/// EE2 Pseudo/Base item tabs: entering Base item on a magic
-/// item checks its implicit and its one prefix/suffix, so a
-/// Hoarder's Sapphire Ring searches exact Sapphire Ring magic
-/// with cold implicit, rarity prefix and Empty Suffix, never
-/// the 10000 generic magic pool from implicit alone.
 pub fn activate_base_item(item: &mut Item) {
     item.base_item_enabled = true;
-    // Preselect missing side; user can switch Prefix/Suffix/Any.
     if item.base_empty_side.is_none() {
-        let explicit = base_checked_explicit(item);
-        let hp = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Prefix));
-        let hs = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Suffix));
-        item.base_empty_side = Some(match (hp, hs) {
-            (false, true) => "prefix", (true, false) => "suffix", _ => "any",
-        }.into());
+        item.base_empty_side = Some(base_default_empty_side(item).into());
     }
-    if item.rarity == "Magic" {
-        for m in &mut item.modifiers {
-            if m.socketable.is_none()
-                && (m.has_origin(&crate::parser::Origin::Implicit)
-                    || m.has_origin(&crate::parser::Origin::Prefix)
-                    || m.has_origin(&crate::parser::Origin::Suffix)) {
-                m.enabled = true;
-            }
+    item.pseudo_resistance_enabled = false;
+    item.pseudo_mana_enabled = false;
+    item.pseudo_es_enabled = false;
+    item.pseudo_life_enabled = false;
+    item.pseudo_chaos_enabled = false;
+    item.pseudo_movement_enabled = false;
+    item.pseudo_strength_enabled = false;
+    item.pseudo_dexterity_enabled = false;
+    item.pseudo_intelligence_enabled = false;
+
+    // Property identity: defence totals, bow DPS and crit,
+    // spirit. Total DPS beside Physical and Elemental DPS
+    // would count the same damage twice, so the split
+    // rows win when they exist.
+    let has_split_dps = item.property_filters.iter()
+        .any(|p| matches!(p.key.as_str(), "pdps" | "edps"));
+    for pf in &mut item.property_filters {
+        pf.enabled = match pf.key.as_str() {
+            "ar" | "ev" | "es" | "ward" | "block" | "spirit" => true,
+            "pdps" | "edps" => true,
+            "dps" => !has_split_dps,
+            "crit" => true,
+            _ => pf.enabled,
+        };
+    }
+    let enabled_properties: Vec<crate::parser::PropertyFilter> =
+        item.property_filters.iter().filter(|p| p.enabled)
+            .cloned().collect();
+
+    let strong: Vec<bool> = item.modifiers.iter()
+        .map(|m| base_strong_mod(item, m)).collect();
+    for (i, m) in item.modifiers.iter_mut().enumerate() {
+        use crate::parser::Origin;
+        let origins = m.all_origins();
+        if m.socketable.is_some()
+            || origins.contains(&Origin::Rune) {
+            m.enabled = false;
+            continue;
         }
-        let explicit = base_checked_explicit(item);
-        let hp = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Prefix));
-        let hs = explicit.iter().any(|m| m.has_origin(&crate::parser::Origin::Suffix));
-        if hp != hs {
-            item.base_empty_side = Some(if hp { "suffix" } else { "prefix" }.into());
+        if m.name.starts_with("Allocates ")
+            || m.name.contains("Modifier allowed")
+            || m.name.contains("Modifiers allowed") {
+            // Anointment defaults and exact-base identity
+            // already decided these rows.
+            continue;
+        }
+        m.enabled = if origins.contains(&Origin::Implicit)
+            || origins.contains(&Origin::Enchant)
+            || origins.contains(&Origin::Corrupted) {
+            true
+        } else if item.rarity == "Magic" {
+            is_explicit_affix(m)
+        } else if item.rarity == "Rare" {
+            strong[i]
+        } else {
+            false
+        };
+        // A checked property total replaces its components:
+        // Energy Shield 204 beside the increased ES prefix
+        // would count one defence twice and can zero the
+        // tiara search. Checking the component by hand
+        // afterwards still enters the query.
+        if m.enabled && is_explicit_affix(m)
+            && crate::parser::is_property_component(
+                m, &enabled_properties) {
+            m.enabled = false;
+        }
+        if m.enabled {
+            if let Some(v) = m.value {
+                m.min = if m.name.starts_with("Adds ") {
+                    let nums: Vec<f64> = m.name.split_whitespace()
+                        .filter_map(|w| w.parse::<f64>().ok()).collect();
+                    if nums.len() >= 2 {
+                        Some((nums[0] + nums[1]) / 2.0)
+                    } else { Some(v) }
+                } else { Some(v) };
+            }
         }
     }
 }
 
+/// Base item searches the item's own rarity on the exact
+/// base. Rare never becomes nonunique here: a preferred
+/// bow base must not mix with weaker bases or rarities.
 pub fn base_item_target_rarity(item: &Item) -> Option<&'static str> {
     if !base_item_applies(item) { return None; }
     match item.rarity.as_str() {
         "Normal" => Some("normal"),
         "Magic" => Some("magic"),
-        "Rare" => Some(if base_checked_explicit(item).is_empty() {
-            "normal"
-        } else {
-            "magic"
-        }),
+        "Rare" => Some("rare"),
         _ => None,
     }
 }
@@ -1653,19 +1887,12 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 json!({ "option": cat });
         }
     }
-    // Base item mode (Leonardo): search crafting bases, never
-    // rare listings. Normal target = exact base name + item
-    // level only. Magic target = exact base + item level + the
-    // checked mods a magic item can carry (one prefix and/or
-    // one suffix, plus a checked implicit). A rare item with
-    // one checked prefix searches magic bases with that prefix;
-    // with nothing explicit checked it searches normal bases.
-    // The old own-rarity query matched 10000 rare Vile Robes.
-    // A Normal item's value IS its base (people sell normal
-    // Utility/Heavy Belts to chance Mageblood/Headhunter), so
-    // normal rarity defaults to the exact-base search without
-    // needing the Base item checkbox; category pool priced
-    // generic belts instead (Leonardo 2026-12-25).
+    // Base item superior (Leonardo 2026-12-27): exact base
+    // in the item's own rarity, never nonunique and never
+    // a category pool. A preferred bow base cannot mix
+    // with a weaker base. A Normal item's value is its
+    // base, so normal rarity defaults to this exact search
+    // without needing the Base item tab.
     let base_target = if (item.base_item_enabled || item.rarity == "Normal")
         && !item.base.is_empty() && !CLASSES.contains(&item.base.as_str()) {
         base_item_target_rarity(item)
@@ -1676,11 +1903,19 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         if let Some(o) = query.as_object_mut() { o.remove("name"); }
         query["filters"]["type_filters"] = json!({ "filters": {
             "rarity": { "option": target } } });
-        // Crafting base value rides on item level.
-        if let Some(il) = item.item_level {
+        // Crafting base value rides on item level, capped
+        // at the last level that changes the mod pool.
+        if let (Some(il), Some(cap)) =
+            (item.item_level, base_item_level_cap(item)) {
             query["filters"]["misc_filters"]["filters"]["ilvl"] =
-                json!({ "min": il });
+                json!({ "min": il.min(cap) });
         }
+        // Fractured identity is a real misc filter under
+        // fractured_item. The plain fractured key returned
+        // HTTP 400 in v0.1.36; EE2 and Guia send this one.
+        query["filters"]["misc_filters"]["filters"]["fractured_item"] =
+            json!({ "option": if base_item_is_fractured(item) {
+                "true" } else { "false" } });
     }
     if item.is_gem() {
         // Gems search by exact gem type + category, securable.
@@ -1828,9 +2063,10 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             misc["gem_sockets"] = json!({ "min": sockets });
         }
     }
-    // Fractured is chip only: trade misc_filters has no
-    // fractured key, sending fractured=true returned HTTP 400
-    // "Invalid filter: fractured" on Ghoul Chant (v0.1.36).
+    // Fractured outside Base item stays a chip: sending
+    // fractured=true returned HTTP 400 "Invalid filter:
+    // fractured" on Ghoul Chant (v0.1.36). Base item sends
+    // fractured_item above, the real misc key.
     // Revealed desecrated searches by its stat. Unrevealed
     // desecrated placeholder is EE2 "Veiled: 1" chip, but it
     // is NOT a trade filter: PC log 2026-12-25 19:32Z, our
@@ -1881,6 +2117,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     }
     // Quality filter, Guia entry: charm from 10, flask above
     // 20, exceptional equipment above 20 when not rare.
+    // Base item is the exception: exceptional quality is
+    // base identity even on a rare, so it filters there.
     // Gem quality is the visible editable min box born
     // from 16 up, blank sends nothing.
     if item.is_gem() {
@@ -1905,7 +2143,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         let send = (item.item_class == "Charms" && q >= 10)
             || (matches!(item.item_class.as_str(),
                 "Flasks" | "Life Flasks" | "Mana Flasks") && q > 20)
-            || (aug && q > 20 && item.rarity != "Rare"
+            || (aug && q > 20
+                && (item.rarity != "Rare" || base_mode)
                 && item.quality_kind.is_none());
         if send {
             if query["filters"]["type_filters"]["filters"].is_null() {
@@ -1952,36 +2191,40 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // More sockets than the class normally carries, or a
     // corrupted item that can no longer change, searches
     // its socket count; an ordinary count stays a chip.
-    let base_sockets = match item.item_class.trim() {
-        "Body Armours" | "Two Hand Axes" | "Two Hand Maces"
-        | "Two Hand Swords" | "Crossbows" | "Bows"
-        | "Quarterstaves" | "Warstaves" | "Staves"
-        | "Talismans" | "Traps" => 2,
-        "Helmets" | "Shields" | "Tower Shields" | "Crest Shields"
-        | "Targes" | "Gloves" | "Boots" | "One Hand Axes"
-        | "One Hand Maces" | "One Hand Swords" | "Claws"
-        | "Daggers" | "Rune Daggers" | "Foci" | "Spears"
-        | "Flails" | "Wands" | "Bucklers" | "Sceptres" => 1,
-        _ => 0,
-    };
+    let base_sockets = base_normal_sockets(&item.item_class);
+    // A typed number always wins. Typing 0 means exactly
+    // zero sockets, typing more means at least that many.
+    // Blank is Any for an ordinary count; extra sockets,
+    // a corrupted item and an own Normal base keep their
+    // count as identity.
+    let typed_socket = item.socket_filter_min.flatten();
     let socket_min = match item.socket_filter_min {
         Some(v) => v,
-        None if item.rarity == "Normal" && item.sockets > 0 => Some(item.sockets),
+        None if item.rarity == "Normal" && item.sockets > 0 =>
+            Some(item.sockets),
         None if item.sockets > base_sockets
-            || (item.corrupted && item.sockets > 0) => Some(item.sockets),
+            || (item.corrupted && item.sockets > 0) =>
+            Some(item.sockets),
         None => None,
     };
     if let Some(min) = socket_min {
-        if !(base_target == Some("normal") && item.rarity != "Normal")
-            && crate::parser::supports_sockets(&item.item_class) {
+        if crate::parser::supports_sockets(&item.item_class) {
             // Sockets count is total sockets on the item,
             // filled or empty: rune_sockets counts only
             // augmentable (empty) sockets, so a listing
             // with runes inserted would vanish.
-            equipment["total_augment_sockets"] = json!({ "min": min });
+            equipment["total_augment_sockets"] =
+                if typed_socket == Some(0) {
+                    json!({ "min": 0, "max": 0 })
+                } else {
+                    json!({ "min": min })
+                };
         }
     }
-    if !base_mode && item.rarity != "Unique" {
+    // Checked property rows enter Base item too. Energy
+    // Shield 204 marked on the tiara used to stay out of
+    // the query, so the checkbox lied (Leonardo photo).
+    if item.rarity != "Unique" {
         for pf in item.property_filters.iter().filter(|p| p.enabled) {
             let mut value = json!({});
             if let Some(min) = pf.min { value["min"] = json!(min); }
@@ -2000,28 +2243,34 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     let mut stat_filters: Vec<Value> = Vec::new();
     let mut or_groups: Vec<Value> = Vec::new();
     if let Some(idx) = stats.filter(|_| !item.is_gem()) {
-        // Base mode: normal target is base name + item level
-        // plus any stat the user checked, a checkbox must
-        // never lie (Distorted Amulet Allocates pair,
-        // Leonardo 2026-12-27). Magic target carries checked
-        // implicit and enchant plus at most one checked
-        // prefix and one checked suffix; pseudo resistance
-        // stays out so a resistance suffix searches its exact
-        // type. Unchecked mods never enter, nothing is forced.
-        let (mut filters, groups, missing) = match base_target {
-            Some("normal") => {
-                let mods: Vec<crate::parser::Modifier> = item.modifiers.iter()
-                    .filter(|m| m.enabled).cloned().collect();
-                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, false, None, false, None, &[], &format!("{}|{}", item.item_class, item.base), false)
-            }
+        // Base mode carries every checked row and nothing
+        // unchecked. Pseudo totals start unchecked on
+        // entering Base item and their rows hide there, so
+        // they cannot duplicate the explicit identity.
+        let (mut filters, mut groups, missing) = match base_target {
             Some(_) => {
                 let mut mods: Vec<crate::parser::Modifier> = item.modifiers.iter()
-                    .filter(|m| m.enabled
-                        && (m.has_origin(&crate::parser::Origin::Implicit)
-                            || m.has_origin(&crate::parser::Origin::Enchant)))
-                    .cloned().collect();
-                mods.extend(base_checked_explicit(item));
-                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, false, None, false, None, &[], &format!("{}|{}", item.item_class, item.base), false)
+                    .filter(|m| m.enabled).cloned().collect();
+                // Essence identity in Base item is the
+                // crafted family. Pseudo keeps the wider
+                // explicit comparable pool.
+                for m in &mut mods {
+                    if m.has_origin(&crate::parser::Origin::Essence) {
+                        m.origins.retain(|o| *o != crate::parser::Origin::Essence);
+                        if m.origin == crate::parser::Origin::Essence {
+                            m.origin = crate::parser::Origin::Crafted;
+                        }
+                        if !m.origins.contains(&crate::parser::Origin::Crafted) {
+                            m.origins.push(crate::parser::Origin::Crafted);
+                        }
+                    }
+                }
+                // Pseudo rows hide in Base item, so their
+                // old Pseudo flags never enter this query.
+                idx.stat_groups_pseudo_for(&mods,
+                    false, None, false, None, false, None,
+                    false, None, false, None, false, None, &[],
+                    &format!("{}|{}", item.item_class, item.base), false)
             }
             // Unique searches explicit variable rolls only,
             // never pseudo totals (Doryani's Prototype EE2
@@ -2048,6 +2297,53 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                    item.pseudo_intelligence_min)],
                 &item.item_class, true),
         };
+        if base_mode {
+            // Special-origin identity in Base item: when the
+            // exact fractured, desecrated or crafted family
+            // exists, the explicit twin leaves the OR group.
+            // Pseudo keeps the wider comparable pool.
+            for group in &mut groups {
+                let Some(filters) = group["filters"].as_array_mut()
+                else { continue };
+                let mut exact: Vec<Value> = filters.iter().filter(|f| {
+                    f["id"].as_str().map(|id|
+                        id.starts_with("fractured.")
+                        || id.starts_with("desecrated.")
+                        || id.starts_with("crafted."))
+                        .unwrap_or(false)
+                }).cloned().collect();
+                // Essence turned crafted above can still
+                // carry its fractured twin from the origin
+                // preference list. Crafted identity wins.
+                if exact.iter().any(|f| f["id"].as_str()
+                    .map(|id| id.starts_with("crafted."))
+                    .unwrap_or(false)) {
+                    exact.retain(|f| f["id"].as_str()
+                        .map(|id| id.starts_with("crafted."))
+                        .unwrap_or(false));
+                }
+                if !exact.is_empty()
+                    && exact.len() < filters.len() {
+                    *filters = exact;
+                }
+            }
+            // A count group with one exact filter is just
+            // an AND filter. Merging it keeps a strong
+            // Ghoul base under the anonymous complexity
+            // limit more often, with no relaxation.
+            let mut merged_groups = Vec::new();
+            for group in groups.drain(..) {
+                let single = group["filters"].as_array()
+                    .filter(|f| f.len() == 1)
+                    .and_then(|f| f.first()).cloned();
+                if let Some(filter) = single {
+                    filters.push(filter);
+                } else {
+                    merged_groups.push(group);
+                }
+            }
+            groups = merged_groups;
+        }
         unmapped = missing;
         or_groups = groups;
         // Granted skill differential: always starts unchecked,
@@ -2079,15 +2375,17 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         stat_filters.push(json!({ "id": st.key, "value": value,
             "disabled": false }));
     }
-    // Revealed magic Base item: exact base + checked implicit
-    // + checked explicit + the still-empty side, like EE2
-    // "# Empty Modifier" enabled in exact mode. Without it a
-    // one-suffix magic base also matched two-affix bases with
-    // no crafting room left.
-    if base_target == Some("magic") {
-        if let Some((id, count, _label)) = base_empty_modifier(item) {
+    // Empty Modifier exact count for Magic and Rare,
+    // modifier-allowed included. Without it a base with
+    // crafting room mixes with a full base at another
+    // price. Zero stays zero, no hidden relaxation.
+    if base_mode {
+        if let Some((id, count, _label, exact)) =
+            base_empty_modifier(item) {
+            let mut value = json!({ "min": count });
+            if exact { value["max"] = json!(count); }
             stat_filters.push(json!({ "id": id,
-                "value": { "min": count },
+                "value": value,
                 "disabled": false }));
         }
     }
@@ -2103,9 +2401,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // 2026-12-26): Fire + Lightning selected adds a NOT
     // group excluding flat Cold Damage, Any excludes
     // nothing. Right-click type-only keeps the NOT group
-    // while the edps number itself stays out. Base item
-    // mode never carries the restriction.
-    if !base_mode {
+    // while the edps number itself stays out. The chips
+    // stay live in Base item, a checkbox must never lie.
+    {
         if let (Some(idx), Some(edps)) = (stats,
             item.property_filters.iter().find(|p| p.key == "edps")) {
             if (edps.enabled || edps.elemental_type_only)
@@ -3946,7 +4244,7 @@ mod waystone_currency_tests {
                 {"id":"explicit.stat_melee","text":"+# to Level of all Melee Skills","type":"explicit"}]}]}));
         let mut it=parse_item("Item Class: Daggers\nRarity: Magic\nPhantom Kris of Dueling\nObsidian Dagger\n--------\nSockets: S\nItem Level: 80\n--------\n{ Implicit Modifier }\nAmbushing Hits with this Weapon Inflict Bleeding\n{ Suffix Modifier (Tier: 4) }\n+1 to Level of all Melee Skills");
         it.base_item_enabled=true;
-        assert_eq!(base_empty_modifier(&it),Some(("pseudo.pseudo_number_of_empty_prefix_mods",1,"Empty Prefix")));
+        assert_eq!(base_empty_modifier(&it),Some(("pseudo.pseudo_number_of_empty_prefix_mods",1,"Empty Prefix",true)));
         let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Obsidian Dagger");
@@ -3957,6 +4255,7 @@ mod waystone_currency_tests {
         assert_eq!(ids,vec!["implicit.stat_ambush","explicit.stat_melee","pseudo.pseudo_number_of_empty_prefix_mods"],"{body}");
         let empty=filters.iter().find(|f|f["id"]=="pseudo.pseudo_number_of_empty_prefix_mods").unwrap();
         assert_eq!(empty["value"]["min"],1);
+        assert_eq!(empty["value"]["max"],1,"exact empty count");
         assert!(empty["value"]["option"].is_null(),"pseudo counter, no option");
     }
     #[test] fn granted_skill_unchecked_default_check_exact_level() {
@@ -3988,13 +4287,11 @@ mod waystone_currency_tests {
         assert!(!filters2.iter().any(|f|f["id"].as_str().unwrap_or("").contains("purity")),
             "unchecked removes granted skill filter: {filters2:?}");
     }
-    #[test] fn base_item_mode_normal_magic_bases_never_rare() {
-        // Leonardo screenshot: rare Vile Robe, Base item plus
-        // one checked prefix (+90 ES), matched 10000 rare
-        // bodies. Base item searches crafting bases: normal =
-        // base name + item level only, magic = base + ilvl +
-        // checked one prefix and/or one suffix. A rare item
-        // targets magic with a checked affix, normal without.
+    #[test] fn base_item_superior_own_rarity_exact_base() {
+        // Leonardo 2026-12-27: Base item superior. Exact
+        // base in the item's own rarity, never nonunique,
+        // never a category pool, empty count exact, checked
+        // property rows in the query, fractured identity.
         let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
             {"id":"skill","entries":[
                 {"id":"skill.lightning_bolt","text":"Grants Skill: Level # Lightning Bolt","type":"skill"}]},
@@ -4010,29 +4307,33 @@ mod waystone_currency_tests {
         let rarity=|b:&Value| b["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"].clone();
         let ids=|b:&Value| b["query"]["stats"][0]["filters"].as_array().unwrap()
             .iter().map(|f|f["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        // Rare staff, checked implicit + checked prefix: magic
-        // Voltaic Staff bases, skill stays out until checked.
+        // Rare staff: rare Voltaic Staff, ilvl capped at
+        // the useful 81, empty total exact. One prefix on
+        // a rare leaves five empty affixes, not one suffix.
         let t="Item Class: Staves\nRarity: Rare\nGrim Branch\nVoltaic Staff\n--------\nGrants Skill: Level 18 Lightning Bolt\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n+2 to Level of all Spell Skills\n{ Prefix Modifier (Tier: 1) }\n74% more Spell Damage";
         let mut it=parse_item(t);
         assert!(!it.base_item_enabled, "starts unchecked");
-        it.base_item_enabled=true;
-        assert_eq!(base_item_target_rarity(&it),Some("magic"));
+        activate_base_item(&mut it);
+        assert_eq!(base_item_target_rarity(&it),Some("rare"));
         let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Voltaic Staff");
-        assert_eq!(rarity(&body),"magic","never rare listings {body}");
+        assert_eq!(rarity(&body),"rare","own rarity, never nonunique {body}");
         assert!(body["query"]["filters"]["type_filters"]["filters"]["category"].is_null(),"{body}");
-        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],82);
-        assert_eq!(ids(&body),vec!["implicit.stat_1","explicit.stat_2","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],81,"staff cap");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["fractured_item"]["option"],"false");
+        assert_eq!(ids(&body),vec!["implicit.stat_1","explicit.stat_2","pseudo.pseudo_number_of_empty_affix_mods"],"{body}");
+        let empty=body["query"]["stats"][0]["filters"].as_array().unwrap()
+            .iter().find(|f|f["id"]=="pseudo.pseudo_number_of_empty_affix_mods").unwrap();
+        assert_eq!(empty["value"]["min"],5);
+        assert_eq!(empty["value"]["max"],5,"exact empty total");
         assert!(!is_generic_body(&it,&body), "base search prices the base");
-        // Checking the skill adds its exact level on top.
         it.grants_skill_enabled=true;
         let (body,_)=search_body_with_stats(&it,Some(&idx));
         assert_eq!(ids(&body),
-            vec!["implicit.stat_1","explicit.stat_2","skill.lightning_bolt","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
-        // Screenshot shape: rare body, only +90 ES prefix
-        // checked, everything else unchecked -> magic Vile
-        // Robe with that one prefix, no 10000 rare pool.
+            vec!["implicit.stat_1","explicit.stat_2","skill.lightning_bolt","pseudo.pseudo_number_of_empty_affix_mods"],"{body}");
+        // Rare body: exact Vile Robe rare, checked ES
+        // property enters equipment, empty total exact.
         let t2="Item Class: Body Armours\nRarity: Rare\nApocalypse Suit\nVile Robe\n--------\nEnergy Shield: 841\n--------\nItem Level: 79\n--------\n{ Prefix Modifier (Tier: 2) }\n+90 to maximum Energy Shield\n{ Prefix Modifier (Tier: 2) }\n+25 to maximum Energy Shield\n{ Suffix Modifier (Tier: 4) }\n+27% to Fire Resistance";
         let mut robe=parse_item(t2);
         robe.base_item_enabled=true;
@@ -4040,31 +4341,31 @@ mod waystone_currency_tests {
         let (body,unmapped)=search_body_with_stats(&robe,Some(&idx));
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Vile Robe");
-        assert_eq!(rarity(&body),"magic","{body}");
+        assert_eq!(rarity(&body),"rare","{body}");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],79);
-        assert_eq!(ids(&body),vec!["explicit.stat_3","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
-        assert!(body["query"]["filters"]["equipment_filters"].is_null(),
-            "no defence total in base mode {body}");
-        // Two prefixes + one suffix checked: magic cap keeps
-        // the first prefix and the suffix only.
+        assert_eq!(ids(&body),vec!["explicit.stat_3","pseudo.pseudo_number_of_empty_affix_mods"],"{body}");
+        assert!(body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"].is_number(),
+            "checked ES property enters base query {body}");
+        // Every checked explicit enters, no one-prefix cap
+        // left over from the old magic target.
         for m in &mut robe.modifiers { m.enabled=true; }
         robe.modifiers[1].name="+25 to maximum Life".into();
         robe.modifiers[1].raw="+25 to maximum Life".into();
         let (body,_)=search_body_with_stats(&robe,Some(&idx));
-        assert_eq!(rarity(&body),"magic","{body}");
-        assert_eq!(ids(&body),vec!["explicit.stat_3","explicit.stat_5"],
-            "one prefix + one suffix max {body}");
-        // Rare with nothing explicit checked: normal bases,
-        // base name + item level only, no stat filters.
+        assert_eq!(rarity(&body),"rare","{body}");
+        assert_eq!(ids(&body),vec!["explicit.stat_3","explicit.stat_4","explicit.stat_5","pseudo.pseudo_number_of_empty_affix_mods"],"{body}");
+        // Nothing explicit checked still searches the exact
+        // rare base with empty count and typed sockets.
         for m in &mut robe.modifiers { m.enabled=false; }
         robe.socket_filter_min=Some(Some(2));
-        assert_eq!(base_item_target_rarity(&robe),Some("normal"));
+        assert_eq!(base_item_target_rarity(&robe),Some("rare"));
         let (body,_)=search_body_with_stats(&robe,Some(&idx));
-        assert_eq!(rarity(&body),"normal","{body}");
-        assert!(ids(&body).is_empty(),"normal is name + ilvl only {body}");
-        assert!(body["query"]["filters"]["equipment_filters"].is_null(),
-            "no socket filter on a normal base target {body}");
-        // Own magic item: magic bases with its checked affixes.
+        assert_eq!(rarity(&body),"rare","{body}");
+        assert_eq!(ids(&body),vec!["pseudo.pseudo_number_of_empty_affix_mods"],"{body}");
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["total_augment_sockets"]["min"],2,
+            "typed socket wins {body}");
+        // Own magic item: magic bases, full affixes, no
+        // empty row.
         let mut magic=parse_item("Item Class: Body Armours\nRarity: Magic\nStalwart Vile Robe of Magma\nVile Robe\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 2) }\n+90 to maximum Energy Shield\n{ Suffix Modifier (Tier: 4) }\n+27% to Fire Resistance");
         magic.base_item_enabled=true;
         for m in &mut magic.modifiers { m.enabled=true; }
@@ -4084,11 +4385,10 @@ mod waystone_currency_tests {
         for m in &mut white.modifiers { m.enabled=true; }
         let (body,_)=search_body_with_stats(&white,Some(&idx));
         assert!(!ids(&body).is_empty(),"checked implicit enters {body}");
-        // Distorted Amulet pair: both Allocates marked by
-        // default and in the query as option stats, suffix
-        // implicit unchecked and out until checked by hand.
+        // Distorted Amulet pair stays exact in Normal base.
         let mut distorted=parse_item("Item Class: Amulets\nRarity: Normal\nDistorted Amulet\n--------\nItem Level: 80\n--------\n{ Enchant Modifier }\nAllocates Redblade Discipline\n{ Enchant Modifier }\nAllocates Leeching Toxins\n{ Implicit Modifier }\n-1 Suffix Modifier allowed");
-        crate::parser::apply_entry_filter_defaults(&mut distorted); let (body,unmapped)=search_body_with_stats(&distorted,Some(&idx));
+        crate::parser::apply_entry_filter_defaults(&mut distorted);
+        let (body,unmapped)=search_body_with_stats(&distorted,Some(&idx));
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(ids(&body),vec![
             "enchant.stat_2954116742|61309",
@@ -4098,13 +4398,12 @@ mod waystone_currency_tests {
         }
         let (body,_)=search_body_with_stats(&distorted,Some(&idx));
         assert_eq!(ids(&body).len(),3,"checked suffix enters {body}");
-        // Normal chancing bases price themselves by default,
-        // checkbox untouched: Utility Belt (Mageblood) and
-        // Heavy Belt (Headhunter) sell as normal bases.
+        // Normal chancing bases price themselves by default.
         for belt in ["Utility Belt", "Heavy Belt"] {
             let it = parse_item(&format!(
                 "Item Class: Belts\nRarity: Normal\n{belt}\n--------\nItem Level: 80"));
             assert!(!it.base_item_enabled);
+            assert!(base_item_tab_applies(&it), "high ilvl normal tab");
             let (body, _) = search_body_with_stats(&it, Some(&idx));
             assert_eq!(body["query"]["type"], belt, "{body}");
             assert_eq!(rarity(&body), "normal", "{body}");
@@ -4112,10 +4411,8 @@ mod waystone_currency_tests {
             assert!(ids(&body).is_empty(), "{body}");
             assert!(!is_generic_body(&it, &body), "normal base prices");
         }
-        // Exceptional Barbed Bracers (Leonardo 2026-12-25):
-        // EE2 type Barbed Bracers, Normal, ilvl 81, Sockets 2,
-        // matched 272. Ours sent the Exceptional base as type
-        // and GGG answered 400 Unknown item base type.
+        // Exceptional Barbed Bracers: exact type without
+        // the Exceptional prefix, sockets identity kept.
         let gloves = parse_item("Item Class: Gloves\nRarity: Normal\nExceptional Barbed Bracers\n--------\nEvasion Rating: 163\n--------\nSockets: S S\n--------\nItem Level: 81");
         assert_eq!(gloves.sockets, 2);
         let (body, _) = search_body_with_stats(&gloves, Some(&idx));
@@ -4126,13 +4423,181 @@ mod waystone_currency_tests {
         assert_eq!(trade_type_base("Exceptional Vile Robe"), "Vile Robe");
         assert_eq!(trade_type_base("Vile Robe"), "Vile Robe");
     }
+    #[test] fn base_item_tab_gate_and_empty_modifier_allowed() {
+        // Finished quality 20 rare hides the tab even with
+        // a strong core; fractured quality 20 shows it.
+        let finished=parse_item("Item Class: Bows\nRarity: Rare\nDoom Song\nGemini Bow\n--------\nQuality: +20%\n--------\nItem Level: 82\n--------\n{ Prefix Modifier (Tier: 1) }\nGain 40% of Damage as Extra Cold Damage");
+        assert!(!base_item_tab_applies(&finished), "finished q20 hides tab");
+        let fractured=parse_item("Item Class: Bows\nRarity: Rare\nDoom Song\nGemini Bow\n--------\nQuality: +20%\n--------\nItem Level: 82\n--------\n{ Fractured Prefix Modifier (Tier: 1) }\nGain 40% of Damage as Extra Cold Damage (fractured)\n--------\nFractured Item");
+        assert!(base_item_tab_applies(&fractured), "fractured q20 is base value");
+        // Low ilvl normal has no tab, low ilvl magic with
+        // a tier 1 core does.
+        let low=parse_item("Item Class: Belts\nRarity: Normal\nUtility Belt\n--------\nItem Level: 40");
+        assert!(!base_item_tab_applies(&low));
+        let low_magic=parse_item("Item Class: Rings\nRarity: Magic\nHoarder's Sapphire Ring\nSapphire Ring\n--------\nItem Level: 40\n--------\n{ Prefix Modifier (Tier: 1) }\n16% increased Rarity of Items found");
+        assert!(base_item_tab_applies(&low_magic));
+        // Modifier allowed shrinks the suffix capacity:
+        // 2 prefixes and 1 suffix on a -1 suffix rare
+        // leaves 1 prefix and 1 suffix empty, total 2.
+        let mut amulet=parse_item("Item Class: Amulets\nRarity: Rare\nX\nGold Amulet\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\n-1 Suffix Modifier allowed\n{ Prefix Modifier (Tier: 1) }\n+90 to maximum Life\n{ Prefix Modifier (Tier: 2) }\n30% increased Chaos Damage\n{ Suffix Modifier (Tier: 1) }\n+40% to Fire Resistance");
+        assert_eq!(base_empty_modifier(&amulet),
+            Some(("pseudo.pseudo_number_of_empty_affix_mods",2,"Empty Modifier",true)));
+        amulet.base_empty_side=Some("suffix".into());
+        assert_eq!(base_empty_modifier(&amulet),
+            Some(("pseudo.pseudo_number_of_empty_suffix_mods",1,"Empty Suffix",true)));
+        amulet.base_empty_side=Some("prefix".into());
+        assert_eq!(base_empty_modifier(&amulet),
+            Some(("pseudo.pseudo_number_of_empty_prefix_mods",1,"Empty Prefix",true)));
+    }
+    #[test] fn base_item_five_bases_bow_ghoul_tiara_normal_fractured() {
+        // Five bases, different rarity and ilvl, Leonardo
+        // 2026-12-27. Bow base identity, Ghoul strong core
+        // below tier 2, tiara property checkbox, normal
+        // exact base, fractured exceptional quality rare.
+        let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
+            {"id":"implicit","entries":[
+                {"id":"implicit.charm","text":"Has # Charm Slot","type":"implicit"}]},
+            {"id":"explicit","entries":[
+                {"id":"explicit.gain_cold","text":"Gain #% of Damage as Extra Cold Damage","type":"explicit"},
+                {"id":"explicit.crit_damage","text":"+#% to Critical Damage Bonus","type":"explicit"},
+                {"id":"explicit.chaos_level","text":"+# to Level of all Chaos Spell Skills","type":"explicit"},
+                {"id":"explicit.more_spell","text":"#% more Spell Damage","type":"explicit"},
+                {"id":"explicit.gain_chaos","text":"Gain #% of Damage as Extra Chaos Damage","type":"explicit"},
+                {"id":"explicit.life_kill","text":"Gain # Life per enemy killed","type":"explicit"},
+                {"id":"explicit.cast","text":"#% increased Cast Speed","type":"explicit"},
+                {"id":"explicit.spirit","text":"+# to Spirit","type":"explicit"},
+                {"id":"explicit.fire_res","text":"+#% to Fire Resistance","type":"explicit"}]},
+            {"id":"desecrated","entries":[
+                {"id":"desecrated.gain_chaos","text":"Gain #% of Damage as Extra Chaos Damage","type":"desecrated"}]},
+            {"id":"fractured","entries":[
+                {"id":"fractured.life_kill","text":"Gain # Life per enemy killed","type":"fractured"}]},
+            {"id":"crafted","entries":[
+                {"id":"crafted.cast","text":"#% increased Cast Speed","type":"crafted"}]}]}));
+        let rarity=|b:&Value| b["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"].clone();
+        let main_ids=|b:&Value| b["query"]["stats"][0]["filters"].as_array().unwrap()
+            .iter().map(|f|f["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let group_ids=|b:&Value| b["query"]["stats"].as_array().unwrap().iter().skip(1)
+            .flat_map(|g| g["filters"].as_array().unwrap().iter()
+                .map(|f|f["id"].as_str().unwrap().to_string()).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+
+        // 1. Bow rare ilvl 82: exact Gemini Bow, pdps and
+        // crit property identity, gain and tier 3 crit
+        // damage checked, phys and attack speed components
+        // unchecked behind pdps, empty total 2 exact.
+        let mut bow=parse_item("Item Class: Bows\nRarity: Rare\nDoom Song\nGemini Bow\n--------\nPhysical Damage: 80-160 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.30\n--------\nItem Level: 82\n--------\n{ Prefix Modifier (Tier: 2) }\n90% increased Physical Damage\n{ Prefix Modifier (Tier: 1) }\nGain 40% of Damage as Extra Cold Damage\n{ Suffix Modifier (Tier: 3) }\n+35% to Critical Damage Bonus\n{ Suffix Modifier (Tier: 1) }\n12% increased Attack Speed");
+        assert!(base_item_tab_applies(&bow));
+        activate_base_item(&mut bow);
+        let checked: Vec<&str>=bow.modifiers.iter().filter(|m|m.enabled)
+            .map(|m|m.name.as_str()).collect();
+        assert_eq!(checked,vec![
+            "Gain 40% of Damage as Extra Cold Damage",
+            "+35% to Critical Damage Bonus"],"{checked:?}");
+        assert!(bow.property_filters.iter().any(|p|p.key=="pdps"&&p.enabled));
+        assert!(bow.property_filters.iter().any(|p|p.key=="crit"&&p.enabled));
+        let (body,unmapped)=search_body_with_stats(&bow,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Gemini Bow");
+        assert_eq!(rarity(&body),"rare");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],82);
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["fractured_item"]["option"],"false");
+        assert!(body["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"].is_number(),"{body}");
+        assert!(body["query"]["filters"]["equipment_filters"]["filters"]["crit"]["min"].is_number(),"{body}");
+        assert_eq!(main_ids(&body),vec!["explicit.gain_cold","explicit.crit_damage","pseudo.pseudo_number_of_empty_affix_mods"],"{body}");
+
+        // Tab selections stay separate: Pseudo marking
+        // survives a Base item round trip and back.
+        let mut tabbed = bow.clone();
+        tabbed.base_item_enabled = false;
+        for m in &mut tabbed.modifiers {
+            m.enabled = m.name.contains("increased Physical");
+        }
+        switch_base_item(&mut tabbed, true);
+        assert!(tabbed.modifiers.iter().any(|m|
+            m.name.contains("Extra Cold") && m.enabled));
+        for m in &mut tabbed.modifiers {
+            if m.name.contains("Extra Cold") { m.enabled = false; }
+        }
+        switch_base_item(&mut tabbed, false);
+        assert!(tabbed.modifiers.iter().all(|m|
+            m.enabled == m.name.contains("increased Physical")));
+        switch_base_item(&mut tabbed, true);
+        assert!(tabbed.modifiers.iter().any(|m|
+            m.name.contains("Extra Cold") && !m.enabled));
+
+        // 2. Ghoul staff rare ilvl 82: +5, more tier 3,
+        // desecrated gain, fractured suffix and essence
+        // cast all identity, ilvl cap 81, empty suffix 1.
+        let mut ghoul=parse_item("Item Class: Staves\nRarity: Rare\nGhoul Chant\nVoltaic Staff\n--------\nItem Level: 82\n--------\n{ Prefix Modifier (Tier: 1) }\n+5 to Level of all Chaos Spell Skills\n{ Prefix Modifier (Tier: 3) }\n74% more Spell Damage\n{ Desecrated Prefix Modifier (Tier: 1) }\nGain 49% of Damage as Extra Chaos Damage (desecrated)\n{ Fractured Suffix Modifier (Tier: 4) }\nGain 38 Life per enemy killed (fractured)\n{ Essence Suffix Modifier (Tier: 1) }\n43% increased Cast Speed (essence)\n--------\nFractured Item");
+        assert!(base_item_tab_applies(&ghoul));
+        activate_base_item(&mut ghoul);
+        assert!(ghoul.modifiers.iter().all(|m|m.enabled),"{:?}",ghoul.modifiers);
+        let (body,unmapped)=search_body_with_stats(&ghoul,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Voltaic Staff");
+        assert_eq!(rarity(&body),"rare");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],81);
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["fractured_item"]["option"],"true");
+        assert_eq!(main_ids(&body),vec!["explicit.chaos_level","explicit.more_spell","desecrated.gain_chaos","fractured.life_kill","crafted.cast","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
+        assert!(group_ids(&body).is_empty(),"{body}");
+
+        // 3. Tiara magic ilvl 82 from Leonardo photo: ES
+        // 204 property enters, increased ES component
+        // unchecked, empty suffix 1, typed sockets 0 exact.
+        let mut tiara=parse_item("Item Class: Helmets\nRarity: Magic\nUnassailable Magus Tiara\nMagus Tiara\n--------\nEnergy Shield: 204 (augmented)\n--------\nSockets: S\nItem Level: 82\n--------\n{ Prefix Modifier (Tier: 1) }\n80% increased Energy Shield");
+        assert!(base_item_tab_applies(&tiara));
+        activate_base_item(&mut tiara);
+        assert!(!tiara.modifiers[0].enabled,"component behind ES total");
+        for pf in &mut tiara.property_filters {
+            if pf.key=="es" { pf.min=Some(204.0); }
+        }
+        tiara.socket_filter_min=Some(Some(0));
+        let (body,unmapped)=search_body_with_stats(&tiara,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Magus Tiara");
+        assert_eq!(rarity(&body),"magic");
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],204.0);
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["total_augment_sockets"]["min"],0);
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["total_augment_sockets"]["max"],0);
+        assert_eq!(main_ids(&body),vec!["pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
+
+        // 4. Normal belt ilvl 80: exact base, implicit
+        // identity checked on entering Base item.
+        let mut belt=parse_item("Item Class: Belts\nRarity: Normal\nUtility Belt\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nHas 1 Charm Slot");
+        assert!(base_item_tab_applies(&belt));
+        activate_base_item(&mut belt);
+        assert!(belt.modifiers[0].enabled);
+        let (body,unmapped)=search_body_with_stats(&belt,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Utility Belt");
+        assert_eq!(rarity(&body),"normal");
+        assert_eq!(main_ids(&body),vec!["implicit.charm"],"{body}");
+
+        // 5. Rare fractured quality 23 body ilvl 82:
+        // exceptional quality filters even on rare,
+        // fractured identity, ES property, spirit and
+        // resistance checked, fractured ES component off.
+        let mut robe=parse_item("Item Class: Body Armours\nRarity: Rare\nApocalypse Suit\nVile Robe\n--------\nQuality: +23%\nEnergy Shield: 700 (augmented)\n--------\nItem Level: 82\n--------\n{ Fractured Prefix Modifier (Tier: 1) }\n+90 to maximum Energy Shield (fractured)\n{ Prefix Modifier (Tier: 1) }\n+55 to Spirit\n{ Suffix Modifier (Tier: 2) }\n+40% to Fire Resistance\n--------\nFractured Item");
+        assert!(base_item_tab_applies(&robe));
+        activate_base_item(&mut robe);
+        assert!(!robe.modifiers[0].enabled,"fractured component behind ES");
+        assert!(robe.modifiers[1].enabled && robe.modifiers[2].enabled);
+        let (body,unmapped)=search_body_with_stats(&robe,Some(&idx));
+        assert!(unmapped.is_empty(),"{unmapped:?} {body}");
+        assert_eq!(body["query"]["type"],"Vile Robe");
+        assert_eq!(rarity(&body),"rare");
+        assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["quality"]["min"],23);
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["fractured_item"]["option"],"true");
+        assert!(body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"].is_number(),"{body}");
+        assert_eq!(main_ids(&body),vec!["explicit.spirit","explicit.fire_res","pseudo.pseudo_number_of_empty_affix_mods"],"{body}");
+    }
     #[test] fn sapphire_base_tab_exact_magic_empty_suffix() {
         let idx=crate::stats::StatIndex::from_stats_json(&json!({"result":[
             {"id":"implicit","entries":[{"id":"implicit.cold","text":"+#% to Cold Resistance","type":"implicit"}]},
             {"id":"explicit","entries":[{"id":"explicit.rarity","text":"#% increased Rarity of Items found","type":"explicit"}]}]}));
         let mut it=parse_item("Item Class: Rings\nRarity: Magic\nHoarder's Sapphire Ring\nSapphire Ring\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\n21% to Cold Resistance\n{ Prefix Modifier (Tier: 1) }\n16% increased Rarity of Items found");
         activate_base_item(&mut it);
-        assert_eq!(base_empty_modifier(&it),Some(("pseudo.pseudo_number_of_empty_suffix_mods",1,"Empty Suffix")));
+        assert_eq!(base_empty_modifier(&it),Some(("pseudo.pseudo_number_of_empty_suffix_mods",1,"Empty Suffix",true)));
         let (body,unmapped)=search_body_with_stats(&it,Some(&idx));
         assert!(unmapped.is_empty(),"{unmapped:?} {body}");
         assert_eq!(body["query"]["type"],"Sapphire Ring");
@@ -4140,7 +4605,9 @@ mod waystone_currency_tests {
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
         let ids:Vec<&str>=filters.iter().map(|f|f["id"].as_str().unwrap()).collect();
         assert_eq!(ids,vec!["implicit.cold","explicit.rarity","pseudo.pseudo_number_of_empty_suffix_mods"],"{body}");
-        assert_eq!(filters[2]["value"]["min"],1); assert!(filters[2]["value"]["option"].is_null());
+        assert_eq!(filters[2]["value"]["min"],1);
+        assert_eq!(filters[2]["value"]["max"],1,"exact empty suffix");
+        assert!(filters[2]["value"]["option"].is_null());
         assert_eq!(it.base_empty_side.as_deref(),Some("suffix"),"preselected missing side");
         it.base_empty_side=Some("prefix".into());
         assert_eq!(base_empty_modifier(&it).unwrap().2,"Empty Prefix");
