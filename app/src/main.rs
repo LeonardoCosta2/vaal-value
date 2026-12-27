@@ -6792,10 +6792,16 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         }
     });
     ui.add_space(d::MOD_PADDING_Y);
-    ui.painter().hline(
-        egui::Rangef::new(row_left, row_left + total - d::PANEL_PADDING_X * 2.0),
-        hr_y,
-        egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
+    // No hr above the first modifier row, under the
+    // Pseudo/Base item tabs (Leonardo 2026-12-26): extra_top
+    // only marks that first row, dividers between the
+    // remaining rows stay.
+    if extra_top == 0.0 {
+        ui.painter().hline(
+            egui::Rangef::new(row_left, row_left + total - d::PANEL_PADDING_X * 2.0),
+            hr_y,
+            egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
+    }
     elemental_clicked
 }
 /// Approved clean update progress (Leonardo 2026-12-25):
