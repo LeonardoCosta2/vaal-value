@@ -379,13 +379,20 @@ pub const TIER_MARGIN_LEFT: f32 = 7.0;
 pub const TIER_FONT_SIZE: f32 = 11.0; // Cinzel SemiBold digit readable
 pub const TIER_PADDING_Y: f32 = 2.0;
 pub const TIER_PADDING_X: f32 = 6.0;
-pub const TIER_BG: Rgb = (0x8a, 0x6d, 0x1f);
-pub const TIER_COLOR: Rgb = (0xff, 0xf3, 0xc4);
+pub const TIER_BG: Rgb = (0xc9, 0x97, 0x1c);
+pub const TIER_COLOR: Rgb = (0xff, 0xff, 0xff);
 /// Tier labels as agreed: T1 amber filled white text, T2 gold
 /// outline, T3 light gray, T4/T5 muted. (fill, text, outline)
-pub fn tier_style(_tier: u8) -> (Option<Rgb>, Rgb, Option<Rgb>) {
-    // Mockup aprovado: todo tier solido dourado, borda dourada.
-    (Some(TIER_BG), TIER_COLOR, Some((0xd9, 0xb4, 0x4a)))
+pub fn tier_style(tier: u8) -> (Option<Rgb>, Rgb, Option<Rgb>) {
+    // Leonardo 2026-12-27: tiers must read apart at a glance,
+    // never all solid gold (the redesign flattened them).
+    match tier {
+        1 => (Some(TIER_BG), TIER_COLOR, None),
+        2 => (None, (0xd9, 0xb4, 0x5f), Some((0xc9, 0x97, 0x1c))),
+        3 => (None, (0xc7, 0xc3, 0xb7), Some((0x8f, 0x8b, 0x7e))),
+        4 => (None, (0x96, 0x91, 0x84), Some((0x5b, 0x5e, 0x6a))),
+        _ => (None, (0x76, 0x72, 0x66), Some((0x45, 0x47, 0x50))),
+    }
 }
 /// Origin colors (Leonardo 2026-12-24): Fracturing Orb fractured
 /// yellow, Forgemark/Bloodmark (1.0 reforging) red, Essence light
@@ -903,7 +910,7 @@ mod tests {
         assert_eq!(APP_BG, (0x1d, 0x26, 0x33)); assert_eq!(SELECTION_PURPLE, (0xa1,0x6b,0xea));
         assert_eq!(SWITCH_WIDTH, 42.0); assert_eq!(SWITCH_HEIGHT, 23.0);
         assert_eq!(SWITCH_KNOB_OFFSET + SWITCH_KNOB_SIZE + SWITCH_KNOB_OFFSET, 21.0);
-        assert_eq!(CHECK_SIZE, 17.0); assert_eq!(TIER_BG, (0x8a, 0x6d, 0x1f));
+        assert_eq!(CHECK_SIZE, 17.0); assert_eq!(TIER_BG, (0xc9, 0x97, 0x1c));
         assert_eq!(META_LINE_HEIGHT, 1.5);
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
         // Smaller header art, standardized mod type scale.
@@ -922,5 +929,19 @@ mod tests {
         assert_eq!(MOD_INPUT_FONT_SIZE, MOD_SECONDARY_SIZE);
         // Age digits smaller than the listing label (Leonardo).
         assert!(LISTING_AGE_NUMBER_SIZE < LISTING_FONT_SIZE);
+    }
+    #[test] fn tier_styles_read_apart() {
+        // Leonardo 2026-12-27: every tier solid gold read as
+        // one tier. T1 filled amber, T2 gold outline, T3
+        // light gray, T4/T5 muted, all distinct.
+        let styles: Vec<_> = (1..=5u8).map(tier_style).collect();
+        for i in 0..styles.len() {
+            for j in i + 1..styles.len() {
+                assert_ne!(styles[i], styles[j], "tiers {} and {}", i + 1, j + 1);
+            }
+        }
+        assert_eq!(tier_style(1).0, Some(TIER_BG));
+        assert_eq!(tier_style(2).0, None);
+        assert_eq!(tier_style(3).0, None);
     }
 }

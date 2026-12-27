@@ -178,6 +178,21 @@ static OVERLAY_PINNED: std::sync::atomic::AtomicBool =
 /// click-outside close must not fire from the compare panel.
 static COMPARE_PANEL_HOVERED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Quick view open, published by the UI for the Esc hook:
+/// with the quick view up, the first Esc closes only it and
+/// the overlay stays; a second Esc closes the overlay
+/// (Leonardo 2026-12-27). The hook swaps this to false when
+/// it takes the first Esc, so a fast second Esc (or the UI
+/// frame not having consumed the request yet) still closes
+/// the overlay instead of being eaten by the quick view.
+static COMPARE_OPEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Esc hook asked the UI to close only the quick view.
+static COMPARE_CLOSE_REQUEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+fn escape_closes_compare_first(compare_open: bool, settings_open: bool) -> bool {
+    compare_open && !settings_open
+}
 /// Ctrl down/up while a surface is up (Leonardo hold Ctrl to
 /// keep the overlay, release closes it): the hook sets this
 /// and wakes the UI, and that frame skips frame pacing so
@@ -4795,6 +4810,8 @@ impl App {
                     generation: state.generation, eye_rect,
                     item: (**item).clone(), listing });
             }
+            COMPARE_OPEN.store(self.compare.is_some(),
+                std::sync::atomic::Ordering::SeqCst);
             ui.ctx().request_repaint();
         }
     }
@@ -7659,7 +7676,8 @@ impl eframe::App for App {
             // overlay visibly lingered after Esc (Leonardo
             // 2026-12-25). Close wakes are interaction wakes.
             let min_period_ms = if self.settings_show_pending > 0 || self.clear_frame_pending > 0
-                || OVERLAY_FORCE_HIDE.load(std::sync::atomic::Ordering::SeqCst) { 0 }
+                || OVERLAY_FORCE_HIDE.load(std::sync::atomic::Ordering::SeqCst)
+                || COMPARE_CLOSE_REQUEST.load(std::sync::atomic::Ordering::SeqCst) { 0 }
                 else { frame_pacing_ms(
                     scroll_or_drag_or_key, pointer_moved, ctrl_transition) };
             let now = now_ms();
@@ -7725,6 +7743,19 @@ impl eframe::App for App {
             lock_state(&self.state).pinned = false;
             self.mouse_leave.reset();
         }
+        // First Esc with the quick view open closes only the
+        // quick view; the overlay stays up (Leonardo
+        // 2026-12-27). The hook already swapped COMPARE_OPEN
+        // off, so the next Esc closes the overlay as before.
+        if COMPARE_CLOSE_REQUEST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            log("escape closes quick view only, overlay stays");
+            self.compare = None; self.compare_pinned = false;
+            self.compare_panel_hovered = false;
+            COMPARE_PANEL_HOVERED.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        COMPARE_OPEN.store(
+            self.compare.is_some() && !self.show_settings,
+            std::sync::atomic::Ordering::SeqCst);
         if self.show_settings && settings_reveal_ready(
             self.settings_show_pending,
             ctx.screen_rect().size().into(),
@@ -8172,6 +8203,7 @@ impl eframe::App for App {
         if !app_surface_visible(self) {
             OVERLAY_WATCH_ACTIVE.store(false,
                 std::sync::atomic::Ordering::SeqCst);
+            COMPARE_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
             self.compare = None; self.compare_pinned = false;
             self.compare_panel_hovered = false;
             // One blank frame off-screen replaces the last item
@@ -8198,7 +8230,16 @@ impl eframe::App for App {
             self.hide_overlay(ctx);
         }
         self.overlay.settings_open = self.show_settings;
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.overlay.on_escape() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && escape_closes_compare_first(self.compare.is_some(), self.show_settings) {
+            // Quick view up: this Esc closes only it, the
+            // overlay stays; Esc again closes the overlay.
+            log("escape closes quick view only, overlay stays");
+            self.compare = None; self.compare_pinned = false;
+            self.compare_panel_hovered = false;
+            COMPARE_PANEL_HOVERED.store(false, std::sync::atomic::Ordering::SeqCst);
+            COMPARE_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.overlay.on_escape() {
             log("escape hide"); self.compare = None; self.compare_pinned = false;
             self.show_settings = false; self.overlay.settings_open = false;
             SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -9629,7 +9670,27 @@ unsafe extern "system" fn keyboard_hook_proc(
             || pid == Some(std::process::id());
         // Swallow Esc only for a surface really on screen.
         if in_poe {
+            // Held Esc repeats are one press, one stage:
+            // quick view first, overlay on the next press.
+            if hook_mark_down(vk) {
+                return 1;
+            }
             INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Quick view open: first Esc closes only it, the
+            // overlay stays up (Leonardo 2026-12-27). Swap
+            // COMPARE_OPEN off here so a fast second Esc
+            // closes the overlay even before the UI frame
+            // consumes the request.
+            if escape_closes_compare_first(
+                COMPARE_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst),
+                SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst)) {
+                COMPARE_CLOSE_REQUEST.store(true,
+                    std::sync::atomic::Ordering::SeqCst);
+                if let Ok(st) = hook_state().lock() {
+                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
+                }
+                return 1;
+            }
             static ESCAPE_HIDE_RUNNING: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
             if !ESCAPE_HIDE_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -10848,6 +10909,25 @@ mod embedded_icon_tests {
             "closed overlay Esc must pass before any snapshot");
         assert!(esc.contains(
             "INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);"));
+    }
+
+    #[test] fn escape_closes_quick_view_before_overlay() {
+        // Leonardo 2026-12-27: with the quick view open over
+        // the overlay, Esc closes only the quick view; Esc
+        // again closes the overlay. Settings keeps its Esc.
+        assert!(super::escape_closes_compare_first(true, false));
+        assert!(!super::escape_closes_compare_first(false, false));
+        assert!(!super::escape_closes_compare_first(true, true));
+        let src = include_str!("main.rs");
+        let esc = src.split("if vk == 0x1B {").nth(1).unwrap()
+            .split("let Some(key) = vk_key_name(vk)").next().unwrap();
+        let compare_first = esc.find("COMPARE_CLOSE_REQUEST.store(true").unwrap();
+        let overlay_hide = esc.find("win32_hide_clearing").unwrap();
+        assert!(compare_first < overlay_hide,
+            "quick view Esc must be taken before the overlay hide");
+        assert!(esc.contains("COMPARE_OPEN.swap(false"),
+            "hook swaps compare open off so second Esc closes overlay");
+        assert!(src.contains("escape closes quick view only, overlay stays"));
     }
 
     #[test] fn click_never_queues_behind_pacing_sleep() {
