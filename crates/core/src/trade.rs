@@ -146,9 +146,15 @@ fn trade_send_json_retry(label: &str,
     // Fetch pages of one search may run two at a time like
     // EE2 (same request count, one round trip less). Every
     // other trade request stays serialized on the queue.
+    let queue_started = std::time::Instant::now();
     let _queue = if queued {
         Some(TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner()))
     } else { None };
+    let queue_wait_ms = queue_started.elapsed().as_millis();
+    // Local queue wait separate from GGG network time, so a
+    // slow search log proves which side waited (Leonardo).
+    crate::log::log(&format!(
+        "trade timing phase=queue label={label} queued={queued} wait_ms={queue_wait_ms}"));
     let restricted = crate::ratelimit::real_429_remaining_secs();
     if restricted > 0 {
         crate::log::log(&format!(
@@ -162,6 +168,7 @@ fn trade_send_json_retry(label: &str,
         if let Some(cookie) = crate::auth::cookie_header() {
             req = req.header("Cookie", cookie);
         }
+        let network_started = std::time::Instant::now();
         let resp = req
             .header("Accept", "application/json")
             .header("Accept-Language", "en-US,en;q=0.9")
@@ -194,7 +201,8 @@ fn trade_send_json_retry(label: &str,
         let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({
             "error": { "message": "non-JSON response from trade" } }));
         crate::log::log(&format!(
-            "trade response label={label} attempt={attempt} http={status} retry_after={retry_after:?} headers={raw_headers:?} body={}",
+            "trade response label={label} attempt={attempt} http={status} queue_wait_ms={queue_wait_ms} network_ms={} retry_after={retry_after:?} headers={raw_headers:?} body={}",
+            network_started.elapsed().as_millis(),
             text.chars().take(200).collect::<String>()));
         // Body wait text is a fallback only when no header came.
         let effective_retry = retry_after.or_else(|| body_wait_secs(&v));
@@ -3348,13 +3356,18 @@ pub fn parse_divine_rate(v: &Value) -> Option<f64> {
     if per_divine > 0.0 { Some(1.0 / per_divine) } else { None }
 }
 
+/// Header pair from the shared rates map: exalted per
+/// divine and chaos per divine, inverted from divine per
+/// unit. One singleflight round serves prewarm, search
+/// conversion and this header refresh, never a duplicate
+/// poe.ninja Currency GET beside them.
+pub fn rates_pair_from_map(rates: &CurrencyRates) -> Option<(f64, f64)> {
+    let exalted = rates.get("exalted").copied().filter(|r| *r > 0.0)?;
+    let chaos = rates.get("chaos").copied().filter(|r| *r > 0.0)?;
+    Some((1.0 / exalted, 1.0 / chaos))
+}
 pub fn fetch_divine_rate(league: &str) -> Option<f64> {
-    let url = format!(
-        "https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency",
-        urlencode(league));
-    let resp = agent().get(&url).timeout(std::time::Duration::from_secs(3)).send().ok()?;
-    let v: Value = read_response_json_limited(resp, MAX_JSON_RESPONSE_BYTES)?;
-    parse_divine_rate(&v)
+    fetch_currency_rates(league).map(|(rate, _)| rate)
 }
 
 pub fn parse_currency_rates(v: &Value) -> Option<(f64, f64)> {
@@ -3371,10 +3384,15 @@ pub fn parse_currency_rates(v: &Value) -> Option<(f64, f64)> {
     Some((exalted, chaos))
 }
 pub fn fetch_currency_rates(league: &str) -> Option<(f64, f64)> {
-    let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type=Currency", urlencode(league));
-    let resp = agent().get(&url).timeout(std::time::Duration::from_secs(3)).send().ok()?;
-    let v: Value = read_response_json_limited(resp, MAX_JSON_RESPONSE_BYTES)?;
-    parse_currency_rates(&v)
+    // Fresh map answers at once. Stale or cold joins the
+    // one running round, or runs it, so the header refresh
+    // never duplicates prewarm or a search round.
+    let rates = join_ninja_flight(
+        || cached_rates_map(league)
+            .filter(|(fresh, _)| *fresh)
+            .map(|(_, rates)| rates),
+        || refresh_ninja_rates_locked(league).0);
+    rates_pair_from_map(&rates)
 }
 /// Official currency art by trade currency id. Unknown id returns
 /// None so UI shows the name as text, never a wrong icon.
@@ -5431,17 +5449,55 @@ pub fn parse_named_currency_rates(v: &Value)
 static NAMED_RATES_CACHE: std::sync::Mutex<Option<(
     String, u64, std::sync::Arc<Vec<crate::expedition::NamedRate>>)>> =
     std::sync::Mutex::new(None);
-pub fn fetch_named_currency_rates(league: &str)
-    -> Vec<crate::expedition::NamedRate> {
-    if let Ok(cache) = NAMED_RATES_CACHE.lock() {
-        if let Some((cached_league, at_ms, rates)) = &*cache {
-            if cached_league == league
-                && crate::ratelimit::now_ms().saturating_sub(*at_ms) < 60_000
-                && !rates.is_empty() {
-                return (**rates).clone();
-            }
-        }
+static RATES_MAP_CACHE: std::sync::Mutex<Option<(String, u64, std::sync::Arc<CurrencyRates>)>> =
+    std::sync::Mutex::new(None);
+static RATES_REFRESHING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Singleflight for every poe.ninja overview round. Prewarm
+/// and the first search used to fire two identical rounds of
+/// 13 types at once on a cold cache, competing with the GGG
+/// search for network and CPU (Leonardo). One round runs,
+/// waiters read the caches it filled. The round fills both
+/// the rates map and the named rates, so a Verisium scan and
+/// a price check never duplicate each other either.
+static NINJA_FLIGHT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Join the one running round: fast cache hit first, then
+/// wait on the flight lock and recheck before refreshing,
+/// so concurrent cold callers share a single round.
+fn join_ninja_flight<T>(
+    cached: impl Fn() -> Option<T>,
+    refresh: impl FnOnce() -> T) -> T {
+    if let Some(hit) = cached() { return hit; }
+    let _flight = NINJA_FLIGHT_LOCK.lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = cached() { return hit; }
+    refresh()
+}
+fn cached_rates_map(league: &str)
+    -> Option<(bool, std::sync::Arc<CurrencyRates>)> {
+    let cache = RATES_MAP_CACHE.lock().ok()?;
+    let (cached_league, at_ms, rates) = cache.as_ref()?;
+    if cached_league != league || rates.is_empty() { return None; }
+    let fresh = crate::ratelimit::now_ms()
+        .saturating_sub(*at_ms) < 31 * 60 * 1000;
+    Some((fresh, rates.clone()))
+}
+fn cached_named_rates(league: &str, max_age_ms: u64)
+    -> Option<Vec<crate::expedition::NamedRate>> {
+    let cache = NAMED_RATES_CACHE.lock().ok()?;
+    let (cached_league, at_ms, rates) = cache.as_ref()?;
+    if cached_league != league || rates.is_empty()
+        || crate::ratelimit::now_ms().saturating_sub(*at_ms) >= max_age_ms {
+        return None;
     }
+    Some((**rates).clone())
+}
+fn fetch_ninja_overviews(league: &str) -> Vec<Value> {
+    // Parallel with 3s timeout each: sequential 10s timeouts
+    // left Sanguine Iron stuck on checking live (v0.1.37).
+    // Auric Gold / Sanguine Iron live under Forgemarks, not
+    // Currency; Runes/Essences/etc cover other stackables.
     let handles: Vec<_> = NINJA_TYPES.iter().map(|typ| {
         let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}", urlencode(league));
         std::thread::spawn(move || {
@@ -5449,46 +5505,68 @@ pub fn fetch_named_currency_rates(league: &str)
                 .send().ok().and_then(|r| read_response_json_limited(r, MAX_JSON_RESPONSE_BYTES))
         })
     }).collect();
-    let mut named: Vec<crate::expedition::NamedRate> = Vec::new();
+    handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+}
+/// One overview round fills both caches. Caller holds
+/// NINJA_FLIGHT_LOCK, so no second round can overlap.
+fn refresh_ninja_rates_locked(league: &str)
+    -> (std::sync::Arc<CurrencyRates>, Vec<crate::expedition::NamedRate>) {
+    let values = fetch_ninja_overviews(league);
     let mut merged = CurrencyRates::new();
-    for h in handles {
-        if let Ok(Some(v)) = h.join() {
-            for (k, val) in parse_currency_rates_map(&v) {
-                merged.entry(k).or_insert(val);
-            }
-            for rate in parse_named_currency_rates(&v) {
-                if !named.iter().any(|r| r.id == rate.id) {
-                    named.push(rate);
-                }
-            }
+    let mut named: Vec<crate::expedition::NamedRate> = Vec::new();
+    for v in &values {
+        for (k, val) in parse_currency_rates_map(v) {
+            merged.entry(k).or_insert(val);
         }
-    }
-    if !merged.is_empty() {
-        if let Ok(mut cache) = RATES_MAP_CACHE.lock() {
-            *cache = Some((league.to_string(),
-                crate::ratelimit::now_ms(), std::sync::Arc::new(merged)));
+        for rate in parse_named_currency_rates(v) {
+            if !named.iter().any(|r| r.id == rate.id) {
+                named.push(rate);
+            }
         }
     }
     named.truncate(1024);
+    let now = crate::ratelimit::now_ms();
+    let shared = std::sync::Arc::new(merged);
+    if !shared.is_empty() {
+        crate::log::log(&format!("currency rates map entries={}", shared.len()));
+        if let Ok(mut cache) = RATES_MAP_CACHE.lock() {
+            *cache = Some((league.to_string(), now, shared.clone()));
+        }
+    } else {
+        crate::log::log("currency rates map FAILED no rates");
+    }
     if !named.is_empty() {
         if let Ok(mut cache) = NAMED_RATES_CACHE.lock() {
-            *cache = Some((league.to_string(),
-                crate::ratelimit::now_ms(),
+            *cache = Some((league.to_string(), now,
                 std::sync::Arc::new(named.clone())));
         }
     }
     crate::log::log(&format!(
         "expedition live named rates entries={} league={league}", named.len()));
+    (shared, named)
+}
+pub fn fetch_named_currency_rates(league: &str)
+    -> Vec<crate::expedition::NamedRate> {
+    // Wait for any round already running (prewarm or search),
+    // then read what it filled instead of firing a second one.
+    let named = join_ninja_flight(
+        || cached_named_rates(league, 60_000),
+        || refresh_ninja_rates_locked(league).1);
+    if named.is_empty() {
+        // A failed round keeps the last known named rates
+        // rather than blanking a Verisium scan.
+        if let Some(stale) = cached_named_rates(league, u64::MAX) {
+            return stale;
+        }
+    }
     named
 }
 
-static RATES_MAP_CACHE: std::sync::Mutex<Option<(String, u64, std::sync::Arc<CurrencyRates>)>> =
-    std::sync::Mutex::new(None);
-static RATES_REFRESHING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 /// Startup prewarm: fill the poe.ninja rates cache and warm
 /// its TLS pool in background, so the first search does not
-/// pay cold rates. No GGG request, no price search.
+/// pay cold rates. No GGG request, no price search. Shares
+/// the singleflight round with a first search that lands
+/// while prewarm is still running.
 pub fn prewarm_currency_rates(league: &str) {
     let t = std::time::Instant::now();
     let rates = fetch_currency_rates_map(league);
@@ -5504,55 +5582,33 @@ pub fn fetch_currency_rates_map(league: &str) -> std::sync::Arc<CurrencyRates> {
     // read as a slow market (Leonardo). Rates only convert
     // listing currencies, a 31 minute old map never invents
     // a listing price.
-    if let Ok(cache) = RATES_MAP_CACHE.lock() {
-        if let Some((cached_league, at_ms, rates)) = &*cache {
-            if cached_league == league && !rates.is_empty() {
-                let fresh = crate::ratelimit::now_ms()
-                    .saturating_sub(*at_ms) < 31 * 60 * 1000;
-                if !fresh && !RATES_REFRESHING.swap(
-                    true, std::sync::atomic::Ordering::SeqCst) {
-                    let league = league.to_string();
-                    std::thread::spawn(move || {
-                        refresh_currency_rates_map(&league);
-                        RATES_REFRESHING.store(false,
-                            std::sync::atomic::Ordering::SeqCst);
-                    });
-                }
-                return rates.clone();
-            }
+    if let Some((fresh, rates)) = cached_rates_map(league) {
+        if !fresh && !RATES_REFRESHING.swap(
+            true, std::sync::atomic::Ordering::SeqCst) {
+            let league = league.to_string();
+            std::thread::spawn(move || {
+                refresh_currency_rates_map(&league);
+                RATES_REFRESHING.store(false,
+                    std::sync::atomic::Ordering::SeqCst);
+            });
         }
+        return rates;
     }
-    refresh_currency_rates_map(league)
+    // Cold cache: join the round already running instead of
+    // starting a duplicate one, then read its result.
+    join_ninja_flight(
+        || cached_rates_map(league).map(|(_, rates)| rates),
+        || refresh_ninja_rates_locked(league).0)
 }
 fn refresh_currency_rates_map(league: &str) -> std::sync::Arc<CurrencyRates> {
-    // Auric Gold / Sanguine Iron live under Forgemarks, not
-    // Currency; Runes/Essences/etc cover other stackables.
-    // Parallel with 3s timeout each: sequential 10s timeouts
-    // left Sanguine Iron stuck on checking live (v0.1.37).
-    let mut merged = CurrencyRates::new();
-    let handles: Vec<_> = NINJA_TYPES.iter().map(|typ| {
-        let url = format!("https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}", urlencode(league));
-        std::thread::spawn(move || {
-            agent().get(&url).timeout(std::time::Duration::from_secs(3))
-                .send().ok().and_then(|r| read_response_json_limited(r, MAX_JSON_RESPONSE_BYTES))
-                .map(|v| parse_currency_rates_map(&v))
-        })
-    }).collect();
-    for h in handles {
-        if let Ok(Some(map)) = h.join() {
-            for (k, val) in map { merged.entry(k).or_insert(val); }
-        }
+    let _flight = NINJA_FLIGHT_LOCK.lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // Another round may have refreshed while this background
+    // refresh waited for the flight: never run a second one.
+    if let Some((true, rates)) = cached_rates_map(league) {
+        return rates;
     }
-    match if merged.is_empty() { Err("no rates") } else { Ok(merged) } {
-        Ok(m) => {
-            crate::log::log(&format!("currency rates map entries={}", m.len()));
-            let shared = std::sync::Arc::new(m);
-            if let Ok(mut cache) = RATES_MAP_CACHE.lock() {
-                *cache = Some((league.to_string(), crate::ratelimit::now_ms(), shared.clone()));
-            }
-            shared }
-        Err(e) => { crate::log::log(&format!("currency rates map FAILED {e}")); std::sync::Arc::new(CurrencyRates::new()) }
-    }
+    refresh_ninja_rates_locked(league).0
 }
 /// Live liquid prices for anointment cost, Divine per unit
 /// by liquid id. Official exchange primary, poe.ninja
@@ -5703,6 +5759,44 @@ mod named_rates_tests {
         assert_eq!(static_icon_lookup(&entries,
             "regal-orb", "Regal Orb").unwrap().2, "regal.png");
         assert!(static_icon_lookup(&entries, "nope", "Nope").is_none());
+    }
+    #[test] fn ninja_flight_single_round_for_concurrent_cold_callers() {
+        // Prewarm plus first search on a cold cache: eight
+        // concurrent callers, exactly one refresh round, all
+        // read the result that round filled.
+        let cache: std::sync::Arc<std::sync::Mutex<Option<u32>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let rounds = std::sync::Arc::new(
+            std::sync::atomic::AtomicUsize::new(0));
+        let handles: Vec<_> = (0..8).map(|_| {
+            let cache = cache.clone();
+            let rounds = rounds.clone();
+            std::thread::spawn(move || join_ninja_flight(
+                || *cache.lock().unwrap(),
+                || {
+                    rounds.fetch_add(1,
+                        std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(
+                        std::time::Duration::from_millis(50));
+                    *cache.lock().unwrap() = Some(7);
+                    7
+                }))
+        }).collect();
+        for h in handles { assert_eq!(h.join().unwrap(), 7); }
+        assert_eq!(rounds.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+    #[test] fn rates_pair_from_shared_map() {
+        let mut rates = CurrencyRates::new();
+        rates.insert("exalted".into(), 0.0025);
+        rates.insert("chaos".into(), 0.04);
+        assert_eq!(rates_pair_from_map(&rates), Some((400.0, 25.0)));
+        assert_eq!(rates_pair_from_map(&CurrencyRates::new()), None);
+    }
+    #[test] fn trade_queue_wait_logged_separate_from_network() {
+        let src = include_str!("trade.rs");
+        assert!(src.contains("trade timing phase=queue"));
+        assert!(src.contains("wait_ms={queue_wait_ms}"));
+        assert!(src.contains("queue_wait_ms={queue_wait_ms} network_ms="));
     }
     #[test] fn named_rates_carry_display_name_and_divine() {
         let v = json!({

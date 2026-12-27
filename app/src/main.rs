@@ -798,6 +798,121 @@ fn icon_cache_save(key: &str, bytes: &[u8]) {
         }
     }
 }
+
+/// Post-price icon downloads run at most four at a time.
+/// Up to twenty listing icons in parallel plus runes and
+/// skills competed with the next search for network and
+/// CPU (Leonardo). Jobs not started when the generation
+/// changes are cancelled, never downloaded for a stale item.
+const POST_PRICE_ICON_WORKERS: usize = 4;
+type IconJob = Box<dyn FnOnce() + Send>;
+fn run_icon_jobs_capped(jobs: Vec<IconJob>,
+                        is_current: &(dyn Fn() -> bool + Sync))
+    -> (usize, usize) {
+    let total = jobs.len();
+    if total == 0 { return (0, 0); }
+    let jobs = Mutex::new(jobs.into_iter().map(Some).collect::<Vec<_>>());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let ran = std::sync::atomic::AtomicUsize::new(0);
+    let cancelled = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..POST_PRICE_ICON_WORKERS.min(total) {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1,
+                    std::sync::atomic::Ordering::SeqCst);
+                if index >= total { break; }
+                let job = jobs.lock()
+                    .unwrap_or_else(|e| e.into_inner())[index].take();
+                let Some(job) = job else { continue };
+                if !is_current() {
+                    cancelled.fetch_add(1,
+                        std::sync::atomic::Ordering::SeqCst);
+                    continue;
+                }
+                ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                job();
+            });
+        }
+    });
+    (ran.load(std::sync::atomic::Ordering::SeqCst),
+     cancelled.load(std::sync::atomic::Ordering::SeqCst))
+}
+fn run_post_price_icon_jobs(state: &Arc<Mutex<CheckState>>,
+                            generation: u64, jobs: Vec<IconJob>) {
+    let total = jobs.len();
+    let (ran, cancelled) = run_icon_jobs_capped(jobs,
+        &|| is_current(state, generation));
+    log(&format!(
+        "post-price icons generation={generation} total={total} ran={ran} cancelled={cancelled} cap={POST_PRICE_ICON_WORKERS}"));
+}
+
+/// One download per icon key at a time, disk cache first.
+/// The main item art downloaded twice in the same second
+/// (Bones of Ullr log) because preload and post-price each
+/// fetched without checking the other. Followers wait for
+/// the leader result instead of repeating the download.
+struct IconFlight {
+    result: Mutex<Option<Option<Vec<u8>>>>,
+    ready: std::sync::Condvar,
+}
+fn icon_flights() -> &'static Mutex<std::collections::HashMap<
+    String, Arc<IconFlight>>> {
+    static FLIGHTS: std::sync::OnceLock<Mutex<
+        std::collections::HashMap<String, Arc<IconFlight>>>> =
+        std::sync::OnceLock::new();
+    FLIGHTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+fn fetch_icon_flight(key: &str, use_disk: bool,
+                     fetch: impl FnOnce() -> Option<Vec<u8>>)
+    -> Option<Vec<u8>> {
+    if use_disk {
+        if let Some(bytes) = icon_cache_load(key) { return Some(bytes); }
+    }
+    let (flight, leader) = {
+        let mut flights = icon_flights().lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match flights.get(key) {
+            Some(existing) => (existing.clone(), false),
+            None => {
+                let flight = Arc::new(IconFlight {
+                    result: Mutex::new(None),
+                    ready: std::sync::Condvar::new(),
+                });
+                flights.insert(key.to_string(), flight.clone());
+                (flight, true)
+            }
+        }
+    };
+    if !leader {
+        let mut result = flight.result.lock()
+            .unwrap_or_else(|e| e.into_inner());
+        while result.is_none() {
+            result = flight.ready.wait(result)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        return result.clone().flatten();
+    }
+    // A panicking fetch must still release every follower.
+    let fetched = std::panic::catch_unwind(
+        std::panic::AssertUnwindSafe(fetch)).ok().flatten();
+    if use_disk {
+        if let Some(bytes) = &fetched { icon_cache_save(key, bytes); }
+    }
+    {
+        let mut result = flight.result.lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *result = Some(fetched.clone());
+    }
+    icon_flights().lock().unwrap_or_else(|e| e.into_inner())
+        .remove(key);
+    flight.ready.notify_all();
+    fetched
+}
+fn fetch_icon_singleflight(key: &str,
+                           fetch: impl FnOnce() -> Option<Vec<u8>>)
+    -> Option<Vec<u8>> {
+    fetch_icon_flight(key, true, fetch)
+}
 fn embedded_base_art(item: &Item) -> Option<&'static [u8]> {
     // Base art only: an identified unique has its own art
     // (Bonemeld is not a normal Gold Amulet).
@@ -1164,6 +1279,9 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // Reward icons detached, text-only fallback per
             // row: prices show first, icons fill in, joining
             // every icon thread delayed the whole result.
+            // At most four downloads at once, and jobs not
+            // started when a new scan replaces this one are
+            // cancelled instead of competing with it.
             {
                 let wanted: Vec<(String, String)> = rewards.iter()
                     .map(|r| (r.id.clone(), r.name.clone()))
@@ -1172,9 +1290,9 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                     .chain(std::iter::once(("chaos".to_string(), "Chaos Orb".to_string())))
                     .filter(|(id, _)| !lock_state(&state).currency_images.contains_key(id))
                     .take(35).collect();
-                for (id, name) in wanted {
+                let jobs: Vec<IconJob> = wanted.into_iter().map(|(id, name)| {
                     let st = state.clone();
-                    std::thread::spawn(move || {
+                    Box::new(move || {
                         // Official static art by exact id/name
                         // first (Perfect tiers, Masterwork Rune,
                         // base currency whose slug differs from
@@ -1182,22 +1300,24 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                         // only when static has no entry (Boons,
                         // Expedition Tablet). Cache key versioned
                         // so a wrong/generic icon cached by an
-                        // older build can never stick.
+                        // older build can never stick. Disk and
+                        // in-flight downloads are shared.
                         let cache_key = format!("currency-v2-{id}");
                         let bytes = embedded_currency_art(&name).map(|b| b.to_vec())
-                            .or_else(|| icon_cache_load(&cache_key))
-                            .or_else(|| {
-                                let fetched = trade::fetch_reward_icon(&id, &name)
-                                    .or_else(|| socketables::fetch_socketable_icon(&name))?;
-                                icon_cache_save(&cache_key, &fetched);
-                                Some(fetched)
-                            });
+                            .or_else(|| fetch_icon_singleflight(&cache_key, || {
+                                trade::fetch_reward_icon(&id, &name)
+                                    .or_else(|| socketables::fetch_socketable_icon(&name))
+                            }));
                         if let Some(bytes) = bytes {
                             insert_bounded(&mut lock_state(&st).currency_images, id, bytes);
                             wake_ui();
                         }
-                    });
-                }
+                    }) as IconJob
+                }).collect();
+                let st = state.clone();
+                std::thread::spawn(move || {
+                    run_post_price_icon_jobs(&st, generation, jobs);
+                });
             }
             // Manual scroll merge: previous partial read plus
             // this read, deduped. Closing the overlay clears
@@ -1518,34 +1638,41 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
         s.checking = false;
         s.status = format!("Unidentified {}: pick the art you see in game.", item.base);
     }
-    // Official art per candidate in parallel; disk cache first
-    // so repeat choosers paint instantly.
-    for candidate in candidates {
-        let st = state.clone();
-        let base = item.base.clone();
-        std::thread::spawn(move || {
-            let cache_key = format!("unique-v2-{}", candidate.name);
-            let bytes = icon_cache_load(&cache_key).or_else(|| {
-                let fetched = candidate.icon_url.as_deref()
-                    .and_then(trade::fetch_image_bytes)
-                    .or_else(|| {
-                        let mut probe = Item::default();
-                        probe.rarity = "Unique".into();
-                        probe.name = candidate.name.clone();
-                        probe.base = base.clone();
-                        trade::fetch_item_icon_fallback(&probe)
-                    });
-                if let Some(b) = &fetched { icon_cache_save(&cache_key, b); }
-                fetched
-            });
-            if let Some(bytes) = bytes {
-                let mut s = lock_state(&st);
-                if s.generation == generation {
-                    insert_bounded(&mut s.unique_images, candidate.name.clone(), bytes.clone());
-                    insert_bounded(&mut s.item_icon_cache,
-                        format!("unique-v2-{}", candidate.name), bytes);
+    // Official art per candidate, disk cache first so repeat
+    // choosers paint instantly. Capped at four downloads and
+    // cancelled by generation like post-price icons.
+    {
+        let jobs: Vec<IconJob> = candidates.into_iter().map(|candidate| {
+            let st = state.clone();
+            let base = item.base.clone();
+            Box::new(move || {
+                let cache_key = format!("unique-v2-{}", candidate.name);
+                let name_fetch = candidate.name.clone();
+                let url_fetch = candidate.icon_url.clone();
+                let bytes = fetch_icon_singleflight(&cache_key, move || {
+                    url_fetch.as_deref()
+                        .and_then(trade::fetch_image_bytes)
+                        .or_else(|| {
+                            let mut probe = Item::default();
+                            probe.rarity = "Unique".into();
+                            probe.name = name_fetch;
+                            probe.base = base;
+                            trade::fetch_item_icon_fallback(&probe)
+                        })
+                });
+                if let Some(bytes) = bytes {
+                    let mut s = lock_state(&st);
+                    if s.generation == generation {
+                        insert_bounded(&mut s.unique_images, candidate.name.clone(), bytes.clone());
+                        insert_bounded(&mut s.item_icon_cache,
+                            format!("unique-v2-{}", candidate.name), bytes);
+                    }
                 }
-            }
+            }) as IconJob
+        }).collect();
+        let st = state.clone();
+        std::thread::spawn(move || {
+            run_post_price_icon_jobs(&st, generation, jobs);
         });
     }
     true
@@ -1663,7 +1790,10 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
         if let Some(skill) = item.grants_skill.clone() {
             let state_skill = state.clone();
             std::thread::spawn(move || {
-                let fetched = skills::fetch_skill_icon(&skill);
+                let skill_fetch = skill.clone();
+                let fetched = fetch_icon_singleflight(
+                    &format!("socketable-{skill}"),
+                    move || skills::fetch_skill_icon(&skill_fetch));
                 let mut s = lock_state(&state_skill);
                 if s.skill_image_for == skill {
                     s.skill_image_pending = false;
@@ -1691,9 +1821,14 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 if trade::is_currency_item(&item_icons)
                     && lock_state(&state_icons).item_image.is_none() {
                     if let Some(id) = trade::currency_id_for_item(&item_icons) {
-                        if let Some(bytes) = trade::fetch_currency_icon(&id) {
+                        let id_fetch = id.clone();
+                        if let Some(bytes) = fetch_icon_singleflight(
+                            &format!("currency-{id}"),
+                            move || trade::fetch_currency_icon(&id_fetch)) {
                             icon_cache_save(&vaal_core::waystones::item_icon_key(&item_icons), &bytes);
-                            lock_state(&state_icons).item_image = Some(bytes);
+                            let mut st = lock_state(&state_icons);
+                            insert_bounded(&mut st.currency_images, id, bytes.clone());
+                            st.item_image = Some(bytes);
                             log("currency icon ready parallel first");
                         }
                     }
@@ -1702,11 +1837,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 // never after price. Listing icons stay async after.
                 if vaal_core::waystones::instant_item_icon(&item_icons).is_none()
                     && lock_state(&state_icons).item_image.is_none() {
-                    if let Some(bytes) = trade::fetch_item_icon_fallback(&item_icons) {
+                    let preload_item = item_icons.clone();
+                    if let Some(bytes) = fetch_icon_singleflight(
+                        &vaal_core::waystones::item_icon_key(&item_icons),
+                        move || trade::fetch_item_icon_fallback(&preload_item)) {
                         let mut st = lock_state(&state_icons);
                         if st.item.as_ref().map(|i| i.base == item_icons.base
                             && i.name == item_icons.name).unwrap_or(false) {
-                            icon_cache_save(&vaal_core::waystones::item_icon_key(&item_icons), &bytes);
                             insert_bounded(&mut st.item_icon_cache,
                                 vaal_core::waystones::item_icon_key(&item_icons), bytes.clone());
                             st.item_image = Some(bytes);
@@ -1726,7 +1863,10 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 }
                 for name in names {
                     if lock_state(&state_icons).socketable_images.contains_key(&name) { continue; }
-                    match socketables::fetch_socketable_icon(&name) {
+                    let name_fetch = name.clone();
+                    match fetch_icon_singleflight(
+                        &format!("socketable-{name}"),
+                        move || socketables::fetch_socketable_icon(&name_fetch)) {
                         Some(bytes) => { insert_bounded(&mut lock_state(&state_icons).socketable_images, name, bytes); }
                         None => log(&format!("socketable icon unresolved name={name}, text only")),
                     }
@@ -1858,98 +1998,120 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 // worker held one of two work permits while
                 // fetching up to 20 listing icons serially, so
                 // the NEXT Ctrl+D could drop or wait behind
-                // art that price never needed.
+                // art that price never needed. Now every icon
+                // job shares one capped queue: at most four
+                // downloads at once, jobs not started when a
+                // new search replaces this generation are
+                // cancelled, and each key downloads once with
+                // disk cache first (Leonardo).
                 {
-                let state = state.clone();
-                let item = item.clone();
-                std::thread::spawn(move || {
-                // Embedded instant art is final: a listing icon
-                // overwriting it left Obsidian Dagger blank.
-                let mut got_icon = vaal_core::waystones::instant_item_icon(&item).is_some()
-                    || embedded_base_art(&item).is_some();
-                if !got_icon { if let Some(url) = icon_url {
-                    log(&format!("item icon from fetch listing url={url}"));
-                    if let Some(bytes) = trade::fetch_image_bytes(&url) {
-                        if is_current(&state, generation) {
-                            let mut st = lock_state(&state);
-                            let key = vaal_core::waystones::item_icon_key(&item);
-                            icon_cache_save(&key, &bytes);
-                            insert_bounded(&mut st.item_icon_cache, key, bytes.clone());
-                            st.item_image = Some(bytes); got_icon = true;
+                let listings = lock_state(&state).listings.clone();
+                let mut jobs: Vec<IconJob> = Vec::new();
+                // Main item art first in the queue.
+                {
+                    let state = state.clone();
+                    let item = item.clone();
+                    jobs.push(Box::new(move || {
+                        // Embedded instant art is final: a listing
+                        // icon overwriting it left Obsidian
+                        // Dagger blank.
+                        if vaal_core::waystones::instant_item_icon(&item).is_some()
+                            || embedded_base_art(&item).is_some() {
+                            return;
                         }
-                    }
-                } }
-                if !got_icon {
-                    if let Some(bytes) = trade::fetch_item_icon_fallback(&item) {
-                        if is_current(&state, generation) {
-                            let mut st = lock_state(&state);
-                            let key = vaal_core::waystones::item_icon_key(&item);
-                            insert_bounded(&mut st.item_icon_cache, key, bytes.clone());
-                            st.item_image = Some(bytes);
+                        let key = vaal_core::waystones::item_icon_key(&item);
+                        let item_fetch = item.clone();
+                        let bytes = fetch_icon_singleflight(&key, move || {
+                            // Listing art first, page fallback
+                            // second, one shared download for
+                            // preload and post-price together.
+                            icon_url.as_deref()
+                                .and_then(trade::fetch_image_bytes)
+                                .or_else(|| trade::fetch_item_icon_fallback(&item_fetch))
+                        });
+                        match bytes {
+                            Some(bytes) if is_current(&state, generation) => {
+                                let mut st = lock_state(&state);
+                                insert_bounded(&mut st.item_icon_cache,
+                                    key, bytes.clone());
+                                st.item_image = Some(bytes);
+                                drop(st);
+                                wake_ui();
+                            }
+                            Some(_) => {}
+                            None => log(&format!(
+                                "item icon fallback unavailable item={} base={}, keeping known art",
+                                item.name, item.base)),
                         }
-                    } else {
-                        // Silent: previous/base art stays, zero or a
-                        // missing icon is never shown as an error.
-                        log(&format!("item icon fallback unavailable item={} base={}, keeping known art", item.name, item.base));
-                    }
+                    }));
                 }
-                // Currency icons for every listing currency, cached in state.
+                // Currency icons for every listing currency.
                 {
                     let mut uniq: Vec<String> = Vec::new();
                     for c in currencies { if !uniq.contains(&c) { uniq.push(c); } }
-                    let handles: Vec<_> = uniq.into_iter().map(|cur| {
+                    for cur in uniq {
                         let st = state.clone();
-                        std::thread::spawn(move || {
+                        jobs.push(Box::new(move || {
                             if lock_state(&st).currency_images.contains_key(&cur) { return; }
                             let key = format!("currency-{cur}");
-                            let bytes = icon_cache_load(&key).or_else(|| {
-                                let b = trade::fetch_currency_icon(&cur)?;
-                                icon_cache_save(&key, &b); Some(b)
+                            let cur_fetch = cur.clone();
+                            let bytes = fetch_icon_singleflight(&key, move || {
+                                trade::fetch_currency_icon(&cur_fetch)
                             });
                             match bytes {
-                                Some(bytes) => { insert_bounded(&mut lock_state(&st).currency_images, cur, bytes); }
+                                Some(bytes) if is_current(&st, generation) => {
+                                    insert_bounded(&mut lock_state(&st).currency_images, cur, bytes);
+                                    wake_ui();
+                                }
+                                Some(_) => {}
                                 None => log(&format!("currency icon fetch failed currency={cur}, showing name text")),
                             }
-                        })
-                    }).collect();
-                    for h in handles { let _ = h.join(); }
+                        }));
+                    }
                 }
                 // Listing item icons for the eye hover compare
-                // panel: distinct URLs only, capped at 20, same
-                // fetch mechanism as the item and currency icons.
+                // panel: distinct URLs only, capped at 20.
                 {
                     let mut urls: Vec<String> = Vec::new();
-                    for l in lock_state(&state).listings.iter() {
+                    for l in listings.iter() {
                         let url = if !l.item.icon.is_empty() { &l.item.icon } else { &l.icon };
                         if !url.is_empty() && !urls.contains(url) { urls.push(url.clone()); }
                         if urls.len() >= 20 { break; }
                     }
-                    let urls: Vec<String> = urls.into_iter()
-                        .filter(|u| !lock_state(&state)
-                            .listing_images.contains_key(u)).collect();
-                    std::thread::scope(|scope| {
-                        let handles: Vec<_> = urls.into_iter().map(|url| {
-                            scope.spawn(move || {
-                                trade::fetch_image_bytes(&url)
-                                    .map(|b| (url, b))
-                            })
-                        }).collect();
-                        for h in handles {
-                            if let Ok(Some((url, bytes))) = h.join() {
-                                let mut st = lock_state(&state);
-                                if st.listing_images.len() < 20 {
-                                    insert_bounded(&mut st.listing_images, url, bytes);
+                    for url in urls {
+                        if lock_state(&state).listing_images.contains_key(&url) { continue; }
+                        let st = state.clone();
+                        jobs.push(Box::new(move || {
+                            // Disk cache keyed by a stable URL
+                            // hash, shared in-flight download.
+                            let mut hash: u64 = 0xcbf29ce484222325;
+                            for b in url.bytes() {
+                                hash ^= b as u64;
+                                hash = hash.wrapping_mul(0x100000001b3);
+                            }
+                            let key = format!("listing-{hash:016x}");
+                            let url_fetch = url.clone();
+                            if let Some(bytes) = fetch_icon_singleflight(&key, move || {
+                                trade::fetch_image_bytes(&url_fetch)
+                            }) {
+                                if is_current(&st, generation) {
+                                    let mut state = lock_state(&st);
+                                    if state.listing_images.len() < 20 {
+                                        insert_bounded(&mut state.listing_images, url, bytes);
+                                    }
+                                    drop(state);
+                                    wake_ui();
                                 }
                             }
-                        }
-                    });
+                        }));
+                    }
                 }
-                // Listing rune icons for quick view both sides.
+                // Listing rune and skill icons for quick view.
                 {
                     let mut names: Vec<String> = Vec::new();
                     let mut icon_urls: std::collections::HashMap<String, String> =
                         std::collections::HashMap::new();
-                    for l in lock_state(&state).listings.iter() {
+                    for l in listings.iter() {
                         for (n, url) in &l.item.socketed_icons {
                             icon_urls.entry(n.clone())
                                 .or_insert_with(|| url.clone());
@@ -1965,30 +2127,47 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                         }
                     }
                     for name in names {
-                        if skills::is_granted_skill_name(&name)
-                            && !lock_state(&state).skill_descriptions.contains_key(&name) {
-                            if let Some(text) = skills::fetch_skill_description(&name) {
-                                let mut st = lock_state(&state);
-                                if st.skill_descriptions.len() < 32 {
-                                    st.skill_descriptions.insert(name.clone(), text);
+                        let st = state.clone();
+                        let url = icon_urls.get(&name).cloned();
+                        jobs.push(Box::new(move || {
+                            if skills::is_granted_skill_name(&name)
+                                && !lock_state(&st).skill_descriptions.contains_key(&name) {
+                                if let Some(text) = skills::fetch_skill_description(&name) {
+                                    if is_current(&st, generation) {
+                                        let mut state = lock_state(&st);
+                                        if state.skill_descriptions.len() < 32 {
+                                            state.skill_descriptions.insert(name.clone(), text);
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        if lock_state(&state).socketable_images.contains_key(&name) { continue; }
-                        // Official art URL from the listing
-                        // itself first, name lookup as fallback.
-                        let bytes = icon_urls.get(&name)
-                            .and_then(|url| trade::fetch_image_bytes(url))
-                            .or_else(|| if skills::is_granted_skill_name(&name) {
-                                skills::fetch_skill_icon(&name)
-                            } else {
-                                socketables::fetch_socketable_icon(&name)
+                            if lock_state(&st).socketable_images.contains_key(&name) { return; }
+                            // Official art URL from the listing
+                            // itself first, name lookup fallback,
+                            // one shared download per name.
+                            let key = format!("socketable-{name}");
+                            let name_fetch = name.clone();
+                            let bytes = fetch_icon_singleflight(&key, move || {
+                                url.as_deref()
+                                    .and_then(trade::fetch_image_bytes)
+                                    .or_else(|| if skills::is_granted_skill_name(&name_fetch) {
+                                        skills::fetch_skill_icon(&name_fetch)
+                                    } else {
+                                        socketables::fetch_socketable_icon(&name_fetch)
+                                    })
                             });
-                        if let Some(bytes) = bytes {
-                            insert_bounded(&mut lock_state(&state).socketable_images, name, bytes);
-                        }
+                            if let Some(bytes) = bytes {
+                                if is_current(&st, generation) {
+                                    insert_bounded(&mut lock_state(&st).socketable_images, name, bytes);
+                                    wake_ui();
+                                }
+                            }
+                        }));
                     }
                 }
+                let state = state.clone();
+                std::thread::spawn(move || {
+                    run_post_price_icon_jobs(&state, generation, jobs);
                 });
                 }
                 let s = lock_state(&state);
@@ -1999,7 +2178,10 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             Err(e) => {
                 if !is_current(&state, generation) { return; }
                 // Search failed: item image and parsed mods still show.
-                if let Some(bytes) = trade::fetch_item_icon_fallback(&item) {
+                let error_item = item.clone();
+                if let Some(bytes) = fetch_icon_singleflight(
+                    &vaal_core::waystones::item_icon_key(&item),
+                    move || trade::fetch_item_icon_fallback(&error_item)) {
                     if is_current(&state, generation) {
                         lock_state(&state).item_image = Some(bytes);
                     }
@@ -11699,33 +11881,44 @@ fn main() -> eframe::Result {
             log(&format!("item icon cache warmed entries={warmed}"));
         });
     }
-    // Currency icons download once; textures are created in update().
-    let currency_state = state.clone();
+    // Currency icons at startup come from disk only. The
+    // old serial download of 18 icons could sit in the
+    // trade queue ahead of the first Ctrl+D search, and
+    // the divine/exalted art fetched over the network in
+    // parallel with prewarm. Missing art downloads after
+    // the first price instead, capped and generation
+    // guarded, or shows embedded art meanwhile (Leonardo).
     {
         let st = state.clone();
         std::thread::spawn(move || {
+            let mut loaded = 0usize;
+            let mut missing = 0usize;
             for id in ["divine","exalted","chaos","regal","vaal","mirror","greater-regal-orb","perfect-regal-orb","greater-exalted-orb","perfect-exalted-orb","greater-chaos-orb","perfect-chaos-orb","annulment","transmute","augmentation","alchemy","chance","fracturing-orb"] {
-                let key = format!("currency-{id}");
-                let bytes = icon_cache_load(&key).or_else(|| {
-                    let b = trade::fetch_currency_icon(id)?;
-                    icon_cache_save(&key, &b); Some(b)
-                });
-                if let Some(bytes) = bytes {
-                    insert_bounded(&mut lock_state(&st).currency_images, id.into(), bytes);
+                match icon_cache_load(&format!("currency-{id}")) {
+                    Some(bytes) => {
+                        insert_bounded(&mut lock_state(&st).currency_images, id.into(), bytes);
+                        loaded += 1;
+                    }
+                    None => missing += 1,
                 }
             }
-            log("currency icons preloaded cache");
+            {
+                let mut state = lock_state(&st);
+                if state.divine_image.is_none() {
+                    state.divine_image = icon_cache_load("currency-divine")
+                        .or_else(|| embedded_currency_art("Divine Orb")
+                            .map(|b| b.to_vec()));
+                }
+                if state.exalted_image.is_none() {
+                    state.exalted_image = icon_cache_load("currency-exalted")
+                        .or_else(|| embedded_currency_art("Exalted Orb")
+                            .map(|b| b.to_vec()));
+                }
+            }
+            log(&format!(
+                "currency icons startup disk only loaded={loaded} missing_deferred={missing}"));
         });
     }
-    std::thread::spawn(move || {
-        let divine = trade::fetch_image_bytes(
-            "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencymodvalues.webp");
-        let exalted = trade::fetch_image_bytes(
-            "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyaddmodtorare.webp");
-        let mut st = lock_state(&currency_state);
-        st.divine_image = divine;
-        st.exalted_image = exalted;
-    });
     let mut overlay = OverlayState::default();
     overlay.visible = open_settings_first;
     overlay.shown_at_ms = now_ms();
@@ -11797,6 +11990,87 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod embedded_icon_tests {
+    #[test] fn post_price_icons_capped_at_four() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let current = std::sync::Arc::new(AtomicUsize::new(0));
+        let peak = std::sync::Arc::new(AtomicUsize::new(0));
+        let jobs: Vec<super::IconJob> = (0..20).map(|_| {
+            let current = current.clone();
+            let peak = peak.clone();
+            Box::new(move || {
+                let now = current.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                current.fetch_sub(1, Ordering::SeqCst);
+            }) as super::IconJob
+        }).collect();
+        let (ran, cancelled) = super::run_icon_jobs_capped(jobs, &|| true);
+        assert_eq!((ran, cancelled), (20, 0));
+        assert!(peak.load(Ordering::SeqCst) <= super::POST_PRICE_ICON_WORKERS,
+            "peak {}", peak.load(Ordering::SeqCst));
+        assert!(peak.load(Ordering::SeqCst) > 1, "jobs must still parallelize");
+    }
+    #[test] fn post_price_icons_cancelled_on_generation_change() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let current = std::sync::Arc::new(AtomicBool::new(true));
+        let jobs: Vec<super::IconJob> = (0..12).map(|_| {
+            let current = current.clone();
+            Box::new(move || {
+                // First started job simulates the user moving
+                // to a new search while icons download.
+                current.store(false, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }) as super::IconJob
+        }).collect();
+        let flag = current.clone();
+        let (ran, cancelled) = super::run_icon_jobs_capped(
+            jobs, &move || flag.load(Ordering::SeqCst));
+        assert_eq!(ran + cancelled, 12);
+        assert!(ran <= super::POST_PRICE_ICON_WORKERS, "ran {ran}");
+        assert!(cancelled >= 12 - super::POST_PRICE_ICON_WORKERS);
+    }
+    #[test] fn icon_download_singleflight_and_disk_cache() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let key = format!("concurrency-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let downloads = std::sync::Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..8).map(|_| {
+            let key = key.clone();
+            let downloads = downloads.clone();
+            std::thread::spawn(move || super::fetch_icon_flight(
+                &key, false, move || {
+                    downloads.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    Some(vec![7u8; 128])
+                }))
+        }).collect();
+        for h in handles {
+            assert_eq!(h.join().unwrap(), Some(vec![7u8; 128]));
+        }
+        assert_eq!(downloads.load(Ordering::SeqCst), 1,
+            "eight callers, one download");
+        // Disk cache: saved art loads without a new download.
+        if let Some(path) = super::icon_cache_path(&key) {
+            super::icon_cache_save(&key, &vec![9u8; 128]);
+            let again = super::fetch_icon_singleflight(&key, || {
+                downloads.fetch_add(1, Ordering::SeqCst);
+                Some(vec![1u8; 128])
+            });
+            assert_eq!(again, Some(vec![9u8; 128]));
+            assert_eq!(downloads.load(Ordering::SeqCst), 1);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    #[test] fn startup_currency_icons_disk_only() {
+        let src = include_str!("main.rs");
+        assert!(src.contains("currency icons startup disk only"));
+        assert!(!src.contains(concat!("currency icons preloaded ", "cache")));
+        assert!(!src.contains(concat!("currencymodvalues", ".webp\")")));
+        assert!(src.contains("run_post_price_icon_jobs(&state, generation, jobs)"));
+        assert!(src.contains("fetch_icon_singleflight(&key, move ||"));
+    }
     #[test] fn cinzel_numerals_everywhere_letters_stay_alegreya() {
         // Leonardo 2026-12-26: Cinzel SemiBold numbers in overlay,
         // settings, quick view, currency and Verisium, values
