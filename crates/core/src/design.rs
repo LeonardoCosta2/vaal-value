@@ -95,6 +95,30 @@ pub const VERISIUM_CARD_PAD: f32 = 16.0;
 pub const VERISIUM_BEST_CARD_PAD: f32 = 20.0;
 pub const VERISIUM_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_CARD_PAD * 2.0;
 pub const VERISIUM_BEST_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_BEST_CARD_PAD * 2.0;
+pub const VERISIUM_LIST_GAP: f32 = 12.0;
+pub const VERISIUM_PRICE_NAME_SIZE: f32 = 13.0;
+/// Exact height of the reward list content, badge overlap
+/// room and gaps included. One reward is one short list
+/// anchored under the stage pills, never a full-height
+/// viewport that centers the card in empty space
+/// (Leonardo 2026-12-27 screenshot).
+pub fn verisium_content_height(best_flags: &[bool]) -> f32 {
+    best_flags.iter().map(|best| {
+        (if *best { VERISIUM_BEST_CARD_H + VERISIUM_BEST_PICK_H / 2.0 }
+         else { VERISIUM_CARD_H }) + VERISIUM_LIST_GAP
+    }).sum()
+}
+/// List viewport: content height when it fits, available
+/// height with internal scroll only when it does not.
+pub fn verisium_list_height(content_h: f32, available_h: f32) -> f32 {
+    content_h.min(available_h.max(0.0))
+}
+/// Capture-position strip only earns its width when at
+/// least two priced lines can be compared on it. A single
+/// reward gets the full card width and no stray line.
+pub fn verisium_strip_visible(positioned_count: usize) -> bool {
+    positioned_count >= 2
+}
 /// Compact waystone pseudo grid: two columns of stat cards,
 /// explicit mods collapsed behind one expandable row, so the
 /// price list stays visible without scrolling the overlay.
@@ -1139,7 +1163,7 @@ mod tests {
     }
     #[test] fn verisium_redesign_values_pinned() {
         // Approved design: dark green pill, white text legible,
-        // title art 42, row art 30, price image 24 + number only.
+        // title art 42, row art 30, price image 24 + number + name.
         assert_eq!(VERISIUM_BEST_PICK_BG, (0x1f, 0x7a, 0x3a));
         assert_eq!(VERISIUM_BEST_CARD_BG, (0x1e, 0x2b, 0x3a));
         assert_eq!(VERISIUM_BEST_CARD_BORDER, (0x2f, 0x6b, 0x45));
@@ -1151,6 +1175,23 @@ mod tests {
         // One reward is one compact row, never full height.
         assert_eq!(VERISIUM_CARD_H, 62.0);
         assert_eq!(VERISIUM_BEST_CARD_H, 70.0);
+    }
+    #[test] fn verisium_list_anchors_top_dynamic_height() {
+        // One best reward: badge room + card + gap only,
+        // far below a full overlay viewport.
+        let one = verisium_content_height(&[true]);
+        assert_eq!(one, 11.0 + 70.0 + 12.0);
+        assert_eq!(verisium_list_height(one, 900.0), one);
+        // Many rewards fill, then scroll inside available.
+        let many = verisium_content_height(&[true; 12]);
+        assert!(many > 900.0);
+        assert_eq!(verisium_list_height(many, 900.0), 900.0);
+        assert_eq!(verisium_content_height(&[]), 0.0);
+        // Position strip only with lines to compare.
+        assert!(!verisium_strip_visible(0));
+        assert!(!verisium_strip_visible(1));
+        assert!(verisium_strip_visible(2));
+        assert!(verisium_strip_visible(9));
     }
     #[test] fn reference_values_pinned() {
         assert_eq!(APP_BG, (0x1d, 0x26, 0x33)); assert_eq!(SELECTION_PURPLE, (0xa1,0x6b,0xea));

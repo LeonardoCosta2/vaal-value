@@ -1518,7 +1518,8 @@ pub struct DisplayPrice { pub amount: f64, pub currency: String }
 /// 2026-12-27: never write Orb here, only Exalted, Chaos,
 /// Divine and the same short form for every other currency.
 /// This is not the official item name: a currency item in
-/// the overlay and a Verisium reward keep their real names.
+/// the overlay keeps its real name, while a Verisium
+/// reward card shows the same short form.
 pub fn currency_name(id: &str) -> String {
     if let Some(tier) = id.strip_prefix("waystone") {
         if !tier.is_empty() && tier.chars().all(|c| c.is_ascii_digit()) {

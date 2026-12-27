@@ -3052,20 +3052,25 @@ impl App {
                   d::SUGGESTED_ICON_SIZE, d::SUGGESTED_FONT_SIZE,
                   col(d::PRICE_MAIN_COLOR), 6.0, false, 11.0);
     }
-    /// Price as currency image plus number only, never the
-    /// currency name, image and number center-aligned on the
-    /// exact same height so the text never falls below the
-    /// image (Leonardo Verisium redesign).
-    fn money_image_only(&self, ui: &mut egui::Ui, amount: f64,
-                        currency: &str, font_size: f32) {
-        let text = format_amount(amount);
-        let galley = ui.painter().layout_no_wrap(text.clone(),
+    /// Verisium price: currency image, number and short
+    /// currency name (Exalted, Divine, Chaos, never Orb),
+    /// all center-aligned on the exact same height so no
+    /// piece falls below another (Leonardo 2026-12-27:
+    /// a bare 40 beside an icon did not say the currency).
+    fn money_verisium(&self, ui: &mut egui::Ui, amount: f64,
+                      currency: &str, font_size: f32) {
+        let galley = ui.painter().layout_no_wrap(format_amount(amount),
             inter_xbold(font_size), col(d::PRICE_MAIN_COLOR));
+        let name_galley = ui.painter().layout_no_wrap(
+            currency_name(currency),
+            inter_bold(d::VERISIUM_PRICE_NAME_SIZE),
+            col(d::PRICE_MAIN_COLOR));
         let icon = d::VERISIUM_PRICE_ICON;
         let has_icon = self.currency_tex(currency).is_some();
-        let width = if has_icon { icon + d::VERISIUM_PRICE_GAP + galley.size().x }
-            else { galley.size().x };
-        let height = icon.max(galley.size().y);
+        let mut width = galley.size().x + d::VERISIUM_PRICE_GAP
+            + name_galley.size().x;
+        if has_icon { width += icon + d::VERISIUM_PRICE_GAP; }
+        let height = icon.max(galley.size().y).max(name_galley.size().y);
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(width, height), egui::Sense::hover());
         let mut x = rect.left();
@@ -3075,7 +3080,11 @@ impl App {
                 egui::vec2(icon, icon)), tex);
             x += icon + d::VERISIUM_PRICE_GAP;
         }
+        let amount_w = galley.size().x;
         paint_galley_centered_y(ui, x, rect.center().y, galley,
+            col(d::PRICE_MAIN_COLOR));
+        x += amount_w + d::VERISIUM_PRICE_GAP;
+        paint_galley_centered_y(ui, x, rect.center().y, name_galley,
             col(d::PRICE_MAIN_COLOR));
     }
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
@@ -3176,8 +3185,8 @@ impl App {
     /// official Expedition/Verisium art beside the centered
     /// title, live reward cards sorted best first, best card
     /// with a dark-green BEST PICK pill overlapping its top
-    /// edge, price as currency image plus number only, both
-    /// center-aligned.
+    /// edge, price as currency image, number and short
+    /// currency name, all center-aligned.
     fn expedition_ui(&mut self, ui: &mut egui::Ui, state: &CheckState, total: f32) {
         let Some(exp) = &state.expedition else { return };
         band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
@@ -3281,36 +3290,59 @@ impl App {
         // (Leonardo pillar screenshot).
         band(ui, col(d::APP_BG), d::PANEL_PADDING_X, 0.0, None, |ui| {
         ui.set_width(total - d::PANEL_PADDING_X * 2.0);
-        let list_h = (ui.available_height() - 8.0).max(120.0);
-        ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        // Dynamic list height anchored right under the stage
+        // pills: content height when it fits, scroll inside
+        // the available height only when it does not. The
+        // old full-height viewport inside a centered row
+        // floated a single card in the middle of empty space
+        // (Leonardo 2026-12-27 screenshot).
+        let best_flags: Vec<bool> = exp.rewards.iter().map(|r| {
+            r.total_divine()
+                .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
+                .unwrap_or(false)
+        }).collect();
+        let content_h = d::verisium_content_height(&best_flags);
+        let list_h = d::verisium_list_height(
+            content_h, (ui.available_height() - 8.0).max(0.0));
+        let positioned = exp.rewards.iter()
+            .filter(|r| r.screen_y.is_some()).count();
+        let strip_visible = d::verisium_strip_visible(positioned);
+        let card_w = total - d::PANEL_PADDING_X * 2.0
+            - if strip_visible { 24.0 } else { 0.0 };
+        ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        // Screen position strip: the overlay never draws over
-        // the game or steals mouse/focus, so each priced line
-        // is marked here at its capture height, best in green,
-        // beside the sorted price cards.
-        let (strip, _) = ui.allocate_exact_size(
-            egui::vec2(16.0, list_h), egui::Sense::hover());
-        ui.painter().rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(strip.center().x - 1.0, strip.top() + 4.0),
-                egui::vec2(2.0, (strip.height() - 8.0).max(1.0))),
-            1.0, col(d::PANEL_BORDER));
-        for reward in &exp.rewards {
-            if let Some(y) = reward.screen_y {
-                let is_best = reward.total_divine()
-                    .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
-                    .unwrap_or(false);
-                let dot_y = strip.top() + 4.0
-                    + y.clamp(0.0, 1.0) * (strip.height() - 8.0).max(1.0);
-                ui.painter().circle_filled(
-                    egui::pos2(strip.center().x, dot_y),
-                    if is_best { 5.0 } else { 3.0 },
-                    if is_best { GREEN }
-                    else if reward.ambiguous { col(d::TOP_TEXT) }
-                    else { col(d::LEAGUE_COLOR) });
+        // Screen position strip, only when at least two
+        // lines can be compared on it: the overlay never
+        // draws over the game or steals mouse/focus, so
+        // each priced line is marked here at its capture
+        // height, best in green, beside the sorted cards.
+        // Its height is the list height, never the overlay.
+        if strip_visible {
+            let (strip, _) = ui.allocate_exact_size(
+                egui::vec2(16.0, list_h), egui::Sense::hover());
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(strip.center().x - 1.0, strip.top() + 4.0),
+                    egui::vec2(2.0, (strip.height() - 8.0).max(1.0))),
+                1.0, col(d::PANEL_BORDER));
+            for reward in &exp.rewards {
+                if let Some(y) = reward.screen_y {
+                    let is_best = reward.total_divine()
+                        .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
+                        .unwrap_or(false);
+                    let dot_y = strip.top() + 4.0
+                        + y.clamp(0.0, 1.0) * (strip.height() - 8.0).max(1.0);
+                    ui.painter().circle_filled(
+                        egui::pos2(strip.center().x, dot_y),
+                        if is_best { 5.0 } else { 3.0 },
+                        if is_best { GREEN }
+                        else if reward.ambiguous { col(d::TOP_TEXT) }
+                        else { col(d::LEAGUE_COLOR) });
+                }
             }
+            ui.add_space(8.0);
         }
-        ui.add_space(8.0);
         egui::ScrollArea::vertical().id_salt("expedition-rewards")
             .max_height(list_h)
             .show(ui, |ui| {
@@ -3342,7 +3374,7 @@ impl App {
                 // viewport height. Content lives in the inset
                 // rect and can never grow the card.
                 let (card_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(total - d::PANEL_PADDING_X * 2.0 - 24.0, card_h),
+                    egui::vec2(card_w, card_h),
                     egui::Sense::hover());
                 ui.painter().rect_filled(card_rect, radius, fill);
                 ui.painter().rect_stroke(card_rect, radius,
@@ -3360,14 +3392,13 @@ impl App {
                             image_fit(ui, d::VERISIUM_ROW_ICON, tex);
                             ui.add_space(10.0);
                         }
-                        let label = if reward.quantity > 1 {
-                            format!("{} x{}", reward.name, reward.quantity)
-                        } else { reward.name.clone() };
+                        let label = vaal_core::expedition::reward_display_label(
+                            &reward.name, reward.quantity);
                         // One line only, price room reserved:
                         // a long reward name truncates, never
                         // wraps and grows the exact card.
                         let name_w = (inner_rect.width()
-                            - d::VERISIUM_ROW_ICON - 10.0 - 112.0).max(60.0);
+                            - d::VERISIUM_ROW_ICON - 10.0 - 168.0).max(60.0);
                         truncated_label(ui, name_w, d::VERISIUM_ROW_ICON,
                             &label, inter_bold(16.0), col(d::APP_TEXT));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3377,16 +3408,16 @@ impl App {
                             // reads Chaos), magnitude only as
                             // poe.ninja fallback.
                             if let Some((amount, currency)) = &reward.unit_display {
-                                self.money_image_only(ui,
+                                self.money_verisium(ui,
                                     amount * reward.quantity as f64, currency,
                                     d::VERISIUM_PRICE_FONT);
                             } else { match reward.total_divine() {
                                 Some(total_divine) if total_divine >= 0.5 => {
-                                    self.money_image_only(ui, total_divine, "divine",
+                                    self.money_verisium(ui, total_divine, "divine",
                                         d::VERISIUM_PRICE_FONT);
                                 }
                                 Some(total_divine) if rate > 0.0 => {
-                                    self.money_image_only(ui, total_divine * rate, "exalted",
+                                    self.money_verisium(ui, total_divine * rate, "exalted",
                                         d::VERISIUM_PRICE_FONT);
                                 }
                                 Some(total_divine) => {
@@ -3429,7 +3460,7 @@ impl App {
                         badge.center().y - galley.size().y / 2.0),
                         galley, egui::Color32::WHITE);
                 }
-                ui.add_space(12.0);
+                ui.add_space(d::VERISIUM_LIST_GAP);
             }
         });
         });

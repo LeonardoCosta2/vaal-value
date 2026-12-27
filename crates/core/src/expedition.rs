@@ -80,6 +80,31 @@ impl PillarReward {
     pub fn is_gem_item(&self) -> bool { self.gem_category.is_some() }
 }
 
+/// Reward name as shown on the card. Currency rewards use
+/// the short denomination form Leonardo ruled on
+/// 2026-12-27: Chaos, Exalted, Divine, never Orb wording.
+/// Recognition and pricing keep the canonical full name;
+/// only the display drops Orb. Non-currency names pass
+/// through untouched.
+pub fn reward_display_name(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let mut kept: Vec<&str> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        if w.eq_ignore_ascii_case("orb")
+            || w.eq_ignore_ascii_case("orbs") { continue; }
+        if w.eq_ignore_ascii_case("of") && i > 0
+            && words[i - 1].eq_ignore_ascii_case("orb") { continue; }
+        kept.push(w);
+    }
+    if kept.is_empty() { name.to_string() } else { kept.join(" ") }
+}
+/// Card label with stack count: "Chaos x2", never
+/// "Chaos Orb x2".
+pub fn reward_display_label(name: &str, quantity: u32) -> String {
+    let short = reward_display_name(name);
+    if quantity > 1 { format!("{short} x{quantity}") } else { short }
+}
+
 /// Slug used by trade/poe.ninja ids for a display name.
 pub fn name_slug(name: &str) -> String {
     name.trim().to_lowercase().replace('\'', "")
@@ -875,7 +900,11 @@ impl ScrollInfo {
 /// detector can miss a thin bar at another scale.
 pub fn scroll_info(position: ScrollPosition, reward_count: usize)
     -> ScrollInfo {
-    let partial = match position {
+    // A single recognized reward is a recognition problem,
+    // not a proven partial list: the status line says to
+    // open the choices fully, and BEST VISIBLE never rides
+    // on one card (Leonardo 2026-12-27 screenshot).
+    let partial = reward_count >= 2 && match position {
         ScrollPosition::Bottom | ScrollPosition::None => {
             position == ScrollPosition::None && reward_count >= 10
         }
@@ -1056,6 +1085,22 @@ mod tests {
             NamedRate { name: "Aldur's Legacy".into(), id: "aldurs-legacy".into(), divine: 18.0 },
             NamedRate { name: "Perfect Chaos Orb".into(), id: "perfect-chaos-orb".into(), divine: 4.5 },
         ]
+    }
+
+    #[test] fn reward_display_never_writes_orb() {
+        assert_eq!(reward_display_label("Chaos Orb", 2), "Chaos x2");
+        assert_eq!(reward_display_label("Divine Orb", 1), "Divine");
+        assert_eq!(reward_display_label("Greater Exalted Orb", 3),
+            "Greater Exalted x3");
+        assert_eq!(reward_display_label("Orb of Annulment", 1),
+            "Annulment");
+        assert_eq!(reward_display_label("Greater Orb of Augmentation", 2),
+            "Greater Augmentation x2");
+        // Non-currency rewards keep their real names.
+        assert_eq!(reward_display_label("Aldur's Legacy", 1),
+            "Aldur's Legacy");
+        assert_eq!(reward_display_label("Masterwork Rune", 2),
+            "Masterwork Rune x2");
     }
 
     #[test] fn inflated_exchange_offers_never_override_ninja() {
@@ -1442,6 +1487,10 @@ mod tests {
             "BEST VISIBLE");
         assert_eq!(scroll_info(ScrollPosition::Bottom, 6).best_label(),
             "BEST PICK");
+        // One card never carries the partial claim.
+        assert!(!scroll_info(ScrollPosition::Top, 1).partial);
+        assert!(!scroll_info(ScrollPosition::Unknown, 1).partial);
+        assert!(!scroll_info(ScrollPosition::Unknown, 0).partial);
     }
 
     #[test] fn stage_pills_show_scroll_only_when_partial() {
