@@ -168,11 +168,9 @@ pub fn note_response(status: u16, raw_headers: &[(String, String)],
     if status == 429 {
         crate::log::log(&format!("trade real GGG 429 retry_after={retry_after_secs:?} headers={raw_headers:?}"));
         note_real_429(retry_after_secs, now_ms());
-    } else if (200..300).contains(&status) {
-        // A short-wait retry that lands proves the restriction
-        // is over; never keep blocking on its stale deadline.
-        REAL_429_UNTIL_MS.store(0, std::sync::atomic::Ordering::SeqCst);
     }
+    // A 2xx on another endpoint never clears a search
+    // restriction early; only its own deadline ends it.
 }
 
 /// Real GGG restriction end, unix ms. 0 = no restriction.

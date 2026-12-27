@@ -341,6 +341,18 @@ impl StatIndex {
         candidates.first().map(|c| c.id.clone())
     }
 
+    pub fn map_modifier_ids_for(&self, m: &Modifier, item_class: &str) -> Vec<String> {
+        let Some(first) = self.map_modifier_for(m, item_class) else { return Vec::new() };
+        let template = normalize_template(&m.name);
+        let mut ids = vec![first];
+        if let Some(cands) = self.by_template.get(&template) {
+            let mut kinds: Vec<&str> = Vec::new();
+            for o in m.all_origins() { for k in preferred_kinds(&o) { if !kinds.contains(k) { kinds.push(k); } } }
+            for kind in kinds { if let Some(c)=cands.iter().find(|c|c.kind==kind) { if !ids.contains(&c.id) { ids.push(c.id.clone()); } } }
+        }
+        ids
+    }
+
     /// Exact granted-skill filter. Official stats carry a
     /// dedicated skill family, e.g. skill.purity_of_ice with
     /// text "Grants Skill: Level # Purity of Ice"; the level is
@@ -418,10 +430,23 @@ impl StatIndex {
                                pseudo_life_min: Option<f64>,
                                attributes: &[(&str, bool, Option<f64>)],
                                item_class: &str) -> (Vec<Value>, Vec<String>) {
+        let (filters, _groups, unmapped) = self.stat_groups_pseudo_for(mods, pseudo_enabled, pseudo_min, pseudo_mana_enabled, pseudo_mana_min, pseudo_es_enabled, pseudo_es_min, pseudo_life_enabled, pseudo_life_min, attributes, item_class);
+        (filters, unmapped)
+    }
+    pub fn stat_groups_pseudo_for(&self, mods: &[Modifier], pseudo_enabled: bool,
+                               pseudo_min: Option<f64>, pseudo_mana_enabled: bool,
+                               pseudo_mana_min: Option<f64>,
+                               pseudo_es_enabled: bool,
+                               pseudo_es_min: Option<f64>,
+                               pseudo_life_enabled: bool,
+                               pseudo_life_min: Option<f64>,
+                               attributes: &[(&str, bool, Option<f64>)],
+                               item_class: &str) -> (Vec<Value>, Vec<Value>, Vec<String>) {
         // Merge duplicate stat ids (hybrid prefixes: two Armour and
         // Evasion rolls are one total stat on trade). Two filters with
         // the same id can AND into an impossible query returning 0.
-        let mut merged: Vec<(String, Option<f64>, Option<f64>)> = Vec::new();
+        let mut merged: Vec<(String, Option<f64>, Option<f64>, bool)> = Vec::new();
+        let mut or_groups: Vec<Value> = Vec::new();
         let mut unmapped = Vec::new();
         // EE2 Fate Nail: cold+lightning collapse into pseudo total
         // elemental resistance (58 -> min 52), separate AND zeroed.
@@ -438,7 +463,7 @@ impl StatIndex {
                 .unwrap_or_else(|| "pseudo.pseudo_total_elemental_resistance".into());
             let default_min = pseudo_resistance_for(mods, item_class)
                 .map(|(_, m)| m).unwrap_or_else(|| (total * 0.9).floor());
-            merged.push((id, Some(pseudo_min.unwrap_or(default_min)), None));
+            merged.push((id, Some(pseudo_min.unwrap_or(default_min)), None, false));
         }
         let mana_pseudo = if pseudo_mana_enabled { pseudo_mana(mods) } else { None };
         if let Some((_, default_min)) = mana_pseudo {
@@ -446,7 +471,7 @@ impl StatIndex {
                 .find(|c| c.kind=="pseudo" && c.id=="pseudo.pseudo_total_mana")
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "pseudo.pseudo_total_mana".into());
-            merged.push((id, Some(pseudo_mana_min.unwrap_or(default_min)), None));
+            merged.push((id, Some(pseudo_mana_min.unwrap_or(default_min)), None, false));
         }
         let life_pseudo = if pseudo_life_enabled { pseudo_life(mods) } else { None };
         if let Some((_, default_min)) = life_pseudo {
@@ -454,7 +479,7 @@ impl StatIndex {
                 .find(|c| c.kind=="pseudo" && c.id=="pseudo.pseudo_total_life")
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "pseudo.pseudo_total_life".into());
-            merged.push((id, Some(pseudo_life_min.unwrap_or(default_min)), None));
+            merged.push((id, Some(pseudo_life_min.unwrap_or(default_min)), None, false));
         }
         let es_pseudo = if pseudo_es_enabled { pseudo_es(mods) } else { None };
         if let Some((_, default_min)) = es_pseudo {
@@ -462,7 +487,7 @@ impl StatIndex {
                 .find(|c| c.kind=="pseudo" && c.id=="pseudo.pseudo_increased_energy_shield")
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "pseudo.pseudo_increased_energy_shield".into());
-            merged.push((id, Some(pseudo_es_min.unwrap_or(default_min)), None));
+            merged.push((id, Some(pseudo_es_min.unwrap_or(default_min)), None, false));
         }
         let mut attribute_pseudos: Vec<&str> = Vec::new();
         for (attribute, enabled, min) in attributes {
@@ -472,9 +497,9 @@ impl StatIndex {
             attribute_pseudos.push(attribute);
             let id = format!(
                 "pseudo.pseudo_total_{}", attribute.to_lowercase());
-            merged.push((id, Some(min.unwrap_or(default_min)), None));
+            merged.push((id, Some(min.unwrap_or(default_min)), None, false));
         }
-        for m in mods.iter().filter(|m| m.enabled) {
+        for m in mods.iter() {
             if use_pseudo && is_elemental_resistance(m) { continue; }
             if mana_pseudo.is_some() && is_flat_mana(m) { continue; }
             if es_pseudo.is_some() && is_increased_max_es(m) { continue; }
@@ -496,21 +521,32 @@ impl StatIndex {
                             .contains("reduced attribute requirements") {
                         (m.max.map(|v| -v), m.min.map(|v| -v))
                     } else { (m.min, m.max) };
-                    if let Some(e) = merged.iter_mut().find(|e| e.0 == id) {
+                    let special = m.all_origins().iter().any(|o| matches!(o, Origin::Fractured|Origin::Desecrated|Origin::Crafted|Origin::Essence|Origin::Breach|Origin::Enchant|Origin::Corrupted));
+                    if m.enabled && special {
+                        let ids = self.map_modifier_ids_for(m, item_class);
+                        if ids.len() > 1 {
+                            let mut value = json!({});
+                            if let Some(min) = fmin { value["min"] = json!(min); }
+                            if let Some(max) = fmax { value["max"] = json!(max); }
+                            or_groups.push(json!({"type":"count","value":{"min":1},"filters":ids.into_iter().map(|id| json!({"id":id,"value":value.clone(),"disabled":false})).collect::<Vec<_>>()}));
+                            continue;
+                        }
+                    }
+                    if let Some(e) = merged.iter_mut().find(|e| e.0 == id && e.3 == !m.enabled) {
                         e.1 = match (e.1, fmin) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
                         e.2 = match (e.2, fmax) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
-                    } else { merged.push((id, fmin, fmax)); }
+                    } else { merged.push((id, fmin, fmax, !m.enabled)); }
                 }
-                None => unmapped.push(m.raw.clone()),
+                None => if m.enabled { unmapped.push(m.raw.clone()) },
             }
         }
-        let filters = merged.into_iter().map(|(id, min, max)| {
+        let filters = merged.into_iter().map(|(id, min, max, disabled)| {
             let mut value = json!({});
             if let Some(min) = min { value["min"] = json!(min); }
             if let Some(max) = max { value["max"] = json!(max); }
-            json!({ "id": id, "value": value, "disabled": false })
+            json!({ "id": id, "value": value, "disabled": disabled })
         }).collect();
-        (filters, unmapped)
+        (filters, or_groups, unmapped)
     }
 }
 
@@ -635,7 +671,7 @@ mod tests {
         let (filters, _) = idx.stat_filters(&item.modifiers);
         let fire = filters.iter().find(|f| f["id"].as_str().unwrap_or("").starts_with("pseudo")).unwrap();
         assert_eq!(fire["value"]["min"], 61.0, "pseudo total 40+28=68, min 90%");
-        assert!(!filters.iter().any(|f| f["id"] == "explicit.stat_736967255"));
+        assert!(filters.iter().any(|f| f["id"] == "explicit.stat_736967255" && f["disabled"] == true));
     }
 
     #[test] fn fate_nail_duplicate_stat_merges_and_desecrated_explicit() {
@@ -666,8 +702,8 @@ mod tests {
         assert!(cast.iter().any(|f| f["id"]=="explicit.stat_2891184298"));
         assert!(filters.iter().any(|f| f["id"]=="pseudo.pseudo_total_elemental_resistance" && f["value"]["min"]==52.0), "pseudo 58 min 52: {filters:?}");
         assert!(!filters.iter().any(|f| f["id"]=="explicit.stat_4220027924" || f["id"]=="explicit.stat_1671376347"), "no separate cold/lightning: {filters:?}");
-        assert!(filters.iter().any(|f| f["id"]=="explicit.stat_736967255"), "desecrated chaos via explicit: {filters:?}");
-        assert!(!filters.iter().any(|f| f["id"].as_str().unwrap_or("").starts_with("desecrated.")), "{filters:?}");
+        let (filters, groups, _) = idx.stat_groups_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, &[], &item.item_class);
+        assert!(groups.iter().any(|g| g["type"]=="count" && g["filters"].as_array().unwrap().iter().any(|f| f["id"]=="explicit.stat_736967255") && g["filters"].as_array().unwrap().iter().any(|f| f["id"]=="desecrated.stat_736967255")), "desecrated OR explicit: {groups:?}");
         let _ = &mut v;
     }
     #[test] fn origin_prefers_its_stat_family() {
@@ -750,7 +786,7 @@ mod tests {
         }
         let (filters, unmapped) = idx.stat_filters(&item.modifiers);
         assert!(unmapped.is_empty(), "{unmapped:?}");
-        assert_eq!(filters.len(), 3, "hybrid duplicate stat ids merged");
+        assert_eq!(filters.iter().filter(|f| f["disabled"]==false).count(), 3, "hybrid duplicate stat ids merged");
         let ids: Vec<&str> = filters.iter().filter_map(|f| f["id"].as_str()).collect();
         assert!(ids.contains(&"pseudo.pseudo_total_life"), "life pseudo {ids:?}");
         assert!(ids.contains(&"pseudo.pseudo_total_elemental_resistance"), "single fire resistance searches pseudo total {ids:?}");
@@ -801,7 +837,7 @@ mod tests {
         assert!(off.iter().any(|n| n.contains("per Enemy Killed")), "{off:?}");
         let (filters, unmapped) = idx.stat_filters_pseudo_for(&item.modifiers, true, None, true, None, true, None, true, None, &[], &item.item_class);
         assert!(unmapped.is_empty(), "{unmapped:?}");
-        let ids: Vec<(&str, f64)> = filters.iter().map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
+        let ids: Vec<(&str, f64)> = filters.iter().filter(|f| f["disabled"]==false).map(|f| (f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 36.0)), "{ids:?}");
         assert!(ids.contains(&("pseudo.pseudo_total_mana", 70.0)), "mana 78 pseudo min 70 {ids:?}");
         assert!(!ids.iter().any(|(i,_)| *i=="explicit.stat_4052037485"
@@ -839,7 +875,7 @@ mod tests {
         assert!(rarity.enabled, "ring rarity core roll checked like EE2");
         let (filters, unmapped) = idx.stat_filters(&item.modifiers);
         assert!(unmapped.is_empty(), "{unmapped:?}");
-        let ids: Vec<(&str, f64)> = filters.iter().map(|f| (
+        let ids: Vec<(&str, f64)> = filters.iter().filter(|f| f["disabled"]==false).map(|f| (
             f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert_eq!(ids.len(), 5, "EE2 5 of 9 stats: {ids:?}");
         assert!(ids.iter().any(|(i,m)| *i=="pseudo.pseudo_total_elemental_resistance" && *m==60.0), "{ids:?}");
@@ -954,7 +990,7 @@ mod tests {
         assert_eq!(get("implicit.stat_3182714256")["value"]["min"], -1.0);
         assert_eq!(get("explicit.stat_2106365538")["value"]["min"], 33.0);
         assert_eq!(get("explicit.stat_2974417149")["value"]["min"], 29.0);
-        assert_eq!(filters.len(), 4, "EE2 4 of 7 stats: {filters:?}");
+        assert_eq!(filters.iter().filter(|f| f["disabled"]==false).count(), 4, "EE2 4 of 7 stats: {filters:?}");
     }
 
     #[test] fn modifier_allowed_plural_and_absent_variants_map_exact() {
@@ -1031,7 +1067,7 @@ mod tests {
         assert_eq!(pseudo_es(&item.modifiers), Some((29.0, 27.0)));
         let (filters, unmapped) = idx.stat_filters(&item.modifiers);
         assert!(unmapped.is_empty(), "{unmapped:?}");
-        let ids: Vec<(&str, f64)> = filters.iter().map(|f| (
+        let ids: Vec<(&str, f64)> = filters.iter().filter(|f| f["disabled"]==false).map(|f| (
             f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert_eq!(ids.len(), 4, "EE2 4 of 11 stats: {ids:?}");
         assert!(ids.contains(&("pseudo.pseudo_total_elemental_resistance", 57.0)), "{ids:?}");
@@ -1061,7 +1097,7 @@ mod tests {
         assert_eq!(pseudo_life(&item.modifiers), Some((95.0, 85.0)));
         let (filters, unmapped) = idx.stat_filters(&item.modifiers);
         assert!(unmapped.is_empty(), "{unmapped:?}");
-        let ids: Vec<(&str, f64)> = filters.iter().map(|f| (
+        let ids: Vec<(&str, f64)> = filters.iter().filter(|f| f["disabled"]==false).map(|f| (
             f["id"].as_str().unwrap(), f["value"]["min"].as_f64().unwrap_or(0.0))).collect();
         assert_eq!(ids.len(), 4, "EE2 4 of 7 stats: {ids:?}");
         assert!(ids.contains(&("pseudo.pseudo_total_life", 85.0)), "{ids:?}");

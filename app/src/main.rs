@@ -1625,6 +1625,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item, ge
                     String::new()
                 } else if trade::is_currency_item(&item) {
                     "Price unavailable right now. No price invented.".into()
+                } else if result.simplified {
+                    "Search simplified by trade site: any-origin mods count as normal, unchecked filters left out.".into()
                 } else if result.similar {
                     "Similar items: no exact base listings, same checked attributes.".into()
                 } else if result_total == 0 {

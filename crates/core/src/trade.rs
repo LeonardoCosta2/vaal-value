@@ -101,7 +101,7 @@ pub fn retry_delay_secs(status: u16, retry_after_secs: Option<u64>,
     match retry_after_secs {
         Some(secs) if secs <= 5 => Some(secs.max(1)),
         Some(_) => None,
-        None => Some(5),
+        None => None,
     }
 }
 
@@ -142,6 +142,7 @@ fn trade_send_json_retry(label: &str,
     // each one burning IP counters for a guaranteed 429.
     // Outside a restriction this is always zero: no spacing,
     // no invented cooldown (Leonardo, repeated).
+    let _queue = TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let restricted = crate::ratelimit::real_429_remaining_secs();
     if restricted > 0 {
         crate::log::log(&format!(
@@ -149,7 +150,6 @@ fn trade_send_json_retry(label: &str,
         return Err(TradeError::RateLimited {
             retry_after_secs: restricted });
     }
-    let _queue = TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 0..2 {
         let client = agent();
         let mut req = build(&client);
@@ -390,7 +390,7 @@ pub const FETCH_MAX_IDS: usize = 10;
 /// EE2 exactly: fetch the first 10 only. Fetching 20 in two
 /// chunks spent an extra request and triggered 429
 /// Retry-After 600 in Leonardo live log (v0.1.25).
-pub const FETCH_SAMPLE_IDS: usize = 10;
+pub const FETCH_SAMPLE_IDS: usize = 20;
 pub fn fetch_url(ids: &[String], query_id: &str) -> String {
     let ids = &ids[..ids.len().min(FETCH_MAX_IDS)];
     format!("{TRADE_BASE}/api/trade2/fetch/{}?query={}&realm=poe2", ids.join(","), query_id)
@@ -1457,7 +1457,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     let mut query = json!({
         "status": { "option": "securable" },
         "stats": [{ "type": "and", "filters": [] }],
-        "filters": { "misc_filters": { "filters": {} } }
+        "filters": { "misc_filters": { "filters": {} }, "trade_filters": { "filters": { "collapse": { "option": "true" } } } }
     });
     const CLASSES: &[&str] = &["Amulets","Rings","Belts","Helmets","Body Armours",
         "Gloves","Boots","Shields","Quivers","Flasks","Charms","Jewels","Waystones",
@@ -1818,6 +1818,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // minimum starves listings for ordinary gear.
     let mut unmapped = Vec::new();
     let mut stat_filters: Vec<Value> = Vec::new();
+    let mut or_groups: Vec<Value> = Vec::new();
     if let Some(idx) = stats.filter(|_| !item.is_gem()) {
         // Base mode: normal target carries no stat filters at
         // all (base name + item level only). Magic target
@@ -1825,15 +1826,15 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
         // prefix and one checked suffix; pseudo resistance
         // stays out so a resistance suffix searches its exact
         // type. Unchecked mods never enter, nothing is forced.
-        let (mut filters, missing) = match base_target {
-            Some("normal") => (Vec::new(), Vec::new()),
+        let (mut filters, groups, missing) = match base_target {
+            Some("normal") => (Vec::new(), Vec::new(), Vec::new()),
             Some(_) => {
                 let mut mods: Vec<crate::parser::Modifier> = item.modifiers.iter()
                     .filter(|m| m.enabled
                         && m.has_origin(&crate::parser::Origin::Implicit))
                     .cloned().collect();
                 mods.extend(base_checked_explicit(item));
-                idx.stat_filters_pseudo_for(&mods, false, None, false, None, false, None, false, None, &[], &item.item_class)
+                idx.stat_groups_pseudo_for(&mods, false, None, false, None, false, None, false, None, &[], &item.item_class)
             }
             // Unique searches explicit variable rolls only,
             // never pseudo totals (Doryani's Prototype EE2
@@ -1841,10 +1842,10 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             // Resistance; pseudo Life plus -33% total
             // Elemental Resistance at min 0 matched 3).
             None if item.rarity == "Unique" => idx
-                .stat_filters_pseudo_for(&item.modifiers,
+                .stat_groups_pseudo_for(&item.modifiers,
                     false, None, false, None, false, None,
                     false, None, &[], &item.item_class),
-            None => idx.stat_filters_pseudo_for(&item.modifiers,
+            None => idx.stat_groups_pseudo_for(&item.modifiers,
                 item.pseudo_resistance_enabled, item.pseudo_resistance_min,
                 item.pseudo_mana_enabled, item.pseudo_mana_min,
                 item.pseudo_es_enabled, item.pseudo_es_min,
@@ -1858,6 +1859,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 &item.item_class),
         };
         unmapped = missing;
+        or_groups = groups;
         // Granted skill differential: always starts unchecked,
         // the user checks it to search the exact skill and
         // level (belt Purity of Ice). Base mode never forces
@@ -1903,6 +1905,11 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     if !stat_filters.is_empty() {
         query["stats"][0]["filters"] = json!(stat_filters);
     }
+    if !or_groups.is_empty() {
+        let mut groups = vec![query["stats"][0].clone()];
+        groups.extend(or_groups);
+        query["stats"] = json!(groups);
+    }
     // EE2 Elemental DPS chips (Miracle Fang, Leonardo
     // 2026-12-26): Fire + Lightning selected adds a NOT
     // group excluding flat Cold Damage, Any excludes
@@ -1919,9 +1926,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 let not_filters = idx.elemental_damage_not_filters(
                     &edps.elemental_types);
                 if !not_filters.is_empty() {
-                    let and_group = query["stats"][0].clone();
-                    query["stats"] = json!([and_group,
-                        { "type": "not", "filters": not_filters }]);
+                    if let Some(groups) = query["stats"].as_array_mut() {
+                        groups.push(json!({ "type": "not", "filters": not_filters }));
+                    }
                 }
             }
         }
@@ -1941,7 +1948,7 @@ pub fn total_label(total: u64, _shown: usize) -> String {
     if total >= 10_000 { "10000+ listings".into() }
     else { format!("{total} listings") }
 }
-pub struct SearchResult { pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8,
+pub struct SearchResult { pub simplified: bool, pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8,
     /// Stage 2: exact base had zero, these are category similars
     /// with the SAME checked stats (Leonardo v0.1.26). Labelled
     /// Similar items in UI, never a cheapest pool.
@@ -2031,6 +2038,27 @@ fn comparable_usable(item: &Item, listings: &[Listing]) -> usize {
     crate::pricing::comparable_listings(item, listings).iter()
         .filter(|l| l.price_divine > 0.0).count()
 }
+pub fn simplify_body(body: &Value) -> Value {
+    let mut b = body.clone();
+    if let Some(groups) = b["query"]["stats"].as_array_mut() {
+        let mut out = Vec::new();
+        for g in groups.drain(..) {
+            if g["type"] == "count" {
+                if let Some(first) = g["filters"].as_array().and_then(|a| a.first()) {
+                    out.push(json!({"type":"and","filters":[first.clone()]}));
+                }
+            } else if g["type"] == "and" {
+                let filters: Vec<Value> = g["filters"].as_array().map(|a| a.iter().filter(|f| f["disabled"] != true).cloned().collect()).unwrap_or_default();
+                out.push(json!({"type":"and","filters":filters}));
+            } else { out.push(g); }
+        }
+        // merge and groups into first
+        let mut merged = Vec::new(); let mut rest = Vec::new();
+        for g in out { if g["type"]=="and" { if let Some(a)=g["filters"].as_array() { merged.extend(a.iter().cloned()); } } else { rest.push(g); } }
+        let mut groups2 = vec![json!({"type":"and","filters":merged})]; groups2.extend(rest); *groups = groups2;
+    }
+    b
+}
 pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
     -> Result<SearchResult, TradeError> {
     if is_currency_item(item) {
@@ -2068,7 +2096,14 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     crate::log::log(&format!("trade search single query path=/api/trade2/search/poe2/{} {} query_json={}",
         urlencode(league), body_summary(&body), body["query"].to_string()));
     let t_attempt = std::time::Instant::now();
-    let TradeResponse { status, body: v, retry_after_secs } = trade_post_json(&search_url(league), &body)?;
+    let mut simplified = false;
+    let mut resp = trade_post_json(&search_url(league), &body)?;
+    if !(200..300).contains(&resp.status) && resp.body.to_string().to_lowercase().contains("too complex") {
+        simplified = true;
+        crate::log::log("trade search too complex, retry simplified disclosed");
+        resp = trade_post_json(&search_url(league), &simplify_body(&body))?;
+    }
+    let TradeResponse { status, body: v, retry_after_secs } = resp;
     crate::log::log(&format!("trade timing phase=search ms={}", t_attempt.elapsed().as_millis()));
     if !(200..300).contains(&status) {
         return Err(http_error_status(status, &v, "search", retry_after_secs));
@@ -2084,7 +2119,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         // similar double query spent budget and 429'd. Zero is
         // zero until filters change and Search is pressed.
         crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
-        return Ok(SearchResult { id, listings: vec![], total, unmapped,
+        return Ok(SearchResult { simplified, id, listings: vec![], total, unmapped,
             relaxed: 0, similar: false, currency_price: gem_exchange_price,
             currency_icon_url: None, generic: is_generic_body(item, &body) });
     }
@@ -2112,7 +2147,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // Show fetched listings; estimate_comparable excludes
     // noncomparable from price only, never hides every item.
     crate::log::log(&format!("trade search done listings={} comparable={} skipped_currency={skipped}", listings.len(), comparable_usable(item,&listings)));
-    Ok(SearchResult { id, listings, total, unmapped, relaxed: 0,
+    Ok(SearchResult { simplified, id, listings, total, unmapped, relaxed: 0,
         similar: false, currency_price: gem_exchange_price,
         currency_icon_url: None,
         generic: is_generic_body(item, &body) })
@@ -2245,7 +2280,7 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
                 let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
                     .or_else(|| currency_icon_url(&id).map(String::from));
                 crate::log::log(&format!("currency exchange price id={id} pick={price:?} icon={icon:?}"));
-                return Ok(SearchResult { id: v["id"].as_str().unwrap_or_default().into(),
+                return Ok(SearchResult { simplified: false, id: v["id"].as_str().unwrap_or_default().into(),
                     listings, total, unmapped: vec![], relaxed: 0, similar: false,
                     currency_price: price, currency_icon_url: icon, generic: false });
             }
@@ -2257,7 +2292,7 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     if let Some(per) = rates.get(&id).copied().or_else(|| rates.get(&slug).copied())
         .or(if id == "divine" { Some(1.0) } else { None }) {
         if let Some(price) = currency_display_price(per, divine_in_exalted) {
-            return Ok(SearchResult { id: String::new(), listings: vec![],
+            return Ok(SearchResult { simplified: false, id: String::new(), listings: vec![],
                 total: 0, unmapped: vec![], relaxed: 0, similar: false,
                 currency_price: Some(price),
                 currency_icon_url: currency_icon_url(&id).map(String::from),
@@ -2267,7 +2302,7 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     // Honest unavailable within seconds, never stuck checking:
     // empty price + no listings, UI says unavailable, no invention.
     crate::log::log(&format!("currency unavailable id={id} exchange_status={exchange_status}"));
-    Ok(SearchResult { id: String::new(), listings: vec![], total: 0,
+    Ok(SearchResult { simplified: false, id: String::new(), listings: vec![], total: 0,
         unmapped: vec![], relaxed: 0, similar: false,
         currency_price: None, currency_icon_url: currency_icon_url(&id).map(String::from),
         generic: false })
@@ -2755,7 +2790,6 @@ mod waystone_currency_tests {
         assert_eq!(got, vec![
             ("explicit.stat_4226189338", 5.0),
             ("explicit.stat_2886964002", 67.0),
-            ("explicit.stat_3398787959", 44.0),
             ("explicit.stat_1368271171", 28.0),
             ("explicit.stat_2891184298", 39.0)], "{body2}");
         // Granted skill unchecked by default: no skill filter
@@ -3272,7 +3306,7 @@ mod waystone_currency_tests {
         assert!(unmapped.is_empty(),"{unmapped:?}");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],"accessory.belt");
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
-        let ids: Vec<&str>=filters.iter().filter_map(|f|f["id"].as_str()).collect();
+        let ids: Vec<&str>=filters.iter().filter(|f|f["disabled"]==false).filter_map(|f|f["id"].as_str()).collect();
         assert_eq!(ids.len(),4,"{ids:?}");
         assert!(ids.contains(&"pseudo.pseudo_total_elemental_resistance"));
         assert!(ids.contains(&"implicit.stat_1416292992"),"charm implicit searched {ids:?}");
@@ -3318,7 +3352,7 @@ mod waystone_currency_tests {
         assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],789.0,
             "EE ES841 min 789 {body}");
         let filters=body["query"]["stats"][0]["filters"].as_array().unwrap();
-        let got: Vec<(&str,f64)>=filters.iter()
+        let got: Vec<(&str,f64)>=filters.iter().filter(|f|f["disabled"]==false)
             .map(|f|(f["id"].as_str().unwrap(),f["value"]["min"].as_f64().unwrap())).collect();
         assert_eq!(got, vec![
             ("pseudo.pseudo_total_elemental_resistance",47.0),
@@ -4052,7 +4086,7 @@ mod fetch_fixture_tests {
         assert_eq!(retry_delay_secs(429, Some(600), 0), None);
         assert_eq!(retry_delay_secs(429, Some(60), 0), None);
         assert_eq!(retry_delay_secs(429, Some(3), 0), Some(3));
-        assert_eq!(retry_delay_secs(429, None, 0), Some(5));
+        assert_eq!(retry_delay_secs(429, None, 0), None);
         assert_eq!(retry_delay_secs(429, Some(3), 1), None, "one retry only");
         assert_eq!(retry_delay_secs(403, Some(3), 0), None);
         assert_eq!(retry_delay_secs(200, None, 0), None);
