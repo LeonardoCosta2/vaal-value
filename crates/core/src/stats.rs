@@ -955,6 +955,28 @@ pub fn load_stat_index() -> Option<std::sync::Arc<StatIndex>> {
     }
     loaded
 }
+/// Startup prewarm, disk only: parse a fresh stats cache into
+/// memory before the first Ctrl+D, with no trade request at
+/// all. A stale or missing cache is left alone here, the
+/// search path refreshes it exactly as before, so prewarm
+/// never spends GGG budget or blocks behind the trade queue.
+pub fn prewarm_stat_index_from_disk() -> bool {
+    if let Ok(cache) = INDEX_CACHE.lock() {
+        if cache.is_some() { return true; }
+    }
+    let path = cache_path();
+    let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age.as_secs() < 24 * 3600).unwrap_or(false);
+    if !fresh { return false; }
+    let Some(v) = read_stats_cache(&path) else { return false };
+    let idx = StatIndex::from_stats_json(&v);
+    if idx.is_empty() { return false; }
+    if let Ok(mut cache) = INDEX_CACHE.lock() {
+        if cache.is_none() { *cache = Some(std::sync::Arc::new(idx)); }
+    }
+    true
+}
 fn read_stats_cache(path: &PathBuf) -> Option<Value> {
     use std::io::Read;
     let mut bytes = Vec::new();

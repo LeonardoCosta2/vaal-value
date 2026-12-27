@@ -34,7 +34,7 @@ fn build_http_client() -> reqwest::blocking::Client {
         // Tray app: keep at most two idle sockets per host and
         // release them after a task, instead of a growing pool.
         .pool_max_idle_per_host(2)
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .pool_idle_timeout(std::time::Duration::from_secs(300))
         .tcp_nodelay(true)
         .user_agent(concat!("VaalValue/", env!("CARGO_PKG_VERSION"), " (+https://github.com/LeonardoCosta2/vaal-value; price check overlay)"));
     // Honour the system proxy when present (corporate networks, tests).
@@ -2647,6 +2647,23 @@ pub fn dominant_offer_currency(listings: &[Listing],
     }
 }
 
+
+/// Divine in Exalted and Chaos per Divine derived from the
+/// poe.ninja rates map (Divine per unit), falling back to
+/// the saved settings rate per currency. Lets a search use
+/// the parallel rates map instead of waiting serially on a
+/// separate poe.ninja call before the GGG POST. Pure.
+pub fn rates_divine_chaos(rates: &CurrencyRates,
+    fallback_divine_in_exalted: f64, fallback_chaos_per_divine: f64)
+    -> (f64, f64) {
+    let divine_in_exalted = rates.get("exalted").copied()
+        .filter(|r| *r > 0.0).map(|r| 1.0 / r)
+        .unwrap_or(fallback_divine_in_exalted);
+    let chaos_per_divine = rates.get("chaos").copied()
+        .filter(|r| *r > 0.0).map(|r| 1.0 / r)
+        .unwrap_or(fallback_chaos_per_divine);
+    (divine_in_exalted, chaos_per_divine)
+}
 fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
                     chaos_per_divine: f64, rates: &CurrencyRates)
     -> Result<(String, u64, Vec<Listing>), TradeError> {
@@ -2659,9 +2676,23 @@ fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
     if ids.is_empty() { return Ok((id, total, vec![])); }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64).unwrap_or(0);
+    // Both pages at once, same requests and same order as
+    // the serial loop, one round trip less (Verisium gems).
+    let pages: Vec<Vec<String>> = ids.chunks(FETCH_MAX_IDS)
+        .map(|c| c.to_vec()).collect();
+    let responses: Vec<Result<TradeResponse, TradeError>> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = pages.iter().map(|chunk| {
+                let url = fetch_url(chunk, &id);
+                scope.spawn(move || trade_fetch_json_parallel(&url))
+            }).collect();
+            handles.into_iter().map(|h| h.join()
+                .unwrap_or_else(|_| Err(TradeError::Network(
+                    "fetch thread".into())))).collect()
+        });
     let mut listings = Vec::new();
-    for chunk in ids.chunks(FETCH_MAX_IDS) {
-        let TradeResponse { status: fs, body: fv, retry_after_secs } = trade_get_json(&fetch_url(chunk, &id))?;
+    for resp in responses {
+        let TradeResponse { status: fs, body: fv, retry_after_secs } = resp?;
         if !(200..300).contains(&fs) { return Err(http_error_status(fs, &fv, "fetch", retry_after_secs)); }
         listings.extend(parse_fetch_listings_rated(
             &fv, divine_in_exalted, chaos_per_divine, now, rates).0);
@@ -2855,6 +2886,10 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
             fetched, ids.len()) { break; }
     }
     let rates = join_rates(&mut rates_handle);
+    // Conversion rates from the parallel map, fresher than
+    // the saved settings rate and with no serial wait.
+    let (divine_in_exalted, chaos_per_divine) = rates_divine_chaos(
+        &rates, divine_in_exalted, chaos_per_divine);
     let gem_exchange_price = if item.is_gem() {
         gem_exchange_id(item)
             .and_then(|id| rates.get(&id).copied())
@@ -2969,6 +3004,8 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     // primary denomination page and whether a rescue page
     // can change the price at all.
     let rates = fetch_currency_rates_map(league);
+    let (divine_in_exalted, chaos_per_divine) = rates_divine_chaos(
+        &rates, divine_in_exalted, chaos_per_divine);
     let reference = rates.get(&id).copied().filter(|r| *r > 0.0)
         .or(if id == "divine" { Some(1.0) } else { None });
     let plan = exchange_plan(&id, reference, item.currency_min_stock);
@@ -3242,6 +3279,17 @@ mod tests {
         assert_eq!(parse_divine_rate(&lines_only), Some(250.0));
         assert_eq!(parse_divine_rate(&json!({})), None);
         assert!(MarketState::NinjaDown.banner().is_none());
+    }
+    #[test] fn rates_map_converts_without_serial_wait() {
+        let mut rates = CurrencyRates::new();
+        rates.insert("exalted".into(), 1.0 / 358.0);
+        rates.insert("chaos".into(), 1.0 / 25.7);
+        let (d, c) = rates_divine_chaos(&rates, 300.0, 20.0);
+        assert!((d - 358.0).abs() < 0.001);
+        assert!((c - 25.7).abs() < 0.001);
+        // Missing or zero entries keep the saved rate.
+        let (d, c) = rates_divine_chaos(&CurrencyRates::new(), 300.0, 20.0);
+        assert_eq!((d, c), (300.0, 20.0));
     }
     #[test] fn leagues_parse_and_fallback() {
         let v = json!({"result":[{"id":"Conquerors of Wraeclast"},{"id":"Standard"}]});
@@ -5438,6 +5486,16 @@ static RATES_MAP_CACHE: std::sync::Mutex<Option<(String, u64, std::sync::Arc<Cur
     std::sync::Mutex::new(None);
 static RATES_REFRESHING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Startup prewarm: fill the poe.ninja rates cache and warm
+/// its TLS pool in background, so the first search does not
+/// pay cold rates. No GGG request, no price search.
+pub fn prewarm_currency_rates(league: &str) {
+    let t = std::time::Instant::now();
+    let rates = fetch_currency_rates_map(league);
+    crate::log::log(&format!(
+        "prewarm rates entries={} ms={}", rates.len(),
+        t.elapsed().as_millis()));
+}
 pub fn fetch_currency_rates_map(league: &str) -> std::sync::Arc<CurrencyRates> {
     // Stale-while-revalidate: a cached map returns instantly
     // even past 31 minutes, refresh runs in background. The

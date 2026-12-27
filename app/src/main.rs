@@ -1755,19 +1755,27 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let mut s = lock_state(&state);
             if s.generation == generation { s.search_attempted = true; }
         }
-        let mut settings = settings;
-        let mut ninja_down = false;
+        let settings = settings;
+        let ninja_down = false;
+        // Stale saved rate never blocks the search: the trade
+        // search converts with the parallel poe.ninja rates
+        // map, and this background refresh only updates the
+        // header rate for next time. Serial here used to add
+        // up to 3s before GGG even saw the query.
         if settings.rate_stale(now_unix()) {
-            match trade::fetch_currency_rates(&settings.league) {
-                Some((rate, chaos)) => {
-                    settings.divine_rate_exalted = rate;
-                    settings.chaos_per_divine = chaos;
-                    settings.divine_rate_updated_unix = now_unix();
-                    lock_state(&state).divine_rate_exalted = rate;
-                    let _ = settings.save();
+            let st = state.clone();
+            let mut refresh = settings.clone();
+            std::thread::spawn(move || {
+                if let Some((rate, chaos)) =
+                    trade::fetch_currency_rates(&refresh.league) {
+                    refresh.divine_rate_exalted = rate;
+                    refresh.chaos_per_divine = chaos;
+                    refresh.divine_rate_updated_unix = now_unix();
+                    lock_state(&st).divine_rate_exalted = rate;
+                    let _ = refresh.save();
+                    wake_ui();
                 }
-                None => ninja_down = true,
-            }
+            });
         }
         // Always a new live search. No listing/estimate cache exists.
         let t_search = std::time::Instant::now();
@@ -11564,6 +11572,21 @@ fn main() -> eframe::Result {
     // in game and nothing opened. See spawn_windows_input.
     let hotkey_status: Arc<Mutex<HotkeyStatus>> = Arc::new(Mutex::new(HotkeyStatus::default()));
     let settings_shared: Arc<Mutex<Settings>> = Arc::new(Mutex::new(settings.clone()));
+    // Safe prewarm in background: fresh stats cache parsed
+    // from disk and poe.ninja rates filled, warming that TLS
+    // pool. No GGG request and no price search at startup,
+    // the old startup burst spent trade budget and 429'd
+    // the first Ctrl+D.
+    {
+        let league = settings.league.clone();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let stats = vaal_core::stats::prewarm_stat_index_from_disk();
+            trade::prewarm_currency_rates(&league);
+            log(&format!("prewarm done stats_disk={stats} ms={}",
+                t.elapsed().as_millis()));
+        });
+    }
     if let Some(sock) = instance_lock {
         let tx = event_tx.clone();
         std::thread::spawn(move || {
