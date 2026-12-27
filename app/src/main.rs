@@ -5928,13 +5928,16 @@ fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color3
     // Rarity chip wears its own rarity color, never purple
     // (Leonardo 2026-12-26): Rare yellow, Unique orange-red,
     // Magic blue, Normal gray, same color as the item name,
-    // passed in as `color`. Purple is selection only.
+    // passed in as `color`. Purple is selection only. The
+    // color sits on the border around the whole chip only,
+    // no thick underline along the bottom edge (approved
+    // mockup, Leonardo 2026-12-26).
     let rarity = matches!(value, "Rare" | "Magic" | "Unique" | "Normal");
     let mut frame = egui::Frame::none().fill(col(d::CHIP_BG)).rounding(d::CHIP_RADIUS)
         .stroke(egui::Stroke::new(1.0_f32,
             if rarity { color } else { col(d::PANEL_BORDER) }));
     if rarity { frame = frame.fill(col(d::SURFACE_SECONDARY)); }
-    let resp = frame
+    frame
         .inner_margin(egui::Margin::symmetric(d::CHIP_PADDING_X, d::CHIP_PADDING_Y))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -5947,13 +5950,7 @@ fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color3
                     ui.label(txt(value, d::CHIP_FONT_SIZE, color));
                 }
             });
-        }).response;
-    if rarity {
-        ui.painter().line_segment(
-            [egui::pos2(resp.rect.min.x + 2.0, resp.rect.max.y - 1.5),
-             egui::pos2(resp.rect.max.x - 2.0, resp.rect.max.y - 1.5)],
-            egui::Stroke::new(2.0_f32, color));
-    }
+        });
 }
 /// .switch exactly: 42x23, radius 999, bg #454750, border #5b5e6a,
 /// knob 17 #d8d2c2 at 2,2 off, mirrored on. Same colors both
