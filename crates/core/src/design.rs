@@ -618,20 +618,31 @@ pub fn quick_panel_height(cat_h: f32, rows_h: f32) -> f32 {
 pub fn quick_list_height(band_h: f32, content_h: f32) -> f32 {
     if band_h > 0.0 { band_h } else { content_h }
 }
-/// Gear quick view starts at the overlay halfway point and
-/// is half the overlay height, bottom aligned with the
-/// overlay and the price list below it (Leonardo
-/// 2026-12-27, Golem Pole: full list height was too tall).
-/// Content taller than half scrolls inside, header and
-/// footer fixed. A short overlay keeps a usable minimum
-/// and stays bottom aligned. No measured overlay falls
-/// back to content height at the overlay top.
-pub fn quick_half_overlay_geometry(overlay_top: f32,
-                                   overlay_h: f32,
-                                   fallback_h: f32) -> (f32, f32) {
-    if overlay_h <= 0.0 { return (overlay_top, fallback_h); }
-    let height = (overlay_h / 2.0).clamp(320.0, overlay_h.max(320.0));
-    (overlay_top + overlay_h - height, height)
+/// Gear quick view geometry approved by Leonardo
+/// 2026-12-27 from the position mockup: the top may rise
+/// only to halfway through the overlay mods band, the
+/// bottom stays aligned with the overlay, and the height
+/// is dynamic from the real content, never fixed. Short
+/// content makes a short panel sitting on the overlay
+/// bottom. Content taller than the space between the
+/// mods halfway line and the overlay bottom fills that
+/// space and scrolls inside, header and footer fixed.
+/// A very short overlay keeps a usable 320 minimum,
+/// bottom aligned, even if that crosses the halfway line.
+pub fn quick_dynamic_geometry(overlay_top: f32,
+                              overlay_h: f32,
+                              mods_center_y: Option<f32>,
+                              content_h: f32) -> (f32, f32) {
+    if overlay_h <= 0.0 { return (overlay_top, content_h); }
+    let bottom = overlay_top + overlay_h;
+    let limit_top = mods_center_y
+        .unwrap_or(overlay_top + overlay_h / 2.0)
+        .clamp(overlay_top, bottom);
+    let available = (bottom - limit_top).max(0.0);
+    let min_h = 320.0_f32.min(overlay_h);
+    let height = content_h.clamp(min_h,
+        available.max(min_h).min(overlay_h.max(min_h)));
+    (bottom - height, height)
 }
 pub fn quick_mod_row_height(text: &str, center_w: f32) -> f32 {
     let chars_per_line = (center_w / 10.4).max(16.0);
@@ -902,14 +913,29 @@ mod tests {
             "default quick writing is darker blue");
         assert!(quick_panel_height(100.0, 300.0) > 600.0);
         assert_eq!(quick_list_height(512.0, 900.0), 512.0);
-        assert_eq!(quick_half_overlay_geometry(0.0, 1080.0, 900.0),
-            (540.0, 540.0));
-        assert_eq!(quick_half_overlay_geometry(20.0, 1440.0, 900.0),
-            (740.0, 720.0));
-        assert_eq!(quick_half_overlay_geometry(0.0, 600.0, 900.0),
-            (280.0, 320.0));
-        assert_eq!(quick_half_overlay_geometry(10.0, 0.0, 900.0),
-            (10.0, 900.0));
+        // Dynamic height, bottom aligned, top capped at
+        // halfway through the mods band. Tall overlay,
+        // mods band center 440, content 700 fits under
+        // the cap only partly: panel fills 440..1080.
+        assert_eq!(quick_dynamic_geometry(0.0, 1080.0,
+            Some(440.0), 700.0), (440.0, 640.0));
+        // Few mods: content 500 is the height, panel sits
+        // on the overlay bottom below the cap line.
+        assert_eq!(quick_dynamic_geometry(0.0, 1080.0,
+            Some(440.0), 500.0), (580.0, 500.0));
+        // Many mods on a tall overlay: cap is the mods
+        // halfway line, rest scrolls inside.
+        assert_eq!(quick_dynamic_geometry(20.0, 1440.0,
+            Some(520.0), 1200.0), (520.0, 940.0));
+        // No measured mods band falls back to halfway
+        // through the overlay, still dynamic.
+        assert_eq!(quick_dynamic_geometry(0.0, 1080.0,
+            None, 400.0), (680.0, 400.0));
+        // Short overlay keeps the usable minimum.
+        assert_eq!(quick_dynamic_geometry(0.0, 600.0,
+            Some(500.0), 900.0), (280.0, 320.0));
+        assert_eq!(quick_dynamic_geometry(10.0, 0.0,
+            None, 900.0), (10.0, 900.0));
         assert!(QUICK_ART_H < 200.0 && QUICK_ART_W < 170.0);
         assert!(quick_mod_row_height("short", 408.0) == QUICK_MOD_ROW_H);
         assert!(quick_mod_row_height(

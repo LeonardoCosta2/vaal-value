@@ -231,6 +231,10 @@ const GREEN: egui::Color32 = egui::Color32::from_rgb(158, 230, 174);
 #[derive(Clone)]
 struct CompareData {
     generation: u64,
+    /// Increments every eye open or switch so the quick
+    /// scroll always starts at the top, art and stats
+    /// visible, never at a retained offset.
+    open_seq: u64,
     item: Item,
     listing: Listing,
 }
@@ -546,6 +550,11 @@ struct App {
     /// measured every overlay frame. Quick view opens top
     /// aligned with this band at exactly its height.
     listing_band_rect: Option<egui::Rect>,
+    /// Mods band rect in overlay-local coordinates,
+    /// measured every overlay frame. Gear quick view top
+    /// may rise only to halfway through this band.
+    mods_band_rect: Option<egui::Rect>,
+    compare_open_seq: u64,
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     unique_icons: std::collections::HashMap<String, egui::TextureHandle>,
@@ -4598,7 +4607,8 @@ impl App {
         let mut waystone_expanded = self.waystone_mods_expanded;
         // Wombgift has no modifiers to filter: exact name + ilvl
         // listings only, price/ilvl/listed below (EE2).
-        if !trade::is_wombgift(item) { band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
+        let mut mods_band_rect = None;
+        if !trade::is_wombgift(item) { mods_band_rect = Some(band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             if !state.unmapped.is_empty() {
                 ui.label(txt(&format!("{} new modifier(s) not in search, price ignores them, marked New below.",
@@ -5050,7 +5060,8 @@ impl App {
                     ui.add_space(12.0);
                 }
             }
-        }); }
+        })); }
+        self.mods_band_rect = mods_band_rect;
         self.waystone_mods_expanded = waystone_expanded;
         self.editing_filter = editing_filter || self.socket_editing;
         if dirty {
@@ -5231,8 +5242,10 @@ impl App {
                 self.compare = None; self.compare_pinned = false;
             } else {
                 self.compare_pinned = true;
+                self.compare_open_seq += 1;
                 self.compare = Some(CompareData {
                     generation: state.generation,
+                    open_seq: self.compare_open_seq,
                     item: (**item).clone(), listing });
             }
             COMPARE_OPEN.store(self.compare.is_some(),
@@ -5424,25 +5437,31 @@ impl App {
                 + if compare.listing.item.grants.is_empty() { 0.0 }
                   else { d::QUICK_SKILL_ICON + 8.0 }
                 + 36.0;
-            // Fit content, cap by monitor, middle scrolls.
+            // Real content height, dynamic panel: few
+            // mods make a short panel, many mods fill to
+            // the mods halfway cap and scroll inside.
             d::quick_panel_height(cat_h, q_rows_h)
-                .clamp(420.0, (monitor_h - 16.0).max(420.0))
+                .min((monitor_h - 16.0).max(320.0))
         } else {
             (d::compare_panel_height(rune_rows, groups, rows_h, row_count)
                 + d::COMPARE_TRAVEL_ROW_H
                 + if travel_status.is_empty() { 0.0 } else { 18.0 })
                 .clamp(250.0, monitor_h.max(outer.height()).max(760.0))
         };
-        // Gear quick view starts at the overlay halfway
-        // point, half the overlay height, bottom aligned
-        // with the overlay and price list (Leonardo
-        // 2026-12-27, Golem Pole). Taller content scrolls
-        // inside with header and footer fixed. Legacy
-        // fallback keeps the price list band geometry.
+        // Gear quick view approved position (Leonardo
+        // 2026-12-27 mockup): top rises only to halfway
+        // through the measured mods band, bottom aligned
+        // with the overlay, height dynamic from content.
+        // Taller content scrolls inside, header and
+        // footer fixed. Legacy fallback keeps the price
+        // list band geometry.
         let band = self.listing_band_rect;
         let (y, height) = if gear {
-            let (y, h) = d::quick_half_overlay_geometry(
-                outer.top(), outer.height(), content_height);
+            let mods_center = self.mods_band_rect
+                .map(|b| outer.top() + b.center().y);
+            let (y, h) = d::quick_dynamic_geometry(
+                outer.top(), outer.height(), mods_center,
+                content_height);
             (y.max(0.0),
              h.clamp(320.0, (monitor_h - 8.0).max(320.0)))
         } else {
@@ -7686,12 +7705,16 @@ fn quick_tooltip(resp: egui::Response, title: &str, body: Option<&str>) {
 }
 /// Mod text job: letters in origin color, value white Cinzel,
 /// roll range Inter Medium white with no space inside.
-/// Value, range and letters share one optical center line,
-/// the same measured shift the overlay mixed jobs use.
-/// Align::Max floated the numbers: Cinzel, Inter and
-/// Alegreya SC bottom metrics differ, so bottom aligning
-/// their boxes left digits hanging at another height
-/// (Leonardo 2026-12-27, Golem Pole numbers flying).
+/// Value, range and letters share ONE baseline, solved
+/// from the real font ascents in the egui layout: glyph
+/// baseline is font ascent plus half of max row height
+/// minus section line height. Measured 2026-12-27 at
+/// scale 1, letters 15.5 Alegreya baseline 15.65, Cinzel
+/// value 14 ascent 13.66, Inter range 13 ascent 12.59,
+/// so value line height is the letter line height minus
+/// 3.97 and range minus 6.11. The old optical center
+/// shift put value baseline at 17, range at 14 and
+/// letters at 16, numbers flying (Leonardo Torment).
 fn quick_mod_job(text: &str, color: egui::Color32, width: f32)
     -> egui::text::LayoutJob {
     quick_mod_job_sized(text, color, width, 1.0)
@@ -7714,10 +7737,9 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
             job.append(&seg, 0.0, egui::TextFormat {
                 font_id: conversion_font(13.0 * scale),
                 color: col((0xe2, 0xe8, 0xf2)),
-                // Parentheses hang below the digit baseline,
-                // a small shift seats the range digits on
-                // the same optical line as the letters.
-                line_height: Some(line_h - 1.6 * scale),
+                // Same baseline as the letters, solved
+                // from the Inter ascent above.
+                line_height: Some(line_h - 6.11 * scale),
                 valign: egui::Align::Center,
                 ..Default::default() });
         } else if chars[i].is_ascii_digit()
@@ -7732,8 +7754,9 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
             job.append(&seg, 0.0, egui::TextFormat {
                 font_id: numbers_font(14.0 * scale),
                 color: egui::Color32::WHITE,
-                line_height: Some(line_h - 2.0
-                    * number_center_shift(letter_size, 14.0 * scale)),
+                // Same baseline as the letters, solved
+                // from the Cinzel ascent above.
+                line_height: Some(line_h - 3.97 * scale),
                 valign: egui::Align::Center,
                 extra_letter_spacing: 0.4,
                 ..Default::default() });
@@ -7808,6 +7831,8 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
     middle.spacing_mut().item_spacing = egui::Vec2::ZERO;
     middle.set_clip_rect(middle_rect);
     egui::ScrollArea::vertical().auto_shrink([false, false])
+        .id_salt(("quick-scroll", compare.open_seq,
+            &compare.listing.id))
         .show(&mut middle, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let w = ui.available_width();
@@ -11664,7 +11689,8 @@ fn main() -> eframe::Result {
         texture_failures: Default::default(), filters_dirty: false, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(), last_frame_start_ms: 0,
         compare: None, compare_panel_hovered: false, compare_pinned: false,
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], edit_cache: None,
-        listing_band_rect: None,
+        listing_band_rect: None, mods_band_rect: None,
+        compare_open_seq: 0,
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: 0, socket_editing: false, gem_level_input: String::new(), gem_quality_input: String::new(), gem_sockets_input: String::new(), gem_level_input_for: 0, gem_level_editing: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(),
@@ -12255,16 +12281,34 @@ mod embedded_icon_tests {
             "31(30-40)% more maximum Physical Attack Damage",
             egui::Color32::WHITE, 416.0);
         assert!(job.sections.iter().all(|sec|
-            sec.format.valign == egui::Align::Center),
-            "value range letters share one optical center");
-        // Cinzel value carries the measured center shift,
-        // never the Align::Max bottom alignment that left
-        // numbers flying beside the letters (Golem Pole).
-        let heights: Vec<f32> = job.sections.iter()
-            .map(|sec| sec.format.line_height.unwrap()).collect();
-        assert!(heights.iter().any(|h| *h < 15.5
-            * super::d::LINE_HEIGHT_NORMAL - 4.0),
-            "value section shifted onto the letter line: {heights:?}");
+            sec.format.valign == egui::Align::Center));
+        // Real glyph baselines, not intentions: value,
+        // range and letters sit on the same pos.y line.
+        // Old job measured value 17, range 14, letters 16.
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        for text in ["+5(5-5) to Level of all Chaos Spell Skills",
+            "31(30-40)% more maximum Physical Attack Damage",
+            "Gain 49(40-50)% of Damage as Extra Chaos Damage"] {
+            let g = ctx.fonts(|f| f.layout_job(
+                super::quick_mod_job(text,
+                    egui::Color32::WHITE, 416.0)));
+            for row in &g.rows {
+                let ys: Vec<f32> = row.glyphs.iter()
+                    .filter(|gl| !gl.chr.is_whitespace())
+                    .map(|gl| gl.pos.y).collect();
+                let spread = ys.iter().cloned()
+                    .fold(f32::MIN, f32::max)
+                    - ys.iter().cloned().fold(f32::MAX, f32::min);
+                assert!(spread <= 1.0,
+                    "{text} baselines spread {spread}: {ys:?}");
+            }
+        }
+        let src2 = src;
+        assert!(src2.contains("quick_dynamic_geometry"));
+        assert!(src2.contains("mods_band_rect"));
+        assert!(src2.contains("\"quick-scroll\""));
         assert_eq!(super::d::quick_mod_style(None).text,
             super::d::QUICK_MOD_COLOR);
         // Search speed wiring: rates parallel, icons detached.
@@ -12336,10 +12380,12 @@ mod embedded_icon_tests {
             });
             assert!(w <= super::d::QUICK_SIDE_COL - 16.0, "{label} {w}");
         }
-        assert_eq!(super::d::quick_half_overlay_geometry(
-            0.0, 1080.0, 980.0), (540.0, 540.0));
+        assert_eq!(super::d::quick_dynamic_geometry(
+            0.0, 1080.0, Some(440.0), 980.0), (440.0, 640.0));
+        assert_eq!(super::d::quick_dynamic_geometry(
+            0.0, 1080.0, Some(440.0), 500.0), (580.0, 500.0));
         let src = include_str!("main.rs");
-        assert!(src.contains("quick_half_overlay_geometry"));
+        assert!(src.contains("quick_dynamic_geometry"));
         assert!(src.contains("st.interaction.tooltip_delay = 0.0"));
         assert!(src.contains("Official skill icon or nothing"));
         assert!(!src.contains(concat!("let initial = skill_name", ".chars()")));
