@@ -618,9 +618,16 @@ pub fn quick_panel_height(cat_h: f32, rows_h: f32) -> f32 {
 pub fn quick_list_height(band_h: f32, content_h: f32) -> f32 {
     if band_h > 0.0 { band_h } else { content_h }
 }
+/// Top limit for the gear quick view: a little above
+/// halfway through the mods band (Leonardo 2026-12-27
+/// higher mockup), 18 percent of the band height above
+/// its center, never above the band top.
+pub fn quick_top_limit(mods_top: f32, mods_h: f32) -> f32 {
+    (mods_top + mods_h / 2.0 - mods_h * 0.18).max(mods_top)
+}
 /// Gear quick view geometry approved by Leonardo
 /// 2026-12-27 from the position mockup: the top may rise
-/// only to halfway through the overlay mods band, the
+/// only to the quick_top_limit line in the mods band, the
 /// bottom stays aligned with the overlay, and the height
 /// is dynamic from the real content, never fixed. Short
 /// content makes a short panel sitting on the overlay
@@ -936,6 +943,13 @@ mod tests {
             Some(500.0), 900.0), (280.0, 320.0));
         assert_eq!(quick_dynamic_geometry(10.0, 0.0,
             None, 900.0), (10.0, 900.0));
+        // Higher mockup: limit sits above mods halfway.
+        // Band 290..590 center 440, limit 440-54=386.
+        assert_eq!(quick_top_limit(290.0, 300.0), 386.0);
+        assert!(quick_top_limit(290.0, 300.0) < 440.0);
+        assert_eq!(quick_dynamic_geometry(0.0, 1080.0,
+            Some(quick_top_limit(290.0, 300.0)), 900.0),
+            (386.0, 694.0));
         assert!(QUICK_ART_H < 200.0 && QUICK_ART_W < 170.0);
         assert!(quick_mod_row_height("short", 408.0) == QUICK_MOD_ROW_H);
         assert!(quick_mod_row_height(

@@ -5458,7 +5458,8 @@ impl App {
         let band = self.listing_band_rect;
         let (y, height) = if gear {
             let mods_center = self.mods_band_rect
-                .map(|b| outer.top() + b.center().y);
+                .map(|b| outer.top()
+                    + d::quick_top_limit(b.top(), b.height()));
             let (y, h) = d::quick_dynamic_geometry(
                 outer.top(), outer.height(), mods_center,
                 content_height);
@@ -8117,18 +8118,28 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 pos, galley, col(style.text));
             // Right side: CoW red without tier, else plain
             // tier text, no label box around it.
-            let right = if matches!(line.origin.as_deref(),
+            if matches!(line.origin.as_deref(),
                 Some("Forgemark") | Some("Bloodmark")) {
-                Some(("CoW".to_string(), col(d::QUICK_RED)))
-            } else if style.show_tier {
-                line.tier.map(|t| (format!("T{t}"), col(style.tier)))
-            } else { None };
-            if let Some((text, color)) = right {
                 let galley = ui.fonts(|f| f.layout_job(
-                    mixed_number_job(&text, inter_bold(12.0), color, 0.6)));
+                    mixed_number_job("CoW", inter_bold(12.0),
+                        col(d::QUICK_RED), 0.6)));
                 paint_galley_centered_y(ui,
                     rect.right() - 9.0 - galley.size().x,
-                    rect.center().y, galley, color);
+                    rect.center().y, galley, col(d::QUICK_RED));
+            } else if style.show_tier {
+                if let Some(t) = line.tier {
+                    // T and digit painted as separate glyphs
+                    // centered on their own bounds, same
+                    // height, never digit hanging (Leonardo
+                    // 2026-12-27 quick footer image).
+                    let (letter, digit, tw) =
+                        tier_galleys(ui, t, 12.0,
+                            col(style.tier), 0.6);
+                    paint_tier_galleys(ui,
+                        rect.right() - 9.0 - tw,
+                        rect.center().y, letter, digit, 0.6,
+                        col(style.tier));
+                }
             }
             let _ = idx;
         }
@@ -8196,18 +8207,26 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         let seller = listing.seller.trim();
         let seller_label = if listing_is_own { "Seller \u{b7} Yours" }
             else { "Seller" };
-        let galley = ui.painter().layout_no_wrap(
-            seller_label.to_uppercase(), inter_bold(9.0),
+        // Seller label and name on the same line, name
+        // lightly highlighted (Leonardo 2026-12-27).
+        let label_galley = ui.painter().layout_no_wrap(
+            seller_label.to_uppercase(), inter_bold(10.0),
             col(d::TOP_TEXT));
-        ui.painter().galley(egui::pos2(rect.left() + 15.0,
-            rect.top() + 12.0), galley, col(d::TOP_TEXT));
         let seller_text = if seller.is_empty() { "Unknown" } else { seller };
-        let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
-            seller_text, inter(15.0), egui::Color32::WHITE, 0.5)));
-        ui.painter().with_clip_rect(egui::Rect::from_min_size(
-            rect.min, egui::vec2(190.0, rect.height())))
-            .galley(egui::pos2(rect.left() + 15.0, rect.top() + 28.0),
-                galley, egui::Color32::WHITE);
+        let name_galley = ui.fonts(|f| f.layout_job(mixed_number_job(
+            seller_text, inter_bold(15.0), egui::Color32::WHITE, 0.5)));
+        let line_y = rect.top() + 24.0;
+        paint_galley_centered_y(ui, rect.left() + 15.0, line_y,
+            label_galley.clone(), col(d::TOP_TEXT));
+        let name_x = rect.left() + 15.0 + label_galley.size().x + 10.0;
+        let pill = egui::Rect::from_min_size(
+            egui::pos2(name_x - 6.0, line_y - 12.0),
+            egui::vec2((name_galley.size().x + 12.0).min(190.0), 24.0));
+        ui.painter().rect_filled(pill, 4.0, col((0x26, 0x34, 0x49)));
+        let glyph_c = name_galley.mesh_bounds.center().y;
+        ui.painter().with_clip_rect(pill.shrink2(egui::vec2(4.0, 0.0)))
+            .galley(egui::pos2(name_x, line_y - glyph_c),
+                name_galley, egui::Color32::WHITE);
         let meta = if !travel_status.is_empty() {
             travel_status.to_string()
         } else {
@@ -8218,33 +8237,37 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
             &meta, inter(11.0), col(d::TOP_TEXT), 0.4)));
         ui.painter().with_clip_rect(egui::Rect::from_min_size(
-            rect.min, egui::vec2(200.0, rect.height())))
+            rect.min, egui::vec2(220.0, rect.height())))
             .galley(egui::pos2(rect.left() + 15.0, rect.top() + 50.0),
                 galley, col(d::TOP_TEXT));
-        // Price right of seller, conversion option B below.
+        // Price one line centered with the currency icon,
+        // icon the same height as the amount writing
+        // (Leonardo 2026-12-27), conversion below aligned
+        // to the price right edge.
         let price_right = rect.right() - 178.0;
         let amount = format_amount(listing.amount);
         let cur_name = currency_label(&listing.currency)
             .unwrap_or_else(|| listing.currency.clone());
         let price_text = format!("{amount} {cur_name}");
+        let price_font = 20.0f32;
         let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
-            &price_text, inter_xbold(19.0), col((0xf0, 0xce, 0x72)), 0.5)));
-        let mut price_left = price_right - galley.size().x;
+            &price_text, inter_xbold(price_font),
+            col((0xf0, 0xce, 0x72)), 0.5)));
+        let price_left = price_right - galley.size().x;
         if let Some(tex) = currency_tex {
-            price_left -= 28.0;
-            draw_image_fit(ui, egui::Rect::from_min_size(
-                egui::pos2(price_left, rect.top() + 14.0),
-                egui::vec2(22.0, 22.0)), tex);
-            price_left += 28.0;
+            draw_image_fit(ui, egui::Rect::from_center_size(
+                egui::pos2(price_left - 6.0 - price_font / 2.0,
+                    line_y),
+                egui::vec2(price_font, price_font)), tex);
         }
-        ui.painter().galley(egui::pos2(price_left, rect.top() + 13.0),
+        paint_galley_centered_y(ui, price_left, line_y,
             galley, col((0xf0, 0xce, 0x72)));
         if let Some(conv) = conversion {
             let galley = ui.painter().layout_no_wrap(conv.clone(),
                 conversion_font(d::CONVERSION_FONT_SIZE),
                 col(d::CONVERSION_COLOR));
             ui.painter().galley(egui::pos2(
-                price_right - galley.size().x, rect.top() + 42.0),
+                price_right - galley.size().x, rect.top() + 50.0),
                 galley, col(d::CONVERSION_COLOR));
         }
         let btn = egui::Rect::from_min_size(
@@ -12264,6 +12287,30 @@ mod embedded_icon_tests {
         assert!(src.contains("skill_descriptions"));
         assert!(src.contains("ScrollArea::vertical()"));
         assert!(src.contains("QuickAction::Close"));
+    }
+    #[test] fn quick_higher_seller_price_line_and_tier_glyphs() {
+        // Leonardo 2026-12-27 higher mockup: seller label
+        // and name same line highlighted, price writing
+        // centered with currency icon same height, tier
+        // T and digit separate glyphs same height.
+        let src = include_str!("main.rs");
+        let panel = src.split("fn quick_panel").nth(1).unwrap()
+            .split("fn compare_diff").next().unwrap();
+        assert!(panel.contains("Seller label and name on the same line"));
+        assert!(panel.contains("let line_y = rect.top() + 24.0;"));
+        assert!(panel.contains("egui::vec2(price_font, price_font)"));
+        assert!(panel.contains("paint_galley_centered_y(ui, price_left, line_y"));
+        assert!(panel.contains("tier_galleys(ui, t, 12.0"));
+        assert!(panel.contains("paint_tier_galleys(ui,"));
+        assert!(src.contains("d::quick_top_limit(b.top(), b.height())"));
+        // Search never waits rates before fetch pages.
+        let trade = include_str!("../../crates/core/src/trade.rs");
+        let search = trade.split("pub fn search(league").nth(1).unwrap();
+        let fetch_at = search.find("Pages two at a time").unwrap();
+        let join_at = search.rfind("let rates = join_rates").unwrap();
+        assert!(fetch_at < join_at,
+            "rates join must come after fetch pages");
+        assert!(search.contains("phase=rates_wait"));
     }
     #[test] fn quick_scroll_under_header_numbers_baseline() {
         // Ryslatha 2026-12-27: art painted over the fixed

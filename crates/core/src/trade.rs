@@ -2740,14 +2740,22 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     }
     let TradeResponse { status, body: v, retry_after_secs } = resp;
     crate::log::log(&format!("trade timing phase=search ms={}", t_attempt.elapsed().as_millis()));
-    let rates = rates_handle.join()
-        .unwrap_or_else(|_| std::sync::Arc::new(CurrencyRates::new()));
-    let gem_exchange_price = if item.is_gem() {
-        gem_exchange_id(item)
-            .and_then(|id| rates.get(&id).copied())
-            .filter(|per| *per > 0.0)
-            .and_then(|per| currency_display_price(per, divine_in_exalted))
-    } else { None };
+    // Rates join AFTER the fetch pages land, never before:
+    // cold cache poe.ninja takes about a second, up to the
+    // 3s type timeout, and joining here made the fetch wait
+    // on it in series after the POST, the 5s search Leonardo
+    // felt. Fetch needs no rates, only parsing does.
+    let mut rates_handle = Some(rates_handle);
+    let mut join_rates = |handle: &mut Option<std::thread::JoinHandle<std::sync::Arc<CurrencyRates>>>| {
+        let t = std::time::Instant::now();
+        let rates = handle.take()
+            .and_then(|h| h.join().ok())
+            .unwrap_or_else(|| std::sync::Arc::new(CurrencyRates::new()));
+        crate::log::log(&format!(
+            "trade timing phase=rates_wait ms={}",
+            t.elapsed().as_millis()));
+        rates
+    };
     if !(200..300).contains(&status) {
         return Err(http_error_status(status, &v, "search", retry_after_secs));
     }
@@ -2762,6 +2770,13 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         // similar double query spent budget and 429'd. Zero is
         // zero until filters change and Search is pressed.
         crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
+        let gem_exchange_price = if item.is_gem() {
+            let rates = join_rates(&mut rates_handle);
+            gem_exchange_id(item)
+                .and_then(|id| rates.get(&id).copied())
+                .filter(|per| *per > 0.0)
+                .and_then(|per| currency_display_price(per, divine_in_exalted))
+        } else { None };
         return Ok(SearchResult { simplified, id, listings: vec![], total, unmapped,
             relaxed: 0, similar: false, currency_price: gem_exchange_price,
             currency_icon_url: None, generic: is_generic_body(item, &body) });
@@ -2776,48 +2791,85 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // 10, or under 7 rows with at most 2 copies), up to
     // 100 fetched. A failed extra page just ends it; the
     // first pages failing is a real error.
-    let mut raw: Vec<Listing> = Vec::new();
-    let mut skipped = 0usize;
+    let mut bodies: Vec<Value> = Vec::new();
     let mut fstatus = 200u16;
     let first = ids.len().min(FETCH_SAMPLE_IDS);
-    // First two pages in parallel like EE2: same two fetch
-    // requests, one round trip less than serial. Order is
-    // preserved when joining.
-    let pages: Vec<Vec<String>> = ids[..first].chunks(FETCH_MAX_IDS)
-        .map(|c| c.to_vec()).collect();
-    let responses: Vec<Result<TradeResponse, TradeError>> =
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = pages.iter().map(|chunk| {
-                let url = fetch_url(chunk, &id);
-                scope.spawn(move || trade_fetch_json_parallel(&url))
-            }).collect();
-            handles.into_iter().map(|h| h.join()
-                .unwrap_or_else(|_| Err(TradeError::Network(
-                    "fetch thread".into())))).collect()
-        });
-    for resp in responses {
-        let TradeResponse { status, body: fv, retry_after_secs } = resp?;
-        fstatus = status;
-        if !(200..300).contains(&status) {
-            return Err(http_error_status(status, &fv, "fetch", retry_after_secs));
+    // Pages two at a time in parallel like EE2, first pair
+    // and every extra pair while one seller fills the list:
+    // same page count ceiling, half the round trips of the
+    // old serial extra pages, which stacked seconds when
+    // grouped rows stayed under 10 up to 100 fetched.
+    let empty_rates = CurrencyRates::new();
+    let provisional = |bodies: &[Value]| -> Vec<Listing> {
+        bodies.iter().flat_map(|fv| parse_fetch_listings_rated(
+            fv, divine_in_exalted, chaos_per_divine, now,
+            &empty_rates).0).collect()
+    };
+    let mut fetched = 0usize;
+    let mut first_pair = true;
+    loop {
+        let want = if first_pair { first } else { FETCH_MAX_IDS * 2 };
+        let end = (fetched + want).min(ids.len());
+        if fetched >= end { break; }
+        let pages: Vec<Vec<String>> = ids[fetched..end]
+            .chunks(FETCH_MAX_IDS).map(|c| c.to_vec()).collect();
+        let responses: Vec<Result<TradeResponse, TradeError>> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = pages.iter().map(|chunk| {
+                    let url = fetch_url(chunk, &id);
+                    scope.spawn(move || trade_fetch_json_parallel(&url))
+                }).collect();
+                handles.into_iter().map(|h| h.join()
+                    .unwrap_or_else(|_| Err(TradeError::Network(
+                        "fetch thread".into())))).collect()
+            });
+        let mut page_rows = 0usize;
+        for resp in responses {
+            if first_pair {
+                let TradeResponse { status, body: fv, retry_after_secs } = resp?;
+                fstatus = status;
+                if !(200..300).contains(&status) {
+                    return Err(http_error_status(status, &fv, "fetch", retry_after_secs));
+                }
+                page_rows += parse_fetch_listings_rated(&fv,
+                    divine_in_exalted, chaos_per_divine, now,
+                    &empty_rates).0.len();
+                bodies.push(fv);
+            } else {
+                // A failed extra page just ends it.
+                let Ok(TradeResponse { status, body: fv, .. }) = resp
+                    else { continue };
+                if !(200..300).contains(&status) { continue; }
+                fstatus = status;
+                page_rows += parse_fetch_listings_rated(&fv,
+                    divine_in_exalted, chaos_per_divine, now,
+                    &empty_rates).0.len();
+                bodies.push(fv);
+            }
         }
-        let (rows, skip) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
-        raw.extend(rows); skipped += skip;
+        fetched = end;
+        first_pair = false;
+        if page_rows == 0 { break; }
+        if !need_more_pages(
+            &crate::pricing::grouped_counts(&provisional(&bodies)),
+            fetched, ids.len()) { break; }
     }
-    let mut fetched = first;
-    while need_more_pages(&crate::pricing::grouped_counts(&raw), fetched, ids.len()) {
-        let page = &ids[fetched..(fetched + FETCH_MAX_IDS).min(ids.len())];
-        let resp = trade_get_json(&fetch_url(page, &id));
-        let Ok(TradeResponse { status, body: fv, .. }) = resp else { break };
-        if !(200..300).contains(&status) { break; }
-        fstatus = status;
-        let (rows, skip) = parse_fetch_listings_rated(&fv, divine_in_exalted, chaos_per_divine, now, &rates);
-        if rows.is_empty() { break; }
+    let rates = join_rates(&mut rates_handle);
+    let gem_exchange_price = if item.is_gem() {
+        gem_exchange_id(item)
+            .and_then(|id| rates.get(&id).copied())
+            .filter(|per| *per > 0.0)
+            .and_then(|per| currency_display_price(per, divine_in_exalted))
+    } else { None };
+    let mut raw: Vec<Listing> = Vec::new();
+    let mut skipped = 0usize;
+    for fv in &bodies {
+        let (rows, skip) = parse_fetch_listings_rated(
+            fv, divine_in_exalted, chaos_per_divine, now, &rates);
         raw.extend(rows); skipped += skip;
-        fetched += FETCH_MAX_IDS;
     }
     let listings = group_listings(raw);
-    crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={} sample_rows={}",
+    crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={} sample_rows={} fetched_ids={fetched}",
         t_fetch.elapsed().as_millis(), t0.elapsed().as_millis(), listings.len()));
     crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
     // Show fetched listings; estimate_comparable excludes
