@@ -5994,20 +5994,26 @@ fn mod_check(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
         egui::vec2(d::CHECK_SIZE, d::CHECK_SIZE), egui::Sense::click()); let resp = pointer(resp);
     let toggled = pressed_down(ui, &resp);
     if toggled { *enabled = !*enabled; }
+    draw_mod_check(ui, rect, *enabled);
+    toggled
+}
+/// Checkbox painting only, no interaction: the waystone
+/// stat card owns the whole-card click, so its checkbox
+/// must not toggle a second time on the same press.
+fn draw_mod_check(ui: &egui::Ui, rect: egui::Rect, enabled: bool) {
     // Square box, never round (Leonardo).
     ui.painter().rect_filled(rect, 3.0,
-        if *enabled { egui::Color32::from_rgb(0x2a,0x21,0x40) }
+        if enabled { egui::Color32::from_rgb(0x2a,0x21,0x40) }
         else { col(d::FIELD_BG) });
     ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0_f32,
-        if *enabled { col(d::SELECTION_PURPLE) } else { egui::Color32::from_rgb(0x4b,0x5a,0x70) }));
-    if *enabled {
+        if enabled { col(d::SELECTION_PURPLE) } else { egui::Color32::from_rgb(0x4b,0x5a,0x70) }));
+    if enabled {
         // Lucide check path M20 6 9 17l-5-5 scaled into 21px box.
         let stroke = egui::Stroke::new(1.9_f32, egui::Color32::from_rgb(0xc7,0x9b,0xff));
         let p = |x: f32, y: f32| egui::pos2(rect.center().x + (x - 12.0) / 24.0 * d::CHECK_SIZE * 0.62, rect.center().y + (y - 12.0) / 24.0 * d::CHECK_SIZE * 0.62);
         ui.painter().line_segment([p(20.0,6.0), p(9.0,17.0)], stroke);
         ui.painter().line_segment([p(9.0,17.0), p(4.0,12.0)], stroke);
     }
-    toggled
 }
 /// Rune circle drawn inside the item art at `center`
 /// (Leonardo: runes positioned in the image field by item
@@ -6220,15 +6226,68 @@ fn mod_input_visuals(ui: &mut egui::Ui) {
         widget.expansion = 0.0;
     }
 }
+/// The Min number box inside a waystone stat card: right
+/// aligned in the 8px inner padding, vertically centered.
+/// This is the one part of the card that does not toggle.
+fn waystone_stat_input_rect(rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_size(
+        egui::pos2(rect.right() - 8.0 - d::MOD_INPUT_WIDTH,
+                   rect.center().y - d::MOD_INPUT_HEIGHT / 2.0),
+        egui::vec2(d::MOD_INPUT_WIDTH, d::MOD_INPUT_HEIGHT))
+}
+/// Card area minus the number box, as four strips: left of
+/// the box full height, above and below it, and the right
+/// padding beside it. Their union is the whole card except
+/// the number box, so pointer and click cover every other
+/// pixel Leonardo can land on (2026-12-26).
+fn waystone_card_click_strips(rect: egui::Rect,
+                              input: egui::Rect) -> [egui::Rect; 4] {
+    [
+        egui::Rect::from_min_max(rect.min,
+            egui::pos2(input.left(), rect.bottom())),
+        egui::Rect::from_min_max(
+            egui::pos2(input.left(), rect.top()),
+            egui::pos2(rect.right(), input.top())),
+        egui::Rect::from_min_max(
+            egui::pos2(input.left(), input.bottom()), rect.max),
+        egui::Rect::from_min_max(
+            egui::pos2(input.right(), input.top()),
+            egui::pos2(rect.right(), input.bottom())),
+    ]
+}
+/// A press toggles the waystone stat when it lands anywhere
+/// on the card except inside the number box, where it is
+/// for typing the Min instead.
+fn waystone_card_press_toggles(rect: egui::Rect, input: egui::Rect,
+                               pos: egui::Pos2) -> bool {
+    rect.contains(pos) && !input.contains(pos)
+}
 /// Compact waystone pseudo card (approved preview): checkbox,
 /// short label with value, Min input, two cards per row. Max
 /// stays in the search state untouched, the preview card shows
-/// the Min that drives the EE2 pseudo search.
+/// the Min that drives the EE2 pseudo search. The whole card
+/// is the click target with cursor pointer (Leonardo
+/// 2026-12-26): pressing anywhere on it toggles the checkbox,
+/// except inside the number box, which stays for typing.
 fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
                       st: &mut vaal_core::parser::WaystoneStat,
                       dirty: &mut bool, editing: &mut bool) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, d::WAYSTONE_STAT_CARD_H), egui::Sense::hover());
+    let input_rect = waystone_stat_input_rect(rect);
+    // Toggle on press, before painting, so checkbox and
+    // label color already show the new state this frame.
+    // Sole toggler for the card: checkbox and label below
+    // paint only, never toggle again on the same press.
+    let pressed = ui.input(|i| i.pointer.primary_pressed()
+        .then(|| i.pointer.hover_pos()).flatten());
+    let toggled = pressed.is_some_and(|pos|
+        waystone_card_press_toggles(rect, input_rect, pos));
+    if toggled {
+        st.enabled = !st.enabled;
+        *dirty = true;
+        wake_interaction(ui);
+    }
     ui.painter().rect_filled(rect, 6.0, egui::Color32::from_rgb(0x2b,0x35,0x48));
     ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32,
         egui::Color32::from_rgb(0x46,0x53,0x6a)));
@@ -6236,20 +6295,19 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner)
         .layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.spacing_mut().item_spacing = egui::Vec2::ZERO;
-    if mod_check(&mut child, &mut st.enabled) { *dirty = true; }
+    let (check_rect, _) = child.allocate_exact_size(
+        egui::vec2(d::CHECK_SIZE, d::CHECK_SIZE), egui::Sense::hover());
+    draw_mod_check(&child, check_rect, st.enabled);
     child.add_space(6.0);
     let label_w = (inner.width() - d::CHECK_SIZE - 6.0
         - d::MOD_INPUT_WIDTH - 6.0).max(40.0);
-    // Clicking the stat name toggles its checkbox too.
-    let label_clicked = cell(&mut child, label_w, d::WAYSTONE_STAT_CARD_H,
+    cell(&mut child, label_w, d::WAYSTONE_STAT_CARD_H,
         egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        let resp = pointer(ui.add(egui::Label::new(bold(
+        ui.add(egui::Label::new(bold(
             &d::waystone_stat_short_label(&st.label), 11.5,
             if st.enabled { col(d::APP_TEXT) } else { col(d::ORIGIN_COLOR) }))
-            .truncate().sense(egui::Sense::click())));
-        pressed_down(ui, &resp)
+            .truncate());
     });
-    if label_clicked { st.enabled = !st.enabled; *dirty = true; wake_interaction(&child); }
     child.add_space(6.0);
     let mut text = st.min.map(|v| format!("{v:.0}")).unwrap_or_default();
     let edit = egui::TextEdit::singleline(&mut text)
@@ -6263,10 +6321,26 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
             .color(col(d::ORIGIN_COLOR)));
     mod_input_visuals(&mut child);
     let response = child.add_sized([d::MOD_INPUT_WIDTH, d::MOD_INPUT_HEIGHT], edit);
+    // A card press toggles and leaves number editing; only a
+    // press inside the number box itself keeps typing there.
+    if toggled { response.surrender_focus(); }
     if response.has_focus() { *editing = true; }
     if response.changed() {
         st.min = text.trim().parse().ok();
         *dirty = true;
+    }
+    drop(child);
+    // Pointer over the whole card except the number box:
+    // interact the four strips around the actual input rect
+    // last, so they sit on top of checkbox, label and gaps,
+    // while the number box keeps its text cursor and typing.
+    for (idx, strip) in waystone_card_click_strips(rect, response.rect)
+        .into_iter().enumerate() {
+        let resp = ui.interact(strip,
+            ui.id().with("waystone-stat-card").with(idx)
+                .with(rect.left().to_bits()).with(rect.top().to_bits()),
+            egui::Sense::click());
+        pointer(resp);
     }
 }
 /// Collapsed waystone explicit mods row: "8 modifiers" plus a
@@ -10902,14 +10976,60 @@ mod embedded_icon_tests {
         assert!(src.contains("let search_visible = search_button_visible("));
         assert!(src.contains("if search_visible {"));
         assert!(src.contains("if !search_visible { self.search_hover.reset(); }"));
-        // Clicking the mod name toggles its checkbox, waystone
-        // stat names too (Leonardo 2026-12-25).
+        // Clicking the mod name toggles its checkbox
+        // (Leonardo 2026-12-25). Waystone stat cards toggle
+        // from the whole card instead (2026-12-26, below).
         assert!(src.contains("let name_clicked = cell(ui, text_w"));
         assert!(src.contains("if name_clicked { m.enabled = !m.enabled; *dirty = true; wake_interaction(ui); }"));
         assert!(src.contains("pressed_down(ui, &name_resp)"));
-        assert!(src.contains("if label_clicked { st.enabled = !st.enabled; *dirty = true; wake_interaction(&child); }"));
         // Disabled Search during hover dwell keeps pointer.
         assert!(src.contains("pointer cursor must stay during that disabled hover"));
+    }
+    #[test] fn waystone_card_clicks_everywhere_but_number_box() {
+        // Leonardo 2026-12-26: while the mouse is inside a
+        // waystone stat card it is cursor pointer, and
+        // clicking anywhere in the card toggles the
+        // checkbox, except inside the number box, which is
+        // for typing the Min.
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(10.0, 20.0), egui::vec2(230.0, 42.0));
+        let input = super::waystone_stat_input_rect(rect);
+        assert_eq!(input.width(), super::d::MOD_INPUT_WIDTH);
+        assert_eq!(input.height(), super::d::MOD_INPUT_HEIGHT);
+        assert_eq!(input.right(), rect.right() - 8.0);
+        assert_eq!(input.center().y, rect.center().y);
+        // Checkbox, label, gaps, padding, corners: toggle.
+        for pos in [rect.min, rect.center(),
+                    egui::pos2(rect.left() + 16.0, rect.center().y),
+                    egui::pos2(input.left() - 3.0, rect.center().y),
+                    egui::pos2(input.right() + 4.0, rect.center().y),
+                    egui::pos2(input.center().x, rect.top() + 2.0),
+                    egui::pos2(input.center().x, rect.bottom() - 2.0)] {
+            assert!(super::waystone_card_press_toggles(rect, input, pos),
+                "card press at {pos:?} must toggle");
+        }
+        // Inside the number box, and outside the card: no.
+        assert!(!super::waystone_card_press_toggles(
+            rect, input, input.center()));
+        assert!(!super::waystone_card_press_toggles(
+            rect, input, egui::pos2(rect.left() - 1.0, rect.center().y)));
+        // Pointer strips cover the card minus the number
+        // box exactly: no strip touches the box, and their
+        // areas add up to card area minus box area.
+        let strips = super::waystone_card_click_strips(rect, input);
+        let area: f32 = strips.iter().map(|s| s.area()).sum();
+        assert_eq!(area, rect.area() - input.area());
+        for strip in strips {
+            assert_eq!(strip.intersect(input).area(), 0.0,
+                "pointer strip {strip:?} covers the number box");
+        }
+        // Sole toggler wiring: checkbox and label paint
+        // only, strips carry pointer, number box typing
+        // stays untouched by a card press.
+        let src = include_str!("main.rs");
+        assert!(src.contains("draw_mod_check(&child, check_rect, st.enabled)"));
+        assert!(src.contains("waystone_card_click_strips(rect, response.rect)"));
+        assert!(src.contains("if toggled { response.surrender_focus(); }"));
     }
 
 }
