@@ -556,6 +556,11 @@ pub const QUICK_RED_PANEL: Rgb = (0xc8, 0x28, 0x3c);
 pub const QUICK_GREEN: Rgb = (0x4a, 0xde, 0x80);
 pub const QUICK_GREEN_PANEL: Rgb = (0x16, 0x8a, 0x4c);
 pub const QUICK_TIER_COLOR: Rgb = (0xd8, 0xde, 0xe8);
+/// Default quick mod writing: darker blue-violet from the
+/// PoE explicit reference Leonardo sent, not overlay white.
+/// Origin colors stay their own (red CoW, green Desecrated,
+/// gold Fractured, pale blue Essence, purple Enchant).
+pub const QUICK_MOD_COLOR: Rgb = (0x74, 0x82, 0xdc);
 pub const QUICK_PANEL_ALPHA: u8 = 64;
 /// Quick mod origin style: text color, tier color, side panel
 /// color when the origin paints translucent borders, and
@@ -598,7 +603,7 @@ pub fn quick_mod_style(origin: Option<&str>) -> QuickModStyle {
             text: (0xd8, 0x7e, 0xe8), tier: QUICK_TIER_COLOR,
             panel: None, show_tier: true },
         _ => QuickModStyle {
-            text: MOD_LINE_COLOR, tier: QUICK_TIER_COLOR,
+            text: QUICK_MOD_COLOR, tier: QUICK_TIER_COLOR,
             panel: None, show_tier: true },
     }
 }
@@ -608,13 +613,25 @@ pub fn quick_panel_height(cat_h: f32, rows_h: f32) -> f32 {
     QUICK_TOP_H + QUICK_PLAQUE_H + 10.0 + QUICK_ART_H + 8.0
         + cat_h + 18.0 + rows_h + 11.0 + QUICK_FOOTER_H
 }
-/// Quick view opens at the price list height, top aligned
-/// with the list band in the overlay (Leonardo 2026-12-27:
-/// the v13 panel was far taller than the list). Content
-/// taller than the list scrolls inside, footer fixed.
-/// Without a measured band, fall back to content height.
+/// Legacy fallback panel height from the price list band.
+/// Gear quick view no longer uses the full list height.
 pub fn quick_list_height(band_h: f32, content_h: f32) -> f32 {
     if band_h > 0.0 { band_h } else { content_h }
+}
+/// Gear quick view starts at the overlay halfway point and
+/// is half the overlay height, bottom aligned with the
+/// overlay and the price list below it (Leonardo
+/// 2026-12-27, Golem Pole: full list height was too tall).
+/// Content taller than half scrolls inside, header and
+/// footer fixed. A short overlay keeps a usable minimum
+/// and stays bottom aligned. No measured overlay falls
+/// back to content height at the overlay top.
+pub fn quick_half_overlay_geometry(overlay_top: f32,
+                                   overlay_h: f32,
+                                   fallback_h: f32) -> (f32, f32) {
+    if overlay_h <= 0.0 { return (overlay_top, fallback_h); }
+    let height = (overlay_h / 2.0).clamp(320.0, overlay_h.max(320.0));
+    (overlay_top + overlay_h - height, height)
 }
 pub fn quick_mod_row_height(text: &str, center_w: f32) -> f32 {
     let chars_per_line = (center_w / 10.4).max(16.0);
@@ -878,9 +895,21 @@ mod tests {
         assert!(ess.panel.is_none() && ess.show_tier);
         assert_eq!(ess.tier, QUICK_TIER_COLOR);
         assert_eq!(quick_mod_style(None).tier, QUICK_TIER_COLOR);
+        assert_eq!(quick_mod_style(None).text, QUICK_MOD_COLOR);
+        assert_ne!(QUICK_MOD_COLOR, MOD_LINE_COLOR);
+        assert!(QUICK_MOD_COLOR.2 > QUICK_MOD_COLOR.0
+            && QUICK_MOD_COLOR.0 < 0x90,
+            "default quick writing is darker blue");
         assert!(quick_panel_height(100.0, 300.0) > 600.0);
         assert_eq!(quick_list_height(512.0, 900.0), 512.0);
-        assert_eq!(quick_list_height(0.0, 900.0), 900.0);
+        assert_eq!(quick_half_overlay_geometry(0.0, 1080.0, 900.0),
+            (540.0, 540.0));
+        assert_eq!(quick_half_overlay_geometry(20.0, 1440.0, 900.0),
+            (740.0, 720.0));
+        assert_eq!(quick_half_overlay_geometry(0.0, 600.0, 900.0),
+            (280.0, 320.0));
+        assert_eq!(quick_half_overlay_geometry(10.0, 0.0, 900.0),
+            (10.0, 900.0));
         assert!(QUICK_ART_H < 200.0 && QUICK_ART_W < 170.0);
         assert!(quick_mod_row_height("short", 408.0) == QUICK_MOD_ROW_H);
         assert!(quick_mod_row_height(

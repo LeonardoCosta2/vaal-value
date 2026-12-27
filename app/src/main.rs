@@ -5433,17 +5433,28 @@ impl App {
                 + if travel_status.is_empty() { 0.0 } else { 18.0 })
                 .clamp(250.0, monitor_h.max(outer.height()).max(760.0))
         };
-        // Always the price list height, top aligned with
-        // the list band (Leonardo 2026-12-27). Taller content
-        // scrolls inside with the footer fixed.
+        // Gear quick view starts at the overlay halfway
+        // point, half the overlay height, bottom aligned
+        // with the overlay and price list (Leonardo
+        // 2026-12-27, Golem Pole). Taller content scrolls
+        // inside with header and footer fixed. Legacy
+        // fallback keeps the price list band geometry.
         let band = self.listing_band_rect;
-        let height = d::quick_list_height(
-            band.map(|b| b.height()).unwrap_or(0.0), content_height)
-            .clamp(320.0, (monitor_h - 8.0).max(320.0));
+        let (y, height) = if gear {
+            let (y, h) = d::quick_half_overlay_geometry(
+                outer.top(), outer.height(), content_height);
+            (y.max(0.0),
+             h.clamp(320.0, (monitor_h - 8.0).max(320.0)))
+        } else {
+            (band.map(|b| outer.top() + b.top())
+                .unwrap_or_else(|| outer.top()).max(0.0),
+             d::quick_list_height(
+                band.map(|b| b.height()).unwrap_or(0.0),
+                content_height)
+                .clamp(320.0, (monitor_h - 8.0).max(320.0)))
+        };
         let mut x = outer.left() - d::COMPARE_WIDTH - d::COMPARE_GAP_FROM_OVERLAY;
         if x < 0.0 { x = outer.right() + d::COMPARE_GAP_FROM_OVERLAY; }
-        let y = band.map(|b| outer.top() + b.top())
-            .unwrap_or_else(|| outer.top()).max(0.0);
         let your_tex = self.item_tex.as_ref().map(|(_, t)| t.clone());
         let listing_tex = self.listing_icons.get(&compare.listing.item.icon).cloned()
             .or_else(|| self.listing_icons.get(&compare.listing.icon).cloned());
@@ -7675,6 +7686,12 @@ fn quick_tooltip(resp: egui::Response, title: &str, body: Option<&str>) {
 }
 /// Mod text job: letters in origin color, value white Cinzel,
 /// roll range Inter Medium white with no space inside.
+/// Value, range and letters share one optical center line,
+/// the same measured shift the overlay mixed jobs use.
+/// Align::Max floated the numbers: Cinzel, Inter and
+/// Alegreya SC bottom metrics differ, so bottom aligning
+/// their boxes left digits hanging at another height
+/// (Leonardo 2026-12-27, Golem Pole numbers flying).
 fn quick_mod_job(text: &str, color: egui::Color32, width: f32)
     -> egui::text::LayoutJob {
     quick_mod_job_sized(text, color, width, 1.0)
@@ -7684,6 +7701,8 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = width;
     job.halign = egui::Align::Center;
+    let letter_size = 15.5 * scale;
+    let line_h = letter_size * d::LINE_HEIGHT_NORMAL;
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -7693,10 +7712,13 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
             if i < chars.len() { i += 1; }
             let seg: String = chars[start..i].iter().collect();
             job.append(&seg, 0.0, egui::TextFormat {
-                font_id: conversion_font(12.0 * scale),
+                font_id: conversion_font(13.0 * scale),
                 color: col((0xe2, 0xe8, 0xf2)),
-                line_height: Some(15.5 * d::LINE_HEIGHT_NORMAL),
-                valign: egui::Align::Max,
+                // Parentheses hang below the digit baseline,
+                // a small shift seats the range digits on
+                // the same optical line as the letters.
+                line_height: Some(line_h - 1.6 * scale),
+                valign: egui::Align::Center,
                 ..Default::default() });
         } else if chars[i].is_ascii_digit()
             || ((chars[i] == '+' || chars[i] == '-')
@@ -7710,8 +7732,9 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
             job.append(&seg, 0.0, egui::TextFormat {
                 font_id: numbers_font(14.0 * scale),
                 color: egui::Color32::WHITE,
-                line_height: Some(15.5 * d::LINE_HEIGHT_NORMAL),
-                valign: egui::Align::Max,
+                line_height: Some(line_h - 2.0
+                    * number_center_shift(letter_size, 14.0 * scale)),
+                valign: egui::Align::Center,
                 extra_letter_spacing: 0.4,
                 ..Default::default() });
         } else {
@@ -7725,9 +7748,9 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
             }
             let seg: String = chars[start..i].iter().collect();
             job.append(&seg, 0.0, egui::TextFormat {
-                font_id: inter(15.5 * scale), color,
-                line_height: Some(15.5 * d::LINE_HEIGHT_NORMAL),
-                valign: egui::Align::Max,
+                font_id: inter(letter_size), color,
+                line_height: Some(line_h),
+                valign: egui::Align::Center,
                 extra_letter_spacing: 0.4,
                 ..Default::default() });
         }
@@ -12232,8 +12255,18 @@ mod embedded_icon_tests {
             "31(30-40)% more maximum Physical Attack Damage",
             egui::Color32::WHITE, 416.0);
         assert!(job.sections.iter().all(|sec|
-            sec.format.valign == egui::Align::Max),
-            "value range letters share one baseline");
+            sec.format.valign == egui::Align::Center),
+            "value range letters share one optical center");
+        // Cinzel value carries the measured center shift,
+        // never the Align::Max bottom alignment that left
+        // numbers flying beside the letters (Golem Pole).
+        let heights: Vec<f32> = job.sections.iter()
+            .map(|sec| sec.format.line_height.unwrap()).collect();
+        assert!(heights.iter().any(|h| *h < 15.5
+            * super::d::LINE_HEIGHT_NORMAL - 4.0),
+            "value section shifted onto the letter line: {heights:?}");
+        assert_eq!(super::d::quick_mod_style(None).text,
+            super::d::QUICK_MOD_COLOR);
         // Search speed wiring: rates parallel, icons detached.
         assert!(src.contains("Post-price icons on a detached thread"));
         let cargo = include_str!("../../crates/core/Cargo.toml");
@@ -12303,9 +12336,10 @@ mod embedded_icon_tests {
             });
             assert!(w <= super::d::QUICK_SIDE_COL - 16.0, "{label} {w}");
         }
-        assert_eq!(super::d::quick_list_height(512.0, 980.0), 512.0);
+        assert_eq!(super::d::quick_half_overlay_geometry(
+            0.0, 1080.0, 980.0), (540.0, 540.0));
         let src = include_str!("main.rs");
-        assert!(src.contains("listing_band_rect"));
+        assert!(src.contains("quick_half_overlay_geometry"));
         assert!(src.contains("st.interaction.tooltip_delay = 0.0"));
         assert!(src.contains("Official skill icon or nothing"));
         assert!(!src.contains(concat!("let initial = skill_name", ".chars()")));
