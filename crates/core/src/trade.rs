@@ -1450,6 +1450,33 @@ pub fn header_state_chips_apply(item: &Item) -> bool {
     !is_wombgift(item)
         && !item.rarity.eq_ignore_ascii_case("Currency")
 }
+/// Quality min actually sent to trade, EE2 and Guia
+/// parity: charm from 10 up, flask above 20, exceptional
+/// equipment above 20 when not rare (Base item rare too).
+/// The value is the item quality itself as a min, so a
+/// quality 20 charm never prices against quality 0 listings
+/// that drag Suggested down, and below the floor nothing
+/// filters. Header chip reads this same helper, so the
+/// screen never promises a filter the query does not send.
+pub fn quality_filter_min(item: &Item, base_mode: bool) -> Option<u32> {
+    let q = item.quality?;
+    let aug = matches!(item.item_class.as_str(),
+        "Helmets" | "Body Armours" | "Gloves" | "Boots"
+        | "Shields" | "Tower Shields" | "Crest Shields"
+        | "Targes" | "Bucklers" | "Foci" | "Wands" | "Sceptres"
+        | "Staves" | "Bows" | "Crossbows" | "One Hand Maces"
+        | "Two Hand Maces" | "Quarterstaves" | "Spears"
+        | "Flails" | "Daggers" | "Claws" | "One Hand Swords"
+        | "Two Hand Swords" | "One Hand Axes" | "Two Hand Axes"
+        | "Talismans" | "Traps");
+    let send = (item.item_class == "Charms" && q >= 10)
+        || (item.item_class.ends_with("Flasks") && q > 20)
+        || (aug && q > 20
+            && (item.rarity != "Rare" || base_mode)
+            && item.quality_kind.is_none());
+    send.then_some(q)
+}
+
 pub fn search_body(item: &Item) -> Value { search_body_with_stats(item, None).0 }
 
 /// Normal rune sockets for the class. More than this is
@@ -2198,23 +2225,8 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             query["filters"]["type_filters"]["filters"]["quality"] =
                 json!({ "min": q });
         }
-    } else if let Some(q) = item.quality {
-        let aug = matches!(item.item_class.as_str(),
-            "Helmets" | "Body Armours" | "Gloves" | "Boots"
-            | "Shields" | "Tower Shields" | "Crest Shields"
-            | "Targes" | "Bucklers" | "Foci" | "Wands" | "Sceptres"
-            | "Staves" | "Bows" | "Crossbows" | "One Hand Maces"
-            | "Two Hand Maces" | "Quarterstaves" | "Spears"
-            | "Flails" | "Daggers" | "Claws" | "One Hand Swords"
-            | "Two Hand Swords" | "One Hand Axes" | "Two Hand Axes"
-            | "Talismans" | "Traps");
-        let send = (item.item_class == "Charms" && q >= 10)
-            || (matches!(item.item_class.as_str(),
-                "Flasks" | "Life Flasks" | "Mana Flasks") && q > 20)
-            || (aug && q > 20
-                && (item.rarity != "Rare" || base_mode)
-                && item.quality_kind.is_none());
-        if send {
+    } else if let Some(q) = quality_filter_min(item, base_mode) {
+        if true {
             if query["filters"]["type_filters"]["filters"].is_null() {
                 query["filters"]["type_filters"] =
                     json!({ "filters": {} });
@@ -5783,6 +5795,64 @@ mod gem_charm_protection_tests {
             Some("explicit.stat_2541588185")); 
         let (body, unmapped) = search_body_with_stats(&it, Some(&idx));
         assert!(unmapped.is_empty(), "{unmapped:?} {body}");
+    }
+
+    #[test]
+    fn charm_flask_quality_filter_parity() {
+        // EE2 and Guia: charm quality from 10 filters as
+        // min equal to the item, flask only above 20.
+        // Below the floor nothing filters, so a quality 0
+        // Forsaken Bangle searches exactly like before.
+        let forsaken = |q: u32| {
+            let mut t = "Item Class: Charms\nRarity: Unique\nForsaken Bangle\nAmethyst Charm\n--------".to_string();
+            if q > 0 { t += &format!("\nQuality: +{q}%"); }
+            t += "\nLasts 4.76 Seconds\nConsumes 30 of 40 Charges on use\n+18% to Chaos Resistance\nRequires: Level 40\nUsed when you take Chaos damage from a Hit\n--------\nItem Level: 81\n--------\n{ Unique Modifier }\n19(15-25)% increased Duration";
+            let mut it = parse_item(&t);
+            apply_entry_filter_defaults(&mut it);
+            it
+        };
+        for (q, want) in [(0, None), (9, None), (10, Some(10)),
+                          (20, Some(20))] {
+            let it = forsaken(q);
+            assert_eq!(quality_filter_min(&it, false), want, "q{q}");
+            let body = search_body(&it);
+            let quality = &body["query"]["filters"]["type_filters"]
+                ["filters"]["quality"];
+            match want {
+                Some(v) => assert_eq!(quality, &json!({"min": v})),
+                None => assert!(quality.is_null(), "q{q} {body}"),
+            }
+        }
+        // Magic charm same rule, rare shaped charm too:
+        // rarity never gates the quality floor.
+        for rarity in ["Magic", "Rare"] {
+            let t = format!("Item Class: Charms\nRarity: {rarity}\nThawing Charm\n--------\nQuality: +10%\nItem Level: 80\n--------\n{{ Implicit Modifier }}\nUsed when you become Frozen");
+            let it = parse_item(&t);
+            assert_eq!(quality_filter_min(&it, false), Some(10),
+                "{rarity}");
+        }
+        // Flask: 20 is information only in both engines,
+        // above 20 filters as min, unique included.
+        for (rarity, name, q, want) in [
+            ("Magic", "Ultimate Life Flask", 20, None),
+            ("Magic", "Ultimate Life Flask", 23, Some(23)),
+            ("Unique", "Olroth's Resolve", 21, Some(21)),
+            ("Magic", "Ultimate Mana Flask", 9, None),
+        ] {
+            let base = if rarity == "Unique" {
+                format!("{name}\nUltimate Life Flask") } else { name.into() };
+            let t = format!("Item Class: Life Flasks\nRarity: {rarity}\n{base}\n--------\nQuality: +{q}%\nItem Level: 80");
+            let it = parse_item(&t);
+            assert_eq!(quality_filter_min(&it, false), want,
+                "{rarity} q{q}");
+            let body = search_body(&it);
+            let quality = &body["query"]["filters"]["type_filters"]
+                ["filters"]["quality"];
+            match want {
+                Some(v) => assert_eq!(quality, &json!({"min": v})),
+                None => assert!(quality.is_null(), "{rarity} q{q} {body}"),
+            }
+        }
     }
 
     #[test]

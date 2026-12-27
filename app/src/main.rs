@@ -4051,7 +4051,12 @@ impl App {
                     else if item.corrupted { "Corrupted" }
                     else { "Not Corrupted" })]
             } else { vec![format!("Category {cat}")] };
-            if !is_waystone {
+            // Charm and flask quality lives in the header
+            // chip row, where the plus sign can say whether
+            // it filters. Other gear keeps the text here.
+            let quality_chip_class = item.item_class == "Charms"
+                || item.item_class.ends_with("Flasks");
+            if !is_waystone && !quality_chip_class {
                 if let Some(q) = item.quality {
                     parts.push(format!("Quality +{q}%"));
                 }
@@ -4352,6 +4357,22 @@ impl App {
             } else {
                 header_labels.push(HeaderLabel::Chip(
                     None, "Not Corrupted".into(), col(d::CHIP_COLOR)));
+            }
+            // Honest quality chip, same helper the query
+            // uses: plus means min filter sent (charm from
+            // 10, flask above 20), no plus means information
+            // only and listings below can still price it.
+            if (item.item_class == "Charms"
+                || item.item_class.ends_with("Flasks"))
+                && item.quality.is_some() {
+                let q = item.quality.unwrap();
+                let filters = trade::quality_filter_min(item, false)
+                    .is_some();
+                header_labels.push(HeaderLabel::Chip(
+                    Some("Quality: ".into()),
+                    if filters { format!("+{q}%+") }
+                    else { format!("+{q}%") },
+                    col(d::CHIP_COLOR)));
             }
             if item.veiled_count > 0 {
                 // Unrevealed desecrated placeholder, green
