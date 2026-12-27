@@ -107,21 +107,71 @@ pub fn modifier_bits(vk: u32) -> u32 {
         0xA3 => 1 << 3, // VK_RCONTROL
         0xA4 => 1 << 4, // VK_LMENU (left Alt)
         0xA5 => 1 << 5, // VK_RMENU (right Alt)
-        0x10 => 0b000011, // VK_SHIFT, either side
-        0x11 => 0b001100, // VK_CONTROL, either side
-        0x12 => 0b110000, // VK_MENU, either side
+        // Generic codes get their own bits. Treating a generic
+        // Ctrl down as both sides was the stuck-Ctrl bug: the
+        // matching release can arrive as VK_LCONTROL, which
+        // cleared only the left bit and left a phantom right
+        // Ctrl held forever. Then plain D matched Ctrl+D and
+        // plain F5 matched Ctrl+F5, which has no binding.
+        0x10 => 1 << 6, // VK_SHIFT, side unknown
+        0x11 => 1 << 7, // VK_CONTROL, side unknown
+        0x12 => 1 << 8, // VK_MENU, side unknown
+        _ => 0,
+    }
+}
+
+/// Normalize a generic modifier code to its physical side using
+/// the low level hook scan code and extended flag. Left Ctrl is
+/// scan 0x1D without LLKHF_EXTENDED, right Ctrl is the same scan
+/// with it; Alt is 0x38 the same way; Shift scans differ per
+/// side. Specific codes pass through untouched.
+pub fn normalize_modifier_vk(vk: u32, scan_code: u32, flags: u32) -> u32 {
+    let extended = flags & 0x01 != 0; // LLKHF_EXTENDED
+    match vk {
+        0x11 => if extended { 0xA3 } else { 0xA2 },
+        0x12 => if extended { 0xA5 } else { 0xA4 },
+        0x10 => match scan_code {
+            0x36 => 0xA1, // right Shift scan
+            _ => 0xA0,
+        },
+        _ => vk,
+    }
+}
+
+fn modifier_family_bits(vk: u32) -> u32 {
+    match vk {
+        0xA0 | 0xA1 | 0x10 => 0b000011 | (1 << 6),
+        0xA2 | 0xA3 | 0x11 => 0b001100 | (1 << 7),
+        0xA4 | 0xA5 | 0x12 => 0b110000 | (1 << 8),
         _ => 0,
     }
 }
 
 pub fn update_modifier_mask(mask: u32, vk: u32, down: bool) -> u32 {
     let bits = modifier_bits(vk);
-    if down { mask | bits } else { mask & !bits }
+    if down {
+        mask | bits
+    } else if matches!(vk, 0x10 | 0x11 | 0x12) {
+        // A generic release cannot say which side went up, and
+        // focus changes around the pin click can deliver the
+        // release in generic form after a specific press.
+        // Clearing the whole family is the safe direction: a
+        // phantom modifier turns movement D into Ctrl+D, while
+        // the async fallback still rescues the rare case of the
+        // other side genuinely still held.
+        mask & !modifier_family_bits(vk)
+    } else {
+        // A specific release also clears the generic bit of its
+        // family, so generic down plus specific up cannot stick.
+        mask & !(bits | modifier_family_bits(vk) & (0b111 << 6))
+    }
 }
 
 /// (ctrl, alt, shift) from a physical modifier mask.
 pub fn modifier_mask_state(mask: u32) -> (bool, bool, bool) {
-    (mask & 0b001100 != 0, mask & 0b110000 != 0, mask & 0b000011 != 0)
+    (mask & (0b001100 | (1 << 7)) != 0,
+     mask & (0b110000 | (1 << 8)) != 0,
+     mask & (0b000011 | (1 << 6)) != 0)
 }
 
 /// Slot for the named hotkey keys in the hook repeat table:
@@ -366,6 +416,55 @@ mod tests {
         mask = update_modifier_mask(mask, 0x10, false);
         assert_eq!(mask, 0);
         assert_eq!(modifier_bits(0x44), 0); // D is not a modifier
+    }
+
+    #[test] fn generic_modifier_release_never_sticks() {
+        // Leonardo 2026-12-27: Ctrl held 2s pinned the overlay,
+        // click outside closed it, then plain D opened the
+        // overlay and plain F5 did nothing. A generic Ctrl down
+        // used to set both side bits and the specific left Ctrl
+        // release cleared only one, leaving phantom Ctrl held.
+        let b = all_bindings(&Settings {
+            chat_commands: vec![("F5".into(), "/hideout".into())],
+            ..Settings::default()
+        });
+        for (down_vk, up_vk) in [(0x11, 0xA2), (0x11, 0xA3),
+                                  (0xA2, 0x11), (0xA3, 0x11),
+                                  (0x12, 0xA4), (0xA5, 0x12),
+                                  (0x10, 0xA0), (0xA1, 0x10)] {
+            let mut mask = update_modifier_mask(0, down_vk, true);
+            assert_ne!(modifier_mask_state(mask), (false, false, false),
+                "down {down_vk:#x}");
+            mask = update_modifier_mask(mask, up_vk, false);
+            assert_eq!(mask, 0, "down {down_vk:#x} up {up_vk:#x}");
+            let (ctrl, alt, shift) = modifier_mask_state(mask);
+            assert_eq!(match_pressed(&b, ctrl, alt, shift, "D"), None);
+            assert_eq!(match_pressed(&b, ctrl, alt, shift, "F5"),
+                Some(Action::ChatCommand("/hideout".into())));
+        }
+        // Pin sequence with scan normalization: left Ctrl down
+        // generic form, D price checks, Alt joins for the pin,
+        // click outside, left Ctrl release specific form, then
+        // movement D and F5 are plain again.
+        let mut mask = 0;
+        mask = update_modifier_mask(mask,
+            normalize_modifier_vk(0x11, 0x1D, 0), true);
+        let (ctrl, alt, shift) = modifier_mask_state(mask);
+        assert_eq!(match_pressed(&b, ctrl, alt, shift, "D"),
+            Some(Action::PriceCheck));
+        mask = update_modifier_mask(mask,
+            normalize_modifier_vk(0x12, 0x38, 0), true);
+        let (ctrl, alt, shift) = modifier_mask_state(mask);
+        assert_eq!(match_pressed(&b, ctrl, alt, shift, "D"),
+            Some(Action::PinToggle));
+        mask = update_modifier_mask(mask, 0xA4, false);
+        mask = update_modifier_mask(mask, 0xA2, false);
+        assert_eq!(mask, 0);
+        // Right side normalization via the extended flag.
+        assert_eq!(normalize_modifier_vk(0x11, 0x1D, 0x01), 0xA3);
+        assert_eq!(normalize_modifier_vk(0x12, 0x38, 0x01), 0xA5);
+        assert_eq!(normalize_modifier_vk(0x10, 0x36, 0), 0xA1);
+        assert_eq!(normalize_modifier_vk(0xA2, 0x1D, 0), 0xA2);
     }
 
     #[test] fn repeat_fires_only_on_new_combo_during_same_hold() {

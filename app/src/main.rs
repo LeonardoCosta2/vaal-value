@@ -641,6 +641,13 @@ fn copy_hovered_item() -> Option<String> {
                     let _ = enigo.key(Key::Control, Direction::Press);
                     let _ = enigo.key(Key::Unicode('c'), Direction::Click);
                     let _ = enigo.key(Key::Control, Direction::Release);
+                    // Belt and braces: a failed synthetic release
+                    // would leave GetAsyncKeyState reporting Ctrl
+                    // held, turning plain movement D into Ctrl+D.
+                    // This injected release is filtered by the
+                    // hook, so a physically held Ctrl stays held
+                    // in the tracked mask.
+                    send_key_batch(&[(VK_CONTROL, true)]);
                 }
                 Err(e) => log(&format!("enigo init failed: {e:?}")),
             }
@@ -11171,9 +11178,17 @@ unsafe extern "system" fn keyboard_hook_proc(
     if code < 0 || lparam == 0 {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
-    // KBDLLHOOKSTRUCT first field is vkCode, flags at offset 8.
-    let vk = *(lparam as *const u32);
+    // KBDLLHOOKSTRUCT: vkCode, scanCode, flags.
+    let raw_vk = *(lparam as *const u32);
+    let scan_code = *((lparam as *const u8).add(4) as *const u32);
     let flags = *((lparam as *const u8).add(8) as *const u32);
+    // Generic modifier codes resolve to their physical side by
+    // scan code and extended flag, so press and release always
+    // touch the same mask bit. A generic Ctrl press followed by
+    // a left Ctrl release used to leave phantom Ctrl held: plain
+    // D opened the overlay and plain F5 matched nothing
+    // (Leonardo 2026-12-27, after the 2s pin and click outside).
+    let vk = hotkeys::normalize_modifier_vk(raw_vk, scan_code, flags);
     // Injected keys are ours (simulated Ctrl+C copy, Ctrl+V chat):
     // they must never clear the physical Ctrl hold. The copy's
     // synthetic Ctrl release erased CTRL_HELD_HOOK while Leonardo
