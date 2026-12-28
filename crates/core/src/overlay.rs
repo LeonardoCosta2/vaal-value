@@ -95,7 +95,7 @@ impl OverlayState {
         self.ctrl_held = false;
         self.ctrl_hold_armed = false;
         self.ctrl_hold_since_ms = None;
-        // Closing by X or click outside ends the pin: the
+        // Closing by X, Esc or click outside ends the pin: the
         // next showing starts unpinned and hold-to-keep
         // applies again instead of a stale pin lingering.
         self.pinned = false;
@@ -147,8 +147,8 @@ impl OverlayState {
     /// the visible overlay. Returns true only on the frame
     /// the pin engages, so the caller can log it and sync
     /// window level and watcher state once. After pinning,
-    /// releasing Ctrl no longer closes; only the X button
-    /// or a click outside closes (on_click_outside).
+    /// releasing Ctrl no longer closes; X, Esc or a click
+    /// outside closes it.
     pub fn check_ctrl_hold_pin(&mut self, now_ms: u64, exempt: bool) -> bool {
         if self.pinned || !self.visible || self.settings_open || exempt
             || !self.ctrl_held {
@@ -175,8 +175,8 @@ impl OverlayState {
             now_ms.saturating_sub(since)))
     }
     /// Click outside a pinned overlay closes it (Leonardo:
-    /// pinned by holding Ctrl, only the X or clicking
-    /// outside exits). Unpinned overlays keep their normal
+    /// pinned by holding Ctrl, X, Esc or clicking outside
+    /// exits). Unpinned overlays keep their normal
     /// mouse-leave and Ctrl-release rules, so a stray click
     /// outside never closes a hold-to-keep showing early.
     pub fn on_click_outside(&mut self) -> bool {
@@ -201,7 +201,13 @@ impl OverlayState {
         true
     }
     pub fn on_escape(&mut self) -> bool {
-        if self.visible && !self.pinned { self.hide(); true } else { false }
+        // Esc always closes a visible overlay, pinned or
+        // not. Pin only exempts Ctrl release, focus loss
+        // and mouse leave. Leonardo 2026-12-28: Ctrl+D
+        // auto pinned during the search and Esc then did
+        // nothing, because the audit had made pinned Esc
+        // pass through to the game.
+        if self.visible { self.hide(); true } else { false }
     }
     pub fn toggle_pin(&mut self, now_ms: u64) -> bool {
         self.pinned = !self.pinned;
@@ -213,7 +219,7 @@ impl OverlayState {
     /// Holding Ctrl already auto-pins at 2s, so a toggle
     /// pressed after that silently unpinned and releasing
     /// Ctrl closed the overlay, reading as a broken pin.
-    /// Unpinning stays X or click outside, like the hold pin.
+    /// Unpinning stays X, Esc or click outside.
     pub fn pin(&mut self, now_ms: u64) -> bool {
         self.pinned = true;
         self.show(now_ms);
@@ -824,7 +830,7 @@ mod tests {
         assert!(!s.on_ctrl(false, false, 0));
         assert!(s.visible);
     }
-    #[test] fn hold_ctrl_two_seconds_pins_until_x_or_click_outside() {
+    #[test] fn hold_ctrl_two_seconds_pins_until_x_esc_or_click_outside() {
         let mut s = OverlayState::default();
         s.show(0);
         assert!(!s.on_ctrl(true, false, 1_000));
@@ -840,13 +846,12 @@ mod tests {
         // Releasing Ctrl after pinning keeps it up.
         assert!(!s.on_ctrl(false, false, 10_000));
         assert!(s.visible && s.pinned);
-        // Focus loss and Escape do not close a pinned overlay.
+        // Focus loss does not close a pinned overlay, but
+        // Esc does and clears the pin.
         s.on_focus(true, 10_100);
         assert!(!s.on_focus(false, 999_999));
-        assert!(!s.on_escape());
-        assert!(s.visible);
-        // Click outside closes and clears the pin.
-        assert!(s.on_click_outside());
+        assert!(s.visible && s.pinned);
+        assert!(s.on_escape());
         assert!(!s.visible && !s.pinned);
         // Next showing starts unpinned: release closes again.
         s.show(20_000);
@@ -879,14 +884,14 @@ mod tests {
         assert!(!s.check_ctrl_hold_pin(99_999, true));
         assert!(!s.pinned && s.visible);
     }
-    #[test] fn escape_hides_unless_pinned_and_reshow_resets() {
+    #[test] fn escape_hides_pinned_or_not_and_reshow_resets() {
         let mut s = OverlayState::default();
         s.show(0);
         assert!(s.on_escape()); assert!(!s.visible);
         s.show(10_000);
         assert!(s.visible); assert!(!s.had_focus);
         s.toggle_pin(10_000);
-        assert!(!s.on_escape()); assert!(s.visible);
+        assert!(s.pinned); assert!(s.on_escape()); assert!(!s.visible && !s.pinned);
     }
     #[test] fn header_close_button_always_fits() {
         assert!(header_fits(OVERLAY_WIDTH));

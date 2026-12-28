@@ -267,8 +267,8 @@ static OVERLAY_WATCH_EXEMPT: std::sync::atomic::AtomicBool =
 static OVERLAY_WATCH_RESET: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 /// Pinned overlay (Ctrl held 2s, or Ctrl+Alt+D): the watcher
-/// thread closes it on a click outside, the only exit besides
-/// the X button (Leonardo 2026-12-25). Published by the UI
+/// thread closes it on a click outside, X and Esc also close
+/// it (Leonardo 2026-12-28). Published by the UI
 /// frame, read by the watcher; mouse-leave stays exempt.
 static OVERLAY_PINNED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -10800,7 +10800,7 @@ impl eframe::App for App {
         // the hold is counting, schedule exactly one wake at
         // the threshold, never a repaint poll (idle CPU).
         if self.overlay.pinned && !was_pinned {
-            log("ctrl held 2s: overlay pinned, X or click outside closes");
+            log("ctrl held 2s: overlay pinned, X Esc or click outside closes");
             lock_state(&self.state).pinned = true;
             OVERLAY_PINNED.store(true, std::sync::atomic::Ordering::SeqCst);
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
@@ -11984,7 +11984,7 @@ fn spawn_mouse_leave_watcher() {
                 tracker.reset();
                 continue;
             };
-            // Pinned overlay: only X or click outside closes.
+            // Pinned overlay: X, Esc or click outside closes.
             // A fresh left-click while the cursor is outside
             // the overlay (and not over the quick view panel)
             // hides it; the UI wake syncs pin and compare.
@@ -12740,13 +12740,12 @@ unsafe extern "system" fn keyboard_hook_proc(
                 wake_ui();
                 return 1;
             }
-            if OVERLAY_PINNED.load(std::sync::atomic::Ordering::SeqCst)
-                && !COMPARE_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
-                // Pinned exits on X or click outside only.
-                // Esc stays with the game.
-                hook_mark_down(vk);
-                return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
-            }
+            // Pinned still closes on Esc. Pin exempts Ctrl
+            // release, focus loss and mouse leave only.
+            // Leonardo 2026-12-28 log 19:47Z: Ctrl+D auto
+            // pinned during search, quick view Esc worked,
+            // then overlay Esc passed to the game and the
+            // pinned overlay stayed up.
             // Held Esc repeats are one press, one stage:
             // quick view first, overlay on the next press.
             if hook_mark_down(vk) {
@@ -14760,6 +14759,12 @@ mod embedded_icon_tests {
         assert!(esc.contains("COMPARE_OPEN.swap(false"),
             "hook swaps compare open off so second Esc closes overlay");
         assert!(src.contains("escape closes quick view only, overlay stays"));
+        assert!(!esc.contains("OVERLAY_PINNED.load"),
+            "pinned overlay must still close on Esc");
+        assert!(esc.contains("SETTINGS_ESCAPE_REQUEST.store(true"),
+            "Settings keeps its layered Esc");
+        assert!(esc.contains("queue_hook_job(HookJob::EscapeHide)"),
+            "overlay Esc stays on the light hook queue");
     }
 
     #[test] fn click_never_queues_behind_pacing_sleep() {
