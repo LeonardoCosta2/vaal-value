@@ -221,7 +221,8 @@ pub const PILLAR_NAMES: &[&str] = &[
     "Greater Orb of Augmentation", "Perfect Orb of Augmentation",
     "Orb of Transmutation", "Greater Orb of Transmutation",
     "Perfect Orb of Transmutation", "Orb of Chance",
-    "Jeweller's Orb", "Greater Jeweller's Orb",
+    "Lesser Jeweller's Orb", "Jeweller's Orb",
+    "Greater Jeweller's Orb",
     "Perfect Jeweller's Orb", "Gemcutter's Prism",
     "Glassblower's Bauble", "Artificer's Orb", "Armourer's Scrap",
     "Blacksmith's Whetstone", "Arcanist's Etcher",
@@ -278,6 +279,16 @@ pub const PILLAR_NAMES: &[&str] = &[
     // Uncut gems: generic names recognize the row, the level
     // in the OCR line picks the priced variant below.
     "Uncut Skill Gem", "Uncut Spirit Gem", "Uncut Support Gem",
+    // Other runeshape outcomes with no stackable rate row.
+    "Verisium Pile", "Random Currency", "Krillson's Bay Key",
+    "Unique Boots", "Unique Gloves", "Unique Helmet",
+    "Unique Body Armour", "Unique Shield", "Unique Ring",
+    "Unique Belt", "Unique Amulet", "Unique Jewellery",
+    "Unique Wand", "Unique Two Hand Mace", "Unique Talisman",
+    "Unique Staff", "Unique Spear", "Unique Sceptre",
+    "Unique Quiver", "Unique Quarterstaff",
+    "Unique One Hand Mace", "Unique Focus", "Unique Crossbow",
+    "Unique Bow", "Rare Unique Item", "Very Rare Unique Item",
 ];
 
 /// Uncut gem choice with its level: "Uncut Spirit Gem
@@ -291,6 +302,28 @@ fn find_level_word(lower: &str) -> Option<usize> {
     lower.find("level")
         .or_else(|| lower.find("nível"))
         .or_else(|| lower.find("nivel"))
+}
+
+
+/// Remove only the level phrase ("Level 19", "Nível 19") from
+/// a lowercased line, preserving the rest. The old removal
+/// took every following alphanumeric character, so a leading
+/// "Level 20 Uncut Skill Gem" lost the whole name.
+fn strip_level_phrase(lower: &str) -> String {
+    let Some(pos) = find_level_word(lower) else {
+        return lower.to_string();
+    };
+    let rest = &lower[pos..];
+    let word_len = ["level", "nível", "nivel"].iter()
+        .find(|w| rest.starts_with(**w)).map(|w| w.len())
+        .unwrap_or(5);
+    let after_word = &rest[word_len..];
+    let skipped = after_word.len()
+        - after_word.trim_start_matches(|c: char| !c.is_ascii_digit()).len();
+    let digits = after_word[skipped..].chars()
+        .take_while(|c| c.is_ascii_digit()).count();
+    let end = pos + word_len + skipped + digits;
+    format!("{} {}", &lower[..pos], &lower[end..])
 }
 
 pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
@@ -327,13 +360,15 @@ pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
         }
     }
     // Quantity from the line with the level phrase removed.
-    let mut qty_line = lower.clone();
-    if let Some(pos) = find_level_word(&qty_line) {
-        let tail: String = qty_line[pos..].chars()
-            .take_while(|c| c.is_ascii_alphabetic() || c.is_whitespace()
-                || c.is_ascii_digit()).collect();
-        qty_line = qty_line.replacen(&tail, " ", 1);
-    }
+    let qty_line = strip_level_phrase(&lower);
+    // Row shape only: a sentence mentioning an uncut gem
+    // elsewhere on screen is not a reward row.
+    let row_norm = reward_line_name_norm(&qty_line);
+    let row_ok = ["uncutskillgem", "uncutspiritgem", "uncutsupportgem"]
+        .contains(&row_norm.as_str())
+        || (row_norm.contains("gema") && row_norm.contains("bruta")
+            && row_norm.len() <= 28);
+    if !row_ok { return None; }
     let quantity = parse_quantity(&qty_line);
     let kind_label = match kind {
         "spirit" => "Spirit", "skill" => "Skill", _ => "Support",
@@ -368,12 +403,10 @@ pub fn parse_flux_reward(line: &str, rates: &[NamedRate])
             .take_while(|c| c.is_ascii_digit()).collect();
         level = digits.parse().ok().filter(|l| (5..=20).contains(l));
     }
-    let mut qty_line = lower.clone();
-    if let Some(pos) = find_level_word(&qty_line) {
-        let tail: String = qty_line[pos..].chars()
-            .take_while(|c| c.is_ascii_alphabetic() || c.is_whitespace()
-                || c.is_ascii_digit()).collect();
-        qty_line = qty_line.replacen(&tail, " ", 1);
+    let qty_line = strip_level_phrase(&lower);
+    let row_norm = reward_line_name_norm(&qty_line);
+    if row_norm != "thaumaturgicflux" && row_norm != "fluxotaumaturgico" {
+        return None;
     }
     let quantity = parse_quantity(&qty_line);
     let (name, id) = match level {
@@ -406,12 +439,9 @@ pub fn parse_gem_reward(line: &str, rates: &[NamedRate])
             .take_while(|c| c.is_ascii_digit()).collect();
         level = digits.parse().ok().filter(|l| (1..=20).contains(l));
     }
-    let mut qty_line = lower.clone();
-    if let Some(pos) = find_level_word(&qty_line) {
-        let tail: String = qty_line[pos..].chars()
-            .take_while(|c| c.is_ascii_alphabetic() || c.is_whitespace()
-                || c.is_ascii_digit()).collect();
-        qty_line = qty_line.replacen(&tail, " ", 1);
+    let qty_line = strip_level_phrase(&lower);
+    if reward_line_name_norm(&qty_line) != normalize_ocr(base_name) {
+        return None;
     }
     let quantity = parse_quantity(&qty_line);
     let slug = name_slug(base_name);
@@ -510,6 +540,73 @@ fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+
+/// Live poe.ninja names are a price source, never proof that
+/// a name can be a Verisium reward. The named-rate pool spans
+/// every economy type (Fragments, Delirium, Ritual, Breach,
+/// Abyss, Essences), and full-screen OCR sees chat, ground
+/// loot, map text and tooltips beside the pillar. Leonardo
+/// 2026-12-28: Simulacrum, a Delirium fragment priced at
+/// 9.8 Divine, appeared as BEST VISIBLE on a pillar with no
+/// Simulacrum. Only reward families may enter recognition;
+/// everything else in the pool prices nothing here.
+pub fn is_pillar_reward_name(name: &str) -> bool {
+    if PILLAR_NAMES.contains(&name)
+        || PILLAR_GEMS.iter().any(|(n, _)| *n == name)
+        || PILLAR_NAMES_PT.iter().any(|(pt, en)| *pt == name || *en == name) {
+        return true;
+    }
+    // Rune families the static list cannot enumerate: generic
+    // augment runes, Ancient and named runes, Warding runes,
+    // and boss runes ("Farrul's Rune of Grace").
+    if name.starts_with("Ancient Rune of ")
+        || name.starts_with("Rune of ")
+        || name.starts_with("Warding Rune of ")
+        || name.contains("'s Rune of ")
+        || name.contains("\u{2019}s Rune of ") {
+        return true;
+    }
+    if let Some(base) = name.strip_suffix(" Rune") {
+        let base = base.strip_prefix("Lesser ")
+            .or_else(|| base.strip_prefix("Greater "))
+            .unwrap_or(base);
+        if matches!(base, "Vision" | "Glacial" | "Adept" | "Iron"
+            | "Desert" | "Resolve" | "Body" | "Rebirth" | "Storm"
+            | "Mind" | "Inspiration" | "Robust" | "Stone" | "Ward"
+            | "Charging") {
+            return true;
+        }
+    }
+    // Family suffixes for rewards a patch may add before the
+    // static list catches up. No fragment, splinter, essence,
+    // omen, catalyst or reliquary family is a pillar reward.
+    name.ends_with(" Alloy") || name.ends_with(" Saga")
+        || name.ends_with("'s Boon") || name.ends_with(" Flux")
+        || name.contains(" Crest of ")
+        || name.ends_with(" Starlit Ore")
+        || (name.starts_with("Uncut ") && name.contains(" Gem"))
+        || name.starts_with("Emergent ")
+}
+
+/// Reward row shape: the OCR line is the name plus an optional
+/// stack marker, nothing else. A sentence elsewhere on screen
+/// that merely mentions a reward name is not a reward row.
+/// Returns the normalized name part with quantity tokens
+/// ("6x", "x6", "(6)", a bare leading count) removed.
+fn reward_line_name_norm(line: &str) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    for token in line.split(|c: char| !c.is_alphanumeric() && c != '\'') {
+        let t = token.trim_matches('\'').to_lowercase();
+        if t.is_empty() || t == "x" { continue; }
+        let digits = t.trim_start_matches('x').trim_end_matches('x');
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        kept.push(t);
+    }
+    normalize_ocr(&kept.join(" "))
+}
+
 /// Match OCR text against live rates plus the static pillar
 /// names. Longest name wins per line, so "Greater Exalted Orb"
 /// never also counts as "Exalted Orb". A name split across OCR
@@ -527,11 +624,13 @@ pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
 /// reward so the UI marks where the priced line sits.
 pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
                                 rates: &[NamedRate]) -> Vec<PillarReward> {
-    // Candidate pool: live names first (they carry the price),
-    // then static names ninja may not list.
+    // Candidate pool: live reward-family names first (they
+    // carry the price), then static names ninja may not list.
+    // Non-reward economy names never recognize, however exact
+    // the OCR text elsewhere on screen is.
     let mut candidates: Vec<(String, String, Option<f64>)> = Vec::new();
     for r in rates.iter().take(4096) {
-        if r.divine > 0.0 && !r.name.trim().is_empty() {
+        if r.divine > 0.0 && is_pillar_reward_name(&r.name) {
             candidates.push((r.name.clone(), r.id.clone(), Some(r.divine)));
         }
     }
@@ -656,8 +755,9 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
         }
         let qty_known = parse_quantity_known(line);
         let qty = qty_known.unwrap_or(1);
+        let line_name_norm = reward_line_name_norm(line);
         if let Some(cand) = candidates.iter()
-            .find(|c| norm_line.contains(&normalize_ocr(&c.0))) {
+            .find(|c| line_name_norm == normalize_ocr(&c.0)) {
             let cand = cand.clone();
             push(&mut found, &cand, qty);
             if let Some(r) = found.iter_mut().rev().find(|r| {
@@ -683,10 +783,10 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
             .filter_map(|(i, c)| {
                 let norm_name = normalize_ocr(&c.0);
                 if norm_name.len() < 8
-                    || norm_line.len().abs_diff(norm_name.len()) > 3 {
+                    || line_name_norm.len().abs_diff(norm_name.len()) > 3 {
                     return None;
                 }
-                let dist = levenshtein(&norm_line, &norm_name);
+                let dist = levenshtein(&line_name_norm, &norm_name);
                 if dist <= (norm_name.len() / 10).max(1) {
                     Some((dist, i))
                 } else { None }
@@ -736,22 +836,35 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
             }
         }
     }
-    // Name wrapped across two OCR lines: joined-text pass for
-    // anything still missing, quantity unknown so 1.
-    let norm_all = normalize_ocr(&lines.iter().take(128)
-        .map(|(l, _)| l.as_str())
-        .filter(|l| !is_chrome(l)).collect::<Vec<_>>().join("\n"));
-    for cand in &candidates {
-        let norm_name = normalize_ocr(&cand.0);
-        if norm_name.len() >= 8 && norm_all.contains(&norm_name)
-            && !found.iter().any(|r| normalize_ocr(&r.name) == norm_name) {
-            // Skip names that are a substring of a found longer
-            // name (Exalted Orb inside Greater Exalted Orb).
-            if found.iter().any(|r| normalize_ocr(&r.name).contains(&norm_name)) {
-                continue;
+    // Name wrapped across two OCR lines: adjacent-line pass
+    // for anything still missing, quantity from either line.
+    // Joining the whole screen let distant unrelated text
+    // assemble a reward name that was never a row.
+    for pair in lines.windows(2) {
+        let (a, a_y) = &pair[0];
+        let (b, _b_y) = &pair[1];
+        if is_chrome(a) || is_chrome(b) { continue; }
+        let joined = format!("{}{}", reward_line_name_norm(a),
+            reward_line_name_norm(b));
+        if joined.len() < 8 { continue; }
+        let Some(cand) = candidates.iter()
+            .find(|c| joined == normalize_ocr(&c.0)) else { continue };
+        let cand = cand.clone();
+        let qty = parse_quantity(a).max(parse_quantity(b));
+        push(&mut found, &cand, qty);
+        if let Some(r) = found.iter_mut().rev().find(|r| {
+            normalize_ocr(&r.name) == normalize_ocr(&cand.0)
+                || PILLAR_NAMES_PT.iter().any(|(pt, en)| {
+                    *pt == cand.0 && normalize_ocr(&r.name) == normalize_ocr(en)
+                })
+        }) {
+            if r.line_index.is_none() {
+                r.screen_y = *a_y;
             }
-            let cand = cand.clone();
-            push(&mut found, &cand, 1);
+            if parse_quantity_known(a).is_none()
+                && parse_quantity_known(b).is_none() {
+                r.quantity_known = false;
+            }
         }
     }
 
@@ -1040,6 +1153,36 @@ fn detect_scrollbar_with(
         ScrollPosition::Middle
     } else {
         ScrollPosition::Unknown
+    }
+}
+
+
+/// Whether a fresh read may accumulate onto the previous
+/// partial read. Two shared cheap rows are not proof of the
+/// same pillar: opening a new pillar at the top with two
+/// quality rows in common used to inherit the old pillar's
+/// expensive rows. Accumulate only when the player actually
+/// scrolled down (Middle or Bottom) with at least two rows
+/// in common, or when the new read adds nothing the previous
+/// accumulation does not already hold.
+pub fn should_merge_scroll(previous: &[PillarReward],
+                           new: &[PillarReward],
+                           position: ScrollPosition) -> bool {
+    if previous.is_empty() || new.is_empty() { return false; }
+    let same_row = |a: &PillarReward, b: &PillarReward| {
+        if a.ambiguous || b.ambiguous {
+            a.ambiguous && b.ambiguous && a.name == b.name
+        } else {
+            a.id == b.id && a.quantity == b.quantity
+        }
+    };
+    let overlap = new.iter()
+        .filter(|n| previous.iter().any(|p| same_row(p, n)))
+        .count();
+    if overlap < 2 { return false; }
+    match position {
+        ScrollPosition::Middle | ScrollPosition::Bottom => true,
+        _ => overlap == new.len(),
     }
 }
 
@@ -1379,20 +1522,101 @@ mod tests {
         assert!(match_rewards(ocr, &rates()).is_empty());
     }
 
+
+    #[test] fn simulacrum_elsewhere_on_screen_never_a_reward() {
+        // Leonardo photo 2026-12-28: BEST VISIBLE Simulacrum
+        // 9.8 Divine over Armourer's Scrap x6, Blacksmith's
+        // Whetstone x6 and Arcanist's Etcher x6, on a pillar
+        // with no Simulacrum. Log proved a fresh scan, no old
+        // merge: the full-screen OCR text matched a Delirium
+        // fragment from the 606-name live pool. Non-reward
+        // economy names never recognize, in any line shape.
+        let mut all = rates();
+        for (name, id, divine) in [
+            ("Simulacrum", "simulacrum", 9.8),
+            ("Simulacrum Splinter", "simulacrum-splinter", 0.03),
+            ("Armourer's Scrap", "scrap", 0.00592),
+            ("Blacksmith's Whetstone", "whetstone", 0.00506),
+            ("Arcanist's Etcher", "etcher", 0.00484),
+            ("Greater Essence of the Body", "essence", 0.2),
+            ("Omen of Whittling", "omen", 3.0),
+            ("Azmeri Reliquary Key", "key", 200.0),
+        ] {
+            all.push(NamedRate { name: name.into(), id: id.into(), divine });
+        }
+        let ocr = "Simulacrum\nArmourer's Scrap x6\n\
+                   Blacksmith's Whetstone x6\nArcanist's Etcher x6\n\
+                   Greater Essence of the Body\nOmen of Whittling\n\
+                   Azmeri Reliquary Key";
+        let rewards = match_rewards(ocr, &all);
+        let names: Vec<&str> = rewards.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Armourer's Scrap", "Blacksmith's Whetstone",
+                           "Arcanist's Etcher"], "{names:?}");
+        assert!(rewards.iter().all(|r| r.quantity == 6));
+        assert!(!is_pillar_reward_name("Simulacrum"));
+        assert!(is_pillar_reward_name("Lesser Mind Rune"));
+        assert!(is_pillar_reward_name("Ancient Rune of Witchcraft"));
+        assert!(is_pillar_reward_name("Farrul's Rune of Grace"));
+    }
+
+    #[test] fn reward_name_in_a_sentence_is_not_a_row() {
+        // Chat, ground loot text and tooltips share the full
+        // screen capture. A mention inside a sentence, and a
+        // name assembled from distant lines, never recognize.
+        // A name wrapped over adjacent lines still does.
+        let ocr = "selling my Divine Orb cheap\nLife 1/1\n\
+                   Greater Exalted\nsome other text\nOrb\n\
+                   Exalted Orb x2";
+        let rewards = match_rewards(ocr, &rates());
+        let names: Vec<&str> = rewards.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Exalted Orb"], "{names:?}");
+        let wrapped = match_rewards("Greater Exalted\nOrb x3", &rates());
+        assert_eq!(wrapped.len(), 1);
+        assert_eq!(wrapped[0].name, "Greater Exalted Orb");
+        assert_eq!(wrapped[0].quantity, 3);
+    }
+
+    #[test] fn new_pillar_at_top_never_inherits_old_rows() {
+        // Scroll merge gate: two shared quality rows at the
+        // top of a fresh pillar do not accumulate the old
+        // pillar. Scrolled down with overlap does. A re-read
+        // that adds nothing keeps the accumulation.
+        let previous = match_rewards(
+            "Aldur's Legacy\nArmourer's Scrap x6\nBlacksmith's Whetstone x6",
+            &rates());
+        let fresh_top = match_rewards(
+            "Armourer's Scrap x6\nBlacksmith's Whetstone x6\nArcanist's Etcher x6",
+            &rates());
+        assert!(!should_merge_scroll(&previous, &fresh_top,
+            ScrollPosition::Top));
+        assert!(should_merge_scroll(&previous, &fresh_top,
+            ScrollPosition::Bottom));
+        assert!(should_merge_scroll(&previous, &fresh_top,
+            ScrollPosition::Middle));
+        let reread = match_rewards(
+            "Armourer's Scrap x6\nBlacksmith's Whetstone x6", &rates());
+        assert!(should_merge_scroll(&previous, &reread,
+            ScrollPosition::Top));
+        let one_shared = match_rewards(
+            "Armourer's Scrap x6\nExalted Orb", &rates());
+        assert!(!should_merge_scroll(&previous, &one_shared,
+            ScrollPosition::Bottom));
+    }
+
     #[test] fn fuzzy_tie_never_guesses_a_name() {
         // Two known names equally close to the OCR line: row
         // shows unpriced, never a guessed price.
         let rates = vec![
-            NamedRate { name: "Alpha Rune Stone".into(), id: "a".into(), divine: 5.0 },
-            NamedRate { name: "Alpha Rune Stona".into(), id: "b".into(), divine: 9.0 },
+            NamedRate { name: "Rune of Alpha Stone".into(), id: "a".into(), divine: 5.0 },
+            NamedRate { name: "Rune of Alpha Stona".into(), id: "b".into(), divine: 9.0 },
             NamedRate { name: "Divine Orb".into(), id: "divine".into(), divine: 1.0 },
         ];
-        let rewards = match_rewards("Alpha Rune Stonx\nDivine Orb", &rates);
+        let rewards = match_rewards("Rune of Alpha Stonx\nDivine Orb", &rates);
         let amb = rewards.iter().find(|r| r.ambiguous)
             .expect("tie row present");
         assert_eq!(amb.total_divine(), None);
         assert_eq!(amb.no_price_reason(), Some("No price, not guessed"));
-        assert!(!rewards.iter().any(|r| r.name.starts_with("Alpha Rune Ston")
+        assert!(!rewards.iter().any(|r| r.name.starts_with("Rune of Alpha Ston")
             && !r.ambiguous));
         assert_eq!(rewards[0].name, "Divine Orb");
     }

@@ -1848,11 +1848,14 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // Manual scroll merge: previous partial read plus
             // this read, deduped. Closing the overlay clears
             // the accumulation, so two pillars never mix.
-            let same_pillar = previous_rewards.iter()
-                .filter(|old| rewards.iter().any(|new| new.id == old.id))
-                .count() >= 2;
-            let rewards = if previous_partial && same_pillar
-                && !previous_rewards.is_empty() && !rewards.is_empty() {
+            // Two shared cheap rows never prove the same
+            // pillar. Accumulate only on a scrolled-down read
+            // with overlap, or a re-read that adds nothing new;
+            // a fresh pillar at the top replaces, never
+            // inherits the old pillar's rows.
+            let same_pillar = vaal_core::expedition::should_merge_scroll(
+                &previous_rewards, &rewards, scroll_pos);
+            let rewards = if previous_partial && same_pillar {
                 vaal_core::expedition::merge_rewards(
                     previous_rewards.clone(), rewards)
             } else { rewards };
