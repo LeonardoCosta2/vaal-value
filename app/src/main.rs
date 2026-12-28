@@ -1007,12 +1007,47 @@ fn icon_cache_save(key: &str, bytes: &[u8]) {
     }
 }
 
-/// Post-price icon downloads run at most four at a time.
-/// Up to twenty listing icons in parallel plus runes and
-/// skills competed with the next search for network and
-/// CPU (Leonardo). Jobs not started when the generation
-/// changes are cancelled, never downloaded for a stale item.
-const POST_PRICE_ICON_WORKERS: usize = 4;
+/// Post-price icon downloads run at most two at a time.
+/// Four in flight from the previous item were still running
+/// when the next live search started in Leonardo log, on
+/// top of trend, art, skill and rates traffic. Jobs not
+/// started when the generation changes are cancelled.
+const POST_PRICE_ICON_WORKERS: usize = 2;
+
+/// Live search priority: background trend, art, skill, rune,
+/// liquid and header-rate traffic waits while an automatic
+/// price search is running. Price first, decoration after.
+/// Manual overlay waiting for filters does not hold it, so
+/// art still preloads while Leonardo chooses checkboxes.
+static LIVE_SEARCH_ACTIVE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+struct LiveSearchGuard;
+impl LiveSearchGuard {
+    fn new(active: bool) -> Option<Self> {
+        if !active { return None; }
+        LIVE_SEARCH_ACTIVE.fetch_add(1,
+            std::sync::atomic::Ordering::SeqCst);
+        Some(Self)
+    }
+}
+impl Drop for LiveSearchGuard {
+    fn drop(&mut self) {
+        LIVE_SEARCH_ACTIVE.fetch_sub(1,
+            std::sync::atomic::Ordering::SeqCst);
+    }
+}
+fn wait_for_live_search_priority(
+    state: &Arc<Mutex<CheckState>>, generation: u64) -> bool {
+    let started = std::time::Instant::now();
+    while LIVE_SEARCH_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        if !is_current(state, generation)
+            || started.elapsed() > std::time::Duration::from_secs(20) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    is_current(state, generation)
+}
 type IconJob = Box<dyn FnOnce() + Send>;
 fn run_icon_jobs_capped(jobs: Vec<IconJob>,
                         is_current: &(dyn Fn() -> bool + Sync))
@@ -2042,7 +2077,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
             uniques::canonical_unique_base(&item.base));
     }
     // Official art per candidate, disk cache first so repeat
-    // choosers paint instantly. Capped at four downloads and
+    // choosers paint instantly. Capped at two downloads and
     // cancelled by generation like post-price icons.
     {
         let jobs: Vec<IconJob> = candidates.into_iter().map(|candidate| {
@@ -2087,6 +2122,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
         if run_unique_chooser(state.clone(), settings.clone(), item.clone(), generation) {
             return;
         }
+        let _live_search_guard = LiveSearchGuard::new(auto_search);
         // Anointment liquid cost: fresh cache applies at once,
         // stale cache refreshes in background and updates the
         // Allocates checkbox only if the user has not edited
@@ -2110,6 +2146,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     let league = settings.league.clone();
                     let rate = settings.divine_rate_exalted;
                     std::thread::spawn(move || {
+                        if !wait_for_live_search_priority(&st, generation) {
+                            return;
+                        }
                         let prices = trade::fetch_liquid_prices(
                             &league, &ids, rate);
                         if prices.is_empty() { return; }
@@ -2140,6 +2179,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let league = settings.league.clone();
             let probe = item.clone();
             std::thread::spawn(move || {
+                if !wait_for_live_search_priority(&st, generation) {
+                    return;
+                }
                 if let Some(trend) = uniques::fetch_item_trend(&league, &probe) {
                     let mut s = lock_state(&st);
                     if s.generation == generation {
@@ -2198,6 +2240,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
         if let Some(skill) = item.grants_skill.clone() {
             let state_skill = state.clone();
             std::thread::spawn(move || {
+                if !wait_for_live_search_priority(&state_skill, generation) {
+                    return;
+                }
                 let skill_fetch = skill.clone();
                 let fetched = fetch_icon_singleflight(
                     &vaal_core::waystones::socketable_art_key("skill", &skill),
@@ -2224,6 +2269,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let state_icons = state.clone();
             let item_icons = item.clone();
             std::thread::spawn(move || {
+                if !wait_for_live_search_priority(&state_icons, generation) {
+                    return;
+                }
                 let t = std::time::Instant::now();
                 // Currency art FIRST: it used to queue behind the
                 // slow poe2db base-page fallback, so the currency
@@ -2326,6 +2374,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let st = state.clone();
             let league = settings.league.clone();
             std::thread::spawn(move || {
+                if !wait_for_live_search_priority(&st, generation) {
+                    return;
+                }
                 if let Some((rate, chaos)) =
                     trade::fetch_currency_rates(&league) {
                     lock_state(&st).divine_rate_exalted = rate;
@@ -2414,7 +2465,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 // fetching up to 20 listing icons serially, so
                 // the NEXT Ctrl+D could drop or wait behind
                 // art that price never needed. Now every icon
-                // job shares one capped queue: at most four
+                // job shares one capped queue: at most two
                 // downloads at once, jobs not started when a
                 // new search replaces this generation are
                 // cancelled, and each key downloads once with
@@ -12992,7 +13043,7 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod embedded_icon_tests {
-    #[test] fn post_price_icons_capped_at_four() {
+    #[test] fn post_price_icons_capped_at_two_live_search_priority() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let current = std::sync::Arc::new(AtomicUsize::new(0));
         let peak = std::sync::Arc::new(AtomicUsize::new(0));
@@ -13011,6 +13062,10 @@ mod embedded_icon_tests {
         assert!(peak.load(Ordering::SeqCst) <= super::POST_PRICE_ICON_WORKERS,
             "peak {}", peak.load(Ordering::SeqCst));
         assert!(peak.load(Ordering::SeqCst) > 1, "jobs must still parallelize");
+        assert_eq!(super::POST_PRICE_ICON_WORKERS, 2);
+        let src = include_str!("main.rs");
+        assert!(src.contains("LiveSearchGuard::new(auto_search)"));
+        assert!(src.matches("wait_for_live_search_priority").count() >= 6);
     }
     #[test] fn post_price_icons_cancelled_on_generation_change() {
         use std::sync::atomic::{AtomicBool, Ordering};

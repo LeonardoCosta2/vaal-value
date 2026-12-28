@@ -927,13 +927,9 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let quick_amount = amt(quick)
         .min(suggested_amount - step_amt)
         .min(((anchor_amount - step_amt) / step_amt).floor() * step_amt);
-    let inputs: Vec<String> = listings.iter()
-        .filter(|l| l.price_divine > 0.0)
-        .map(|l| format!("{} {}={:.3}div age={:.0}m", l.amount, l.currency, l.price_divine, l.age_minutes))
-        .collect();
     crate::log::log(&format!(
-        "estimate inputs listings=[{}] valid_prices_divine={prices:?} fresh_anchor={anchor:.4} cluster={cluster} capped_by_unsold={capped_by_unsold} fair={fair:.4} currency={currency} units_per_divine={factor:.4} outputs quick={quick:.4} suggested={suggested:.4} fair={fair_r:.4} patient={patient:.4} amounts quick={quick_amount} suggested={suggested_amount} fair={fair_amount} patient={patient_amount} note={note:?}",
-        inputs.join(", ")));
+        "estimate summary listings={} valid_prices={} fresh_anchor={anchor:.4} cluster={cluster} capped_by_unsold={capped_by_unsold} fair={fair:.4} currency={currency} units_per_divine={factor:.4} outputs quick={quick:.4} suggested={suggested:.4} fair={fair_r:.4} patient={patient:.4} amounts quick={quick_amount} suggested={suggested_amount} fair={fair_amount} patient={patient_amount} note={note:?}",
+        listings.iter().filter(|l| l.price_divine > 0.0).count(), prices.len()));
     let _ = cheapest;
     let ceiling_in_valid = unsold_ceiling.map(|c| valid.iter()
         .any(|l| l.seller == c.seller

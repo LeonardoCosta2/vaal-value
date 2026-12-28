@@ -176,6 +176,7 @@ fn trade_send_json_retry(label: &str,
             .send()
             .map_err(|e| TradeError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
+        let http_version = format!("{:?}", resp.version());
         let mut raw_headers: Vec<(String, String)> = Vec::new();
         let mut retry_after = None;
         for (name, value) in resp.headers() {
@@ -200,10 +201,24 @@ fn trade_send_json_retry(label: &str,
             .map_err(|e| TradeError::Network(e.to_string()))?;
         let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({
             "error": { "message": "non-JSON response from trade" } }));
-        crate::log::log(&format!(
-            "trade response label={label} attempt={attempt} http={status} queue_wait_ms={queue_wait_ms} network_ms={} retry_after={retry_after:?} headers={raw_headers:?} body={}",
-            network_started.elapsed().as_millis(),
-            text.chars().take(200).collect::<String>()));
+        // Hot path log stays compact: the old line flushed
+        // headers plus body through the global log mutex on
+        // every search and fetch. Success keeps timing, HTTP
+        // version, bytes and rate state; errors keep proof.
+        if (200..300).contains(&status) {
+            let rate_state = raw_headers.iter()
+                .filter(|(n, _)| n.contains("-state"))
+                .map(|(n, v)| format!("{n}={v}"))
+                .collect::<Vec<_>>().join(" ");
+            crate::log::log(&format!(
+                "trade response label={label} attempt={attempt} http={status} version={http_version} bytes={} queue_wait_ms={queue_wait_ms} network_ms={} retry_after={retry_after:?} {rate_state}",
+                text.len(), network_started.elapsed().as_millis()));
+        } else {
+            crate::log::log(&format!(
+                "trade response label={label} attempt={attempt} http={status} version={http_version} bytes={} queue_wait_ms={queue_wait_ms} network_ms={} retry_after={retry_after:?} headers={raw_headers:?} body={}",
+                text.len(), network_started.elapsed().as_millis(),
+                text.chars().take(200).collect::<String>()));
+        }
         // Body wait text is a fallback only when no header came.
         let effective_retry = retry_after.or_else(|| body_wait_secs(&v));
         if status == 429 && retry_after.is_none() {
@@ -1310,9 +1325,9 @@ pub fn parse_fetch_listings_rated(v: &Value, divine_in_exalted: f64, chaos_per_d
                 crate::log::log(&format!("listing currency rate unknown id={currency} amount={amount}, keeping listing with name"));
                 0.0 }
         };
-        crate::log::log(&format!(
-            "fetch listing currency audit amount={amount} currency={currency} price_divine={price_divine:.4} name={}",
-            r["item"]["name"].as_str().unwrap_or("")));
+        // No per-listing audit log: provisional plus final
+        // parsing flushed dozens of lines through the log
+        // mutex before price_ready on Windows.
         listings.push(Listing {
             price_divine, amount, currency,
             age_minutes: parse_age_minutes(l["indexed"].as_str().unwrap_or(""), now_unix),
@@ -2747,6 +2762,43 @@ fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
     }
     Ok((id, total, listings))
 }
+/// Grouped seller counts from fetch bodies without parsing
+/// every listing item. The old provisional parse rebuilt
+/// mods, tiers, origins and ranges for all fetched rows,
+/// then final parsing did it again before price_ready.
+fn fetch_grouped_counts(bodies: &[Value]) -> Vec<u32> {
+    let mut rows: Vec<Listing> = Vec::new();
+    for body in bodies {
+        let Some(result) = body["result"].as_array() else { continue };
+        for r in result.iter().filter(|r| !r.is_null()) {
+            let listing = &r["listing"];
+            let amount = listing["price"]["amount"].as_f64().unwrap_or(0.0);
+            let currency = canonical_currency_id(
+                listing["price"]["currency"].as_str().unwrap_or(""));
+            if amount <= 0.0 || currency.is_empty() { continue; }
+            rows.push(Listing {
+                price_divine: 0.0, amount, currency,
+                age_minutes: 0.0, instant_buyout: false,
+                in_demand: false, gone: false,
+                seller: listing["account"]["name"].as_str()
+                    .unwrap_or("").into(),
+                stock: 0.0, count: 1, bulk_have: 0.0,
+                bulk_want: 0.0, id: String::new(),
+                icon: String::new(), item: Default::default(),
+                hideout_token: String::new(),
+            });
+        }
+    }
+    crate::pricing::grouped_counts(&rows)
+}
+fn fetch_page_rows(body: &Value) -> usize {
+    body["result"].as_array().map(|rows| rows.iter()
+        .filter(|r| !r.is_null()
+            && r["listing"]["price"]["amount"].as_f64()
+                .is_some_and(|a| a > 0.0)
+            && !r["listing"]["price"]["currency"].as_str()
+                .unwrap_or("").is_empty()).count()).unwrap_or(0)
+}
 fn comparable_usable(item: &Item, listings: &[Listing]) -> usize {
     crate::pricing::comparable_listings(item, listings).iter()
         .filter(|l| l.price_divine > 0.0).count()
@@ -2807,8 +2859,8 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // EE2. A normal gem has no exchange row and no price is
     // invented for it.
     let (body, unmapped) = search_body_with_stats(item, stats.as_deref());
-    crate::log::log(&format!("trade search single query path=/api/trade2/search/poe2/{} {} query_json={}",
-        urlencode(league), body_summary(&body), body["query"].to_string()));
+    crate::log::log(&format!("trade search single query path=/api/trade2/search/poe2/{} {} query_bytes={}",
+        urlencode(league), body_summary(&body), body.to_string().len()));
     let t_attempt = std::time::Instant::now();
     let mut simplified = false;
     let mut resp = trade_post_json(&search_url(league), &body)?;
@@ -2878,12 +2930,6 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // same page count ceiling, half the round trips of the
     // old serial extra pages, which stacked seconds when
     // grouped rows stayed under 10 up to 100 fetched.
-    let empty_rates = CurrencyRates::new();
-    let provisional = |bodies: &[Value]| -> Vec<Listing> {
-        bodies.iter().flat_map(|fv| parse_fetch_listings_rated(
-            fv, divine_in_exalted, chaos_per_divine, now,
-            &empty_rates).0).collect()
-    };
     let mut fetched = 0usize;
     let mut first_pair = true;
     loop {
@@ -2910,9 +2956,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
                 if !(200..300).contains(&status) {
                     return Err(http_error_status(status, &fv, "fetch", retry_after_secs));
                 }
-                page_rows += parse_fetch_listings_rated(&fv,
-                    divine_in_exalted, chaos_per_divine, now,
-                    &empty_rates).0.len();
+                page_rows += fetch_page_rows(&fv);
                 bodies.push(fv);
             } else {
                 // A failed extra page just ends it.
@@ -2920,17 +2964,14 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
                     else { continue };
                 if !(200..300).contains(&status) { continue; }
                 fstatus = status;
-                page_rows += parse_fetch_listings_rated(&fv,
-                    divine_in_exalted, chaos_per_divine, now,
-                    &empty_rates).0.len();
+                page_rows += fetch_page_rows(&fv);
                 bodies.push(fv);
             }
         }
         fetched = end;
         first_pair = false;
         if page_rows == 0 { break; }
-        if !need_more_pages(
-            &crate::pricing::grouped_counts(&provisional(&bodies)),
+        if !need_more_pages(&fetch_grouped_counts(&bodies),
             fetched, ids.len()) { break; }
     }
     let rates = join_rates(&mut rates_handle);
@@ -6122,6 +6163,19 @@ mod named_rates_tests {
         assert!(src.contains("trade timing phase=queue"));
         assert!(src.contains("wait_ms={queue_wait_ms}"));
         assert!(src.contains("queue_wait_ms={queue_wait_ms} network_ms="));
+        assert!(!src.contains(concat!("fetch listing currency ", "audit amount=")));
+        assert!(!src.contains(concat!("query", "_json=")));
+    }
+    #[test] fn fetch_grouped_counts_lightweight_same_seller() {
+        let row = |seller: &str, amount: f64| json!({
+            "listing": {"account": {"name": seller},
+                "price": {"amount": amount, "currency": "chaos"}},
+            "item": {"name": "X", "explicitMods": ["huge mod"]}});
+        let body = json!({"result": [row("a", 7.0), row("a", 7.0),
+            row("b", 8.0), null,
+            {"listing": {"price": {"amount": 0, "currency": "chaos"}}}]});
+        assert_eq!(fetch_page_rows(&body), 3);
+        assert_eq!(fetch_grouped_counts(&[body]), vec![2, 1]);
     }
     #[test] fn named_rates_carry_display_name_and_divine() {
         let v = json!({
