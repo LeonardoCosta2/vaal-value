@@ -1904,7 +1904,7 @@ pub fn base_item_target_rarity(item: &Item) -> Option<&'static str> {
 /// Barbed Bracers, Normal, ilvl 81, Sockets 2, matched 272
 /// (Leonardo 2026-12-25; live sockets query matched 271).
 pub fn trade_type_base(base: &str) -> &str {
-    base.strip_prefix("Exceptional ").unwrap_or(base)
+    crate::waystones::canonical_art_base(base)
 }
 
 /// Search body with per-modifier stat filters when a stat index is
@@ -3116,7 +3116,10 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
                 .map(|per| (per.amount, per.currency))
                 .or_else(|| currency_unit_price_rated(
                     &listings, reference, divine_in_exalted, chaos_per_divine));
-            let icon = listings.iter().find(|l| !l.icon.is_empty()).map(|l| l.icon.clone())
+            let icon = listings.iter()
+                .find(|l| !l.icon.is_empty()
+                    && (l.item.name == item.name || l.item.base == item.name))
+                .map(|l| l.icon.clone())
                 .or_else(|| currency_icon_url(&id).map(String::from));
             crate::log::log(&format!("currency exchange price id={id} pick={price:?} icon={icon:?}"));
             return Ok(SearchResult { simplified: false,
@@ -3194,20 +3197,51 @@ pub fn parse_age_minutes(iso: &str, now_unix: i64) -> f64 {
 }
 
 /// Download image bytes (item/currency/skill art) with a size cap.
+/// External art is accepted only from known HTTPS art hosts and
+/// only as real PNG or WebP bytes. HTML, JSON, JPEG and truncated
+/// bodies must never enter a permanent art cache.
+pub fn is_art_image_bytes(bytes: &[u8]) -> bool {
+    bytes.len() > 100 && (bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
+        || (bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"))
+}
+pub fn art_url_allowed(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split('/').next().unwrap_or("").split(':').next().unwrap_or("");
+    matches!(host, "web.poecdn.com" | "cdn.poe2db.tw" | "metabot.gg"
+        | "www.pathofexile.com" | "pathofexile.com")
+}
 pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
+    if !art_url_allowed(url) {
+        crate::log::log(&format!("item icon fetch REJECTED host url={url}"));
+        return None;
+    }
     match agent().get(url).send() {
         Ok(resp) => {
             let status = resp.status();
+            if !art_url_allowed(resp.url().as_str()) { return None; }
             if !status.is_success() {
                 crate::log::log(&format!("item icon fetch FAILED status={status} url={url}"));
                 return None;
             }
+            let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+            if !content_type.is_empty()
+                && !content_type.starts_with("image/png")
+                && !content_type.starts_with("image/webp") {
+                crate::log::log(&format!(
+                    "item icon fetch REJECTED content_type={content_type} url={url}"));
+                return None;
+            }
             match read_response_limited(resp, MAX_IMAGE_RESPONSE_BYTES) {
-                Ok(bytes) if !bytes.is_empty() => {
+                Ok(bytes) if is_art_image_bytes(&bytes) => {
                     crate::log::log(&format!("item icon fetch ok status={status} bytes={} url={url}", bytes.len()));
                     Some(bytes)
                 }
-                Ok(_) => None,
+                Ok(bytes) => {
+                    crate::log::log(&format!(
+                        "item icon fetch REJECTED bytes={} magic url={url}", bytes.len()));
+                    None
+                }
                 Err(e) => { crate::log::log(&format!("item icon fetch FAILED status={status} error={e} url={url}")); None }
             }
         }
@@ -3225,7 +3259,9 @@ pub fn parse_item_icon_from_data(v: &Value, item: &Item) -> Option<String> {
         for e in g["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             let icon = e["icon"].as_str().filter(|u| !u.is_empty());
             let Some(icon) = icon else { continue };
-            if item.name != item.base && e["name"].as_str() == Some(item.name.as_str()) {
+            if item.rarity == "Unique" && !item.unidentified
+                && e["name"].as_str() == Some(item.name.as_str())
+                && e["type"].as_str() == Some(trade_type_base(&item.base)) {
                 return Some(icon.into());
             }
             if e["type"].as_str() == Some(trade_type_base(&item.base))
@@ -3254,21 +3290,34 @@ pub fn slugify(name: &str) -> String {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
 }
-pub fn parse_og_image(html: &str) -> Option<String> {
-    for marker in ["property=\"og:image\" content=\"", "property='og:image' content='"] {
-        if let Some(rest) = html.split(marker).nth(1) {
-            let url = rest.split(['"', '\'']).next().unwrap_or("");
-            if url.starts_with("http") { return Some(url.into()); }
+pub fn parse_og_images(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in html.split('<').filter(|t| t.to_ascii_lowercase().starts_with("meta")) {
+        let lower = tag.to_ascii_lowercase();
+        if !lower.contains("og:image") { continue; }
+        for marker in ["content=\"", "content='"] {
+            if let Some(rest) = tag.split(marker).nth(1) {
+                let quote = marker.chars().last().unwrap();
+                let raw = rest.split(quote).next().unwrap_or("");
+                let url = raw.replace("&amp;", "&").replace("&#38;", "&");
+                if url.starts_with("https://") && !out.contains(&url) {
+                    out.push(url);
+                }
+            }
         }
     }
-    None
+    out
+}
+pub fn parse_og_image(html: &str) -> Option<String> {
+    parse_og_images(html).into_iter().next()
 }
 /// Art page names to try, in order. Identified unique: its
 /// own name only, never the base (Bonemeld showed normal
 /// Gold Amulet art, Leonardo 2026-12-26). Rare/magic by exact
 /// base only, a rare name slug hits a generic og card.
 pub fn item_icon_fallback_names(item: &Item) -> Vec<String> {
-    if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
+    if item.rarity == "Unique" && !item.unidentified
+        && !item.name.is_empty() && item.name != item.base {
         return vec![item.name.clone()];
     }
     vec![trade_type_base(&item.base).to_string()]
@@ -3282,58 +3331,107 @@ pub fn item_icon_fallback_names(item: &Item) -> Vec<String> {
 pub fn item_icon_fallback_pages(item: &Item, name: &str) -> Vec<String> {
     let mut pages = vec![format!(
         "https://poe2db.tw/us/{}", poe2db_slug(name))];
-    if item.rarity == "Unique" && !item.name.is_empty()
-        && item.name != item.base {
+    if item.rarity == "Unique" && !item.unidentified
+        && !item.name.is_empty() && item.name != item.base {
         pages.push(format!(
             "https://metabot.gg/en/path-of-exile-2/uniques/{}",
             slugify(name)));
     }
     pages
 }
-/// The og:image file name must carry the item name, compact
-/// and lowercased: TopazRing.webp for Topaz Ring,
-/// SerlesGrit.webp for Serle's Grit. A page that answers
-/// with another item art is rejected, never cached under
-/// this item key.
+/// The og:image file stem must be exactly the item name,
+/// compact and lowercased: TopazRing.webp for Topaz Ring,
+/// SerlesGrit.webp for Serle's Grit. Substring matches and
+/// names hidden in the query string are another item until
+/// proven otherwise, never cached under this identity.
 pub fn icon_url_matches_name(url: &str, name: &str) -> bool {
     let compact = |text: &str| text.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(|c| c.to_lowercase()).collect::<String>();
-    let file = url.rsplit('/').next().unwrap_or(url);
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(file);
     let wanted = compact(name);
-    !wanted.is_empty() && compact(file).contains(&wanted)
+    !wanted.is_empty() && compact(stem) == wanted
+}
+pub fn icon_url_matches_page(item: &Item, name: &str, url: &str) -> bool {
+    if icon_url_matches_name(url, name) { return true; }
+    // Some official art files use internal names, Serle's
+    // Grit is SerlesMasterwork.webp. The page slug is exact
+    // identity, so accept only the matching art category:
+    // Uniques for an identified unique, Basetypes for a base.
+    let path = url.split(['?', '#']).next().unwrap_or(url)
+        .to_ascii_lowercase();
+    if item.rarity == "Unique" && !item.unidentified {
+        path.contains("/uniques/")
+    } else if item.rarity != "Unique" {
+        path.contains("/basetypes/")
+    } else {
+        false
+    }
 }
 pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
-    // data/items entries carry no icon in PoE2; poe2db page og:image
-    // is the official item art.
-    let names = item_icon_fallback_names(item);
-    for name in names {
-        // Race the art pages: serial page+image fetches took
-        // over a second and the item box sat blank after the
-        // price already landed (Obsidian Dagger, Leonardo).
-        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    // Deterministic source priority, never a race: poe2db
+    // exact-name page first, Metabot unique page second.
+    // A fast wrong og:image cannot beat a slower exact one.
+    for name in item_icon_fallback_names(item) {
         for page in item_icon_fallback_pages(item, &name) {
-            let tx = tx.clone();
-            let name = name.clone();
-            std::thread::spawn(move || {
-                if let Ok(resp) = agent().get(&page).send() {
-                    if let Ok(html) = read_response_text_limited(resp, MAX_HTML_RESPONSE_BYTES) {
-                        if let Some(icon) = parse_og_image(&html)
-                            .filter(|u| !u.contains("metabot_og_card"))
-                            .filter(|u| icon_url_matches_name(u, &name)) {
-                            crate::log::log(&format!("item icon fallback page={page} url={icon}"));
-                            if let Some(bytes) = fetch_image_bytes(&icon) {
-                                let _ = tx.send(bytes);
-                            }
-                        }
-                    }
+            let Ok(resp) = agent().get(&page).send() else { continue };
+            if !resp.status().is_success()
+                || !resp.url().as_str().to_ascii_lowercase()
+                    .contains(&poe2db_slug(&name).to_ascii_lowercase())
+                    && !resp.url().as_str().to_ascii_lowercase()
+                        .contains(&slugify(&name)) { continue }
+            let Ok(html) = read_response_text_limited(
+                resp, MAX_HTML_RESPONSE_BYTES) else { continue };
+            for icon in parse_og_images(&html) {
+                if icon.contains("metabot_og_card")
+                    || !icon_url_matches_page(item, &name, &icon) {
+                    continue;
                 }
-            });
+                crate::log::log(&format!(
+                    "item icon fallback page={page} url={icon}"));
+                if let Some(bytes) = fetch_image_bytes(&icon) {
+                    return Some(bytes);
+                }
+            }
         }
-        drop(tx);
-        if let Ok(bytes) = rx.recv() { return Some(bytes); }
     }
     None
+}
+
+/// Exact identity gate before a listing icon may become the
+/// main overlay art. Rarity and identified state must agree,
+/// unique name must agree, and base is canonical on both
+/// sides. An unidentified unique listing can never seed the
+/// rare base cache, and a rare listing can never seed a
+/// unique cache.
+pub fn listing_icon_matches_item(
+    item: &Item, listing: &crate::pricing::ListingItem,
+) -> bool {
+    if listing.icon.is_empty() { return false }
+    let listing_base = crate::waystones::canonical_art_base(&listing.base);
+    let item_base = crate::waystones::canonical_art_base(&item.base);
+    if item.is_gem() {
+        return listing.name == item.name || listing_base == item.name;
+    }
+    if is_currency_item(item) {
+        return listing.name == item.name || listing_base == item.name;
+    }
+    if item.rarity == "Unique" {
+        if listing.rarity != "Unique" { return false }
+        if item.unidentified {
+            return !listing.identified && listing_base == item_base;
+        }
+        return listing.identified && listing.name == item.name
+            && listing_base == item_base;
+    }
+    if listing.rarity == "Unique" { return false }
+    if let Some(tier) = item.waystone_tier {
+        return listing_base.contains("Waystone")
+            && listing.base.contains(&format!("Tier {tier}"));
+    }
+    listing_base == item_base
 }
 
 #[cfg(test)]
@@ -5053,6 +5151,26 @@ mod fetch_fixture_tests {
             "https://x/SerlesGrit.webp", "Serle's Grit"));
         let unique_pages = item_icon_fallback_pages(&bonemeld, "Bonemeld");
         assert_eq!(unique_pages.len(), 2);
+        assert!(!icon_url_matches_name(
+            "https://cdn.poe2db.tw/TopazRingLegacy.webp", "Topaz Ring"));
+        let serle = parse_item(
+            "Item Class: One Hand Maces\nRarity: Unique\nSerle's Grit\nKalguuran Forgehammer\n--------\nItem Level: 81");
+        assert!(icon_url_matches_page(&serle, "Serle's Grit",
+            "https://cdn.poe2db.tw/image/Art/2DItems/Weapons/OneHandWeapons/OneHandMaces/Uniques/SerlesMasterwork.webp"));
+        assert!(!icon_url_matches_page(&ring, "Topaz Ring",
+            "https://cdn.poe2db.tw/image/Art/2DItems/Rings/Uniques/CallOfTheBrotherhood.webp"));
+        assert!(!icon_url_matches_name(
+            "https://cdn.poe2db.tw/IronRing.webp?x=TopazRing", "Topaz Ring"));
+        assert_eq!(parse_og_images(
+            "<meta content='https://cdn.poe2db.tw/TopazRing.webp?a=1&amp;b=2' property='og:image'>"),
+            vec!["https://cdn.poe2db.tw/TopazRing.webp?a=1&b=2".to_string()]);
+        assert!(art_url_allowed("https://web.poecdn.com/gen/image/x.png"));
+        assert!(!art_url_allowed("http://web.poecdn.com/gen/image/x.png"));
+        assert!(!art_url_allowed("https://example.com/TopazRing.webp"));
+        let mut webp = b"RIFF".to_vec(); webp.extend([0,0,0,0]);
+        webp.extend(b"WEBP"); webp.resize(128, 0);
+        assert!(is_art_image_bytes(&webp));
+        assert!(!is_art_image_bytes(b"<html>not art</html>"));
     }
     #[test] fn currency_exchange_path_never_stackable_type() {
         let it = parse_item("Item Class: Stackable Currency\nRarity: Currency\nGreater Regal Orb\n--------\nStack Size: 3/20");
@@ -5901,10 +6019,24 @@ fn static_icon_lookup<'a>(entries: &'a [StaticCurrencyEntry],
     // official static ids for base currency differ (regal-orb
     // vs regal, orb-of-augmentation vs aug, orb-of-alchemy vs
     // alch), so slug-only lookup missed their art entirely.
-    entries.iter().find(|(entry_id, _, url)|
-            entry_id == id && !url.is_empty())
-        .or_else(|| entries.iter().find(|(_, text, url)|
-            text.eq_ignore_ascii_case(name) && !url.is_empty()))
+    let exact_id: Vec<_> = entries.iter()
+        .filter(|(entry_id, _, url)| entry_id == id && !url.is_empty())
+        .collect();
+    if exact_id.len() == 1 { return exact_id.first().copied(); }
+    if exact_id.len() > 1
+        && exact_id.iter().any(|entry| entry.2 != exact_id[0].2) {
+        return None;
+    }
+    if !exact_id.is_empty() { return exact_id.first().copied(); }
+    if name.is_empty() { return None; }
+    let exact_name: Vec<_> = entries.iter()
+        .filter(|(_, text, url)| text.eq_ignore_ascii_case(name)
+            && !url.is_empty()).collect();
+    if exact_name.len() > 1
+        && exact_name.iter().any(|entry| entry.2 != exact_name[0].2) {
+        return None;
+    }
+    exact_name.first().copied()
 }
 pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
     fetch_reward_icon(id, "")
@@ -5914,7 +6046,9 @@ pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
 /// image: Perfect/Greater/base tiers each resolve to their own
 /// official static entry.
 pub fn fetch_reward_icon(id: &str, name: &str) -> Option<Vec<u8>> {
-    if let Some(url) = currency_icon_url(id) { return fetch_image_bytes(url); }
+    if let Some(url) = currency_icon_url(id) {
+        if let Some(bytes) = fetch_image_bytes(url) { return Some(bytes); }
+    }
     let entries = static_currency_entries()?;
     let (entry_id, text, url) = static_icon_lookup(&entries, id, name)?;
     crate::log::log(&format!(

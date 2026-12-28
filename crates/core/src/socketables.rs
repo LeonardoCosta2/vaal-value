@@ -169,7 +169,7 @@ pub fn cache_dir() -> PathBuf {
         .unwrap_or_else(|_| std::env::var("HOME")
             .map(|h| PathBuf::from(h).join(".config"))
             .unwrap_or_else(|_| PathBuf::from(".")));
-    base.join("VaalValue").join("socketable-icons")
+    base.join("VaalValue").join("socketable-icons-v2")
 }
 fn cache_file(name: &str) -> PathBuf {
     cache_dir().join(format!("{}.webp", normalize_socketable_name(name)))
@@ -177,14 +177,17 @@ fn cache_file(name: &str) -> PathBuf {
 
 fn download_image(url: &str) -> Option<Vec<u8>> {
     let resp = crate::trade::http_client().get(url).send().ok()?;
-    if !resp.status().is_success() { return None; }
+    if !crate::trade::art_url_allowed(resp.url().as_str())
+        || !resp.status().is_success() { return None; }
     let is_image = resp.headers().get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.starts_with("image/")).unwrap_or(false);
-    if !is_image { return None; }
+        .map(|v| v.starts_with("image/png") || v.starts_with("image/webp"))
+        .unwrap_or(false);
+    if !is_image || !crate::trade::art_url_allowed(url) { return None; }
     let bytes = crate::trade::read_response_limited(
         resp, MAX_ICON_BYTES).ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES { return None; }
+    if bytes.len() > MAX_ICON_BYTES
+        || !crate::trade::is_art_image_bytes(&bytes) { return None; }
     Some(bytes)
 }
 
@@ -221,7 +224,8 @@ pub fn fetch_socketable_icon(name: &str) -> Option<Vec<u8>> {
     let file = cache_file(name);
     if std::fs::metadata(&file).map(|m| m.len() <= MAX_ICON_BYTES as u64).unwrap_or(false) {
       if let Ok(bytes) = std::fs::read(&file) {
-        if !bytes.is_empty() && bytes.len() <= MAX_ICON_BYTES {
+        if bytes.len() <= MAX_ICON_BYTES
+            && crate::trade::is_art_image_bytes(&bytes) {
             crate::log::log(&format!("socketable icon cache hit name={name} bytes={}", bytes.len()));
             return Some(bytes);
         }
@@ -241,7 +245,9 @@ pub fn fetch_socketable_icon(name: &str) -> Option<Vec<u8>> {
             if resp.status().is_success() {
                 if let Ok(html) = crate::trade::read_response_text_limited(
                     resp, crate::trade::MAX_HTML_RESPONSE_BYTES) {
-                    if let Some(url) = crate::trade::parse_og_image(&html) {
+                    if let Some(url) = crate::trade::parse_og_images(&html)
+                        .into_iter()
+                        .find(|url| crate::trade::icon_url_matches_name(url, name)) {
                         found = download_image(&url);
                         crate::log::log(&format!(
                             "socketable icon poe2db name={name} page={page} url={url} ok={}",

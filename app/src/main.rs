@@ -369,6 +369,10 @@ struct CheckState {
     pinned: bool,
     unmapped: Vec<String>,
     item_image: Option<Arc<Vec<u8>>>,
+    /// Official listing or candidate art already painted for
+    /// this generation. A late page fallback must never paint
+    /// over it with weaker identity proof.
+    item_art_official: bool,
     skill_image: Option<Vec<u8>>,
     skill_image_for: String,
     /// True while the granted-skill icon fetch is in flight, so
@@ -431,7 +435,8 @@ const MAX_TEXTURE_CACHE_ENTRIES: usize = 32;
 const MAX_ICON_CACHE_BYTES: usize = 2 * 1024 * 1024;
 fn insert_bounded(map: &mut std::collections::HashMap<String, Vec<u8>>,
                   key: String, bytes: Vec<u8>) {
-    if bytes.is_empty() || bytes.len() > MAX_CACHED_ICON_BYTES || key.len() > 2048 {
+    if !vaal_core::trade::is_art_image_bytes(&bytes)
+        || bytes.len() > MAX_CACHED_ICON_BYTES || key.len() > 2048 {
         return;
     }
     // Entry count alone was not a memory bound: 192 icons at
@@ -460,6 +465,14 @@ fn insert_texture_bounded(
         for old in evict { map.remove(&old); }
     }
     map.insert(key, tex);
+}
+fn art_bytes_hash(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash ^ bytes.len() as u64
 }
 fn remember_texture_failure(
     failures: &mut std::collections::HashSet<String>, key: String,
@@ -563,7 +576,7 @@ impl CheckState {
         self.market = None; self.status.clear();
         self.why_open = false; self.pinned = false;
         self.unmapped.clear(); self.unmapped.shrink_to_fit();
-        self.item_image = None; self.skill_image = None;
+        self.item_image = None; self.item_art_official = false; self.skill_image = None;
         self.skill_image_for.clear(); self.skill_image_pending = false;
         self.checking = false; self.checked_at_unix = 0;
         self.search_attempted = false;
@@ -679,6 +692,7 @@ struct App {
     listing_icons: std::collections::HashMap<String, egui::TextureHandle>,
     socketable_icons: std::collections::HashMap<String, egui::TextureHandle>,
     unique_icons: std::collections::HashMap<String, egui::TextureHandle>,
+    art_texture_hashes: std::collections::HashMap<String, u64>,
     filters_dirty: bool,
     /// Waystone explicit mods start collapsed behind the
     /// "N modifiers" row; expanding is per checked waystone, a
@@ -825,7 +839,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.search_id.clear(); s.market = None; s.unmapped.clear();
     s.skill_image = None; s.skill_image_for.clear();
     s.skill_image_pending = false; s.sample_fetched = 0;
-    s.similar = false; s.currency_price = None; s.item_image = None;
+    s.similar = false; s.currency_price = None; s.item_image = None; s.item_art_official = false;
     s.expedition = None;
     s.unique_candidates = Arc::new(Vec::new());
     s.unique_trend = None;
@@ -878,13 +892,21 @@ fn ctrl_d_cursor() -> Option<(i32, i32)> {
 /// Persistent item-art cache: art shows instant on repeat checks,
 /// before any search/fetch (Leonardo v0.1.26).
 fn icon_cache_path(key: &str) -> Option<std::path::PathBuf> {
+    if !key.starts_with("art-v4|") { return None; }
     let base = std::env::var_os("APPDATA").map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))?;
-    let safe: String = key.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-    Some(base.join("VaalValue").join("icon-cache").join(format!("{safe}.bin")))
-}
-fn safe_icon_key(key: &str) -> String {
-    key.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect()
+    // Filename is a 128-bit hash of the structured identity.
+    // Readable sanitized stems collided on punctuation/case
+    // and old poisoned entries must never be read again.
+    let mut a: u64 = 0xcbf29ce484222325;
+    let mut b: u64 = 0x84222325cbf29ce4;
+    for byte in key.bytes() {
+        a ^= byte as u64; a = a.wrapping_mul(0x100000001b3);
+        b ^= (byte as u64).rotate_left(23);
+        b = b.wrapping_mul(0x100000001b3);
+    }
+    Some(base.join("VaalValue").join("icon-cache-v4")
+        .join(format!("{a:016x}{b:016x}.bin")))
 }
 fn icon_cache_load(key: &str) -> Option<Vec<u8>> {
     if key.len() > 512 { return None; }
@@ -894,8 +916,14 @@ fn icon_cache_load(key: &str) -> Option<Vec<u8>> {
         let _ = std::fs::remove_file(&path);
         return None;
     }
-    std::fs::read(path).ok()
-        .filter(|b| b.len() > 100 && b.len() <= MAX_CACHED_ICON_BYTES)
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.len() <= MAX_CACHED_ICON_BYTES
+        && vaal_core::trade::is_art_image_bytes(&bytes) {
+        Some(bytes)
+    } else {
+        let _ = std::fs::remove_file(&path);
+        None
+    }
 }
 fn prune_icon_cache(dir: &std::path::Path) {
     const LIMIT: u64 = 8 * 1024 * 1024;
@@ -917,7 +945,8 @@ fn prune_icon_cache(dir: &std::path::Path) {
     }
 }
 fn icon_cache_save(key: &str, bytes: &[u8]) {
-    if key.len() > 512 || bytes.is_empty() || bytes.len() > MAX_CACHED_ICON_BYTES {
+    if key.len() > 512 || !vaal_core::trade::is_art_image_bytes(bytes)
+        || bytes.len() > MAX_CACHED_ICON_BYTES {
         return;
     }
     if let Some(path) = icon_cache_path(key) {
@@ -1080,11 +1109,29 @@ fn fetch_icon_flight(key: &str, use_disk: bool,
             result = guard;
             if timeout.timed_out() && result.is_none() { return None; }
         }
-        return result.clone().flatten();
+        if let Some(bytes) = result.clone().flatten()
+            .filter(|bytes| vaal_core::trade::is_art_image_bytes(bytes)) {
+            return Some(bytes);
+        }
+        // Leader strategy failed or returned invalid bytes.
+        // This caller still runs its own fallback plan once,
+        // instead of losing listing art to a page preload.
+        drop(result);
+        if use_disk {
+            if let Some(bytes) = icon_cache_load(key) { return Some(bytes); }
+        }
+        let fetched = std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(fetch)).ok().flatten()
+            .filter(|bytes| vaal_core::trade::is_art_image_bytes(bytes));
+        if use_disk {
+            if let Some(bytes) = &fetched { icon_cache_save(key, bytes); }
+        }
+        return fetched;
     }
     // A panicking fetch must still release every follower.
     let fetched = std::panic::catch_unwind(
-        std::panic::AssertUnwindSafe(fetch)).ok().flatten();
+        std::panic::AssertUnwindSafe(fetch)).ok().flatten()
+        .filter(|bytes| vaal_core::trade::is_art_image_bytes(bytes));
     if use_disk {
         if let Some(bytes) = &fetched {
             let _ = std::panic::catch_unwind(
@@ -1112,7 +1159,7 @@ fn embedded_base_art(item: &Item) -> Option<&'static [u8]> {
     if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
         return None;
     }
-    Some(match item.base.as_str() {
+    Some(match vaal_core::waystones::canonical_art_base(&item.base) {
         "Obsidian Dagger" => include_bytes!("../../assets/base/obsidian-dagger.webp").as_slice(),
         "Voltaic Staff" => include_bytes!("../../assets/base/voltaic-staff.webp").as_slice(),
         "Pearl Ring" => include_bytes!("../../assets/base/pearl-ring.webp").as_slice(),
@@ -1241,7 +1288,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         s.item = None; s.estimate = None; s.listings = Arc::new(Vec::new()); 
         s.listing_images.clear(); s.listing_images.shrink_to_fit();
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
-        s.item_image = None; s.skill_image = None; s.skill_image_for.clear();
+        s.item_image = None; s.item_art_official = false; s.skill_image = None; s.skill_image_for.clear();
         s.skill_image_pending = false;
         s.search_total = 0; s.search_id.clear(); s.currency_price = None;
         s.similar = false; s.unmapped.clear(); s.why_open = false;
@@ -1493,7 +1540,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                         // so a wrong/generic icon cached by an
                         // older build can never stick. Disk and
                         // in-flight downloads are shared.
-                        let cache_key = format!("currency-v2-{id}");
+                        let cache_key = vaal_core::waystones::currency_art_key(&id);
                         let bytes = embedded_currency_art(&name).map(|b| b.to_vec())
                             .or_else(|| fetch_icon_singleflight(&cache_key, || {
                                 trade::fetch_reward_icon(&id, &name)
@@ -1886,7 +1933,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
         // Candidate official art seeds the overlay. Falling
         // through to base art painted a generic club for
         // Serle's Grit (Leonardo 2026-12-28).
-        let cache_key = format!("unique-v2-{}", candidate.name);
+        let cache_key = vaal_core::waystones::unique_art_key(&candidate.name, &candidate.base);
         let name_fetch = candidate.name.clone();
         let base_fetch = candidate.base.clone();
         let url_fetch = candidate.icon_url.clone();
@@ -1904,10 +1951,11 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
             let mut s = lock_state(&state);
             if s.generation == generation {
                 insert_bounded(&mut s.unique_images,
-                    candidate.name.clone(), bytes.clone());
+                    cache_key.clone(), bytes.clone());
                 insert_bounded(&mut s.item_icon_cache,
                     cache_key, bytes.clone());
                 s.item_image = Some(Arc::new(bytes));
+                s.item_art_official = true;
                 s.unique_trend = candidate.trend.clone();
             }
         }
@@ -1931,7 +1979,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
             let st = state.clone();
             let base = item.base.clone();
             Box::new(move || {
-                let cache_key = format!("unique-v2-{}", candidate.name);
+                let cache_key = vaal_core::waystones::unique_art_key(&candidate.name, &candidate.base);
                 let name_fetch = candidate.name.clone();
                 let url_fetch = candidate.icon_url.clone();
                 let bytes = fetch_icon_singleflight(&cache_key, move || {
@@ -1948,9 +1996,9 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
                 if let Some(bytes) = bytes {
                     let mut s = lock_state(&st);
                     if s.generation == generation {
-                        insert_bounded(&mut s.unique_images, candidate.name.clone(), bytes.clone());
+                        insert_bounded(&mut s.unique_images, cache_key.clone(), bytes.clone());
                         insert_bounded(&mut s.item_icon_cache,
-                            format!("unique-v2-{}", candidate.name), bytes);
+                            cache_key, bytes);
                         drop(s);
                         wake_ui();
                     }
@@ -2041,6 +2089,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 "Check what you want, then hover Search.".into()
             };
             s.item = Some(Arc::new(item.clone()));
+            s.item_art_official = false;
             // Keep the known correct art for this base/name while
             // searching and if the icon fallback later fails.
             // Zero results is a normal state, never an error box.
@@ -2057,8 +2106,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             } else if let Some(bytes) = embedded_currency_art(&item.name) {
                 s.item_image = Some(Arc::new(bytes.to_vec()));
                 log("item icon embedded currency instant");
-            } else if let Some(bytes) = s.item_icon_cache.get(&icon_key)
-                .or_else(|| s.item_icon_cache.get(&safe_icon_key(&icon_key))) {
+            } else if let Some(bytes) = s.item_icon_cache.get(&icon_key) {
                 s.item_image = Some(Arc::new(bytes.clone()));
             } else if let Some(bytes) = icon_cache_load(&icon_key) {
                 log(&format!("item icon disk cache instant key={icon_key} bytes={}", bytes.len()));
@@ -2082,7 +2130,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             std::thread::spawn(move || {
                 let skill_fetch = skill.clone();
                 let fetched = fetch_icon_singleflight(
-                    &format!("socketable-{skill}"),
+                    &vaal_core::waystones::socketable_art_key("skill", &skill),
                     move || skills::fetch_skill_icon(&skill_fetch));
                 let mut s = lock_state(&state_skill);
                 if s.generation == generation && s.skill_image_for == skill {
@@ -2115,13 +2163,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     if let Some(id) = trade::currency_id_for_item(&item_icons) {
                         let id_fetch = id.clone();
                         if let Some(bytes) = fetch_icon_singleflight(
-                            &format!("currency-{id}"),
+                            &vaal_core::waystones::currency_art_key(&id),
                             move || trade::fetch_currency_icon(&id_fetch)) {
-                            icon_cache_save(&vaal_core::waystones::item_icon_key(&item_icons), &bytes);
                             let mut st = lock_state(&state_icons);
                             if st.generation == generation {
                                 insert_bounded(&mut st.currency_images, id, bytes.clone());
                                 st.item_image = Some(Arc::new(bytes));
+                                st.item_art_official = true;
                                 log("currency icon ready parallel first");
                                 drop(st);
                                 wake_ui();
@@ -2138,7 +2186,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                         &vaal_core::waystones::item_icon_key(&item_icons),
                         move || trade::fetch_item_icon_fallback(&preload_item)) {
                         let mut st = lock_state(&state_icons);
-                        if st.generation == generation
+                        if st.generation == generation && !st.item_art_official
                             && st.item.as_ref().map(|i| i.base == item_icons.base
                             && i.name == item_icons.name).unwrap_or(false) {
                             insert_bounded(&mut st.item_icon_cache,
@@ -2164,7 +2212,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     if lock_state(&state_icons).socketable_images.contains_key(&name) { continue; }
                     let name_fetch = name.clone();
                     match fetch_icon_singleflight(
-                        &format!("socketable-{name}"),
+                        &vaal_core::waystones::socketable_art_key("rune", &name),
                         move || socketables::fetch_socketable_icon(&name_fetch)) {
                         Some(bytes) => {
                             insert_bounded(&mut lock_state(&state_icons).socketable_images, name, bytes);
@@ -2241,18 +2289,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 // unique). Staff07 art for a Voltaic Staff is wrong.
                 let icon_url = result.currency_icon_url.clone().filter(|u| !u.is_empty())
                     .or_else(|| result.listings.iter()
-                    .find(|l| !l.icon.is_empty()
-                        && if item.rarity == "Unique" && !item.name.is_empty()
-                            && item.name != item.base {
-                            // Unique art only from the same unique,
-                            // never a same-base normal/rare listing.
-                            l.item.name == item.name
-                        } else {
-                            l.item.base == item.base
-                                || (item.waystone_tier.is_some()
-                                    && l.item.base.contains("Waystone"))
-                        })
-                    .map(|l| l.icon.clone()));
+                    .find(|l| trade::listing_icon_matches_item(&item, &l.item))
+                    .map(|l| if !l.item.icon.is_empty() { l.item.icon.clone() } else { l.icon.clone() }));
                 let currencies: Vec<String> = result.listings.iter().map(|l| l.currency.clone()).collect();
                 let result_total = result.total;
                 let result_generic = result.generic;
@@ -2328,24 +2366,38 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                         }
                         let key = vaal_core::waystones::item_icon_key(&item);
                         let item_fetch = item.clone();
-                        let bytes = fetch_icon_singleflight(&key, move || {
-                            // Listing art first, page fallback
-                            // second, one shared download for
-                            // preload and post-price together.
-                            icon_url.as_deref()
-                                .and_then(trade::fetch_image_bytes)
-                                .or_else(|| trade::fetch_item_icon_fallback(&item_fetch))
-                        });
-                        match bytes {
-                            Some(bytes) if is_current(&state, generation) => {
-                                let mut st = lock_state(&state);
-                                insert_bounded(&mut st.item_icon_cache,
-                                    key, bytes.clone());
-                                st.item_image = Some(Arc::new(bytes));
-                                drop(st);
-                                wake_ui();
+                        let official_url = icon_url.clone();
+                        let bytes = if let Some(url) = official_url {
+                            // Official listing art supersedes any
+                            // provisional page fallback or disk
+                            // entry. Download by exact URL identity,
+                            // then publish under item identity.
+                            let url_fetch = url.clone();
+                            let fetched = fetch_icon_singleflight(
+                                &vaal_core::waystones::listing_art_key(&url),
+                                move || trade::fetch_image_bytes(&url_fetch));
+                            if let Some(bytes) = &fetched {
+                                icon_cache_save(&key, bytes);
                             }
-                            Some(_) => {}
+                            fetched.map(|bytes| (bytes, true))
+                        } else {
+                            fetch_icon_singleflight(&key, move ||
+                                trade::fetch_item_icon_fallback(&item_fetch))
+                                .map(|bytes| (bytes, false))
+                        };
+                        match bytes {
+                            Some((bytes, official)) => {
+                                let mut st = lock_state(&state);
+                                if st.generation == generation
+                                    && (official || !st.item_art_official) {
+                                    insert_bounded(&mut st.item_icon_cache,
+                                        key, bytes.clone());
+                                    st.item_image = Some(Arc::new(bytes));
+                                    if official { st.item_art_official = true; }
+                                    drop(st);
+                                    wake_ui();
+                                }
+                            }
                             None => log(&format!(
                                 "item icon fallback unavailable item={} base={}, keeping known art",
                                 item.name, item.base)),
@@ -2360,7 +2412,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                         let st = state.clone();
                         jobs.push(Box::new(move || {
                             if lock_state(&st).currency_images.contains_key(&cur) { return; }
-                            let key = format!("currency-{cur}");
+                            let key = vaal_core::waystones::currency_art_key(&cur);
                             let cur_fetch = cur.clone();
                             let bytes = fetch_icon_singleflight(&key, move || {
                                 trade::fetch_currency_icon(&cur_fetch)
@@ -2391,12 +2443,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                         jobs.push(Box::new(move || {
                             // Disk cache keyed by a stable URL
                             // hash, shared in-flight download.
-                            let mut hash: u64 = 0xcbf29ce484222325;
-                            for b in url.bytes() {
-                                hash ^= b as u64;
-                                hash = hash.wrapping_mul(0x100000001b3);
-                            }
-                            let key = format!("listing-{hash:016x}");
+                            let key = vaal_core::waystones::listing_art_key(&url);
                             let url_fetch = url.clone();
                             if let Some(bytes) = fetch_icon_singleflight(&key, move || {
                                 trade::fetch_image_bytes(&url_fetch)
@@ -2452,7 +2499,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                             // Official art URL from the listing
                             // itself first, name lookup fallback,
                             // one shared download per name.
-                            let key = format!("socketable-{name}");
+                            let key = vaal_core::waystones::socketable_art_key(
+                                if skills::is_granted_skill_name(&name) { "skill" } else { "rune" },
+                                &name);
                             let name_fetch = name.clone();
                             let bytes = fetch_icon_singleflight(&key, move || {
                                 url.as_deref()
@@ -2489,8 +2538,9 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 if let Some(bytes) = fetch_icon_singleflight(
                     &vaal_core::waystones::item_icon_key(&item),
                     move || trade::fetch_item_icon_fallback(&error_item)) {
-                    if is_current(&state, generation) {
-                        lock_state(&state).item_image = Some(Arc::new(bytes));
+                    let mut st = lock_state(&state);
+                    if st.generation == generation && !st.item_art_official {
+                        st.item_image = Some(Arc::new(bytes));
                     }
                 }
                 let mut s = lock_state(&state);
@@ -2546,6 +2596,12 @@ fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::T
         Ok(img) => img.to_rgba8(),
         Err(e) => { log(&format!("texture decode FAILED name={name} bytes={} error={e}", bytes.len())); return None; }
     };
+    if img.width() > 1024 || img.height() > 1024
+        || img.width() == 0 || img.height() == 0 {
+        log(&format!("texture decode REJECTED dimensions name={name} {}x{}",
+            img.width(), img.height()));
+        return None;
+    }
     let size = [img.width() as usize, img.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
@@ -4620,7 +4676,7 @@ impl App {
                                 ui.painter().rect_stroke(rect, 6.0,
                                     egui::Stroke::new(1.0_f32, SOFT_GOLD));
                             }
-                            if let Some(tex) = self.unique_icons.get(&candidate.name) {
+                            if let Some(tex) = self.unique_icons.get(&vaal_core::waystones::unique_art_key(&candidate.name, &candidate.base)) {
                                 let img_box = egui::Rect::from_center_size(
                                     egui::pos2(rect.min.x + 38.0, rect.center().y),
                                     egui::vec2(56.0, 64.0));
@@ -4653,7 +4709,7 @@ impl App {
                 {
                     let mut st = lock_state(&self.state);
                     st.unique_trend = candidate.trend.clone();
-                    if let Some(bytes) = st.unique_images.get(&candidate.name).cloned() {
+                    if let Some(bytes) = st.unique_images.get(&vaal_core::waystones::unique_art_key(&candidate.name, &candidate.base)).cloned() {
                         st.item_image = Some(Arc::new(bytes));
                     }
                 }
@@ -6048,6 +6104,12 @@ impl App {
     /// fragment. No legacy comparison fallback. Stays until the
     /// eye is re-clicked.
     fn render_compare(&mut self, ctx: &egui::Context) {
+        if self.compare.as_ref().map(|compare|
+            compare.generation != lock_state(&self.state).generation)
+            .unwrap_or(false) {
+            self.compare = None;
+            self.compare_pinned = false;
+        }
         let Some(compare) = self.compare.clone() else {
             self.compare_panel_hovered = false;
             self.compare_last_size = [0.0, 0.0];
@@ -9902,19 +9964,24 @@ impl eframe::App for App {
             let downloaded: Vec<(String, Vec<u8>)> = {
                 let st = lock_state(&self.state);
                 st.socketable_images.iter()
-                    .filter(|(name, _)| !self.socketable_icons.contains_key(*name)
-                        && !self.texture_failures.contains(&format!("socketable:{name}")))
+                    .filter(|(name, bytes)| self.art_texture_hashes
+                        .get(&format!("socketable:{name}")) != Some(&art_bytes_hash(bytes))
+                        && !self.texture_failures.contains(
+                            &format!("socketable:{name}:{}", art_bytes_hash(bytes))))
                     .map(|(name, b)| (name.clone(), b.clone())).collect()
             };
             for (name, bytes) in downloaded {
-                match load_texture(ctx, &format!("socketable-{name}"), &bytes) {
+                match load_texture(ctx, &vaal_core::waystones::socketable_art_key("rune", &name), &bytes) {
                     Some(tex) => {
                         log(&format!("socketable icon texture loaded name={name}"));
+                        self.art_texture_hashes.insert(
+                            format!("socketable:{name}"), art_bytes_hash(&bytes));
                         insert_texture_bounded(&mut self.socketable_icons, name, tex);
                     }
                     None => {
                         log(&format!("socketable icon decode FAILED name={name} bytes={}", bytes.len()));
-                        remember_texture_failure(&mut self.texture_failures, format!("socketable:{name}"));
+                        remember_texture_failure(&mut self.texture_failures,
+                            format!("socketable:{name}:{}", art_bytes_hash(&bytes)));
                     }
                 }
             }
@@ -9924,14 +9991,21 @@ impl eframe::App for App {
             let downloaded: Vec<(String, Vec<u8>)> = {
                 let st = lock_state(&self.state);
                 st.unique_images.iter()
-                    .filter(|(name, _)| !self.unique_icons.contains_key(*name)
-                        && !self.texture_failures.contains(&format!("unique:{name}")))
+                    .filter(|(name, bytes)| self.art_texture_hashes
+                        .get(&format!("unique:{name}")) != Some(&art_bytes_hash(bytes))
+                        && !self.texture_failures.contains(
+                            &format!("unique:{name}:{}", art_bytes_hash(bytes))))
                     .map(|(name, b)| (name.clone(), b.clone())).collect()
             };
             for (name, bytes) in downloaded {
                 match load_texture(ctx, &format!("unique-{name}"), &bytes) {
-                    Some(tex) => { insert_texture_bounded(&mut self.unique_icons, name, tex); }
-                    None => { remember_texture_failure(&mut self.texture_failures, format!("unique:{name}")); }
+                    Some(tex) => {
+                        self.art_texture_hashes.insert(
+                            format!("unique:{name}"), art_bytes_hash(&bytes));
+                        insert_texture_bounded(&mut self.unique_icons, name, tex);
+                    }
+                    None => { remember_texture_failure(&mut self.texture_failures,
+                        format!("unique:{name}:{}", art_bytes_hash(&bytes))); }
                 }
             }
         }
@@ -9940,16 +10014,23 @@ impl eframe::App for App {
             let downloaded: Vec<(String, Vec<u8>)> = {
                 let st = lock_state(&self.state);
                 st.currency_images.iter()
-                    .filter(|(id, _)| !self.currency_icons.contains_key(*id)
-                        && !self.texture_failures.contains(&format!("currency:{id}")))
+                    .filter(|(id, bytes)| self.art_texture_hashes
+                        .get(&format!("currency:{id}")) != Some(&art_bytes_hash(bytes))
+                        && !self.texture_failures.contains(
+                            &format!("currency:{id}:{}", art_bytes_hash(bytes))))
                     .map(|(id, b)| (id.clone(), b.clone())).collect()
             };
             for (id, bytes) in downloaded {
-                match load_texture(ctx, &format!("currency-{id}"), &bytes) {
-                    Some(tex) => { insert_texture_bounded(&mut self.currency_icons, id, tex); }
+                match load_texture(ctx, &vaal_core::waystones::currency_art_key(&id), &bytes) {
+                    Some(tex) => {
+                        self.art_texture_hashes.insert(
+                            format!("currency:{id}"), art_bytes_hash(&bytes));
+                        insert_texture_bounded(&mut self.currency_icons, id, tex);
+                    }
                     None => {
                         log(&format!("currency icon decode FAILED id={id} bytes={}", bytes.len()));
-                        remember_texture_failure(&mut self.texture_failures, format!("currency:{id}"));
+                        remember_texture_failure(&mut self.texture_failures,
+                            format!("currency:{id}:{}", art_bytes_hash(&bytes)));
                     }
                 }
             }
@@ -9971,7 +10052,10 @@ impl eframe::App for App {
                 if !self.texture_failures.contains(&fail_key) {
                     match load_texture(ctx, "item-image", &bytes) {
                         Some(tex) => { self.item_tex = Some((bytes, tex)); }
-                        None => { remember_texture_failure(&mut self.texture_failures, fail_key); }
+                        None => {
+                            self.item_tex = None;
+                            remember_texture_failure(&mut self.texture_failures, fail_key);
+                        }
                     }
                 }
             }
@@ -9982,8 +10066,10 @@ impl eframe::App for App {
             let downloaded: Vec<(String, Vec<u8>)> = {
                 let st = lock_state(&self.state);
                 st.listing_images.iter()
-                    .filter(|(url, _)| !self.listing_icons.contains_key(*url)
-                        && !self.texture_failures.contains(&format!("listing:{url}")))
+                    .filter(|(url, bytes)| self.art_texture_hashes
+                        .get(&format!("listing:{url}")) != Some(&art_bytes_hash(bytes))
+                        && !self.texture_failures.contains(
+                            &format!("listing:{url}:{}", art_bytes_hash(bytes))))
                     .map(|(url, b)| (url.clone(), b.clone())).collect()
             };
             if downloaded.len() > 4 {
@@ -9991,8 +10077,13 @@ impl eframe::App for App {
             }
             for (url, bytes) in downloaded.into_iter().take(4) {
                 match load_texture(ctx, "listing-item", &bytes) {
-                    Some(tex) => { insert_texture_bounded(&mut self.listing_icons, url, tex); }
-                    None => { remember_texture_failure(&mut self.texture_failures, format!("listing:{url}")); }
+                    Some(tex) => {
+                        self.art_texture_hashes.insert(
+                            format!("listing:{url}"), art_bytes_hash(&bytes));
+                        insert_texture_bounded(&mut self.listing_icons, url, tex);
+                    }
+                    None => { remember_texture_failure(&mut self.texture_failures,
+                        format!("listing:{url}:{}", art_bytes_hash(&bytes))); }
                 }
             }
         }
@@ -12690,35 +12781,9 @@ fn main() -> eframe::Result {
     // longer trails the cursor; frame pacing in update() caps
     // input-less repaints on top of this.
     let options = eframe::NativeOptions { viewport, vsync: true, ..Default::default() };
-    // Warm item art from the bounded disk cache at startup, so
-    // the first Ctrl+D after launch paints the item image
-    // instantly instead of waiting on a page+image fetch
-    // (Obsidian Dagger blank box, Leonardo 2026-12-25).
-    {
-        let st = state.clone();
-        std::thread::spawn(move || {
-            let Some(dir) = icon_cache_path("warm").and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
-            let Ok(read) = std::fs::read_dir(&dir) else { return };
-            let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = read.flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
-                .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-                .collect();
-            files.sort_by(|a, b| b.0.cmp(&a.0));
-            files.truncate(12); // warm only recent art; disk cache stays the store, RAM stays lean
-            let mut warmed = 0usize;
-            for (_, path) in files {
-                let Some(stem) = path.file_stem().and_then(|x| x.to_str()).map(|x| x.to_string()) else { continue };
-                if stem.starts_with("currency-") { continue; }
-                if let Ok(bytes) = std::fs::read(&path) {
-                    if bytes.len() > 100 && bytes.len() <= MAX_CACHED_ICON_BYTES {
-                        insert_bounded(&mut lock_state(&st).item_icon_cache, stem, bytes);
-                        warmed += 1;
-                    }
-                }
-            }
-            log(&format!("item icon cache warmed entries={warmed}"));
-        });
-    }
+    // Old readable icon cache is not warmed: entries could
+    // carry another item art under a colliding stem. The v4
+    // hashed cache loads by structured identity on demand.
     // Currency icons at startup come from disk only. The
     // old serial download of 18 icons could sit in the
     // trade queue ahead of the first Ctrl+D search, and
@@ -12732,7 +12797,7 @@ fn main() -> eframe::Result {
             let mut loaded = 0usize;
             let mut missing = 0usize;
             for id in ["divine","exalted","chaos","regal","vaal","mirror","greater-regal-orb","perfect-regal-orb","greater-exalted-orb","perfect-exalted-orb","greater-chaos-orb","perfect-chaos-orb","annulment","transmute","augmentation","alchemy","chance","fracturing-orb"] {
-                match icon_cache_load(&format!("currency-{id}")) {
+                match icon_cache_load(&vaal_core::waystones::currency_art_key(id)) {
                     Some(bytes) => {
                         let mut state = lock_state(&st);
                         if !state.currency_images.contains_key(id) {
@@ -12744,10 +12809,10 @@ fn main() -> eframe::Result {
                 }
             }
             // Disk reads outside the state lock.
-            let divine = icon_cache_load("currency-divine")
+            let divine = icon_cache_load(&vaal_core::waystones::currency_art_key("divine"))
                 .or_else(|| embedded_currency_art("Divine Orb")
                     .map(|b| b.to_vec()));
-            let exalted = icon_cache_load("currency-exalted")
+            let exalted = icon_cache_load(&vaal_core::waystones::currency_art_key("exalted"))
                 .or_else(|| embedded_currency_art("Exalted Orb")
                     .map(|b| b.to_vec()));
             {
@@ -12780,7 +12845,7 @@ fn main() -> eframe::Result {
         compare_open_seq: 0,
         mouse_leave: MouseLeaveTracker::default(),
         dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: None, socket_editing: false, gem_level_input: String::new(), gem_quality_input: String::new(), gem_sockets_input: String::new(), gem_level_input_for: None, gem_level_editing: false, trade_hold: Default::default(),
-        listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(),
+        listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(), art_texture_hashes: Default::default(),
         login_rx: None, login_status: String::new(), login_paste: String::new() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
         install_fonts(&cc.egui_ctx);
@@ -12875,7 +12940,7 @@ mod embedded_icon_tests {
     }
     #[test] fn icon_download_singleflight_and_disk_cache() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let key = format!("concurrency-test-{}-{}",
+        let key = format!("art-v4|test|{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
@@ -12887,22 +12952,30 @@ mod embedded_icon_tests {
                 &key, false, move || {
                     downloads.fetch_add(1, Ordering::SeqCst);
                     std::thread::sleep(std::time::Duration::from_millis(40));
-                    Some(vec![7u8; 128])
+                    let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
+                    bytes.resize(128, 7);
+                    Some(bytes)
                 }))
         }).collect();
         for h in handles {
-            assert_eq!(h.join().unwrap(), Some(vec![7u8; 128]));
+            let mut expected = b"RIFF\0\0\0\0WEBP".to_vec();
+            expected.resize(128, 7);
+            assert_eq!(h.join().unwrap(), Some(expected));
         }
         assert_eq!(downloads.load(Ordering::SeqCst), 1,
             "eight callers, one download");
         // Disk cache: saved art loads without a new download.
         if let Some(path) = super::icon_cache_path(&key) {
-            super::icon_cache_save(&key, &vec![9u8; 128]);
+            let mut saved = b"RIFF\0\0\0\0WEBP".to_vec();
+            saved.resize(128, 9);
+            super::icon_cache_save(&key, &saved);
             let again = super::fetch_icon_singleflight(&key, || {
                 downloads.fetch_add(1, Ordering::SeqCst);
-                Some(vec![1u8; 128])
+                let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
+                bytes.resize(128, 1);
+                Some(bytes)
             });
-            assert_eq!(again, Some(vec![9u8; 128]));
+            assert_eq!(again, Some(saved));
             assert_eq!(downloads.load(Ordering::SeqCst), 1);
             let _ = std::fs::remove_file(path);
         }
@@ -14033,7 +14106,7 @@ mod embedded_icon_tests {
         // Lucide chevrons-up green / chevrons-down red.
         let src = include_str!("main.rs");
         assert!(src.contains("Which unique is this?"));
-        assert!(src.contains("unique_icons.get(&candidate.name)"));
+        assert!(src.contains("unique_art_key(&candidate.name, &candidate.base)"));
         assert!(src.contains("\"chevrons-up\""));
         assert!(src.contains("\"chevrons-down\""));
         assert!(src.contains("Last 7 days"));

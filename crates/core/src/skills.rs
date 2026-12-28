@@ -366,7 +366,7 @@ pub fn cache_dir() -> PathBuf {
         .unwrap_or_else(|_| std::env::var("HOME")
             .map(|h| PathBuf::from(h).join(".config"))
             .unwrap_or_else(|_| PathBuf::from(".")));
-    base.join("VaalValue").join("skill-icons")
+    base.join("VaalValue").join("skill-icons-v2")
 }
 
 fn cache_file(name: &str) -> PathBuf {
@@ -405,14 +405,14 @@ fn prune_cache() {
 /// cache entry must never poison the Grants Skill icon forever:
 /// texture decode would fail once and the icon stayed missing.
 pub fn is_image_bytes(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0x89, b'P', b'N', b'G'])
-        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
-        || (bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+    crate::trade::is_art_image_bytes(bytes)
 }
 
 fn download_image(url: &str) -> Option<Vec<u8>> {
+    if !crate::trade::art_url_allowed(url) { return None; }
     let resp = crate::trade::http_client().get(url).send().ok()?;
-    if !resp.status().is_success() { return None; }
+    if !crate::trade::art_url_allowed(resp.url().as_str())
+        || !resp.status().is_success() { return None; }
     let bytes = crate::trade::read_response_limited(
         resp, MAX_ICON_BYTES).ok()?;
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES || !is_image_bytes(&bytes) {
@@ -613,8 +613,12 @@ mod tests {
     #[test] fn purity_of_ice_maps_and_image_magic_validates() {
         assert_eq!(known_icon_url("Purity of Ice").as_deref(),
             Some("https://metabot.gg/web/path-of-exile-2/2dart/skillicons/purityofcoldweaponskill.webp"));
-        assert!(is_image_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 "));
-        assert!(is_image_bytes(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A]));
+        let mut webp = b"RIFF\x00\x00\x00\x00WEBPVP8 ".to_vec();
+        webp.resize(128, 0);
+        assert!(is_image_bytes(&webp));
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.resize(128, 0);
+        assert!(is_image_bytes(&png));
         assert!(!is_image_bytes(b"<html>not an image</html>"));
         assert!(!is_image_bytes(b""));
     }
