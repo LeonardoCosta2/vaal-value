@@ -107,7 +107,7 @@ const SETTINGS_CONTROL_H: f32 = 56.0;
 fn settings_wide(width: f32, height: f32) -> bool {
     width >= 1100.0 && height >= 680.0
 }
-/// Approved Settings geometry: 1280x720 uses a fixed 300
+/// Approved Settings geometry: 1280x920 uses a fixed 300
 /// sidebar and fills the main column without scrolling.
 /// Smaller windows keep the compact 262 sidebar, main scrolls
 /// by itself, and sidebar bottom controls stay anchored.
@@ -123,10 +123,42 @@ fn settings_geometry(width: f32, height: f32) -> (f32, f32, f32, f32) {
     let nav_h = (bottom_top - nav_top).max(0.0);
     (sidebar_w, main_w, nav_h, bottom_top)
 }
+/// Exact Hotkeys row geometry. The label column is reserved
+/// before painting, so label length can never move a field.
+fn hotkey_row_rects(origin: egui::Pos2, label_w: f32,
+                    field_w: f32) -> (egui::Rect, egui::Rect) {
+    let label = egui::Rect::from_min_size(origin,
+        egui::vec2(label_w, SETTINGS_CONTROL_H));
+    let field = egui::Rect::from_min_size(
+        egui::pos2(origin.x + label_w + 18.0, origin.y),
+        egui::vec2(field_w, SETTINGS_CONTROL_H));
+    (label, field)
+}
+/// Exact self-test row geometry: status owns the right
+/// column and the binding text truncates before it.
+fn hotkey_status_rects(origin: egui::Pos2, width: f32)
+    -> (egui::Rect, egui::Rect) {
+    let status_w = 58.0_f32.min(width.max(0.0));
+    let text_w = (width - status_w - 12.0).max(0.0);
+    (egui::Rect::from_min_size(origin, egui::vec2(text_w, 24.0)),
+     egui::Rect::from_min_size(
+        egui::pos2(origin.x + width - status_w, origin.y),
+        egui::vec2(status_w, 24.0)))
+}
+fn hotkey_action_label(action: &hotkeys::Action) -> String {
+    match action {
+        hotkeys::Action::PriceCheck => "Price check".into(),
+        hotkeys::Action::PinToggle => "Pin window".into(),
+        hotkeys::Action::Wiki => "Wiki".into(),
+        hotkeys::Action::Expedition => "Expedition pillar".into(),
+        hotkeys::Action::Menu => "Menu".into(),
+        hotkeys::Action::ChatCommand(text) => format!("Chat {text}"),
+    }
+}
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x3f, 0x28); // moldura mockup
 const OVERLAY_SIZE: [f32; 2] = [500.0, 1100.0]; // slightly wider, long mods fit one line (Leonardo 2026-12-26)
-const SETTINGS_SIZE: [f32; 2] = [1280.0, 720.0];
+const SETTINGS_SIZE: [f32; 2] = [1280.0, 920.0];
 // Wide enough that the ready line never wraps/clips
 // (Leonardo: toast text looked broken at 304).
 const TOAST_SIZE: [f32; 2] = [344.0, 72.0];
@@ -6406,15 +6438,24 @@ impl App {
             let bindings = hotkeys::all_bindings(&self.settings);
             let count = bindings.len();
             for (i, (binding, action)) in bindings.into_iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.label(txt(&format!("{} {:?}", binding.label(), action), 15.0, SETTINGS_TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (mark, color) = if status.hook_active { ("READY", SETTINGS_SUCCESS) }
-                            else { ("DEAD", egui::Color32::from_rgb(240, 120, 110)) };
-                        ui.label(txt(mark, 12.0, color));
-                    });
-                });
+                let width = ui.available_width();
+                let (row, _) = ui.allocate_exact_size(
+                    egui::vec2(width, 24.0), egui::Sense::hover());
+                let (text_rect, status_rect) =
+                    hotkey_status_rects(row.min, width);
+                let text = format!("{} {}", binding.label(),
+                    hotkey_action_label(&action));
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new().max_rect(text_rect));
+                truncated_label(&mut child, text_rect.width(),
+                    text_rect.height(), &text, inter(15.0), SETTINGS_TEXT);
+                let (mark, color) = if status.hook_active { ("READY", SETTINGS_SUCCESS) }
+                    else { ("DEAD", egui::Color32::from_rgb(240, 120, 110)) };
+                let galley = ui.painter().layout_no_wrap(
+                    mark.into(), inter(12.0), color);
+                paint_galley_centered_y(ui,
+                    status_rect.max.x - galley.size().x,
+                    status_rect.center().y, galley, color);
                 if i + 1 < count {
                     ui.add_space(11.0);
                     let w = ui.available_width();
@@ -6451,7 +6492,7 @@ impl App {
     }
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         // Approved Settings design (Leonardo 2026-12-28):
-        // 1280x720, sidebar 300, controls 56, no page scroll.
+        // 1280x920, sidebar 300, controls 56, no page scroll.
         // Smaller windows use the compact sidebar and main
         // scrolls alone. Palette and Lucide icons preserved.
         // Logic, persistence, auth, hotkeys and tray unchanged.
@@ -6462,6 +6503,7 @@ impl App {
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, SETTINGS_BG);
         let wide = settings_wide(full.width(), full.height());
+        let tall = wide && full.height() >= 880.0;
         let (sidebar_w, main_w, nav_h, bottom_top) =
             settings_geometry(full.width(), full.height());
         let side_pad = if wide { 24.0 } else { 20.0 };
@@ -6627,7 +6669,7 @@ impl App {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(28.0, 0.0);
                             let col_w = (ui.available_width() - 28.0) / 2.0;
-                            ui.allocate_ui_with_layout(egui::vec2(col_w, 190.0),
+                            ui.allocate_ui_with_layout(egui::vec2(col_w, if tall { 250.0 } else { 190.0 }),
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 ui.set_width(col_w);
@@ -6639,7 +6681,7 @@ impl App {
                                 ui.add_space(12.0);
                                 settings_note(ui, "Searches use this league. The list refreshes from official trade data.", 15.0);
                             });
-                            ui.allocate_ui_with_layout(egui::vec2(col_w, 190.0),
+                            ui.allocate_ui_with_layout(egui::vec2(col_w, if tall { 250.0 } else { 190.0 }),
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 ui.set_width(col_w);
@@ -6707,14 +6749,14 @@ impl App {
                         ui.add_space(14.0);
                         settings_note(ui, &self.login_status.clone(), 14.0);
                     }
-                    ui.add_space(if wide { 34.0 } else { 32.0 });
+                    ui.add_space(if tall { 58.0 } else if wide { 34.0 } else { 32.0 });
                     if welcome {
                         if primary_button(ui, "Start using Vaal Value").clicked() {
                             finish_welcome = true;
                         }
                     } else {
                         changed |= settings_check(ui, &mut self.settings.close_on_game_focus, "Close overlay when game gains focus");
-                        ui.add_space(22.0);
+                        ui.add_space(if tall { 34.0 } else { 22.0 });
                         let mut start = self.settings.start_with_windows;
                         if settings_check(ui, &mut start, "Start with Windows") {
                             match set_autostart(start) {
@@ -6731,9 +6773,9 @@ impl App {
                     if !wide { settings_rule(ui); }
                 }
                 "Price check" => {
-                    ui.add_space(42.0);
+                    ui.add_space(if tall { 72.0 } else { 42.0 });
                     changed |= settings_check(ui, &mut self.settings.instant_buyout_only, "Instant buyout listings only for the estimate");
-                    ui.add_space(38.0);
+                    ui.add_space(if tall { 58.0 } else { 38.0 });
                     settings_panel(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.label(txt("EXACT FILTERS", 17.0, SETTINGS_TEXT));
@@ -6741,12 +6783,12 @@ impl App {
                         settings_note(ui, "Exact resistances by type, never only the total. Unknown modifiers stay visible as New. Prices are always fresh, with no cached listing shown as current.", 16.0);
                     });
                     if wide {
-                        ui.add_space(24.0);
+                        ui.add_space(if tall { 40.0 } else { 24.0 });
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(20.0, 0.0);
                             let card_w = (ui.available_width() - 40.0) / 3.0;
                             for (label, value) in [("Search", "Live"), ("Status", "Instant buyout"), ("Matched cap", "10000+")] {
-                                ui.allocate_ui_with_layout(egui::vec2(card_w, 96.0),
+                                ui.allocate_ui_with_layout(egui::vec2(card_w, if tall { 132.0 } else { 96.0 }),
                                     egui::Layout::top_down(egui::Align::Min), |ui| {
                                     egui::Frame::none().fill(SETTINGS_SURFACE)
                                         .stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
@@ -6764,27 +6806,35 @@ impl App {
                     } else { settings_rule(ui); }
                 }
                 "Hotkeys" => {
-                    ui.add_space(36.0);
+                    ui.add_space(if tall { 54.0 } else { 36.0 });
                     let fields = |app: &mut Self, ui: &mut egui::Ui, changed: &mut bool| {
                         for (label, value) in [("Price check", &mut app.settings.hotkey_price_check),
                                                ("Pin window", &mut app.settings.hotkey_pin),
                                                ("Wiki", &mut app.settings.hotkey_wiki),
                                                ("Expedition pillar", &mut app.settings.hotkey_expedition),
                                                ("Menu", &mut app.settings.hotkey_menu)] {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(18.0, 0.0);
-                                // Fixed label column: every field
-                                // shares one x, width and baseline.
-                                let field_w = if wide { 220.0 } else { 190.0 };
-                                let label_w = 260.0f32.min(
-                                    (ui.available_width() - field_w - 18.0).max(140.0));
-                                ui.allocate_ui_with_layout(egui::vec2(label_w, SETTINGS_CONTROL_H),
-                                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.label(txt(label, 17.0, SETTINGS_TEXT));
-                                });
-                                *changed |= settings_text_edit(ui, value, field_w, "", true, false).changed();
-                            });
-                            ui.add_space(18.0);
+                            // Reserve the whole row first.
+                            // allocate_ui_with_layout shrank the
+                            // label column to its text, moving
+                            // every field x in Leonardo's photo.
+                            let field_w = if wide { 220.0 } else { 190.0 };
+                            let label_w = 260.0f32.min(
+                                (ui.available_width() - field_w - 18.0).max(140.0));
+                            let (row, _) = ui.allocate_exact_size(
+                                egui::vec2(label_w + 18.0 + field_w,
+                                    SETTINGS_CONTROL_H), egui::Sense::hover());
+                            let (label_rect, field_rect) =
+                                hotkey_row_rects(row.min, label_w, field_w);
+                            let galley = ui.painter().layout_no_wrap(
+                                label.into(), inter(17.0), SETTINGS_TEXT);
+                            paint_galley_centered_y(ui, label_rect.min.x,
+                                label_rect.center().y, galley, SETTINGS_TEXT);
+                            let mut child = ui.new_child(
+                                egui::UiBuilder::new().max_rect(field_rect));
+                            child.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                            *changed |= settings_text_edit(&mut child,
+                                value, field_w, "", true, false).changed();
+                            ui.add_space(if tall { 30.0 } else { 18.0 });
                         }
                         settings_note(ui, "Defaults match Exiled Exchange 2, plus Alt+E Expedition pillar scan. Restart applies changed hotkeys. Hotkeys only act inside Path of Exile 2.", 14.0);
                     };
@@ -6793,13 +6843,13 @@ impl App {
                             ui.spacing_mut().item_spacing = egui::vec2(44.0, 0.0);
                             let left_w = 520.0;
                             let right_w = (ui.available_width() - left_w - 44.0).max(280.0);
-                            ui.allocate_ui_with_layout(egui::vec2(left_w, 470.0),
+                            ui.allocate_ui_with_layout(egui::vec2(left_w, if tall { 660.0 } else { 470.0 }),
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 ui.set_width(left_w);
                                 fields(self, ui, &mut changed);
                             });
-                            ui.allocate_ui_with_layout(egui::vec2(right_w, 470.0),
+                            ui.allocate_ui_with_layout(egui::vec2(right_w, if tall { 660.0 } else { 470.0 }),
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 ui.set_width(right_w);
@@ -6814,7 +6864,7 @@ impl App {
                     }
                 }
                 "Market" => {
-                    ui.add_space(if wide { 42.0 } else { 38.0 });
+                    ui.add_space(if tall { 64.0 } else if wide { 42.0 } else { 38.0 });
                     settings_panel(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.horizontal(|ui| {
@@ -6909,7 +6959,7 @@ impl App {
                             &self.settings.league.clone(), &leagues) {
                         self.settings.league = picked; changed = true;
                     }
-                    ui.add_space(20.0);
+                    ui.add_space(if tall { 34.0 } else { 20.0 });
                     if settings_button(ui, "Refresh league list", Some("refresh"), None, false, false).clicked() {
                         let state = self.state.clone();
                         let cached = self.settings.leagues_cache.clone();
@@ -6918,14 +6968,14 @@ impl App {
                             lock_state(&state).leagues = Arc::new(leagues);
                         });
                     }
-                    ui.add_space(22.0);
+                    ui.add_space(if tall { 36.0 } else { 22.0 });
                     settings_note(ui, "New leagues appear here by themselves from the official trade data. Divine rate caches about 31 minutes.", 14.0);
                     if !wide { settings_rule(ui); }
                 }
                 "Chat commands" => {
-                    ui.add_space(if wide { 26.0 } else { 34.0 });
+                    ui.add_space(if tall { 54.0 } else if wide { 26.0 } else { 34.0 });
                     settings_note(ui, "Key sends the chat text in game. Nothing sends without your key press. Restart applies new keys.", if wide { 16.0 } else { 14.0 });
-                    ui.add_space(if wide { 30.0 } else { 34.0 });
+                    ui.add_space(if tall { 48.0 } else if wide { 30.0 } else { 34.0 });
                     let mut remove: Option<usize> = None;
                     for (i, (key, text)) in self.settings.chat_commands.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
@@ -6952,11 +7002,11 @@ impl App {
                     settings_label(ui, "GitHub repo");
                     let repo_w = ui.available_width();
                     changed |= settings_text_edit(ui, &mut self.settings.github_repo, repo_w, "", false, false).changed();
-                    ui.add_space(if wide { 34.0 } else { 32.0 });
+                    ui.add_space(if tall { 52.0 } else if wide { 34.0 } else { 32.0 });
                     changed |= settings_check(ui, &mut self.settings.check_updates_on_open, "Check for updates on open");
-                    ui.add_space(24.0);
+                    ui.add_space(if tall { 40.0 } else { 24.0 });
                     settings_note(ui, "When a new version is on GitHub, Update now downloads it, installs it in place and restarts Vaal Value by itself. Your league, hotkeys and login stay saved.", 14.0);
-                    ui.add_space(22.0);
+                    ui.add_space(if tall { 38.0 } else { 22.0 });
                     settings_panel(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         settings_note(ui, &format!("Installed version: v{VERSION}"), 14.0);
@@ -7035,7 +7085,7 @@ impl App {
                     });
                 }
                 _ => {
-                    ui.add_space(if wide { 70.0 } else { 38.0 });
+                    ui.add_space(if tall { 170.0 } else if wide { 70.0 } else { 38.0 });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(if wide { 42.0 } else { 24.0 }, 0.0);
                         if let Some(tex) = &self.icon { image_fit(ui, if wide { 120.0 } else { 92.0 }, tex); }
@@ -13117,15 +13167,36 @@ mod embedded_icon_tests {
     }
 
     #[test] fn settings_approved_layout_all_pages_heights() {
-        // Approved 2026-12-28: exact 1280x720, sidebar 300,
+        // Approved 2026-12-28: exact 1280x920, sidebar 300,
         // main 980, controls 56, no page scroll. Smaller
         // windows keep compact sidebar and main scrolls alone.
-        assert_eq!(super::SETTINGS_SIZE, [1280.0, 720.0]);
+        assert_eq!(super::SETTINGS_SIZE, [1280.0, 920.0]);
         assert_eq!(super::SETTINGS_CONTROL_H, 56.0);
-        assert!(super::settings_wide(1280.0, 720.0));
+        assert!(super::settings_wide(1280.0, 920.0));
         assert!(!super::settings_wide(1280.0, 640.0));
-        assert_eq!(super::settings_geometry(1280.0, 720.0),
-            (300.0, 980.0, 432.0, 556.0));
+        assert_eq!(super::settings_geometry(1280.0, 920.0),
+            (300.0, 980.0, 632.0, 756.0));
+        // Pixel geometry: every Hotkeys field shares x,
+        // width and center baseline regardless of label.
+        let origin = egui::pos2(348.0, 220.0);
+        let mut field_x = None;
+        for row in 0..5 {
+            let y = origin.y + row as f32 * 86.0;
+            let (label, field) = super::hotkey_row_rects(
+                egui::pos2(origin.x, y), 260.0, 220.0);
+            assert_eq!(label.width(), 260.0);
+            assert_eq!(field.width(), 220.0);
+            assert_eq!(label.center().y, field.center().y);
+            assert_eq!(*field_x.get_or_insert(field.min.x), field.min.x);
+        }
+        // Self test text and READY columns never overlap.
+        let (text, status) = super::hotkey_status_rects(
+            egui::pos2(900.0, 300.0), 268.0);
+        assert!(text.max.x < status.min.x);
+        assert_eq!(status.max.x, 1168.0);
+        assert_eq!(super::hotkey_action_label(
+            &super::Action::ChatCommand("/hideout".into())),
+            "Chat /hideout");
         assert_eq!(super::settings_geometry(860.0, 640.0),
             (262.0, 598.0, 396.0, 496.0));
         assert_eq!(super::settings_geometry(860.0, 520.0),
