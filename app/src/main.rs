@@ -1857,16 +1857,32 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
                       mut item: Item, generation: u64) -> bool {
     if !uniques::needs_unique_choice(&item) { return false; }
     {
+        // While candidates load, show the real base, never
+        // the three-line Exceptional clipboard name.
+        let mut shown = item.clone();
+        shown.name = uniques::canonical_unique_base(&item.base).to_string();
         let mut s = lock_state(&state);
-        s.item = Some(Arc::new(item.clone()));
+        s.item = Some(Arc::new(shown));
         s.checking = true;
-        s.status = format!("Which unique is this {}?", item.base);
+        s.status = format!("Which unique is this {}?",
+            uniques::canonical_unique_base(&item.base));
     }
     let candidates = uniques::fetch_unique_candidates(&settings.league, &item);
     if !is_current(&state, generation) { return true; }
     if candidates.len() == 1 {
         let candidate = candidates[0].clone();
         item.name = candidate.name.clone();
+        {
+            // Name resolves before art download finishes, so
+            // the header never sits on the Exceptional base.
+            let mut s = lock_state(&state);
+            if s.generation == generation {
+                s.item = Some(Arc::new(item.clone()));
+                s.unique_trend = candidate.trend.clone();
+            }
+            drop(s);
+            wake_ui();
+        }
         // Candidate official art seeds the overlay. Falling
         // through to base art painted a generic club for
         // Serle's Grit (Leonardo 2026-12-28).
@@ -1904,7 +1920,8 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
         let mut s = lock_state(&state);
         s.unique_candidates = Arc::new(candidates.clone());
         s.checking = false;
-        s.status = format!("Unidentified {}: pick the art you see in game.", item.base);
+        s.status = format!("Unidentified {}: pick the art you see in game.",
+            uniques::canonical_unique_base(&item.base));
     }
     // Official art per candidate, disk cache first so repeat
     // choosers paint instantly. Capped at four downloads and
@@ -4712,8 +4729,16 @@ impl App {
                 None => "Wombgift".into(),
             }
         } else { match item.item_level {
-            Some(il) => format!("{} · Item Level {}", item.base, il),
-            None => item.base.clone(),
+            // Unique subtitle is the real base. Exceptional
+            // is quality identity in the chip and query, not
+            // a second long name wrapping under Serle's Grit.
+            Some(il) => format!("{} · Item Level {}",
+                if item.rarity == "Unique" {
+                    uniques::canonical_unique_base(&item.base)
+                } else { &item.base }, il),
+            None => if item.rarity == "Unique" {
+                uniques::canonical_unique_base(&item.base).to_string()
+            } else { item.base.clone() },
         } };
         let header_cat = {
             let cat = trade::category_label(&item.item_class);
@@ -7618,9 +7643,12 @@ fn draw_rune_circle(ui: &mut egui::Ui, center: egui::Pos2,
     ui.painter().circle_filled(center, diameter / 2.0,
         egui::Color32::from_rgb(0x11,0x18,0x27));
     ui.painter().circle_stroke(center, diameter / 2.0,
-        egui::Stroke::new(1.25_f32,
+        egui::Stroke::new(1.5_f32,
             if *enabled { egui::Color32::from_rgb(0xe8,0xc1,0x5a) }
-            else { egui::Color32::from_rgb(0x48,0x4c,0x58) }));
+            // Empty socket ring stays clearly countable over
+            // official art. The old dim ring made Leonardo
+            // read 3 sockets as missing in the preview.
+            else { egui::Color32::from_rgb(0x9a,0xa7,0xba) }));
     if let Some(tex) = tex {
         let inner = (diameter - 3.0).max(8.0);
         draw_image_fit(ui, egui::Rect::from_center_size(center,

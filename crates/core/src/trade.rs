@@ -4967,6 +4967,11 @@ mod fetch_fixture_tests {
         assert_eq!(listing.sockets, 3);
         assert!(listing.socketed.is_empty());
         assert!(listing.grants.iter().any(|g| g.contains("Runic Tempering")));
+        // Clipboard variant with no Sockets line: Has 3
+        // Sockets alone still gives the overlay 3 circles.
+        let mut no_line = parse_item("Item Class: One Hand Maces\nRarity: Unique\nExceptional Kalguuran Forgehammer\n--------\nPhysical Damage: 33-55\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.45\n--------\nItem Level: 81\n--------\nGrants Skill: Level 18 Runic Tempering\n--------\n{ Implicit Modifier }\nHas 3 Sockets (implicit)\n--------\nUnidentified");
+        crate::parser::apply_entry_filter_defaults(&mut no_line);
+        assert_eq!(no_line.sockets, 3);
     }
     #[test] fn item_icon_fallback_parse() {
         let v=json!({"result":[{"entries":[

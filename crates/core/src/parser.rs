@@ -2191,6 +2191,20 @@ pub fn is_socket_count_mod(name: &str) -> bool {
 }
 
 pub fn apply_entry_filter_defaults(item: &mut Item) {
+    // Unidentified gear can carry socket identity only as
+    // the Has N Sockets implicit, with no Sockets line for
+    // the parser to count. Derive the physical count here
+    // so query, header chip and the circles inside the art
+    // all agree on 3 for Serle's Grit.
+    if let Some(n) = item.modifiers.iter()
+        .filter(|m| is_socket_count_mod(&m.name))
+        .filter_map(|m| m.name.trim().trim_end_matches(" (implicit)")
+            .strip_prefix("Has ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|n| n.parse::<u32>().ok()))
+        .max() {
+        item.sockets = item.sockets.max(n);
+    }
     if item.is_gem() {
         // Four-engine protection: level counts from 19 up
         // (3 on Empower, Enlighten, Enhance), quality from

@@ -203,17 +203,7 @@ fn fetch_json(url: &str) -> Option<Value> {
 /// Official unique-by-base index, cached 24h in memory only.
 /// The full index is reduced to base -> candidates on parse, so
 /// the retained map stays small.
-fn official_candidates(base: &str) -> Vec<UniqueCandidate> {
-    {
-        let cache = OFFICIAL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, map)) = &*cache {
-            if at.elapsed() < Duration::from_secs(24 * 3600) {
-                return map.get(base).cloned().unwrap_or_default();
-            }
-        }
-    }
-    let Some(v) = fetch_json("https://www.pathofexile.com/api/trade2/data/items")
-    else { return Vec::new() };
+fn official_candidate_map(v: &Value) -> CandidateCache {
     // Reduce every base at once: one fetch serves all choosers.
     let mut map: CandidateCache = HashMap::new();
     for group in v["result"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
@@ -229,9 +219,34 @@ fn official_candidates(base: &str) -> Vec<UniqueCandidate> {
         }
     }
     for list in map.values_mut() { list.sort_by(|a, b| a.name.cmp(&b.name)); }
+    map
+}
+
+fn candidates_for_base(map: &CandidateCache, base: &str)
+    -> Vec<UniqueCandidate> {
+    // Production lookup, not only the parse helper: the
+    // clipboard base can carry Exceptional or Superior while
+    // every official index key is the real base. Looking up
+    // the raw clipboard base made Serle's Grit return zero
+    // candidates on v0.4.163, so name and art never resolved.
+    map.get(canonical_unique_base(base)).cloned().unwrap_or_default()
+}
+
+fn official_candidates(base: &str) -> Vec<UniqueCandidate> {
+    {
+        let cache = OFFICIAL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, map)) = &*cache {
+            if at.elapsed() < Duration::from_secs(24 * 3600) {
+                return candidates_for_base(map, base);
+            }
+        }
+    }
+    let Some(v) = fetch_json("https://www.pathofexile.com/api/trade2/data/items")
+    else { return Vec::new() };
+    let map = official_candidate_map(&v);
     crate::log::log(&format!("official unique index bases={} uniques={}",
         map.len(), map.values().map(|l| l.len()).sum::<usize>()));
-    let out = map.get(base).cloned().unwrap_or_default();
+    let out = candidates_for_base(&map, base);
     *OFFICIAL_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
         Some((Instant::now(), map));
     out
@@ -359,6 +374,14 @@ mod tests {
             assert_eq!(c.len(), 1, "{base}");
             assert_eq!(c[0].name, "Serle's Grit");
             assert_eq!(c[0].base, "Kalguuran Forgehammer");
+            // Same production cache lookup official_candidates
+            // uses after fetching data/items. v0.4.163 parsed
+            // canonical here but looked up the raw Exceptional
+            // base in the cache, returning zero live.
+            let map = official_candidate_map(&official());
+            let cached = candidates_for_base(&map, base);
+            assert_eq!(cached.len(), 1, "cache lookup {base}");
+            assert_eq!(cached[0].name, "Serle's Grit");
         }
     }
 
