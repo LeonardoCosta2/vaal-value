@@ -283,15 +283,29 @@ pub fn action_bit(action: &Action) -> u32 {
 }
 
 /// Whether a keydown may fire its matched action. A fresh press
-/// always may. An auto repeat may only when the modifier combo
-/// changed into an action that has not fired yet during this
-/// same physical key hold: holding Ctrl+D and then adding Alt
-/// turns the D repeat into Ctrl+Alt+D and must pin, while plain
-/// repeats of the same combo, or dropping Alt back to Ctrl+D,
-/// must never fire twice. The fired mask clears on key release,
-/// so a real re-press fires again.
+/// always may. An auto repeat may only when this same physical
+/// key hold already fired another action and the modifier combo
+/// changed into an action that has not fired yet: holding
+/// Ctrl+D and then adding Alt turns the D repeat into
+/// Ctrl+Alt+D and must pin. A movement key already held before
+/// the modifier arrived fired nothing, so its repeat must never
+/// become a hotkey: W held for movement plus Alt for loot is
+/// not Alt+W wiki, and E held plus Alt is not Expedition.
+/// Plain repeats and dropping back to an earlier combo also
+/// never fire twice. The fired mask clears on key release, so
+/// a real re-press fires again.
 pub fn repeat_may_fire(repeat: bool, fired_mask: u32, action: &Action) -> bool {
-    !repeat || fired_mask & action_bit(action) == 0
+    !repeat || (fired_mask != 0 && fired_mask & action_bit(action) == 0)
+}
+
+/// Alt+W is the wiki page for the item in the open overlay,
+/// never a global browser shortcut. W is movement and Alt is
+/// loot highlight, so Alt+W during normal play must pass to
+/// the game instead of opening a generic wiki page when no
+/// item overlay is open. Leonardo 2026-12-28 log: left Alt
+/// down, W matched Wiki with no item, generic page opened.
+pub fn wiki_may_open(overlay_open: bool) -> bool {
+    overlay_open
 }
 
 /// Live hotkey diagnostics shown in Settings so a failure can be
@@ -652,6 +666,18 @@ mod tests {
         assert!(!repeat_may_fire(true, fired, &Action::PinToggle));
         assert!(!repeat_may_fire(true, fired, &Action::PriceCheck));
         assert!(repeat_may_fire(false, fired, &Action::PriceCheck));
+        // Movement key held before the modifier: nothing fired
+        // in this hold, so the repeat is never a hotkey. W plus
+        // Alt loot is not wiki, E plus Alt is not Expedition,
+        // D plus Ctrl is not price check, Space plus Shift is
+        // not menu.
+        for action in [Action::Wiki, Action::Expedition,
+                       Action::PriceCheck, Action::Menu] {
+            assert!(!repeat_may_fire(true, 0, &action));
+            assert!(repeat_may_fire(false, 0, &action));
+        }
+        assert!(!wiki_may_open(false));
+        assert!(wiki_may_open(true));
         assert_eq!(hotkey_key_slot(0x44), Some(3)); // D
         assert_eq!(hotkey_key_slot(0x20), Some(26)); // Space
         assert_eq!(hotkey_key_slot(0x74), Some(31)); // F5

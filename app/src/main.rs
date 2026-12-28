@@ -10282,10 +10282,11 @@ impl eframe::App for App {
                     self.show_overlay(ctx);
                 }
                 AppEvent::Action(Action::Wiki) => {
-                    let name = lock_state(&self.state).item.as_ref()
-                        .map(|i| if i.name.is_empty() { i.base.clone() } else { i.name.clone() })
-                        .unwrap_or_else(|| "Path of Exile 2".into());
-                    open_url(&hotkeys::wiki_url(&name));
+                    match lock_state(&self.state).item.as_ref()
+                        .map(|i| if i.name.is_empty() { i.base.clone() } else { i.name.clone() }) {
+                        Some(name) => open_url(&hotkeys::wiki_url(&name)),
+                        None => log("wiki ignored: no current item"),
+                    }
                 }
                 AppEvent::Action(Action::Menu) => {
                     SETTINGS_WAKE_ACK.fetch_add(1,
@@ -11757,10 +11758,14 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
             win32_wake_for_settings("menu");
         }
         Action::Wiki => {
-            let name = lock_state(state).item.as_ref()
-                .map(|i| if i.name.is_empty() { i.base.clone() } else { i.name.clone() })
-                .unwrap_or_else(|| "Path of Exile 2".into());
-            open_url(&hotkeys::wiki_url(&name));
+            // Wiki is for the current item only. No item means
+            // no page: Alt+W movement plus loot highlight must
+            // never open the generic wiki.
+            match lock_state(state).item.as_ref()
+                .map(|i| if i.name.is_empty() { i.base.clone() } else { i.name.clone() }) {
+                Some(name) => open_url(&hotkeys::wiki_url(&name)),
+                None => log("wiki ignored: no current item"),
+            }
         }
         Action::ChatCommand(text) => {
             spawn_chat_command(text.clone());
@@ -12292,23 +12297,6 @@ unsafe extern "system" fn keyboard_hook_proc(
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     };
-    // Held key repeats swallow, except a combo change into an
-    // action not fired yet in this hold: Ctrl+D held, Alt added,
-    // the D repeat is Ctrl+Alt+D and must pin. Dropping Alt
-    // back to Ctrl+D never price checks twice in one hold.
-    let fired_slot = hotkeys::hotkey_key_slot(vk);
-    let fired_mask = fired_slot
-        .map(|slot| HOOK_FIRED[slot]
-            .load(std::sync::atomic::Ordering::SeqCst))
-        .unwrap_or(0);
-    if !hotkeys::repeat_may_fire(repeat, fired_mask, &action) {
-        return 1;
-    }
-    if let Some(slot) = fired_slot {
-        HOOK_FIRED[slot].fetch_or(hotkeys::action_bit(&action),
-            std::sync::atomic::Ordering::SeqCst);
-    }
-    let (process, title, pid) = foreground_snapshot();
     // Overlay open on screen (not Settings): clicking its
     // controls made us the foreground app, and Ctrl+D over
     // another item must still switch items without closing
@@ -12324,6 +12312,41 @@ unsafe extern "system" fn keyboard_hook_proc(
             && !hwnd.is_null() && IsWindowVisible(hwnd) != 0
             && win32_window_on_screen(hwnd)
     };
+    // Alt+W wiki belongs to the item in the open overlay.
+    // W is movement and Alt is loot highlight: with no item
+    // overlay open, Alt+W is gameplay and passes to PoE2.
+    // Leonardo 2026-12-28 log, v0.4.169: left Alt down at
+    // 13:03:07, W matched Wiki, no current item, generic
+    // wiki page opened twice. No phantom modifier: mask was
+    // exactly left Alt and Alt released cleanly after.
+    if matches!(action, Action::Wiki)
+        && !hotkeys::wiki_may_open(overlay_open) {
+        if !repeat {
+            log(&format!(
+                "hotkey wiki ignored no item overlay open ctrl={ctrl} alt={alt} shift={shift} key={key} modifier_mask={modifier_mask:#x}"));
+        }
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    // Held key repeats swallow, except a combo change into an
+    // action not fired yet in a hold that already fired one:
+    // Ctrl+D held, Alt added, the D repeat is Ctrl+Alt+D and
+    // must pin. A movement key held before its modifier
+    // arrived fired nothing and never becomes a hotkey on
+    // repeat. Dropping Alt back to Ctrl+D never price checks
+    // twice in one hold.
+    let fired_slot = hotkeys::hotkey_key_slot(vk);
+    let fired_mask = fired_slot
+        .map(|slot| HOOK_FIRED[slot]
+            .load(std::sync::atomic::Ordering::SeqCst))
+        .unwrap_or(0);
+    if !hotkeys::repeat_may_fire(repeat, fired_mask, &action) {
+        return 1;
+    }
+    if let Some(slot) = fired_slot {
+        HOOK_FIRED[slot].fetch_or(hotkeys::action_bit(&action),
+            std::sync::atomic::Ordering::SeqCst);
+    }
+    let (process, title, pid) = foreground_snapshot();
     let allowed = hotkeys::is_allowed_foreground_overlay(
         &action, process.as_deref(), title.as_deref(), pid,
         std::process::id(), overlay_open);
