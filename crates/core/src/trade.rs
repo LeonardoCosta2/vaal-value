@@ -1277,12 +1277,26 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
         .map(|(line, source)| (line.clone(), source.unwrap_or(
             if fractured_entries.len() > 1 { "Forgemark" }
             else { "Fractured" }).to_string())).collect();
+    // Trade identity: baseType is the base, typeLine is the
+    // display line. Magic items carry the full affixed name
+    // in typeLine (Breeding Abyss Tablet of Treasures) with
+    // an empty name, so preferring typeLine as base made the
+    // listing identity gate reject the official Abyss Tablet
+    // icon and the main art stayed empty (Leonardo log
+    // 2026-12-28). Keep the affixed line as the display name.
+    let type_line = strip_trade_markup(item["typeLine"].as_str().unwrap_or(""));
+    let base_type = strip_trade_markup(item["baseType"].as_str().unwrap_or(""));
+    let listing_name = strip_trade_markup(item["name"].as_str().unwrap_or(""));
+    let listing_name = if listing_name.is_empty()
+        && !type_line.is_empty() && type_line != base_type {
+        type_line.clone()
+    } else { listing_name };
+    let listing_base = if base_type.is_empty() { type_line } else { base_type };
     ListingItem {
         sockets, socketed, socketed_icons, mod_tiers, mod_origins,
         mod_affixes, mod_ranges,
-        name: strip_trade_markup(item["name"].as_str().unwrap_or("")),
-        base: strip_trade_markup(item["typeLine"].as_str()
-            .or_else(|| item["baseType"].as_str()).unwrap_or("")),
+        name: listing_name,
+        base: listing_base,
         item_level: item["ilvl"].as_u64().map(|v| v as u32),
         icon: item["icon"].as_str().unwrap_or("").into(),
         rarity: item["rarity"].as_str().unwrap_or("").into(),
@@ -3458,8 +3472,55 @@ pub fn icon_url_matches_name(url: &str, name: &str) -> bool {
     let wanted = compact(name);
     !wanted.is_empty() && compact(stem) == wanted
 }
+/// Official internal art stem for each tablet base. The
+/// display name never matches the file: Abyss Tablet is
+/// PrecursorTabletAbyss, Irradiated is Generic, Overseer is
+/// Boss and Temple is Incursion. Without this exact map the
+/// poe2db fallback rejected every tablet og:image, so art
+/// only arrived from a listing and magic tablets, whose
+/// listing identity also failed, stayed empty.
+pub fn tablet_art_stem(base: &str) -> Option<&'static str> {
+    Some(match crate::waystones::canonical_art_base(base) {
+        "Ritual Tablet" => "PrecursorTabletRitual",
+        "Breach Tablet" => "PrecursorTabletBreach",
+        "Delirium Tablet" => "PrecursorTabletDelirium",
+        "Abyss Tablet" => "PrecursorTabletAbyss",
+        "Expedition Tablet" => "PrecursorTabletExpedition",
+        "Irradiated Tablet" => "PrecursorTabletGeneric",
+        "Overseer Tablet" => "PrecursorTabletBoss",
+        "Temple Tablet" => "PrecursorTabletIncursion",
+        _ => return None,
+    })
+}
+fn url_file_stem_compact(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(file);
+    stem.chars().filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase()).collect()
+}
 pub fn icon_url_matches_page(item: &Item, name: &str, url: &str) -> bool {
     if icon_url_matches_name(url, name) { return true; }
+    if let Some(expected) = tablet_art_stem(&item.base) {
+        let path = url.split(['?', '#']).next().unwrap_or(url)
+            .to_ascii_lowercase();
+        if !path.contains("/currency/precursortablets/") {
+            return false;
+        }
+        let stem = url_file_stem_compact(url);
+        let expected = expected.to_ascii_lowercase();
+        // Base page, normal, magic, rare and unidentified
+        // unique: only the exact base stem. Identified
+        // unique page is exact identity, its stem is a
+        // PrecursorTablet unique variant, never the base.
+        if name == crate::waystones::canonical_art_base(&item.base) {
+            return stem == expected;
+        }
+        if item.rarity == "Unique" && !item.unidentified {
+            return stem.starts_with("precursortablet") && stem != expected;
+        }
+        return false;
+    }
     // Some official art files use internal names, Serle's
     // Grit is SerlesMasterwork.webp. The page slug is exact
     // identity, so accept only the matching art category:
@@ -5281,6 +5342,75 @@ mod fetch_fixture_tests {
         webp.extend(b"WEBP"); webp.resize(128, 0);
         assert!(is_art_image_bytes(&webp));
         assert!(!is_art_image_bytes(b"<html>not art</html>"));
+    }
+    #[test] fn tablet_art_every_type_magic_rare_unique() {
+        // Leonardo 2026-12-28: Abyss Tablet magic had no art.
+        // Fallback rejected PrecursorTabletAbyss and listing
+        // identity used the affixed typeLine as base.
+        let types = [
+            ("Ritual Tablet", "PrecursorTabletRitual"),
+            ("Breach Tablet", "PrecursorTabletBreach"),
+            ("Delirium Tablet", "PrecursorTabletDelirium"),
+            ("Abyss Tablet", "PrecursorTabletAbyss"),
+            ("Expedition Tablet", "PrecursorTabletExpedition"),
+            ("Irradiated Tablet", "PrecursorTabletGeneric"),
+            ("Overseer Tablet", "PrecursorTabletBoss"),
+            ("Temple Tablet", "PrecursorTabletIncursion"),
+        ];
+        for (base, stem) in types {
+            assert_eq!(tablet_art_stem(base), Some(stem));
+            let url = format!(
+                "https://cdn.poe2db.tw/image/Art/2DItems/Currency/PrecursorTablets/{stem}.webp");
+            for rarity in ["Normal", "Magic", "Rare"] {
+                let name = if rarity == "Normal" { base.to_string() }
+                    else { format!("Test {base}") };
+                let item = parse_item(&format!(
+                    "Item Class: Tablet\nRarity: {rarity}\n{name}\n{base}\n--------\nItem Level: 81"));
+                assert!(icon_url_matches_page(&item, base, &url),
+                    "{rarity} {base}");
+                // Magic listing: empty name, affixed typeLine,
+                // exact baseType. Official icon must match.
+                let listing = parse_listing_item(&json!({
+                    "name": if rarity == "Rare" { "Godless Test" } else { "" },
+                    "typeLine": format!("Breeding {base} of Treasures"),
+                    "baseType": base,
+                    "rarity": rarity.to_ascii_lowercase(),
+                    "icon": "https://web.poecdn.com/gen/image/x/PrecursorTablet.png",
+                }));
+                assert_eq!(listing.base, base);
+                assert!(listing_icon_matches_item(&item, &listing),
+                    "listing {rarity} {base}");
+            }
+            // Wrong tablet type never paints.
+            let other = types.iter().find(|(b, _)| *b != base).unwrap();
+            let item = parse_item(&format!(
+                "Item Class: Tablet\nRarity: Magic\nTest {base}\n{base}\n--------\nItem Level: 81"));
+            assert!(!icon_url_matches_page(&item, base, &format!(
+                "https://cdn.poe2db.tw/image/Art/2DItems/Currency/PrecursorTablets/{}.webp",
+                other.1)), "wrong type {base}");
+            // Unidentified unique reads as base art.
+            let unidentified = parse_item(&format!(
+                "Item Class: Tablet\nRarity: Unique\n{base}\n--------\nItem Level: 81\n--------\nUnidentified"));
+            assert!(icon_url_matches_page(&unidentified, base, &url));
+        }
+        // Identified unique tablet: unique variant on its
+        // exact page, base art rejected.
+        let freedom = parse_item(
+            "Item Class: Tablet\nRarity: Unique\nFreedom of Faith\nRitual Tablet\n--------\nItem Level: 81");
+        assert!(icon_url_matches_page(&freedom, "Freedom of Faith",
+            "https://cdn.poe2db.tw/image/Art/2DItems/Currency/PrecursorTablets/PrecursorTabletRitualUnique1.webp"));
+        assert!(!icon_url_matches_page(&freedom, "Freedom of Faith",
+            "https://cdn.poe2db.tw/image/Art/2DItems/Currency/PrecursorTablets/PrecursorTabletRitual.webp"));
+        // Exact log shape keeps display name and base apart.
+        let abyss = parse_listing_item(&json!({
+            "name": "",
+            "typeLine": "Breeding Abyss Tablet of Treasures",
+            "baseType": "Abyss Tablet",
+            "rarity": "magic",
+            "icon": "https://web.poecdn.com/gen/image/x/PrecursorTabletAbyss.png",
+        }));
+        assert_eq!(abyss.name, "Breeding Abyss Tablet of Treasures");
+        assert_eq!(abyss.base, "Abyss Tablet");
     }
     #[test] fn currency_exchange_path_never_stackable_type() {
         let it = parse_item("Item Class: Stackable Currency\nRarity: Currency\nGreater Regal Orb\n--------\nStack Size: 3/20");
