@@ -801,6 +801,9 @@ impl StatIndex {
             }
         }
         for m in mods.iter() {
+            // Socket count identity lives in equipment
+            // filters, never a stat or New row.
+            if crate::parser::is_socket_count_mod(&m.name) { continue; }
             if use_pseudo && is_elemental_resistance(m) { continue; }
             if mana_pseudo.is_some() && is_flat_mana(m) { continue; }
             if es_pseudo.is_some() && is_increased_max_es(m) { continue; }

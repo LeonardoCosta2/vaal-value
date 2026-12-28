@@ -2320,6 +2320,21 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 } else {
                     json!({ "min": min })
                 };
+            // Has N Sockets implicit is capacity in
+            // total_augment_sockets: Leonardo's exceptional
+            // 3 socket Serle's Grit matched 45 unidentified
+            // copies whose quick view showed 2 physical
+            // sockets and Has 3 Sockets. EE2 sends
+            // rune_sockets, the empty physical count. An
+            // unidentified item carries no runes, so both
+            // filters together mean at least min real empty
+            // sockets without excluding filled comparables
+            // on identified gear.
+            if item.unidentified && min > 0
+                && item.modifiers.iter().any(|m|
+                    crate::parser::is_socket_count_mod(&m.name)) {
+                equipment["rune_sockets"] = json!({ "min": min });
+            }
         }
     }
     // Checked property rows enter Base item too. Energy
@@ -2445,7 +2460,9 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
             }
             groups = merged_groups;
         }
-        unmapped = missing;
+        unmapped = missing.into_iter()
+            .filter(|name| !crate::parser::is_socket_count_mod(name))
+            .collect();
         or_groups = groups;
         // Granted skill differential: always starts unchecked,
         // the user checks it to search the exact skill and
@@ -4912,6 +4929,44 @@ mod fetch_fixture_tests {
         assert_eq!(body["query"]["type"], "Topaz Ring");
         assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["identified"]["option"], "false");
         assert_eq!(body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "unique");
+    }
+    #[test] fn exceptional_serles_grit_exact_physical_sockets() {
+        // Leonardo photo 2026-12-28: exceptional unidentified
+        // Kalguuran Forgehammer, 3 physical sockets, Grants
+        // Level 18 Runic Tempering, Has 3 Sockets implicit.
+        // Old query total_augment_sockets>=3 matched 45
+        // copies with 2 physical sockets because that filter
+        // reads implicit capacity. EE2 rune_sockets>=3 is
+        // the empty physical count. Guia total only repeats
+        // the flaw.
+        let mut it = parse_item("Item Class: One Hand Maces\nRarity: Unique\nExceptional Kalguuran Forgehammer\n--------\nPhysical Damage: 33-55\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.45\n--------\nSockets: S S S\n--------\nItem Level: 81\n--------\nGrants Skill: Level 18 Runic Tempering\n--------\n{ Implicit Modifier }\nHas 3 Sockets (implicit)\n--------\nUnidentified");
+        crate::parser::apply_entry_filter_defaults(&mut it);
+        assert!(it.unidentified);
+        assert_eq!(it.sockets, 3);
+        assert!(it.grants_skill_enabled, "known granted skill level filters");
+        assert!(!it.modifiers.iter().any(|m| m.enabled
+            && crate::parser::is_socket_count_mod(&m.name)),
+            "Has Sockets is equipment identity, not a stat row");
+        it.name = "Serle's Grit".into();
+        let (body, unmapped) = search_body_with_stats(&it, None);
+        assert_eq!(body["query"]["name"], "Serle's Grit");
+        assert_eq!(body["query"]["type"], "Kalguuran Forgehammer");
+        assert_eq!(body["query"]["filters"]["misc_filters"]["filters"]["identified"]["option"], "false");
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["total_augment_sockets"]["min"], 3);
+        assert_eq!(body["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"], 3,
+            "physical empty sockets exact: {body}");
+        assert!(unmapped.is_empty(), "Has Sockets never New: {unmapped:?}");
+        // Quick view physical count agrees with property and
+        // sockets array, granted skill pseudo socket aside.
+        let listing = parse_listing_item(&json!({
+            "name":"Serle's Grit","typeLine":"Kalguuran Forgehammer",
+            "properties":[{"name":"Sockets","values":[["S S S",0]]}],
+            "sockets":[{},{},{},{}],
+            "socketedItems":[{"name":"","typeLine":"Level 18 Runic Tempering"}],
+            "implicitMods":["Has 3 Sockets"]}));
+        assert_eq!(listing.sockets, 3);
+        assert!(listing.socketed.is_empty());
+        assert!(listing.grants.iter().any(|g| g.contains("Runic Tempering")));
     }
     #[test] fn item_icon_fallback_parse() {
         let v=json!({"result":[{"entries":[

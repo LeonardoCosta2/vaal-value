@@ -1865,7 +1865,36 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
     let candidates = uniques::fetch_unique_candidates(&settings.league, &item);
     if !is_current(&state, generation) { return true; }
     if candidates.len() == 1 {
-        item.name = candidates[0].name.clone();
+        let candidate = candidates[0].clone();
+        item.name = candidate.name.clone();
+        // Candidate official art seeds the overlay. Falling
+        // through to base art painted a generic club for
+        // Serle's Grit (Leonardo 2026-12-28).
+        let cache_key = format!("unique-v2-{}", candidate.name);
+        let name_fetch = candidate.name.clone();
+        let base_fetch = candidate.base.clone();
+        let url_fetch = candidate.icon_url.clone();
+        if let Some(bytes) = fetch_icon_singleflight(&cache_key, move || {
+            url_fetch.as_deref().and_then(trade::fetch_image_bytes)
+                .or_else(|| {
+                    let mut probe = Item::default();
+                    probe.rarity = "Unique".into();
+                    probe.name = name_fetch;
+                    probe.base = base_fetch;
+                    trade::fetch_item_icon_fallback(&probe)
+                })
+        }) {
+            icon_cache_save(&cache_key, &bytes);
+            let mut s = lock_state(&state);
+            if s.generation == generation {
+                insert_bounded(&mut s.unique_images,
+                    candidate.name.clone(), bytes.clone());
+                insert_bounded(&mut s.item_icon_cache,
+                    cache_key, bytes.clone());
+                s.item_image = Some(Arc::new(bytes));
+                s.unique_trend = candidate.trend.clone();
+            }
+        }
         log(&format!("unique chooser single candidate auto base={} name={}", item.base, item.name));
         search_item(state, settings, item, generation, true);
         return true;

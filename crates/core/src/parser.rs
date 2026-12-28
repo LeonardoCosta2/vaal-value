@@ -2182,6 +2182,14 @@ fn apply_charm_entry_defaults(item: &mut Item) {
     }
 }
 
+pub fn is_socket_count_mod(name: &str) -> bool {
+    let clean = name.trim().trim_end_matches(" (implicit)");
+    clean.starts_with("Has ")
+        && (clean.ends_with(" Socket") || clean.ends_with(" Sockets"))
+        && clean[4..].split_whitespace().next()
+            .map(|n| n.parse::<u32>().is_ok()).unwrap_or(false)
+}
+
 pub fn apply_entry_filter_defaults(item: &mut Item) {
     if item.is_gem() {
         // Four-engine protection: level counts from 19 up
@@ -2204,6 +2212,29 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
     }
     for w in &mut item.waystone_stats { w.enabled = false; }
     item.grants_skill_enabled = false;
+    if item.rarity == "Unique" && item.unidentified {
+        // EE2 unidentified unique: known implicits and the
+        // granted skill level are the differential. Has N
+        // Sockets is socket identity, handled by the socket
+        // filter, never a New stat row (Serle's Grit photo
+        // 2026-12-28). Guia drops every stat here, which
+        // mixes granted skill levels.
+        item.pseudo_resistance_enabled = false;
+        item.pseudo_mana_enabled = false;
+        item.pseudo_es_enabled = false;
+        item.pseudo_life_enabled = false;
+        item.pseudo_chaos_enabled = false;
+        item.pseudo_movement_enabled = false;
+        item.pseudo_strength_enabled = false;
+        item.pseudo_dexterity_enabled = false;
+        item.pseudo_intelligence_enabled = false;
+        item.grants_skill_enabled = item.grants_skill.is_some();
+        for m in &mut item.modifiers {
+            m.enabled = m.all_origins().contains(&Origin::Implicit)
+                && !is_socket_count_mod(&m.name);
+        }
+        return;
+    }
     if item.rarity == "Unique" && !item.unidentified {
         // Unique preset enters with its variable rolls checked
         // and no pseudo rows at all (Doryani's Prototype:

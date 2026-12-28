@@ -47,10 +47,17 @@ pub fn needs_unique_choice(item: &Item) -> bool {
         && (item.name.is_empty() || item.name == item.base)
 }
 
+pub fn canonical_unique_base(base: &str) -> &str {
+    base.strip_prefix("Exceptional ")
+        .or_else(|| base.strip_prefix("Superior "))
+        .unwrap_or(base)
+}
+
 /// Every unique on this exact base from official data/items.
 /// Legacy discriminator rows are skipped when a current row for
 /// the same name exists; names dedupe, order is alphabetical.
 pub fn parse_official_candidates(v: &Value, base: &str) -> Vec<UniqueCandidate> {
+    let base = canonical_unique_base(base);
     let mut names: Vec<String> = Vec::new();
     let mut legacy: Vec<String> = Vec::new();
     for group in v["result"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
@@ -288,7 +295,7 @@ pub fn fetch_unique_candidates(league: &str, item: &Item) -> Vec<UniqueCandidate
 pub fn fetch_unique_trend(league: &str, item: &Item) -> Option<UniqueTrend> {
     if item.rarity != "Unique" || needs_unique_choice(item) { return None; }
     let mut candidate = vec![UniqueCandidate { name: item.name.clone(),
-        base: item.base.clone(), icon_url: None, trend: None }];
+        base: canonical_unique_base(&item.base).to_string(), icon_url: None, trend: None }];
     for overview in ninja_overviews(league, &ninja_unique_types(&item.item_class)) {
         enrich_candidates_parsed(&mut candidate, &overview);
     }
@@ -311,6 +318,7 @@ mod tests {
                 {"type":"Heavy Belt","name":"Headhunter","flags":{"unique":true}},
                 {"type":"Heavy Belt","name":"Waistgate","flags":{"unique":true}},
                 {"type":"Artillery Bow","name":"Widowhail","flags":{"unique":true}},
+                {"type":"Kalguuran Forgehammer","name":"Serle's Grit","flags":{"unique":true}},
                 {"type":"Utility Belt","name":"Mageblood","flags":{"unique":true}},
                 {"type":"Linen Belt","name":"Midnight Braid","disc":"legacy","flags":{"unique":true}},
                 {"type":"Linen Belt","name":"Midnight Braid","flags":{"unique":true}}
@@ -335,6 +343,22 @@ mod tests {
                              ("Tribal Mask", 1), ("Feathered Sandals", 1),
                              ("Linen Belt", 1), ("No Such Base", 0)] {
             assert_eq!(parse_official_candidates(&official(), base).len(), want, "{base}");
+        }
+    }
+
+    #[test]
+    fn exceptional_unidentified_unique_candidate_uses_real_base() {
+        // Leonardo 2026-12-28: Exceptional Kalguuran
+        // Forgehammer found zero candidates because the
+        // official type has no Exceptional prefix, so the
+        // single Serle's Grit never auto identified and the
+        // overlay painted generic base art.
+        for base in ["Exceptional Kalguuran Forgehammer",
+                     "Superior Kalguuran Forgehammer"] {
+            let c = parse_official_candidates(&official(), base);
+            assert_eq!(c.len(), 1, "{base}");
+            assert_eq!(c[0].name, "Serle's Grit");
+            assert_eq!(c[0].base, "Kalguuran Forgehammer");
         }
     }
 
