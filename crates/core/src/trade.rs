@@ -1075,6 +1075,16 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             false
         } else { true }
     });
+    let implicit_mods = parse_mod_array(&item["implicitMods"]);
+    // Has N Sockets is physical identity. Exceptional
+    // unidentified listings render it Has 3(3-3) Sockets
+    // while the Sockets property and sockets array count
+    // only 2 because the granted skill rides as a pseudo
+    // socket (Leonardo quick view photo 2026-12-28). The
+    // largest physical signal wins, skill never counts.
+    let has_sockets = implicit_mods.iter()
+        .filter_map(|line| crate::parser::socket_count_mod_value(line))
+        .max().unwrap_or(0);
     let sockets = properties.iter().find(|p| p.to_lowercase().starts_with("sockets"))
         .and_then(|p| p.split(':').nth(1))
         .map(|v| v.matches('S').count() as u32).filter(|n| *n > 0)
@@ -1085,8 +1095,8 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
         // Chip, circles and Sockets line must agree: a
         // Sockets property under the real rune count (one
         // empty S beside two filled runes) never shrinks it.
-        .max(socketed.len() as u32);
-    let implicit_mods = parse_mod_array(&item["implicitMods"]);
+        .max(socketed.len() as u32)
+        .max(has_sockets);
     let fractured_mods = parse_mod_array(&item["fracturedMods"]);
     let desecrated_mods = parse_mod_array(&item["desecratedMods"]);
     let crafted_mods = parse_mod_array(&item["craftedMods"]);
@@ -4958,13 +4968,21 @@ mod fetch_fixture_tests {
         assert!(unmapped.is_empty(), "Has Sockets never New: {unmapped:?}");
         // Quick view physical count agrees with property and
         // sockets array, granted skill pseudo socket aside.
+        // Exact quick view photo shape: property and array
+        // count 2 once the granted skill pseudo socket is
+        // removed, implicit renders the range Has 3(3-3).
+        // Circles, Sockets stat and chip all read
+        // physical_sockets, so all three show 3.
         let listing = parse_listing_item(&json!({
-            "name":"Serle's Grit","typeLine":"Kalguuran Forgehammer",
-            "properties":[{"name":"Sockets","values":[["S S S",0]]}],
-            "sockets":[{},{},{},{}],
+            "name":"Exceptional Kalguuran Forgehammer",
+            "typeLine":"Exceptional Kalguuran Forgehammer",
+            "identified":false,
+            "properties":[{"name":"Sockets","values":[["S S",0]]}],
+            "sockets":[{},{},{}],
             "socketedItems":[{"name":"","typeLine":"Level 18 Runic Tempering"}],
-            "implicitMods":["Has 3 Sockets"]}));
+            "implicitMods":["Has 3(3-3) Sockets"]}));
         assert_eq!(listing.sockets, 3);
+        assert_eq!(listing.physical_sockets(), 3);
         assert!(listing.socketed.is_empty());
         assert!(listing.grants.iter().any(|g| g.contains("Runic Tempering")));
         // Clipboard variant with no Sockets line: Has 3

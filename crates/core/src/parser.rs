@@ -2182,12 +2182,27 @@ fn apply_charm_entry_defaults(item: &mut Item) {
     }
 }
 
-pub fn is_socket_count_mod(name: &str) -> bool {
+/// Physical socket count carried by a Has N Sockets line.
+/// Trade listings render the roll range inline, Has 3(3-3)
+/// Sockets, while clipboard text reads Has 3 Sockets. Both
+/// are the same identity and both must count, otherwise a
+/// listing property or sockets array that also carries the
+/// granted skill undercounts the hammer at 2 (Leonardo
+/// quick view photo 2026-12-28).
+pub fn socket_count_mod_value(name: &str) -> Option<u32> {
     let clean = name.trim().trim_end_matches(" (implicit)");
-    clean.starts_with("Has ")
-        && (clean.ends_with(" Socket") || clean.ends_with(" Sockets"))
-        && clean[4..].split_whitespace().next()
-            .map(|n| n.parse::<u32>().is_ok()).unwrap_or(false)
+    let rest = clean.strip_prefix("Has ")?;
+    if !(clean.ends_with(" Socket") || clean.ends_with(" Sockets")) {
+        return None;
+    }
+    let token = rest.split_whitespace().next()?;
+    let digits: String = token.chars()
+        .take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok().filter(|n| *n > 0)
+}
+
+pub fn is_socket_count_mod(name: &str) -> bool {
+    socket_count_mod_value(name).is_some()
 }
 
 pub fn apply_entry_filter_defaults(item: &mut Item) {
@@ -2198,10 +2213,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
     // all agree on 3 for Serle's Grit.
     if let Some(n) = item.modifiers.iter()
         .filter(|m| is_socket_count_mod(&m.name))
-        .filter_map(|m| m.name.trim().trim_end_matches(" (implicit)")
-            .strip_prefix("Has ")
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|n| n.parse::<u32>().ok()))
+        .filter_map(|m| socket_count_mod_value(&m.name))
         .max() {
         item.sockets = item.sockets.max(n);
     }

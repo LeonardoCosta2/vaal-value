@@ -295,6 +295,27 @@ impl ListingItem {
         }
         (self.sockets > 0).then_some(self.sockets)
     }
+    /// Physical rune sockets for quick view circles, the
+    /// Sockets stat and the Runes chip. One derivation for
+    /// all three so they can never disagree: the stored
+    /// count, filled runes, and any Has N Sockets line in
+    /// the listing mods, range form included. The granted
+    /// skill pseudo socket never counts, it is not in
+    /// socketed and carries no Has line.
+    pub fn physical_sockets(&self) -> u32 {
+        let from_mods = self.implicit_mods.iter()
+            .chain(&self.explicit_mods)
+            .chain(&self.fractured_mods)
+            .chain(&self.desecrated_mods)
+            .chain(&self.crafted_mods)
+            .chain(&self.enchant_mods)
+            .chain(&self.rune_mods)
+            .chain(&self.mutated_mods)
+            .filter_map(|line| crate::parser::socket_count_mod_value(
+                &strip_mod_markup(line)))
+            .max().unwrap_or(0);
+        self.sockets.max(self.socketed.len() as u32).max(from_mods)
+    }
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.base.is_empty()
             && self.implicit_mods.is_empty() && self.explicit_all().is_empty()

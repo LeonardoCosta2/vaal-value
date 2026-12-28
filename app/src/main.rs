@@ -8768,7 +8768,7 @@ fn quick_stat_lines(compare: &CompareData) -> Vec<String> {
         .find(|p| p.to_lowercase().starts_with("quality")) {
         sub.push(q.clone());
     }
-    let socket_total = li.sockets.max(li.socketed.len() as u32);
+    let socket_total = li.physical_sockets();
     if socket_total > 0 {
         sub.push(format!("Sockets {socket_total}"));
     }
@@ -8973,8 +8973,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             if let Some(tex) = listing_tex {
                 draw_image_fit(ui, art.shrink(8.0), tex);
             }
-            let socket_count = li.sockets.max(li.socketed.len() as u32)
-                .min(6);
+            let socket_count = li.physical_sockets().min(6);
             if socket_count > 0 {
                 let size = d::QUICK_SOCKET_SIZE;
                 let gap = 10.0;
@@ -9098,8 +9097,8 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                     col(d::COMPARE_CARD_BORDER), col(d::CHIP_COLOR)));
             }
             let runes = li.socketed.len();
-            if runes > 0 || li.sockets > 0 {
-                let empty = li.sockets.max(runes as u32)
+            if runes > 0 || li.physical_sockets() > 0 {
+                let empty = li.physical_sockets().max(runes as u32)
                     .saturating_sub(runes as u32);
                 let label = if empty > 0 {
                     format!("{runes} Runes \u{b7} {empty} Empty")
