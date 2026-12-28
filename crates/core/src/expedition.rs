@@ -943,14 +943,34 @@ pub fn detect_scrollbar_bmp(bytes: &[u8]) -> ScrollPosition {
         return ScrollPosition::Unknown;
     }
     let top_down = height_raw < 0;
-    let lum = |x: usize, y: usize| -> Option<u32> {
+    detect_scrollbar_with(width, height, |x, y| {
         let row = if top_down { y } else { height - 1 - y };
         let i = data_off + (row * width + x) * 4;
         if i + 2 >= bytes.len() { return None; }
         // BGRA bytes.
         Some((bytes[i] as u32 + bytes[i + 1] as u32
             + bytes[i + 2] as u32) / 3)
-    };
+    })
+}
+/// Same detection directly on top-down BGRA pixels, so the
+/// capture path never rereads the BMP it just wrote.
+pub fn detect_scrollbar_pixels(
+    width: usize, height: usize, pixels: &[u8],
+) -> ScrollPosition {
+    if width < 100 || height < 100
+        || pixels.len() < width.saturating_mul(height).saturating_mul(4) {
+        return ScrollPosition::Unknown;
+    }
+    detect_scrollbar_with(width, height, |x, y| {
+        let i = (y * width + x) * 4;
+        Some((pixels[i] as u32 + pixels[i + 1] as u32
+            + pixels[i + 2] as u32) / 3)
+    })
+}
+fn detect_scrollbar_with(
+    width: usize, height: usize,
+    lum: impl Fn(usize, usize) -> Option<u32>,
+) -> ScrollPosition {
     // Best thumb candidate: (score, top, bottom, track_top,
     // track_bottom) in one column, width checked by requiring
     // a neighbour column with a similar run.

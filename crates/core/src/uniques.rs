@@ -15,7 +15,7 @@ use crate::trade::{http_client, read_response_json_limited, urlencode,
                    MAX_JSON_RESPONSE_BYTES};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,7 +105,7 @@ pub fn parse_trend(line: &Value) -> Option<UniqueTrend> {
         else { &line["sparkline"] };
     let total = spark["totalChange"].as_f64()?;
     let data: Vec<f64> = spark["data"].as_array()?
-        .iter().filter_map(|n| n.as_f64()).collect();
+        .iter().take(64).filter_map(|n| n.as_f64()).collect();
     if data.len() < 2 { return None; }
     Some(UniqueTrend { total_change: total, data, volume_per_hour: None })
 }
@@ -139,27 +139,48 @@ pub fn format_volume_per_hour(v: f64) -> String {
 /// Attach official art + 7-day trend from poe.ninja lines,
 /// matched on exact name AND base (same name can sit on two
 /// bases, e.g. Eventide Petals).
-pub fn enrich_candidates(candidates: &mut [UniqueCandidate], overview: &Value) {
-    for line in overview["lines"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-        let (Some(name), Some(base)) =
-            (line["name"].as_str(), line["baseType"].as_str()) else { continue };
+#[derive(Clone)]
+struct NinjaUniqueLine {
+    name: String,
+    base: String,
+    icon_url: Option<String>,
+    trend: Option<UniqueTrend>,
+}
+fn parse_ninja_unique_lines(overview: &Value) -> Vec<NinjaUniqueLine> {
+    overview["lines"].as_array().map(|a| a.as_slice()).unwrap_or(&[])
+        .iter().take(4096).filter_map(|line| {
+            let name = line["name"].as_str().filter(|v| v.len() <= 128)?;
+            let base = line["baseType"].as_str().filter(|v| v.len() <= 128)?;
+            Some(NinjaUniqueLine {
+                name: name.to_string(), base: base.to_string(),
+                icon_url: line["icon"].as_str()
+                    .filter(|u| u.len() <= 2048
+                        && u.starts_with("https://web.poecdn.com/"))
+                    .map(|u| u.to_string()),
+                trend: parse_trend(line),
+            })
+        }).collect()
+}
+fn enrich_candidates_parsed(
+    candidates: &mut [UniqueCandidate], lines: &[NinjaUniqueLine],
+) {
+    for line in lines {
         for c in candidates.iter_mut() {
-            if c.name == name && c.base == base {
-                if c.icon_url.is_none() {
-                    // Official art only: GGG CDN host.
-                    c.icon_url = line["icon"].as_str()
-                        .filter(|u| u.starts_with("https://web.poecdn.com/"))
-                        .map(|u| u.to_string());
-                }
-                if c.trend.is_none() { c.trend = parse_trend(line); }
+            if c.name == line.name && c.base == line.base {
+                if c.icon_url.is_none() { c.icon_url = line.icon_url.clone(); }
+                if c.trend.is_none() { c.trend = line.trend.clone(); }
             }
         }
     }
 }
+pub fn enrich_candidates(candidates: &mut [UniqueCandidate], overview: &Value) {
+    enrich_candidates_parsed(candidates, &parse_ninja_unique_lines(overview));
+}
 
 type CandidateCache = HashMap<String, Vec<UniqueCandidate>>;
 static OFFICIAL_CACHE: Mutex<Option<(Instant, CandidateCache)>> = Mutex::new(None);
-static NINJA_CACHE: Mutex<Option<(Instant, String, HashMap<String, Value>)>> =
+static NINJA_CACHE: Mutex<Option<(
+    Instant, String, HashMap<String, Arc<Vec<NinjaUniqueLine>>>)>> =
     Mutex::new(None);
 
 fn fetch_json(url: &str) -> Option<Value> {
@@ -211,7 +232,9 @@ fn official_candidates(base: &str) -> Vec<UniqueCandidate> {
 
 /// poe.ninja unique overviews for the needed types, cached 1h
 /// per league (their data refreshes roughly hourly).
-fn ninja_overviews(league: &str, types: &[&str]) -> Vec<Value> {
+fn ninja_overviews(
+    league: &str, types: &[&str],
+) -> Vec<Arc<Vec<NinjaUniqueLine>>> {
     {
         let cache = NINJA_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, cached_league, map)) = &*cache {
@@ -221,14 +244,18 @@ fn ninja_overviews(league: &str, types: &[&str]) -> Vec<Value> {
             }
         }
     }
-    let mut fetched: HashMap<String, Value> = HashMap::new();
+    let mut fetched: HashMap<String, Arc<Vec<NinjaUniqueLine>>> =
+        HashMap::new();
     for t in types {
         let url = format!(
             "https://poe.ninja/poe2/api/economy/stash/current/item/overview?league={}&type={}",
             urlencode(league), t);
-        if let Some(v) = fetch_json(&url) { fetched.insert(t.to_string(), v); }
+        if let Some(v) = fetch_json(&url) {
+            fetched.insert(t.to_string(),
+                Arc::new(parse_ninja_unique_lines(&v)));
+        }
     }
-    let out: Vec<Value> = types.iter()
+    let out: Vec<Arc<Vec<NinjaUniqueLine>>> = types.iter()
         .filter_map(|t| fetched.get(*t).cloned()).collect();
     if !fetched.is_empty() {
         *NINJA_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -247,7 +274,7 @@ pub fn fetch_unique_candidates(league: &str, item: &Item) -> Vec<UniqueCandidate
         return candidates;
     }
     for overview in ninja_overviews(league, &ninja_unique_types(&item.item_class)) {
-        enrich_candidates(&mut candidates, &overview);
+        enrich_candidates_parsed(&mut candidates, &overview);
     }
     crate::log::log(&format!(
         "unique chooser base={} candidates={} with_art={} with_trend={}",
@@ -263,7 +290,7 @@ pub fn fetch_unique_trend(league: &str, item: &Item) -> Option<UniqueTrend> {
     let mut candidate = vec![UniqueCandidate { name: item.name.clone(),
         base: item.base.clone(), icon_url: None, trend: None }];
     for overview in ninja_overviews(league, &ninja_unique_types(&item.item_class)) {
-        enrich_candidates(&mut candidate, &overview);
+        enrich_candidates_parsed(&mut candidate, &overview);
     }
     candidate.into_iter().next().and_then(|c| c.trend)
 }
@@ -398,30 +425,60 @@ mod tests {
     }
 }
 
-static EXCHANGE_CACHE: Mutex<Option<(Instant, String, Vec<Value>)>> = Mutex::new(None);
+static EXCHANGE_CACHE: Mutex<Option<(
+    Instant, String, Arc<HashMap<String, UniqueTrend>>)>> =
+    Mutex::new(None);
 
-fn exchange_overviews(league: &str) -> Vec<Value> {
+fn exchange_trends(league: &str) -> Arc<HashMap<String, UniqueTrend>> {
     {
         let cache = EXCHANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, cached_league, views)) = &*cache {
+        if let Some((at, cached_league, trends)) = &*cache {
             if cached_league == league && at.elapsed() < Duration::from_secs(3600) {
-                return views.clone();
+                return trends.clone();
             }
         }
     }
-    let handles: Vec<_> = crate::trade::NINJA_TYPES.iter().map(|typ| {
-        let url = format!(
-            "https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={}",
-            urlencode(league), typ);
-        std::thread::spawn(move || fetch_json(&url))
-    }).collect();
-    let views: Vec<Value> = handles.into_iter()
-        .filter_map(|h| h.join().ok().flatten()).collect();
-    if !views.is_empty() {
-        *EXCHANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((Instant::now(), league.to_string(), views.clone()));
+    // Four workers at most: thirteen simultaneous overview
+    // threads competed with the live search for sockets and
+    // CPU, while the trend itself is auxiliary.
+    let types = crate::trade::NINJA_TYPES;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let fetched: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4.min(types.len()) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1,
+                    std::sync::atomic::Ordering::SeqCst);
+                let Some(typ) = types.get(i) else { break };
+                let url = format!(
+                    "https://poe.ninja/poe2/api/economy/exchange/current/overview?league={}&type={typ}",
+                    urlencode(league));
+                if let Some(v) = fetch_json(&url) {
+                    fetched.lock().unwrap_or_else(|e| e.into_inner()).push(v);
+                }
+            });
+        }
+    });
+    let mut trends: HashMap<String, UniqueTrend> = HashMap::new();
+    for overview in fetched.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        for line in overview["lines"].as_array()
+            .map(|a| a.as_slice()).unwrap_or(&[]).iter().take(4096) {
+            if trends.len() >= 8192 { break; }
+            let Some(id) = line["id"].as_str().filter(|v| v.len() <= 128)
+                else { continue };
+            if !trends.contains_key(id) {
+                if let Some(trend) = parse_exchange_trend(line) {
+                    trends.insert(id.to_string(), trend);
+                }
+            }
+        }
     }
-    views
+    let trends = Arc::new(trends);
+    if !trends.is_empty() {
+        *EXCHANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), league.to_string(), trends.clone()));
+    }
+    trends
 }
 
 /// 7-day trend for every item kind with a real source: uniques
@@ -434,12 +491,5 @@ pub fn fetch_item_trend(league: &str, item: &Item) -> Option<UniqueTrend> {
         return fetch_unique_trend(league, item);
     }
     let id = crate::trade::currency_id_for_item(item)?;
-    for overview in exchange_overviews(league) {
-        for line in overview["lines"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            if line["id"].as_str() == Some(id.as_str()) {
-                if let Some(trend) = parse_exchange_trend(line) { return Some(trend); }
-            }
-        }
-    }
-    None
+    exchange_trends(league).get(&id).cloned()
 }

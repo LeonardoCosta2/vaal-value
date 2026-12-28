@@ -5479,7 +5479,11 @@ pub const NINJA_TYPES: &[&str] = &["Currency", "Forgemarks", "Runes",
 /// Expedition pillar. Pure, fixture tested.
 pub fn parse_named_currency_rates(v: &Value)
     -> Vec<crate::expedition::NamedRate> {
-    let map = parse_currency_rates_map(v);
+    parse_named_currency_rates_with_map(v, &parse_currency_rates_map(v))
+}
+fn parse_named_currency_rates_with_map(
+    v: &Value, map: &CurrencyRates,
+) -> Vec<crate::expedition::NamedRate> {
     let mut out = Vec::new();
     if let Some(items) = v["items"].as_array() {
         for it in items.iter().take(4096) {
@@ -5543,14 +5547,14 @@ fn cached_rates_map(league: &str)
     Some((fresh, rates.clone()))
 }
 fn cached_named_rates(league: &str, max_age_ms: u64)
-    -> Option<Vec<crate::expedition::NamedRate>> {
+    -> Option<std::sync::Arc<Vec<crate::expedition::NamedRate>>> {
     let cache = NAMED_RATES_CACHE.lock().ok()?;
     let (cached_league, at_ms, rates) = cache.as_ref()?;
     if cached_league != league || rates.is_empty()
         || crate::ratelimit::now_ms().saturating_sub(*at_ms) >= max_age_ms {
         return None;
     }
-    Some((**rates).clone())
+    Some(rates.clone())
 }
 fn fetch_ninja_overviews(league: &str) -> Vec<Value> {
     // Parallel with 3s timeout each: sequential 10s timeouts
@@ -5569,18 +5573,21 @@ fn fetch_ninja_overviews(league: &str) -> Vec<Value> {
 /// One overview round fills both caches. Caller holds
 /// NINJA_FLIGHT_LOCK, so no second round can overlap.
 fn refresh_ninja_rates_locked(league: &str)
-    -> (std::sync::Arc<CurrencyRates>, Vec<crate::expedition::NamedRate>) {
+    -> (std::sync::Arc<CurrencyRates>,
+        std::sync::Arc<Vec<crate::expedition::NamedRate>>) {
     let values = fetch_ninja_overviews(league);
     let mut merged = CurrencyRates::new();
     let mut named: Vec<crate::expedition::NamedRate> = Vec::new();
+    let mut named_ids = std::collections::HashSet::new();
     for v in &values {
-        for (k, val) in parse_currency_rates_map(v) {
-            merged.entry(k).or_insert(val);
-        }
-        for rate in parse_named_currency_rates(v) {
-            if !named.iter().any(|r| r.id == rate.id) {
+        let map = parse_currency_rates_map(v);
+        for rate in parse_named_currency_rates_with_map(v, &map) {
+            if named_ids.insert(rate.id.clone()) {
                 named.push(rate);
             }
+        }
+        for (k, val) in map {
+            merged.entry(k).or_insert(val);
         }
     }
     named.truncate(1024);
@@ -5594,10 +5601,10 @@ fn refresh_ninja_rates_locked(league: &str)
     } else {
         crate::log::log("currency rates map FAILED no rates");
     }
+    let named = std::sync::Arc::new(named);
     if !named.is_empty() {
         if let Ok(mut cache) = NAMED_RATES_CACHE.lock() {
-            *cache = Some((league.to_string(), now,
-                std::sync::Arc::new(named.clone())));
+            *cache = Some((league.to_string(), now, named.clone()));
         }
     }
     crate::log::log(&format!(
@@ -5605,7 +5612,7 @@ fn refresh_ninja_rates_locked(league: &str)
     (shared, named)
 }
 pub fn fetch_named_currency_rates(league: &str)
-    -> Vec<crate::expedition::NamedRate> {
+    -> std::sync::Arc<Vec<crate::expedition::NamedRate>> {
     // Wait for any round already running (prewarm or search),
     // then read what it filled instead of firing a second one.
     let named = join_ninja_flight(

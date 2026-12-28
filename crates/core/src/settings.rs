@@ -120,9 +120,26 @@ impl Settings {
         let p = Self::path();
         if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
         let tmp = p.with_extension("json.tmp");
-        let mut bounded = self.clone();
-        bounded.sanitize();
-        std::fs::write(&tmp, serde_json::to_string_pretty(&bounded).unwrap())?;
+        // Avoid cloning every string on each save when the
+        // in-memory value is already bounded, the normal path.
+        // Only a user-edited or oversized value pays the clone.
+        let needs_bounding = self.language.len() > 16
+            || self.league.len() > 128 || self.github_repo.len() > 256
+            || self.poe_account.len() > 128
+            || [&self.hotkey_price_check, &self.hotkey_pin,
+                &self.hotkey_wiki, &self.hotkey_expedition,
+                &self.hotkey_menu].iter().any(|v| v.len() > 64)
+            || self.chat_commands.len() > 32
+            || self.chat_commands.iter().any(|(k, v)| k.len() > 64 || v.len() > 512)
+            || self.leagues_cache.len() > 64
+            || self.leagues_cache.iter().any(|v| v.len() > 128)
+            || !self.font_size.is_finite() || !self.overlay_opacity.is_finite();
+        let bounded;
+        let value = if needs_bounding {
+            bounded = { let mut b = self.clone(); b.sanitize(); b };
+            &bounded
+        } else { self };
+        std::fs::write(&tmp, serde_json::to_string_pretty(value).unwrap())?;
         if p.exists() { let _ = std::fs::copy(&p, p.with_extension("json.bak")); }
         std::fs::rename(&tmp, &p)
     }

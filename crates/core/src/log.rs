@@ -7,11 +7,15 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-static LOCK: Mutex<()> = Mutex::new(());
 pub const MAX_LOG_EVENT_CHARS: usize = 4096;
 pub const MAX_LOG_BYTES: u64 = 1_000_000;
-fn bounded_event(event: &str) -> String {
-    event.chars().take(MAX_LOG_EVENT_CHARS).collect()
+fn bounded_event(event: &str) -> std::borrow::Cow<'_, str> {
+    if event.chars().count() <= MAX_LOG_EVENT_CHARS {
+        std::borrow::Cow::Borrowed(event)
+    } else {
+        std::borrow::Cow::Owned(
+            event.chars().take(MAX_LOG_EVENT_CHARS).collect())
+    }
 }
 
 pub fn log_dir() -> PathBuf {
@@ -39,12 +43,11 @@ pub fn log(event: &str) {
     // lines, and reopening plus metadata plus create_dir_all
     // per line paid filesystem and antivirus cost inside
     // the search path on Windows.
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = log_path();
     let mut slot = HANDLE.lock().unwrap_or_else(|e| e.into_inner());
-    let stale = slot.as_ref().map(|(p, _, bytes)|
-        p != &path || *bytes > MAX_LOG_BYTES).unwrap_or(true);
+    let stale = slot.as_ref().map(|(_, _, bytes)|
+        *bytes > MAX_LOG_BYTES).unwrap_or(true);
     if stale {
+        let path = log_path();
         *slot = None;
         if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
         if std::fs::metadata(&path).map(|m| m.len() > MAX_LOG_BYTES)
@@ -82,5 +85,6 @@ mod tests {
     use super::*;
     #[test] fn log_event_is_bounded() {
         assert_eq!(bounded_event(&"x".repeat(10_000)).len(), MAX_LOG_EVENT_CHARS);
+        assert!(matches!(bounded_event("short"), std::borrow::Cow::Borrowed(_)));
     }
 }

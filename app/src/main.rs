@@ -18,7 +18,7 @@ use vaal_core::update;
 use vaal_core::log::log;
 use vaal_core::overlay::{frame_pacing_ms, search_button_visible, HoverTrigger, MouseLeaveTracker, OverlayState, ToastState};
 use vaal_core::design as d;
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{sync_channel, Receiver};
 
 /// Lock that survives a panicked thread: a poisoned mutex must never
 /// take the whole overlay down with it (v0.1.1 crash path).
@@ -37,6 +37,41 @@ enum AppEvent {
     Action(Action),
     TraySettings,
     ReadyToast,
+}
+/// Coalescing mailbox, not a lossy bounded channel: duplicate
+/// state events collapse to the newest one, distinct actions
+/// keep order, and TraySettings can never vanish because a
+/// burst filled a 32 slot channel. Hard cap 64, drops logged.
+type EventMailbox = Arc<Mutex<std::collections::VecDeque<AppEvent>>>;
+fn send_event(mailbox: &EventMailbox, event: AppEvent) {
+    let mut queue = mailbox.lock().unwrap_or_else(|e| e.into_inner());
+    let duplicate = queue.iter().any(|queued| matches!(
+        (queued, &event),
+        (AppEvent::TraySettings, AppEvent::TraySettings)
+        | (AppEvent::ReadyToast, AppEvent::ReadyToast)
+        | (AppEvent::Action(Action::Menu), AppEvent::Action(Action::Menu))
+        | (AppEvent::Action(Action::PriceCheck),
+           AppEvent::Action(Action::PriceCheck))
+        | (AppEvent::Action(Action::Expedition),
+           AppEvent::Action(Action::Expedition))));
+    if duplicate { return; }
+    if queue.len() >= 64 {
+        // Preserve the newest state event by evicting the
+        // oldest non-settings event; never grow unbounded.
+        if let Some(pos) = queue.iter().position(|queued|
+            !matches!(queued, AppEvent::TraySettings)) {
+            queue.remove(pos);
+            log("event mailbox full: oldest non-settings event evicted");
+        } else {
+            log("event mailbox full: event dropped");
+            return;
+        }
+    }
+    queue.push_back(event);
+}
+fn drain_events(mailbox: &EventMailbox) -> Vec<AppEvent> {
+    mailbox.lock().unwrap_or_else(|e| e.into_inner())
+        .drain(..).collect()
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -289,7 +324,7 @@ struct CheckState {
     why_open: bool,
     pinned: bool,
     unmapped: Vec<String>,
-    item_image: Option<Vec<u8>>,
+    item_image: Option<Arc<Vec<u8>>>,
     skill_image: Option<Vec<u8>>,
     skill_image_for: String,
     /// True while the granted-skill icon fetch is in flight, so
@@ -298,6 +333,7 @@ struct CheckState {
     /// the overlay went idle at 0fps, and Grants Skill showed
     /// text only (Purity of Ice screenshot).
     skill_image_pending: bool,
+    skill_image_pending_since_ms: u64,
     divine_image: Option<Vec<u8>>,
     exalted_image: Option<Vec<u8>>,
     leagues: Arc<Vec<String>>,
@@ -321,7 +357,7 @@ struct CheckState {
     socketable_images: std::collections::HashMap<String, Vec<u8>>,
     /// Granted skill descriptions by skill name for quick
     /// view skill icon hover, real page text only.
-    skill_descriptions: std::collections::HashMap<String, String>,
+    skill_descriptions: Arc<std::collections::HashMap<String, String>>,
     /// Item icon bytes by base (unique: by name). A zero-result
     /// search or a failed icon fallback keeps the known correct
     /// art instead of an empty error-looking box.
@@ -336,7 +372,7 @@ struct CheckState {
     expedition: Option<Arc<ExpeditionState>>,
     /// Unidentified unique chooser: every unique on this base
     /// from the official index, with official art + trend.
-    unique_candidates: Vec<UniqueCandidate>,
+    unique_candidates: Arc<Vec<UniqueCandidate>>,
     unique_images: std::collections::HashMap<String, Vec<u8>>,
     /// 7-day price trend of the identified/chosen unique.
     unique_trend: Option<UniqueTrend>,
@@ -373,8 +409,11 @@ fn insert_texture_bounded(
 ) {
     if key.len() > 2048 { return; }
     if !map.contains_key(&key) && map.len() >= MAX_TEXTURE_CACHE_ENTRIES {
-        map.clear();
-        map.shrink_to_fit();
+        // Evict a small batch, never the whole map: embedded
+        // currency art shares this cache and a full clear
+        // could erase it for the rest of the session.
+        let evict: Vec<String> = map.keys().take(8).cloned().collect();
+        for old in evict { map.remove(&old); }
     }
     map.insert(key, tex);
 }
@@ -436,16 +475,25 @@ impl Drop for ExpeditionPermit {
         EXPEDITION_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
+struct BoolGuard(&'static std::sync::atomic::AtomicBool);
+impl Drop for BoolGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 static CHAT_MACRO_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 fn spawn_chat_command(text: String) {
     if CHAT_MACRO_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(move || {
+    if std::thread::Builder::new().spawn(move || {
+        let _guard = BoolGuard(&CHAT_MACRO_RUNNING);
         send_chat_command(&text);
+    }).is_err() {
         CHAT_MACRO_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
-    });
+        log("chat command spawn failed");
+    }
 }
 
 impl CheckState {
@@ -470,8 +518,7 @@ impl CheckState {
         self.listing_images.clear(); self.listing_images.shrink_to_fit();
         self.sample_fetched = 0; self.similar = false;
         self.currency_price = None; self.expedition = None;
-        self.unique_candidates.clear();
-        self.unique_candidates.shrink_to_fit();
+        self.unique_candidates = Arc::new(Vec::new());
         self.unique_images.clear(); self.unique_images.shrink_to_fit();
         self.unique_trend = None;
     }
@@ -545,8 +592,8 @@ struct App {
     currency_icons: std::collections::HashMap<String, egui::TextureHandle>,
     origin_icons: std::collections::HashMap<String, egui::TextureHandle>,
     essence_icons: std::collections::HashMap<String, egui::TextureHandle>,
-    item_tex: Option<(usize, egui::TextureHandle)>,
-    events: Receiver<AppEvent>,
+    item_tex: Option<(Arc<Vec<u8>>, egui::TextureHandle)>,
+    events: EventMailbox,
     overlay: OverlayState,
     quit: bool,
     hotkey_warning: String,
@@ -554,7 +601,7 @@ struct App {
     settings_shared: Arc<Mutex<Settings>>,
     visuals_set: bool,
     texture_failures: std::collections::HashSet<String>,
-    compare: Option<CompareData>,
+    compare: Option<Arc<CompareData>>,
     compare_panel_hovered: bool,
     /// Quick view opens only by clicking the eye (Leonardo
     /// 2026-12-27): hover just turns the eye white, it never
@@ -565,7 +612,7 @@ struct App {
     /// Editable item copy cached across frames keyed by the
     /// state Arc pointer: cloning the whole item (every mod
     /// string) each frame capped scroll below 60fps.
-    edit_cache: Option<(usize, Item)>,
+    edit_cache: Option<(Arc<Item>, Item)>,
     compare_last_pos: [f32; 2],
     /// Price list band rect in overlay-local coordinates,
     /// measured every overlay frame. Quick view opens top
@@ -601,7 +648,7 @@ struct App {
     /// Keyed by the item Arc so a new check reseeds it from
     /// the item socket count; typing sets the min filter.
     socket_input: String,
-    socket_input_for: usize,
+    socket_input_for: Option<Arc<Item>>,
     socket_editing: bool,
     /// Gem Level, Quality and Sockets min filter inputs:
     /// born filled at the protection thresholds, blank is
@@ -609,7 +656,7 @@ struct App {
     gem_level_input: String,
     gem_quality_input: String,
     gem_sockets_input: String,
-    gem_level_input_for: usize,
+    gem_level_input_for: Option<Arc<Item>>,
     gem_level_editing: bool,
     frame_count: u64,
     frame_window_start_ms: u64,
@@ -723,10 +770,11 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.listing_images.clear(); s.listing_images.shrink_to_fit();
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
     s.search_id.clear(); s.market = None; s.unmapped.clear();
-    s.skill_image = None; s.skill_image_for.clear(); s.sample_fetched = 0;
+    s.skill_image = None; s.skill_image_for.clear();
+    s.skill_image_pending = false; s.sample_fetched = 0;
     s.similar = false; s.currency_price = None; s.item_image = None;
     s.expedition = None;
-    s.unique_candidates.clear(); s.unique_candidates.shrink_to_fit();
+    s.unique_candidates = Arc::new(Vec::new());
     s.unique_trend = None;
     s.status = "Waiting for trade response...".into();
     s.generation
@@ -822,7 +870,34 @@ fn icon_cache_save(key: &str, bytes: &[u8]) {
     if let Some(path) = icon_cache_path(key) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
-            if std::fs::write(&path, bytes).is_ok() { prune_icon_cache(dir); }
+            // Atomic publish: a concurrent reader never sees a
+            // partial file and records a false texture failure.
+            static TMP_SEQ: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let seq = TMP_SEQ.fetch_add(1,
+                std::sync::atomic::Ordering::SeqCst);
+            let tmp = path.with_extension(format!(
+                "tmp-{}-{seq}", std::process::id()));
+            if std::fs::write(&tmp, bytes).is_ok() {
+                if std::fs::rename(&tmp, &path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                    return;
+                }
+                // Prune at most once a minute process-wide:
+                // scanning and sorting the whole directory on
+                // every icon save was pure IO churn.
+                static LAST_PRUNE_MS: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let now = now_ms();
+                let last = LAST_PRUNE_MS.load(
+                    std::sync::atomic::Ordering::SeqCst);
+                if now.saturating_sub(last) >= 60_000
+                    && LAST_PRUNE_MS.compare_exchange(last, now,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst).is_ok() {
+                    prune_icon_cache(dir);
+                }
+            }
         }
     }
 }
@@ -857,8 +932,36 @@ fn run_icon_jobs_capped(jobs: Vec<IconJob>,
                         std::sync::atomic::Ordering::SeqCst);
                     continue;
                 }
+                // Global cap across generations: successive
+                // batches each had four workers, so detached
+                // coordinators could exceed four downloads.
+                static ACTIVE: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                static GATE: std::sync::Condvar = std::sync::Condvar::new();
+                static GATE_LOCK: Mutex<()> = Mutex::new(());
+                {
+                    let mut guard = GATE_LOCK.lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    while ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+                        >= POST_PRICE_ICON_WORKERS {
+                        let (g, _) = GATE.wait_timeout(guard,
+                            std::time::Duration::from_millis(250))
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard = g;
+                        if !is_current() { break; }
+                    }
+                    if !is_current() {
+                        cancelled.fetch_add(1,
+                            std::sync::atomic::Ordering::SeqCst);
+                        continue;
+                    }
+                    ACTIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                job();
+                let _ = std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(job));
+                ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                GATE.notify_all();
             });
         }
     });
@@ -914,9 +1017,15 @@ fn fetch_icon_flight(key: &str, use_disk: bool,
     if !leader {
         let mut result = flight.result.lock()
             .unwrap_or_else(|e| e.into_inner());
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(15);
         while result.is_none() {
-            result = flight.ready.wait(result)
+            let Some(left) = deadline.checked_duration_since(
+                std::time::Instant::now()) else { return None };
+            let (guard, timeout) = flight.ready.wait_timeout(result, left)
                 .unwrap_or_else(|e| e.into_inner());
+            result = guard;
+            if timeout.timed_out() && result.is_none() { return None; }
         }
         return result.clone().flatten();
     }
@@ -924,7 +1033,10 @@ fn fetch_icon_flight(key: &str, use_disk: bool,
     let fetched = std::panic::catch_unwind(
         std::panic::AssertUnwindSafe(fetch)).ok().flatten();
     if use_disk {
-        if let Some(bytes) = &fetched { icon_cache_save(key, bytes); }
+        if let Some(bytes) = &fetched {
+            let _ = std::panic::catch_unwind(
+                std::panic::AssertUnwindSafe(|| icon_cache_save(key, bytes)));
+        }
     }
     {
         let mut result = flight.result.lock()
@@ -1077,6 +1189,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         s.listing_images.clear(); s.listing_images.shrink_to_fit();
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
         s.item_image = None; s.skill_image = None; s.skill_image_for.clear();
+        s.skill_image_pending = false;
         s.search_total = 0; s.search_id.clear(); s.currency_price = None;
         s.similar = false; s.unmapped.clear(); s.why_open = false;
         // Keep the previous rewards on screen while re-scanning:
@@ -1169,10 +1282,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 }
                 let shot = capture_foreground_bmp();
                 #[cfg(windows)] win32_show("expedition after capture", OVERLAY_SIZE, true);
-                let path = shot?;
-                let scroll = std::fs::read(&path)
-                    .map(|bytes| vaal_core::expedition::detect_scrollbar_bmp(&bytes))
-                    .unwrap_or_default();
+                let (path, scroll) = shot?;
                 let ocr = ocr_image_text(&path);
                 let _ = std::fs::remove_file(&path);
                 ocr.map(|lines| (lines, scroll))
@@ -1396,7 +1506,8 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
 /// Screenshot the foreground (game) window to a temp BMP via GDI.
 /// Direct Win32 FFI like the rest of the app, no new dependency.
 #[cfg(windows)]
-fn capture_foreground_bmp() -> Result<std::path::PathBuf, String> {
+fn capture_foreground_bmp() -> Result<(std::path::PathBuf,
+    vaal_core::expedition::ScrollPosition), String> {
     use std::ffi::c_void;
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -1498,12 +1609,15 @@ fn capture_foreground_bmp() -> Result<std::path::PathBuf, String> {
             }
             file.flush().map_err(|e| e.to_string())?;
         }
+        let scroll = vaal_core::expedition::detect_scrollbar_pixels(
+            width as usize, height as usize, &pixels);
         log(&format!("expedition screenshot {width}x{height} bytes={}", 54 + pixels.len()));
-        Ok(path)
+        Ok((path, scroll))
     }
 }
 #[cfg(not(windows))]
-fn capture_foreground_bmp() -> Result<std::path::PathBuf, String> {
+fn capture_foreground_bmp() -> Result<(std::path::PathBuf,
+    vaal_core::expedition::ScrollPosition), String> {
     Err("Expedition scan is Windows only".into())
 }
 
@@ -1511,6 +1625,66 @@ fn capture_foreground_bmp() -> Result<std::path::PathBuf, String> {
 /// PowerShell WinRT projection: no bundled OCR model, no new
 /// dependency, works with the language packs already on the PC.
 /// English first (item names are English), user profile fallback.
+/// Run a child with piped output drained while it runs,
+/// capped at 64 KiB per stream, with a hard timeout that
+/// kills and reaps. Reading only after exit deadlocks when
+/// output exceeds the pipe buffer, and Command::output
+/// accumulates unbounded stdout and stderr.
+#[cfg(windows)]
+fn run_child_bounded(
+    mut command: std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    use std::io::Read;
+    command.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match pipe.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if kept.len() < 64 * 1024 {
+                                let take = n.min(64 * 1024 - kept.len());
+                                kept.extend_from_slice(&buf[..take]);
+                            }
+                        }
+                    }
+                }
+            }
+            kept
+        })
+    };
+    let out_thread = drain(child.stdout.take()
+        .map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err_thread = drain(child.stderr.take()
+        .map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(format!("timed out after {}s", timeout.as_secs()));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok((status, stdout, stderr))
+}
+
 #[cfg(windows)]
 fn ocr_image_text(path: &std::path::Path)
     -> Result<Vec<(String, Option<f32>)>, String> {
@@ -1554,35 +1728,18 @@ $result.Lines | ForEach-Object {{
     [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{{0:F4}}`t{{1}}", $y, $_.Text)
 }}
 "#);
-    let mut child = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+    let mut command = std::process::Command::new("powershell.exe");
+    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                "-Command", &script])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .spawn().map_err(|e| format!("powershell spawn: {e}"))?;
-    // Bounded wait: a hung OCR must never wedge the scan thread.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                return Err("OCR timed out after 20s".into());
-            }
-            Err(e) => return Err(format!("OCR wait: {e}")),
-        }
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let (status, stdout, stderr) = run_child_bounded(
+        command, std::time::Duration::from_secs(20))
+        .map_err(|e| format!("OCR {e}"))?;
+    if !status.success() {
+        return Err(format!("OCR exit {}: {}", status,
+            String::from_utf8_lossy(&stderr).chars().take(300).collect::<String>()));
     }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("OCR exit {}: {}", out.status,
-            String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()));
-    }
-    let text = String::from_utf8_lossy(
-        &out.stdout[..out.stdout.len().min(64 * 1024)]).to_string();
+    let text = String::from_utf8_lossy(&stdout).to_string();
     Ok(text.lines().take(128).map(|line| {
         match line.split_once('\t') {
             Some((y, rest)) => (rest.to_string(),
@@ -1600,12 +1757,12 @@ fn ocr_image_text(_path: &std::path::Path)
 
 /// Search with the current modifier enabled/Min/Max state. Used by Ctrl+D
 /// and by the re-search button after editing modifier filters.
-fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
+fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) -> bool {
     log(&format!("re-search after filter edit item={} enabled={}/{}",
         item.name, item.modifiers.iter().filter(|m| m.enabled).count(), item.modifiers.len()));
     let Some(permit) = WorkPermit::try_acquire() else {
         log("re-search dropped: two workers already in flight");
-        return;
+        return false;
     };
     let generation = {
         let mut s = lock_state(&state);
@@ -1616,7 +1773,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
         s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0;
         s.expedition = None;
-        s.unique_candidates.clear(); s.unique_candidates.shrink_to_fit();
+        s.unique_candidates = Arc::new(Vec::new());
         s.status = "Checking live trade...".into(); s.generation
     };
     log(&format!("re-search worker spawning generation={generation}"));
@@ -1631,6 +1788,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) {
             s.status = "Search failed internally, see log.".into();
         }
     });
+    true
 }
 
 
@@ -1662,7 +1820,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
     if candidates.is_empty() { return false; }
     {
         let mut s = lock_state(&state);
-        s.unique_candidates = candidates.clone();
+        s.unique_candidates = Arc::new(candidates.clone());
         s.checking = false;
         s.status = format!("Unidentified {}: pick the art you see in game.", item.base);
     }
@@ -1694,6 +1852,8 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
                         insert_bounded(&mut s.unique_images, candidate.name.clone(), bytes.clone());
                         insert_bounded(&mut s.item_icon_cache,
                             format!("unique-v2-{}", candidate.name), bytes);
+                        drop(s);
+                        wake_ui();
                     }
                 }
             }) as IconJob
@@ -1768,6 +1928,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     if s.generation == generation {
                         log(&format!("item trend name={} change={:.1}%", probe.name, trend.total_change));
                         s.unique_trend = Some(trend);
+                        drop(s);
+                        wake_ui();
                     }
                 }
             });
@@ -1786,23 +1948,23 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let icon_key = vaal_core::waystones::item_icon_key(&item);
             if let Some(bytes) = vaal_core::waystones::instant_item_icon(&item) {
                 // Embedded Waystone tier art: instant, before search.
-                s.item_image = Some(bytes.to_vec());
+                s.item_image = Some(Arc::new(bytes.to_vec()));
                 insert_bounded(&mut s.item_icon_cache, icon_key.clone(), bytes.to_vec());
                 log(&format!("item icon embedded instant key={icon_key} bytes={}", bytes.len()));
             } else if let Some(bytes) = embedded_base_art(&item) {
-                s.item_image = Some(bytes.to_vec());
+                s.item_image = Some(Arc::new(bytes.to_vec()));
                 insert_bounded(&mut s.item_icon_cache, icon_key.clone(), bytes.to_vec());
                 log(&format!("item icon embedded base instant base={}", item.base));
             } else if let Some(bytes) = embedded_currency_art(&item.name) {
-                s.item_image = Some(bytes.to_vec());
+                s.item_image = Some(Arc::new(bytes.to_vec()));
                 log("item icon embedded currency instant");
             } else if let Some(bytes) = s.item_icon_cache.get(&icon_key)
                 .or_else(|| s.item_icon_cache.get(&safe_icon_key(&icon_key))) {
-                s.item_image = Some(bytes.clone());
+                s.item_image = Some(Arc::new(bytes.clone()));
             } else if let Some(bytes) = icon_cache_load(&icon_key) {
                 log(&format!("item icon disk cache instant key={icon_key} bytes={}", bytes.len()));
                 insert_bounded(&mut s.item_icon_cache, icon_key.clone(), bytes.clone());
-                s.item_image = Some(bytes);
+                s.item_image = Some(Arc::new(bytes));
             } else {
                 // Never stale other-item art (ring on staff screenshot).
                 s.item_image = None;
@@ -1811,6 +1973,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             s.skill_image = None;
             s.skill_image_for = item.grants_skill.clone().unwrap_or_default();
             s.skill_image_pending = item.grants_skill.is_some();
+            s.skill_image_pending_since_ms = now_ms();
         }
         // Granted skill icon FIRST on its own thread: it used to
         // queue behind the base-art preload in the shared icon
@@ -1823,7 +1986,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     &format!("socketable-{skill}"),
                     move || skills::fetch_skill_icon(&skill_fetch));
                 let mut s = lock_state(&state_skill);
-                if s.skill_image_for == skill {
+                if s.generation == generation && s.skill_image_for == skill {
                     s.skill_image_pending = false;
                     match fetched {
                         Some(bytes) => {
@@ -1833,6 +1996,8 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                         }
                         None => log(&format!("grants skill icon unresolved skill={skill}, text only")),
                     }
+                    drop(s);
+                    wake_ui();
                 }
             });
         }
@@ -1855,9 +2020,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                             move || trade::fetch_currency_icon(&id_fetch)) {
                             icon_cache_save(&vaal_core::waystones::item_icon_key(&item_icons), &bytes);
                             let mut st = lock_state(&state_icons);
-                            insert_bounded(&mut st.currency_images, id, bytes.clone());
-                            st.item_image = Some(bytes);
-                            log("currency icon ready parallel first");
+                            if st.generation == generation {
+                                insert_bounded(&mut st.currency_images, id, bytes.clone());
+                                st.item_image = Some(Arc::new(bytes));
+                                log("currency icon ready parallel first");
+                                drop(st);
+                                wake_ui();
+                            }
                         }
                     }
                 }
@@ -1870,12 +2039,15 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                         &vaal_core::waystones::item_icon_key(&item_icons),
                         move || trade::fetch_item_icon_fallback(&preload_item)) {
                         let mut st = lock_state(&state_icons);
-                        if st.item.as_ref().map(|i| i.base == item_icons.base
+                        if st.generation == generation
+                            && st.item.as_ref().map(|i| i.base == item_icons.base
                             && i.name == item_icons.name).unwrap_or(false) {
                             insert_bounded(&mut st.item_icon_cache,
                                 vaal_core::waystones::item_icon_key(&item_icons), bytes.clone());
-                            st.item_image = Some(bytes);
+                            st.item_image = Some(Arc::new(bytes));
                             log("item icon base preload ready parallel");
+                            drop(st);
+                            wake_ui();
                         }
                     }
                 }
@@ -1895,7 +2067,10 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     match fetch_icon_singleflight(
                         &format!("socketable-{name}"),
                         move || socketables::fetch_socketable_icon(&name_fetch)) {
-                        Some(bytes) => { insert_bounded(&mut lock_state(&state_icons).socketable_images, name, bytes); }
+                        Some(bytes) => {
+                            insert_bounded(&mut lock_state(&state_icons).socketable_images, name, bytes);
+                            wake_ui();
+                        }
                         None => log(&format!("socketable icon unresolved name={name}, text only")),
                     }
                 }
@@ -1932,15 +2107,20 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
         // up to 3s before GGG even saw the query.
         if settings.rate_stale(now_unix()) {
             let st = state.clone();
-            let mut refresh = settings.clone();
+            let league = settings.league.clone();
             std::thread::spawn(move || {
                 if let Some((rate, chaos)) =
-                    trade::fetch_currency_rates(&refresh.league) {
-                    refresh.divine_rate_exalted = rate;
-                    refresh.chaos_per_divine = chaos;
-                    refresh.divine_rate_updated_unix = now_unix();
+                    trade::fetch_currency_rates(&league) {
                     lock_state(&st).divine_rate_exalted = rate;
-                    let _ = refresh.save();
+                    // Save only rate fields onto the freshest
+                    // settings on disk: a whole clone captured
+                    // before the fetch could revert a user
+                    // change made while it ran.
+                    let mut fresh = Settings::load();
+                    fresh.divine_rate_exalted = rate;
+                    fresh.chaos_per_divine = chaos;
+                    fresh.divine_rate_updated_unix = now_unix();
+                    let _ = fresh.save();
                     wake_ui();
                 }
             });
@@ -2062,7 +2242,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                                 let mut st = lock_state(&state);
                                 insert_bounded(&mut st.item_icon_cache,
                                     key, bytes.clone());
-                                st.item_image = Some(bytes);
+                                st.item_image = Some(Arc::new(bytes));
                                 drop(st);
                                 wake_ui();
                             }
@@ -2164,7 +2344,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                                     if is_current(&st, generation) {
                                         let mut state = lock_state(&st);
                                         if state.skill_descriptions.len() < 32 {
-                                            state.skill_descriptions.insert(name.clone(), text);
+                                            Arc::make_mut(&mut state.skill_descriptions).insert(name.clone(), text);
                                         }
                                     }
                                 }
@@ -2211,7 +2391,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     &vaal_core::waystones::item_icon_key(&item),
                     move || trade::fetch_item_icon_fallback(&error_item)) {
                     if is_current(&state, generation) {
-                        lock_state(&state).item_image = Some(bytes);
+                        lock_state(&state).item_image = Some(Arc::new(bytes));
                     }
                 }
                 let mut s = lock_state(&state);
@@ -2450,41 +2630,38 @@ fn spawn_login_window() -> Receiver<Result<(String, String), String>> {
         let exe = match std::env::current_exe() {
             Ok(e) => e,
             Err(e) => { log(&format!("poe login current_exe failed: {e}"));
-                let _ = tx.send(Err(LOGIN_FAIL_UI.into())); return; }
+                let _ = tx.send(Err(LOGIN_FAIL_UI.into())); wake_ui(); return; }
         };
-        let out = std::process::Command::new(exe)
-            .arg(LOGIN_CHILD_ARG)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output();
-        let out = match out {
+        let mut command = std::process::Command::new(exe);
+        command.arg(LOGIN_CHILD_ARG);
+        let out = run_child_bounded(
+            command, std::time::Duration::from_secs(600));
+        let (status, stdout, stderr) = match out {
             Ok(o) => o,
-            Err(e) => { log(&format!("poe login child spawn failed: {e}"));
-                let _ = tx.send(Err(LOGIN_FAIL_UI.into())); return; }
+            Err(e) => { log(&format!("poe login child failed: {e}"));
+                let _ = tx.send(Err(LOGIN_FAIL_UI.into())); wake_ui(); return; }
         };
-        let err_text = String::from_utf8_lossy(
-            &out.stderr[..out.stderr.len().min(64 * 1024)]);
+        let err_text = String::from_utf8_lossy(&stderr);
         if !err_text.trim().is_empty() {
             log(&format!("poe login child stderr: {}", err_text.trim()));
         }
-        let text = String::from_utf8_lossy(
-            &out.stdout[..out.stdout.len().min(64 * 1024)]);
+        let text = String::from_utf8_lossy(&stdout);
         let line = text.lines().next().unwrap_or("").trim().to_string();
         log(&format!("poe login child exited status={} result={}",
-            out.status, if line.starts_with("OK\t") { "ok" } else { "not-ok" }));
+            status, if line.starts_with("OK\t") { "ok" } else { "not-ok" }));
         if let Some(account) = line.strip_prefix("OK\t").filter(|a| !a.is_empty()) {
             // Child already stored the session DPAPI; load it here
             // so trade requests pick up the account bucket now.
             if vaal_core::auth::load_session() {
-                let _ = tx.send(Ok((String::new(), account.to_string())));
+                let _ = tx.send(Ok((String::new(), account.to_string()))); wake_ui();
             } else {
                 log("poe login child stored session but parent load failed");
-                let _ = tx.send(Err(LOGIN_FAIL_UI.into()));
+                let _ = tx.send(Err(LOGIN_FAIL_UI.into())); wake_ui();
             }
         } else if line == "ERR\tcancelled" {
-            let _ = tx.send(Err("Login cancelled.".into()));
+            let _ = tx.send(Err("Login cancelled.".into())); wake_ui();
         } else {
-            let _ = tx.send(Err(LOGIN_FAIL_UI.into()));
+            let _ = tx.send(Err(LOGIN_FAIL_UI.into())); wake_ui();
         }
     });
     rx
@@ -2836,7 +3013,7 @@ fn settings_text_edit(ui: &mut egui::Ui, value: &mut String, width: f32,
         .font(inter(16.0))
         .text_color(SETTINGS_TEXT)
         .margin(egui::Margin::symmetric(18.0, 14.0))
-        .desired_width(width)
+        .desired_width((width - 36.0).max(20.0))
         .hint_text(egui::RichText::new(hint).font(inter(16.0)).color(SETTINGS_MUTED));
     if center { edit = edit.horizontal_align(egui::Align::Center); }
     if password { edit = edit.password(true); }
@@ -2876,13 +3053,23 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
     if open {
         egui::popup::popup_below_widget(ui, popup_id, &resp,
             egui::popup::PopupCloseBehavior::CloseOnClick, |ui| {
-                ui.set_width(width - 16.0);
+                // Old approved list: one surface, no inner
+                // frame border, rows flush with the field
+                // width. The egui popup default frame plus
+                // our stroke drew a double border and inset
+                // the list (Leonardo photo 2026-12-27).
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                ui.visuals_mut().popup_shadow = egui::epaint::Shadow::NONE;
+                ui.visuals_mut().window_stroke =
+                    egui::Stroke::new(0.0_f32, egui::Color32::TRANSPARENT);
+                ui.style_mut().spacing.menu_margin = egui::Margin::ZERO;
                 egui::Frame::none().fill(SETTINGS_SURFACE)
-                    .stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
                     .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     for opt in options {
                         let (r, row) = ui.allocate_exact_size(
-                            egui::vec2(width - 16.0, 40.0), egui::Sense::click()); let row = pointer(row);
+                            egui::vec2(width, 36.0), egui::Sense::click()); let row = pointer(row);
                         if row.hovered() { ui.painter().rect_filled(r, 0.0, SETTINGS_INPUT); }
                         if opt == selected {
                             lucide_icon_at(ui, "check",
@@ -2943,15 +3130,16 @@ impl App {
         self.texture_failures.retain(|k| !k.starts_with("listing:") && !k.starts_with("item:"));
         self.texture_failures.shrink_to_fit();
         self.filters_dirty = false; self.editing_filter = false;
-        self.socket_input.clear(); self.socket_input_for = 0;
+        self.socket_input.clear(); self.socket_input_for = None;
         self.socket_editing = false;
         self.gem_level_input.clear(); self.gem_quality_input.clear();
-        self.gem_sockets_input.clear(); self.gem_level_input_for = 0;
+        self.gem_sockets_input.clear(); self.gem_level_input_for = None;
         self.gem_level_editing = false;
         self.search_hover.reset();
         self.waystone_mods_expanded = false; self.waystone_mods_key.clear();
         self.travel_status.clear(); self.travel_listing_id.clear();
-        self.travel_rx = None;
+        // travel_rx stays: dropping it would forget an
+        // in-flight POST and allow a duplicate on reopen.
         lock_state(&self.state).clear_search();
     }
     fn hide_overlay_reason(&mut self, ctx: &egui::Context, reason: &str) {
@@ -3734,8 +3922,12 @@ impl App {
             if let Some(it) = item {
                 log("search triggered by hover");
                 self.filters_dirty = false;
-                run_research(self.state.clone(),
-                    self.settings.clone(), (*it).clone());
+                if !run_research(self.state.clone(),
+                    self.settings.clone(), (*it).clone()) {
+                    self.filters_dirty = true;
+                    lock_state(&self.state).status =
+                        "Busy, hover Search again in a moment.".into();
+                }
             }
         }
         if state.listings.is_empty() { return; }
@@ -3902,9 +4094,10 @@ impl App {
     /// Any, editing marks dirty and hover Search re-searches
     /// with mins, never exact.
     fn gem_ui(&mut self, ui: &mut egui::Ui, state: &CheckState,
-              item: &Item, item_ptr: usize, total: f32) {
-        if self.gem_level_input_for != item_ptr {
-            self.gem_level_input_for = item_ptr;
+              item: &Arc<Item>, total: f32) {
+        if !self.gem_level_input_for.as_ref()
+            .is_some_and(|known| Arc::ptr_eq(known, item)) {
+            self.gem_level_input_for = Some(item.clone());
             self.gem_level_input = item.gem_level_filter
                 .map(|n| n.to_string()).unwrap_or_default();
             self.gem_quality_input = item.gem_quality_filter
@@ -4156,12 +4349,12 @@ impl App {
         self.gem_level_editing = level_editing;
         self.editing_filter = level_editing;
         if let Some((level, quality, sockets)) = gem_change {
-            let mut edited = item.clone();
+            let mut edited = (**item).clone();
             edited.gem_level_filter = level;
             edited.gem_quality_filter = quality;
             edited.gem_sockets_filter = sockets;
             let edited = Arc::new(edited);
-            self.gem_level_input_for = Arc::as_ptr(&edited) as usize;
+            self.gem_level_input_for = Some(edited.clone());
             log(&format!("gem filter edit level={:?} quality={:?} sockets={:?}",
                 edited.gem_level_filter, edited.gem_quality_filter,
                 edited.gem_sockets_filter));
@@ -4174,8 +4367,12 @@ impl App {
             if let Some(it) = item {
                 log("search triggered by hover");
                 self.filters_dirty = false;
-                run_research(self.state.clone(),
-                    self.settings.clone(), (*it).clone());
+                if !run_research(self.state.clone(),
+                    self.settings.clone(), (*it).clone()) {
+                    self.filters_dirty = true;
+                    lock_state(&self.state).status =
+                        "Busy, hover Search again in a moment.".into();
+                }
             }
         }
     }
@@ -4327,11 +4524,14 @@ impl App {
                     let mut st = lock_state(&self.state);
                     st.unique_trend = candidate.trend.clone();
                     if let Some(bytes) = st.unique_images.get(&candidate.name).cloned() {
-                        st.item_image = Some(bytes);
+                        st.item_image = Some(Arc::new(bytes));
                     }
                 }
                 log(&format!("unique chooser picked base={} name={}", chosen.base, chosen.name));
-                run_research(self.state.clone(), self.settings.clone(), chosen);
+                if !run_research(self.state.clone(), self.settings.clone(), chosen) {
+                    lock_state(&self.state).status =
+                        "Busy, pick the unique again in a moment.".into();
+                }
             }
             return;
         }
@@ -4340,7 +4540,7 @@ impl App {
             return;
         }
         if trade::is_gem_item(item) {
-            self.gem_ui(ui, &state, item, Arc::as_ptr(item) as usize, total);
+            self.gem_ui(ui, &state, item, total);
             return;
         }
         let is_waystone = item.waystone_tier.is_some()
@@ -4444,9 +4644,9 @@ impl App {
         let meta_h = meta_lines * d::META_FONT_SIZE * d::META_LINE_HEIGHT + trend_h;
         let item_row_h = d::ITEM_IMG_H.max(text_h).max(meta_h);
         // Seed the editable Sockets number per checked item.
-        let item_ptr_now = Arc::as_ptr(item) as usize;
-        if self.socket_input_for != item_ptr_now {
-            self.socket_input_for = item_ptr_now;
+        if !self.socket_input_for.as_ref()
+            .is_some_and(|known| Arc::ptr_eq(known, item)) {
+            self.socket_input_for = Some(item.clone());
             self.socket_input = match item.socket_filter_min {
                 Some(Some(n)) => n.to_string(),
                 Some(None) => String::new(),
@@ -4916,8 +5116,8 @@ impl App {
                     m.enabled = !m.enabled;
                 }
             }
-            if let Some((ptr, cached)) = &mut self.edit_cache {
-                if *ptr == item_ptr_now {
+            if let Some((known, cached)) = &mut self.edit_cache {
+                if Arc::ptr_eq(known, item) {
                     cached.socket_filter_min = edited.socket_filter_min;
                     if let Some(idx) = rune_toggle {
                         if let (Some(cm), Some(em)) = (
@@ -4931,9 +5131,9 @@ impl App {
             let edited = Arc::new(edited);
             // New Arc must not reset the socket input next
             // frame (deleted value came back, Leonardo).
-            self.socket_input_for = Arc::as_ptr(&edited) as usize;
-            if let Some((ptr, _)) = &mut self.edit_cache {
-                if *ptr == item_ptr_now { *ptr = self.socket_input_for; }
+            self.socket_input_for = Some(edited.clone());
+            if let Some((known, _)) = &mut self.edit_cache {
+                if Arc::ptr_eq(known, item) { *known = edited.clone(); }
             }
             log(&format!("socket filter edit input={:?} min={:?}",
                 self.socket_input, edited.socket_filter_min));
@@ -4942,9 +5142,8 @@ impl App {
         }
         // .panel Item modifiers, single column full width.
         let mut editing_filter = false;
-        let item_ptr = Arc::as_ptr(item) as usize;
         let mut item_edit = match self.edit_cache.take() {
-            Some((ptr, cached)) if ptr == item_ptr => cached,
+            Some((known, cached)) if Arc::ptr_eq(&known, item) => cached,
             _ => (**item).clone(),
         };
         let mut dirty = false;
@@ -5420,10 +5619,10 @@ impl App {
             wake_interaction(ui);
             self.filters_dirty = true;
             let arc = Arc::new(item_edit.clone());
-            self.edit_cache = Some((Arc::as_ptr(&arc) as usize, item_edit));
+            self.edit_cache = Some((arc.clone(), item_edit));
             lock_state(&self.state).item = Some(arc);
         } else {
-            self.edit_cache = Some((item_ptr, item_edit));
+            self.edit_cache = Some((item.clone(), item_edit));
         }
         // Search sits in the listings header row, aligned with
         // Trade on the same baseline and in the same button
@@ -5564,7 +5763,11 @@ impl App {
                 // Search hides now; hover resets while hidden so
                 // it returning under a parked cursor on the next
                 // edit never fires a search by itself.
-                run_research(self.state.clone(), self.settings.clone(), (*it).clone());
+                if !run_research(self.state.clone(), self.settings.clone(), (*it).clone()) {
+                    self.filters_dirty = true;
+                    lock_state(&self.state).status =
+                        "Busy, hover Search again in a moment.".into();
+                }
             }
         }
         if state.why_open {
@@ -5600,10 +5803,10 @@ impl App {
                 // quick panel, no legacy fallback exists.
                 log(&format!("quick panel open class={:?} listing={}",
                     item.item_class, listing.id));
-                self.compare = Some(CompareData {
+                self.compare = Some(Arc::new(CompareData {
                     generation: state.generation,
                     open_seq: self.compare_open_seq,
-                    item: (**item).clone(), listing });
+                    item: (**item).clone(), listing }));
             }
             COMPARE_OPEN.store(self.compare.is_some(),
                 std::sync::atomic::Ordering::SeqCst);
@@ -5720,32 +5923,6 @@ impl App {
             self.travel_listing_id = compare.listing.id.clone();
             self.travel_status.clear();
         }
-        if let Some(rx) = &self.travel_rx {
-            match rx.try_recv() {
-                Ok(Ok(true)) => {
-                    self.travel_status = "Traveling to hideout...".into();
-                    self.travel_rx = None;
-                    ctx.request_repaint();
-                }
-                Ok(Ok(false)) => {
-                    self.travel_status =
-                        "Item contested or already gone.".into();
-                    self.travel_rx = None;
-                    ctx.request_repaint();
-                }
-                Ok(Err(e)) => {
-                    self.travel_status = e;
-                    self.travel_rx = None;
-                    ctx.request_repaint();
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.travel_status = "Travel failed. Try again.".into();
-                    self.travel_rx = None;
-                }
-                Err(_) => ctx.request_repaint_after(
-                    std::time::Duration::from_millis(200)),
-            }
-        }
         let can_travel = compare.listing.can_travel_to_hideout_for(now_unix(), &self.settings.poe_account);
         let listing_is_own = compare.listing.is_own(&self.settings.poe_account);
         let travel_in_flight = self.travel_rx.is_some();
@@ -5837,7 +6014,16 @@ impl App {
         let listing_tex = self.listing_icons.get(&compare.listing.item.icon).cloned()
             .or_else(|| self.listing_icons.get(&compare.listing.icon).cloned());
         let currency_tex = self.currency_tex(&compare.listing.currency).cloned();
-        let socketable_texes = self.socketable_icons.clone();
+        let socketable_texes: std::collections::HashMap<
+            String, egui::TextureHandle> = self.socketable_icons.iter()
+            .filter(|(name, _)| {
+                compare.listing.item.socketed.iter().any(|rune|
+                    socketables::canonical_socketable_name(rune) == **name)
+                || compare.listing.item.grants.iter().any(|grant|
+                    skills::granted_skill_name_from_line(grant)
+                        .as_deref() == Some(name.as_str()))
+            })
+            .map(|(name, tex)| (name.clone(), tex.clone())).collect();
         let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
         let hovered_inner = hovered.clone();
         let travel_listing_id = compare.listing.id.clone();
@@ -5922,6 +6108,7 @@ impl App {
             log("travel to hideout clicked");
             std::thread::spawn(move || {
                 let _ = tx.send(trade::travel_to_hideout(&token));
+                wake_ui();
             });
             ctx.request_repaint();
         }
@@ -5951,6 +6138,7 @@ impl App {
                 update::UpdateCheck::Failed(e) => log(&format!("update check failed: {e}")),
             }
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            wake_ui();
         });
     }
 
@@ -5988,7 +6176,33 @@ impl App {
                 Ok(path) => UpdateEvent::Downloaded(path),
                 Err(e) => UpdateEvent::Failed(e),
             });
+            wake_ui();
         });
+    }
+
+    fn poll_travel(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.travel_rx else { return };
+        match rx.try_recv() {
+            Ok(Ok(true)) => {
+                self.travel_status = "Traveling to hideout...".into();
+                self.travel_rx = None;
+            }
+            Ok(Ok(false)) => {
+                self.travel_status =
+                    "Item contested or already gone.".into();
+                self.travel_rx = None;
+            }
+            Ok(Err(e)) => {
+                self.travel_status = e;
+                self.travel_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.travel_status = "Travel failed. Try again.".into();
+                self.travel_rx = None;
+            }
+            Err(_) => ctx.request_repaint_after(
+                std::time::Duration::from_millis(500)),
+        }
     }
 
     fn poll_update(&mut self, ctx: &egui::Context, surface: bool) {
@@ -6296,13 +6510,14 @@ impl App {
             match self.settings_tab.as_str() {
                 "General" => {
                     settings_label(ui, "League");
-                    let mut leagues = (*lock_state(&self.state).leagues).clone();
-                    if leagues.is_empty() { leagues = self.settings.leagues_cache.clone(); }
+                    let mut leagues = lock_state(&self.state).leagues.clone();
+                    if leagues.is_empty() { leagues = Arc::new(self.settings.leagues_cache.clone()); }
                     if leagues.is_empty() {
-                        leagues = trade::FALLBACK_LEAGUES.iter().map(|l| l.to_string()).collect();
+                        leagues = Arc::new(trade::FALLBACK_LEAGUES.iter().map(|l| l.to_string()).collect());
                     }
                     if !leagues.contains(&self.settings.league) {
-                        leagues.insert(0, self.settings.league.clone());
+                        Arc::make_mut(&mut leagues)
+                            .insert(0, self.settings.league.clone());
                     }
                     if let Some(picked) = custom_dropdown(ui, "general-league",
                             &self.settings.league.clone(), &leagues) {
@@ -6395,7 +6610,10 @@ impl App {
                                            ("Menu", &mut self.settings.hotkey_menu)] {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(14.0, 0.0);
-                            let label_w = (ui.available_width() - 204.0).max(140.0);
+                            // Fixed label column: every field
+                            // shares one x, width and baseline.
+                            let label_w = 260.0f32.min(
+                                (ui.available_width() - 204.0).max(140.0));
                             ui.allocate_ui_with_layout(egui::vec2(label_w, 52.0),
                                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 ui.label(txt(label, 16.0, SETTINGS_TEXT));
@@ -6549,13 +6767,14 @@ impl App {
                         settings_note(ui, &self.login_status.clone(), 14.0);
                     }
                     settings_label(ui, "League");
-                    let mut leagues = (*lock_state(&self.state).leagues).clone();
-                    if leagues.is_empty() { leagues = self.settings.leagues_cache.clone(); }
+                    let mut leagues = lock_state(&self.state).leagues.clone();
+                    if leagues.is_empty() { leagues = Arc::new(self.settings.leagues_cache.clone()); }
                     if leagues.is_empty() {
-                        leagues = trade::FALLBACK_LEAGUES.iter().map(|l| l.to_string()).collect();
+                        leagues = Arc::new(trade::FALLBACK_LEAGUES.iter().map(|l| l.to_string()).collect());
                     }
                     if !leagues.contains(&self.settings.league) {
-                        leagues.insert(0, self.settings.league.clone());
+                        Arc::make_mut(&mut leagues)
+                            .insert(0, self.settings.league.clone());
                     }
                     if let Some(picked) = custom_dropdown(ui, "market-league",
                             &self.settings.league.clone(), &leagues) {
@@ -9217,6 +9436,7 @@ impl eframe::App for App {
         let surface = app_surface_visible(self);
         self.poll_login(ctx, surface);
         self.poll_update(ctx, surface);
+        self.poll_travel(ctx);
         if let Ok(mut slot) = self.update_slot.lock() {
             // Some means the check finished: release, up to date
             // or a visible failure (private repo 404). Checking
@@ -9250,9 +9470,17 @@ impl eframe::App for App {
         let recheck_ms = if self.show_settings { 5 * 60 * 1000 }
             else { 6 * 60 * 60 * 1000 };
         if self.settings.check_updates_on_open && self.update_release.is_none()
-            && !self.update_checking && self.update_rx.is_none()
-            && now_ms().saturating_sub(self.last_update_check_ms) > recheck_ms {
-            self.check_update_now();
+            && !self.update_checking && self.update_rx.is_none() {
+            let elapsed = now_ms().saturating_sub(self.last_update_check_ms);
+            if elapsed > recheck_ms {
+                self.check_update_now();
+            } else {
+                // One scheduled wake at the recheck deadline,
+                // so tray residence does not depend on some
+                // unrelated frame happening to run.
+                ctx.request_repaint_after(std::time::Duration::from_millis(
+                    recheck_ms - elapsed));
+            }
         }
         if !self.visuals_set {
             self.visuals_set = true;
@@ -9463,29 +9691,22 @@ impl eframe::App for App {
             }
         }
         {
-            // Key from length + sampled bytes under the lock;
-            // clone the image only when the texture must change,
-            // never every repaint (CPU/memory churn).
-            let (key, bytes) = {
-                let st = lock_state(&self.state);
-                match &st.item_image {
-                    None => (None, None),
-                    Some(b) => {
-                        let mut k = b.len();
-                        for i in [0, b.len() / 3, b.len() / 2, b.len().saturating_sub(1)] {
-                            k = k.wrapping_mul(31).wrapping_add(*b.get(i).unwrap_or(&0) as usize);
-                        }
-                        let need = self.item_tex.as_ref().map(|(kk, _)| *kk) != Some(k);
-                        (Some(k), if need { Some(b.clone()) } else { None })
-                    }
-                }
+            // Identity is the Arc itself: sampled-byte keys
+            // could collide and keep another item art, while
+            // hashing every frame would churn CPU.
+            let bytes = lock_state(&self.state).item_image.clone();
+            let need = match (&bytes, &self.item_tex) {
+                (Some(current), Some((known, _))) =>
+                    !Arc::ptr_eq(current, known),
+                (Some(_), None) => true,
+                _ => false,
             };
-            if key.is_none() { self.item_tex = None; }
-            if let (Some(key), Some(bytes)) = (key, bytes) {
-                let fail_key = format!("item:{key}");
+            if bytes.is_none() { self.item_tex = None; }
+            if let (true, Some(bytes)) = (need, bytes) {
+                let fail_key = format!("item:{:p}", Arc::as_ptr(&bytes));
                 if !self.texture_failures.contains(&fail_key) {
                     match load_texture(ctx, "item-image", &bytes) {
-                        Some(tex) => { self.item_tex = Some((key, tex)); }
+                        Some(tex) => { self.item_tex = Some((bytes, tex)); }
                         None => { remember_texture_failure(&mut self.texture_failures, fail_key); }
                     }
                 }
@@ -9501,10 +9722,10 @@ impl eframe::App for App {
                         && !self.texture_failures.contains(&format!("listing:{url}")))
                     .map(|(url, b)| (url.clone(), b.clone())).collect()
             };
-            if self.listing_icons.len() + downloaded.len() > 24 {
-                self.listing_icons.clear();
+            if downloaded.len() > 4 {
+                ctx.request_repaint();
             }
-            for (url, bytes) in downloaded {
+            for (url, bytes) in downloaded.into_iter().take(4) {
                 match load_texture(ctx, "listing-item", &bytes) {
                     Some(tex) => { insert_texture_bounded(&mut self.listing_icons, url, tex); }
                     None => { remember_texture_failure(&mut self.texture_failures, format!("listing:{url}")); }
@@ -9519,8 +9740,7 @@ impl eframe::App for App {
         // the viewport was invisible must never land after a
         // fresh Ctrl+D and clear its in-flight check, which
         // read as "press Ctrl+D again" (Leonardo 2026-12-25).
-        let mut batch: Vec<AppEvent> = Vec::new();
-        while let Ok(event) = self.events.try_recv() { batch.push(event); }
+        let batch = drain_events(&self.events);
         let batch_has_check = batch.iter().any(|e| matches!(e,
             AppEvent::Action(Action::PriceCheck)
             | AppEvent::Action(Action::Expedition)));
@@ -9754,7 +9974,7 @@ impl eframe::App for App {
                     log("open in trade hold released, PoE foreground again");
                 }
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         // Ctrl held holds overlay open through focus loss and
         // mouse leave; releasing it closes the overlay above
@@ -9935,10 +10155,19 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(poll_ms));
             }
         }
-        if !self.show_settings && lock_state(&self.state).skill_image_pending {
-            // Wake until the async Grants Skill icon lands and
-            // its texture is created in the frame above.
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        if !self.show_settings {
+            let mut st = lock_state(&self.state);
+            if st.skill_image_pending {
+                if now_ms().saturating_sub(st.skill_image_pending_since_ms)
+                    > 15_000 {
+                    // Worker hung or died: stop repainting
+                    // forever for an icon that may never land.
+                    st.skill_image_pending = false;
+                } else {
+                    ctx.request_repaint_after(
+                        std::time::Duration::from_millis(250));
+                }
+            }
         }
         if !self.show_settings && lock_state(&self.state).checking {
             // 4fps while checking or counting down the rate limit,
@@ -9979,6 +10208,115 @@ struct WinRect { left: i32, top: i32, right: i32, bottom: i32 }
 #[repr(C)]
 struct MonitorInfo { cb_size: u32, rc_monitor: WinRect, rc_work: WinRect, flags: u32 }
 
+/// Primary monitor work area and DPI. Settings always opens
+/// centered on the primary monitor (Leonardo 2026-12-27):
+/// a stale PoE rect on the secondary monitor used to win
+/// over tray and cursor and Settings landed there.
+#[cfg(windows)]
+fn primary_monitor_work_dpi() -> Option<(WinRect, u32)> {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromPoint(pt: [i32; 2], flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+    }
+    #[link(name = "shcore")]
+    extern "system" {
+        fn GetDpiForMonitor(monitor: *mut c_void, dpi_type: u32,
+                            dpi_x: *mut u32, dpi_y: *mut u32) -> i32;
+    }
+    unsafe {
+        // MONITOR_DEFAULTTOPRIMARY.
+        let monitor = MonitorFromPoint([0, 0], 1);
+        if monitor.is_null() { return None; }
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect::default(),
+            rc_work: WinRect::default(), flags: 0 };
+        if GetMonitorInfoW(monitor, &mut info) == 0 { return None; }
+        let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+        // MDT_EFFECTIVE_DPI.
+        if GetDpiForMonitor(monitor, 0, &mut dpi_x, &mut dpi_y) != 0
+            || dpi_x == 0 {
+            dpi_x = 96;
+        }
+        Some((info.rc_work, dpi_x))
+    }
+}
+
+/// Win+Shift+Left/Right while Settings is foreground: move
+/// to the adjacent monitor, preserving size and relative
+/// position. The frameless tool window is not a normal app
+/// window, so the native Windows shortcut never applies;
+/// handling it here keeps no taskbar button and no Alt-Tab.
+#[cfg(windows)]
+fn move_settings_to_adjacent_monitor(direction: i32) {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumDisplayMonitors(dc: *mut c_void, clip: *const WinRect,
+            callback: unsafe extern "system" fn(
+                *mut c_void, *mut c_void, *mut WinRect, isize) -> i32,
+            data: isize) -> i32;
+        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void,
+            x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    unsafe extern "system" fn collect(
+        monitor: *mut c_void, _dc: *mut c_void,
+        _rect: *mut WinRect, data: isize,
+    ) -> i32 {
+        let list = &mut *(data as *mut Vec<*mut c_void>);
+        list.push(monitor);
+        1
+    }
+    let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
+    if hwnd.is_null() { return; }
+    unsafe {
+        let mut monitors: Vec<*mut c_void> = Vec::new();
+        EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(),
+            collect, &mut monitors as *mut _ as isize);
+        let mut works: Vec<WinRect> = monitors.iter().filter_map(|monitor| {
+            let mut info = MonitorInfo {
+                cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                rc_monitor: WinRect::default(),
+                rc_work: WinRect::default(), flags: 0 };
+            if GetMonitorInfoW(*monitor, &mut info) != 0 {
+                Some(info.rc_work)
+            } else { None }
+        }).collect();
+        works.sort_by_key(|work| work.left);
+        if works.len() < 2 { return; }
+        let mut rect = WinRect::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 { return; }
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        let center_x = (rect.left + rect.right) / 2;
+        let current = works.iter().position(|work|
+            center_x >= work.left && center_x < work.right)
+            .unwrap_or(0);
+        let target_index = current as i32 + direction;
+        if target_index < 0 || target_index as usize >= works.len() {
+            return;
+        }
+        let from = works[current];
+        let to = works[target_index as usize];
+        let rel_x = rect.left - from.left;
+        let rel_y = rect.top - from.top;
+        let x = (to.left + rel_x).clamp(to.left,
+            (to.right - w).max(to.left));
+        let y = (to.top + rel_y).clamp(to.top,
+            (to.bottom - h).max(to.top));
+        // SWP_NOZORDER|SWP_NOSENDCHANGING, keep activation.
+        let ok = SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h,
+            0x0004 | 0x0400);
+        log(&format!(
+            "settings moved monitor direction={direction} rect={x},{y},{},{} ok={ok}",
+            x + w, y + h));
+    }
+}
+
 /// Settings drag following the cursor on its own thread:
 /// SetWindowPos every 4ms while the left button is down, so the
 /// window tracks the mouse even when an egui frame is heavy.
@@ -9995,7 +10333,8 @@ fn start_cursor_drag_thread() {
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst);
     if hwnd == 0 { return; }
     if DRAG_THREAD_RUNNING.swap(true, Ordering::SeqCst) { return; }
-    std::thread::spawn(move || {
+    if std::thread::Builder::new().spawn(move || {
+        let _guard = BoolGuard(&DRAG_THREAD_RUNNING);
         #[link(name = "user32")]
         extern "system" {
             fn GetCursorPos(pt: *mut [i32; 2]) -> i32;
@@ -10009,7 +10348,7 @@ fn start_cursor_drag_thread() {
             let mut pt = [0i32; 2];
             let mut rect = WinRect::default();
             if GetCursorPos(&mut pt) == 0 || GetWindowRect(hwnd, &mut rect) == 0 {
-                DRAG_THREAD_RUNNING.store(false, Ordering::SeqCst); return;
+                return;
             }
             let (ox, oy) = (pt[0] - rect.left, pt[1] - rect.top);
             // SWP_NOSIZE|NOZORDER|NOACTIVATE|NOSENDCHANGING
@@ -10023,8 +10362,10 @@ fn start_cursor_drag_thread() {
                 std::thread::sleep(std::time::Duration::from_millis(4));
             }
         }
+    }).is_err() {
         DRAG_THREAD_RUNNING.store(false, Ordering::SeqCst);
-    });
+        log("settings drag spawn failed");
+    }
 }
 
 /// Extended style for a background-only window: WS_EX_TOOLWINDOW
@@ -10163,11 +10504,10 @@ fn toast_game_monitor_position(log_it: bool) -> Option<[f32; 2]> {
 /// Visible(true) plus request_repaint wakes it for real surfaces.
 #[cfg(windows)]
 fn sync_viewport_visible(visible: bool) {
-    if let Ok(st) = hook_state().lock() {
-        if let Some(ctx) = &st.ctx {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
-            ctx.request_repaint();
-        }
+    let ctx = hook_state().lock().ok().and_then(|st| st.ctx.clone());
+    if let Some(ctx) = ctx {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+        ctx.request_repaint();
     }
 }
 /// Wake the UI for a Settings open from the input thread.
@@ -10369,10 +10709,18 @@ fn win32_offscreen_resize_for_settings(reason: &str) -> Option<[f32; 2]> {
         if monitor.is_null() { monitor = MonitorFromWindow(hwnd, 2); }
         let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32,
             rc_monitor: WinRect::default(), rc_work: WinRect::default(), flags: 0 };
-        let work = if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
-            info.rc_work
-        } else { WinRect { left: 0, top: 0, right: 1920, bottom: 1040 } };
-        let dpi = { let d = GetDpiForWindow(hwnd); if d == 0 { 96 } else { d } };
+        let (work, dpi) = match primary_monitor_work_dpi() {
+            Some((work, dpi)) => (work, dpi),
+            None => {
+                let work = if !monitor.is_null()
+                    && GetMonitorInfoW(monitor, &mut info) != 0 {
+                    info.rc_work
+                } else { WinRect { left: 0, top: 0, right: 1920, bottom: 1040 } };
+                let dpi = { let d = GetDpiForWindow(hwnd);
+                    if d == 0 { 96 } else { d } };
+                (work, dpi)
+            }
+        };
         let scale = dpi as f32 / 96.0;
         let work_i = vaal_core::overlay::RectI {
             left: work.left, top: work.top, right: work.right, bottom: work.bottom };
@@ -10475,9 +10823,19 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32,
             rc_monitor: WinRect::default(), rc_work: WinRect::default(), flags: 0 };
         let have_info = !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0;
-        let work = if have_info { info.rc_work }
-            else { WinRect { left: 0, top: 0, right: 1920, bottom: 1040 } };
-        let dpi = { let d = GetDpiForWindow(hwnd); if d == 0 { 96 } else { d } };
+        let primary = if logical_size == SETTINGS_SIZE {
+            primary_monitor_work_dpi()
+        } else { None };
+        let (work, dpi) = match primary {
+            Some((work, dpi)) => (work, dpi),
+            None => {
+                let work = if have_info { info.rc_work }
+                    else { WinRect { left: 0, top: 0, right: 1920, bottom: 1040 } };
+                let dpi = { let d = GetDpiForWindow(hwnd);
+                    if d == 0 { 96 } else { d } };
+                (work, dpi)
+            }
+        };
         let scale = dpi as f32 / 96.0;
         let anchor_tmp = if have_fg { Some(vaal_core::overlay::RectI {
             left: fg_rect.left, top: fg_rect.top, right: fg_rect.right, bottom: fg_rect.bottom }) } else { None };
@@ -10723,10 +11081,12 @@ fn spawn_mouse_leave_watcher() {
         let mut seen_reset = OVERLAY_WATCH_RESET.load(Ordering::SeqCst);
         let mut prev_left_down = false;
         loop {
-            // 50ms so a short click outside a pinned overlay
-            // is not missed between polls; background thread
-            // only, the UI still never repaints to poll.
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            // 50ms while a surface is watched so a short
+            // click outside is not missed; 500ms in tray,
+            // where there is nothing to watch.
+            let active = OVERLAY_WATCH_ACTIVE.load(Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(
+                if active { 50 } else { 500 }));
             let left_down = left_button_down_detached();
             let click_edge = left_down && !prev_left_down;
             prev_left_down = left_down;
@@ -10753,9 +11113,7 @@ fn spawn_mouse_leave_watcher() {
                 OVERLAY_WATCH_ACTIVE.store(false, Ordering::SeqCst);
                 tracker.reset();
                 win32_hide_clearing("click outside");
-                if let Ok(st) = hook_state().lock() {
-                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
-                }
+                wake_ui();
                 continue;
             }
             let exempt = OVERLAY_WATCH_EXEMPT.load(Ordering::SeqCst)
@@ -10765,9 +11123,7 @@ fn spawn_mouse_leave_watcher() {
                 log("mouse leave hide (watcher thread)");
                 OVERLAY_WATCH_ACTIVE.store(false, Ordering::SeqCst);
                 win32_hide_clearing("mouse leave");
-                if let Ok(st) = hook_state().lock() {
-                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
-                }
+                wake_ui();
             }
         }
     });
@@ -10849,9 +11205,8 @@ fn win32_window_on_screen(hwnd: *mut std::ffi::c_void) -> bool {
 /// result landing after it ended must paint by itself.
 #[cfg(windows)]
 fn wake_ui() {
-    if let Ok(st) = hook_state().lock() {
-        if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
-    }
+    let ctx = hook_state().lock().ok().and_then(|st| st.ctx.clone());
+    if let Some(ctx) = ctx { ctx.request_repaint(); }
 }
 #[cfg(not(windows))]
 fn wake_ui() {}
@@ -10953,6 +11308,18 @@ fn foreground_snapshot() -> (Option<String>, Option<String>, Option<u32>) {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() { return (None, None, None); }
+        // Same foreground window: reuse process, title and
+        // pid instead of OpenProcess plus two text queries
+        // on every matched hotkey and Esc.
+        static CACHE: Mutex<Option<(usize, Option<String>,
+            Option<String>, Option<u32>)>> = Mutex::new(None);
+        if let Ok(cache) = CACHE.lock() {
+            if let Some((cached_hwnd, process, title, pid)) = &*cache {
+                if *cached_hwnd == hwnd as usize {
+                    return (process.clone(), title.clone(), *pid);
+                }
+            }
+        }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
         let pid = if pid == 0 { None } else { Some(pid) };
@@ -10974,6 +11341,10 @@ fn foreground_snapshot() -> (Option<String>, Option<String>, Option<u32>) {
                 Some(String::from_utf16_lossy(&buf[..size as usize]))
             } else { None }
         });
+        if let Ok(mut cache) = CACHE.lock() {
+            *cache = Some((hwnd as usize, process_name.clone(),
+                title.clone(), pid));
+        }
         (process_name, title, pid)
     }
 }
@@ -10997,7 +11368,7 @@ fn foreground_snapshot() -> (Option<String>, Option<String>, Option<u32>) {
 #[cfg(windows)]
 struct HookState {
     bindings: Vec<(hotkeys::Binding, Action)>,
-    tx: Option<SyncSender<AppEvent>>,
+    tx: Option<EventMailbox>,
     ctx: Option<egui::Context>,
     status: Option<Arc<Mutex<HotkeyStatus>>>,
     state: Option<Arc<Mutex<CheckState>>>,
@@ -11143,9 +11514,7 @@ unsafe extern "system" fn keyboard_hook_proc(
             if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
                 CTRL_TRANSITION_WAKE.store(true,
                     std::sync::atomic::Ordering::SeqCst);
-                if let Ok(st) = hook_state().lock() {
-                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
-                }
+                wake_ui();
             }
         }
         hook_clear_down(vk);
@@ -11170,9 +11539,7 @@ unsafe extern "system" fn keyboard_hook_proc(
             if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
                 CTRL_TRANSITION_WAKE.store(true,
                     std::sync::atomic::Ordering::SeqCst);
-                if let Ok(st) = hook_state().lock() {
-                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
-                }
+                wake_ui();
             }
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
@@ -11212,19 +11579,20 @@ unsafe extern "system" fn keyboard_hook_proc(
                 SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst)) {
                 COMPARE_CLOSE_REQUEST.store(true,
                     std::sync::atomic::Ordering::SeqCst);
-                if let Ok(st) = hook_state().lock() {
-                    if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
-                }
+                wake_ui();
                 return 1;
             }
             static ESCAPE_HIDE_RUNNING: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
             if !ESCAPE_HIDE_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                std::thread::spawn(|| {
+                if std::thread::Builder::new().spawn(|| {
+                    let _guard = BoolGuard(&ESCAPE_HIDE_RUNNING);
                     log("escape hide via hook (no-activate overlay)");
                     win32_hide_clearing("escape hook");
-                    ESCAPE_HIDE_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
-                });
+                }).is_err() {
+                    ESCAPE_HIDE_RUNNING.store(false,
+                        std::sync::atomic::Ordering::SeqCst);
+                }
             }
             // Wake UI: it consumes OVERLAY_FORCE_HIDE and closes
             // the quick preview viewport with the overlay.
@@ -11234,6 +11602,27 @@ unsafe extern "system" fn keyboard_hook_proc(
             return 1;
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    // Win+Shift+Left/Right moves Settings between monitors.
+    // Only with Settings open and our window foreground;
+    // everywhere else the native shortcut is untouched.
+    if matches!(vk, 0x25 | 0x27)
+        && SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+        && (GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0)
+        && GetAsyncKeyState(0x10) < 0 {
+        #[link(name = "user32")]
+        extern "system" { fn GetForegroundWindow() -> *mut c_void; }
+        let ours = OVERLAY_HWND.load(
+            std::sync::atomic::Ordering::SeqCst) as *mut c_void;
+        if !ours.is_null() && GetForegroundWindow() == ours {
+            if hook_mark_down(vk) { return 1; }
+            let direction = if vk == 0x25 { -1 } else { 1 };
+            let _ = std::thread::Builder::new().spawn(move || {
+                move_settings_to_adjacent_monitor(direction);
+                wake_ui();
+            });
+            return 1;
+        }
     }
     let Some(key) = vk_key_name(vk) else {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
@@ -11342,10 +11731,26 @@ unsafe extern "system" fn keyboard_hook_proc(
             } else {
                 dispatched = true;
                 let action2 = action.clone();
-                std::thread::spawn(move || {
+                struct DispatchGuard;
+                impl Drop for DispatchGuard {
+                    fn drop(&mut self) {
+                        DISPATCH_IN_FLIGHT.fetch_sub(1,
+                            std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                // Builder spawn: a failed thread creation in
+                // the keyboard hook must not panic into Windows.
+                match std::thread::Builder::new().spawn(move || {
+                    let _guard = DispatchGuard;
                     dispatch_action(action2, &state, &settings_shared);
-                    DISPATCH_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                });
+                }) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        DISPATCH_IN_FLIGHT.fetch_sub(1,
+                            std::sync::atomic::Ordering::SeqCst);
+                        log(&format!("hotkey dispatch spawn failed: {e}"));
+                    }
+                }
             }
         } else {
             log("dispatch skipped: shared state not wired yet");
@@ -11363,7 +11768,7 @@ unsafe extern "system" fn keyboard_hook_proc(
     let needs_ui = !dispatched || !matches!(action,
         Action::ChatCommand(_) | Action::Wiki);
     if needs_ui {
-        if let Some(tx) = tx { let _ = tx.try_send(AppEvent::Action(action)); }
+        if let Some(tx) = tx { send_event(tx, AppEvent::Action(action)); }
         if let Some(ctx) = ctx { ctx.request_repaint(); }
     }
     1 // swallow: D must not move the character
@@ -11482,7 +11887,7 @@ fn show_native_tray_menu(owner: &mut isize, x: i32, y: i32) -> i32 {
 
 #[cfg(windows)]
 fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
-                       tx: SyncSender<AppEvent>, state: Arc<Mutex<CheckState>>,
+                       tx: EventMailbox, state: Arc<Mutex<CheckState>>,
                        settings_shared: Arc<Mutex<Settings>>) {
     {
         let mut st = hook_state().lock().unwrap_or_else(|e| e.into_inner());
@@ -11600,7 +12005,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                             // dispatch, so the ack snapshot in
                             // the wake predates UI processing.
                             win32_wake_for_settings("tray menu settings");
-                            let _ = tx.try_send(AppEvent::TraySettings);
+                            send_event(&tx, AppEvent::TraySettings);
                             sent = true;
                         }
                         1002 => {
@@ -11629,7 +12034,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
 
 /// Non-Windows dev build: no hook/tray, just keep the UI waking.
 #[cfg(not(windows))]
-fn spawn_event_pump(_ctx: egui::Context, _tx: SyncSender<AppEvent>) {
+fn spawn_event_pump(_ctx: egui::Context, _tx: EventMailbox) {
     // No periodic repaint (flicker). State changes request repaints.
 }
 
@@ -11756,16 +12161,23 @@ fn main() -> eframe::Result {
     // same global hotkeys and tray. Localhost UDP bind as the lock.
     let instance_lock = match std::net::UdpSocket::bind("127.0.0.1:47821") {
         Ok(sock) => Some(sock),
-        Err(e) => {
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // Second launch while running: EE2-style ready toast
             // only. Settings opens on first launch, tray, gear or
             // Shift+Space, never just because the exe ran again
             // (Leonardo 2026-12-25).
             log(&format!("another instance already running ({e}), signalling ready toast"));
             if let Ok(sock) = std::net::UdpSocket::bind("127.0.0.1:0") {
-                let _ = sock.send_to(b"ready", "127.0.0.1:47821");
+                let _ = sock.send_to(b"ready-v1", "127.0.0.1:47821");
             }
             return Ok(());
+        }
+        Err(e) => {
+            // A bind failure that is not AddrInUse is not a
+            // second instance: log it and run without the
+            // signal socket instead of silently exiting.
+            log(&format!("instance lock bind failed ({e}), continuing without it"));
+            None
         }
     };
     let mut settings = Settings::load();
@@ -11778,7 +12190,8 @@ fn main() -> eframe::Result {
         settings.github_repo = "LeonardoCosta2/vaal-value".into();
     }
     let state = Arc::new(Mutex::new(CheckState::default()));
-    let (event_tx, event_rx) = sync_channel::<AppEvent>(32);
+    let event_tx: EventMailbox = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let event_rx = event_tx.clone();
     // Lazy leagues: no trade request at startup. Cached list or
     // built-in fallback now, live refresh only from Settings.
     // The old startup burst (leagues + stats + rates) spent the
@@ -11819,9 +12232,9 @@ fn main() -> eframe::Result {
             let mut buf = [0u8; 32];
             loop {
                 match sock.recv_from(&mut buf) {
-                    Ok((n, _)) if &buf[..n] == b"ready" => {
+                    Ok((n, _)) if &buf[..n] == b"ready-v1" => {
                         log("second instance signal: ready toast pending PoE2 foreground, no settings");
-                        let _ = tx.try_send(AppEvent::ReadyToast);
+                        send_event(&tx, AppEvent::ReadyToast);
                     }
                     Ok(_) => {}
                     Err(e) => { log(&format!("instance signal recv failed: {e}")); break; }
@@ -11849,6 +12262,7 @@ fn main() -> eframe::Result {
                     log(&format!("update check failed: {e}")),
             }
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            wake_ui();
         });
     }
     let window_icon = decode_rgba(include_bytes!("../../assets/icon.png"), 64)
@@ -11936,23 +12350,29 @@ fn main() -> eframe::Result {
             for id in ["divine","exalted","chaos","regal","vaal","mirror","greater-regal-orb","perfect-regal-orb","greater-exalted-orb","perfect-exalted-orb","greater-chaos-orb","perfect-chaos-orb","annulment","transmute","augmentation","alchemy","chance","fracturing-orb"] {
                 match icon_cache_load(&format!("currency-{id}")) {
                     Some(bytes) => {
-                        insert_bounded(&mut lock_state(&st).currency_images, id.into(), bytes);
+                        let mut state = lock_state(&st);
+                        if !state.currency_images.contains_key(id) {
+                            insert_bounded(&mut state.currency_images, id.into(), bytes);
+                        }
                         loaded += 1;
                     }
                     None => missing += 1,
                 }
             }
+            // Disk reads outside the state lock.
+            let divine = icon_cache_load("currency-divine")
+                .or_else(|| embedded_currency_art("Divine Orb")
+                    .map(|b| b.to_vec()));
+            let exalted = icon_cache_load("currency-exalted")
+                .or_else(|| embedded_currency_art("Exalted Orb")
+                    .map(|b| b.to_vec()));
             {
                 let mut state = lock_state(&st);
                 if state.divine_image.is_none() {
-                    state.divine_image = icon_cache_load("currency-divine")
-                        .or_else(|| embedded_currency_art("Divine Orb")
-                            .map(|b| b.to_vec()));
+                    state.divine_image = divine;
                 }
                 if state.exalted_image.is_none() {
-                    state.exalted_image = icon_cache_load("currency-exalted")
-                        .or_else(|| embedded_currency_art("Exalted Orb")
-                            .map(|b| b.to_vec()));
+                    state.exalted_image = exalted;
                 }
             }
             log(&format!(
@@ -11975,7 +12395,7 @@ fn main() -> eframe::Result {
         listing_band_rect: None, mods_band_rect: None,
         compare_open_seq: 0,
         mouse_leave: MouseLeaveTracker::default(),
-        dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: 0, socket_editing: false, gem_level_input: String::new(), gem_quality_input: String::new(), gem_sockets_input: String::new(), gem_level_input_for: 0, gem_level_editing: false, trade_hold: Default::default(),
+        dragging_header: false, editing_filter: false, socket_input: String::new(), socket_input_for: None, socket_editing: false, gem_level_input: String::new(), gem_quality_input: String::new(), gem_sockets_input: String::new(), gem_level_input_for: None, gem_level_editing: false, trade_hold: Default::default(),
         listing_icons: Default::default(), socketable_icons: Default::default(), unique_icons: Default::default(),
         login_rx: None, login_status: String::new(), login_paste: String::new() };
     let result = eframe::run_native("Vaal Value", options, Box::new(move |cc| {
@@ -13148,7 +13568,7 @@ mod embedded_icon_tests {
         let src = include_str!("main.rs");
         assert!(src.contains("listings: Arc<Vec<Listing>>"));
         assert!(src.contains("item: Option<Arc<Item>>"));
-        assert!(src.contains("edit_cache: Option<(usize, Item)>"));
+        assert!(src.contains("edit_cache: Option<(Arc<Item>, Item)>"));
         assert!(src.contains(".show_rows(ui, d::LISTING_PADDING_Y * 2.0 + d::LISTING_ICON_SIZE,"));
         assert!(!src.contains(concat!("let mut item_edit = item", ".clone();")));
     }
