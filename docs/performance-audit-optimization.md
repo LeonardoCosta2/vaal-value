@@ -2,7 +2,7 @@
 
 Data: 2026-12-28, America/Sao_Paulo.
 Base: v0.4.156, commit 19bdf48.
-Resultado: v0.4.157, com correções da fila de Settings incluídas.
+Resultado: v0.4.158, com correções da fila de Settings incluídas.
 Regras preservadas: funcionalidades, visual aprovado, preço fresco a cada Ctrl+D, nenhum cache velho apresentado como atual, nenhum unsafe novo.
 
 ## Diagnóstico
@@ -66,7 +66,7 @@ Os problemas reais estavam nas bordas: trabalho auxiliar gravando fora da geraç
 
 Ambiente Linux x86_64 desta VM. Windows não foi medido aqui, prova final é o teste de Leonardo no PC.
 
-| Métrica | Antes, v0.4.156 | Depois, v0.4.157 | Observação |
+| Métrica | Antes, v0.4.156 | Depois, v0.4.158 | Observação |
 | --- | --- | --- | --- |
 | Testes | 378 verdes | 378 verdes | 333 core, 1 matriz, 44 app |
 | cargo test quente | 4655 ms | 2765 ms | Mesma máquina, variação de cache e carga, não é ganho de runtime |

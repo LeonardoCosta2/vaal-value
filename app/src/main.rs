@@ -476,6 +476,15 @@ impl Drop for ExpeditionPermit {
     }
 }
 struct BoolGuard(&'static std::sync::atomic::AtomicBool);
+struct CountGuard(&'static std::sync::atomic::AtomicUsize);
+impl Drop for CountGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+#[cfg(windows)]
+static DISPATCH_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 impl Drop for BoolGuard {
     fn drop(&mut self) {
         self.0.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -11723,25 +11732,16 @@ unsafe extern "system" fn keyboard_hook_proc(
             (st.state.clone(), st.settings_shared.clone())
         };
         if let (Some(state), Some(settings_shared)) = (state, settings_shared) {
-            static DISPATCH_IN_FLIGHT: std::sync::atomic::AtomicUsize =
-                std::sync::atomic::AtomicUsize::new(0);
             if DISPATCH_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 4 {
                 DISPATCH_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 log("hotkey dispatch dropped: queue full");
             } else {
                 dispatched = true;
                 let action2 = action.clone();
-                struct DispatchGuard;
-                impl Drop for DispatchGuard {
-                    fn drop(&mut self) {
-                        DISPATCH_IN_FLIGHT.fetch_sub(1,
-                            std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
                 // Builder spawn: a failed thread creation in
                 // the keyboard hook must not panic into Windows.
                 match std::thread::Builder::new().spawn(move || {
-                    let _guard = DispatchGuard;
+                    let _guard = CountGuard(&DISPATCH_IN_FLIGHT);
                     dispatch_action(action2, &state, &settings_shared);
                 }) {
                     Ok(_) => {}
