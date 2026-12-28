@@ -1652,17 +1652,43 @@ pub fn display_price(divine_value: f64, exalted_per_divine: f64, chaos_per_divin
 pub fn listing_conversion(amount: f64, currency: &str, price_divine: f64,
                           exalted_per_divine: f64, chaos_per_divine: f64)
                           -> Option<(f64, &'static str)> {
-    if amount <= 0.0 { return None; }
-    match currency.trim().to_lowercase().as_str() {
-        "divine" | "divine-orb" if chaos_per_divine > 0.0 =>
-            Some((amount * chaos_per_divine, "chaos")),
-        "chaos" | "chaos-orb" if exalted_per_divine > 0.0 && chaos_per_divine > 0.0 =>
-            Some((amount * exalted_per_divine / chaos_per_divine, "exalted")),
+    if amount <= 0.0 || !amount.is_finite() { return None; }
+    // Secondary denomination stays readable and subordinate:
+    // pick the first candidate whose amount reads between 1
+    // and 999. Exalted listings used to get no conversion at
+    // all, and a 100 Divine listing read (2450 Chaos), noise
+    // beside the price instead of help (audit 2026-12-28).
+    // No rate, no conversion invented.
+    let divine_value = match currency.trim().to_lowercase().as_str() {
+        "divine" | "divine-orb" => amount,
+        "chaos" | "chaos-orb" if chaos_per_divine > 0.0 =>
+            amount / chaos_per_divine,
+        "exalted" | "exalted-orb" if exalted_per_divine > 0.0 =>
+            amount / exalted_per_divine,
         "mirror" | "mirror-of-kalandra" | "hinekora" | "hinekora's-lock"
         | "hinekoras-lock" | "hinekora-lock" if price_divine > 0.0 =>
-            Some((price_divine, "divine")),
-        _ => None,
+            return Some((price_divine, "divine")),
+        _ => return None,
+    };
+    if divine_value <= 0.0 || !divine_value.is_finite() { return None; }
+    let own = currency.trim().to_lowercase();
+    let candidates: [(f64, &'static str); 3] = [
+        (divine_value * chaos_per_divine, "chaos"),
+        (divine_value * exalted_per_divine, "exalted"),
+        (divine_value, "divine"),
+    ];
+    // Preference order keeps the old reading where it was
+    // already readable: Divine reads Chaos, Chaos reads
+    // Exalted, Exalted reads Chaos.
+    let order: [usize; 3] = if own.starts_with("chaos") {
+        [1, 0, 2]
+    } else { [0, 1, 2] };
+    for i in order {
+        let (amt, cur) = candidates[i];
+        if own.starts_with(cur) { continue; }
+        if amt >= 1.0 && amt < 1000.0 { return Some((amt, cur)); }
     }
+    None
 }
 /// Short written conversion name, never ending in Orb
 /// (Leonardo v0.1.92): Chaos, Exalted, Divine.
@@ -1717,8 +1743,14 @@ mod currency_tests {
                      conversion_text(25.7, "chaos")] {
             assert!(!text.contains("( ") && !text.contains(" )"));
         }
-        // Exalted and unknown rates never invent a conversion.
-        assert_eq!(listing_conversion(50.0, "exalted", 0.16, 314.0, 24.5), None);
+        // Exalted reads Chaos as secondary denomination.
+        let (amt, cur) = listing_conversion(50.0, "exalted", 0.16, 314.0, 24.5).unwrap();
+        assert_eq!(cur, "chaos"); assert!((amt - 3.90).abs() < 0.01);
+        // Huge Divine never reads thousands of Chaos.
+        assert_eq!(listing_conversion(100.0, "divine", 100.0, 314.0, 24.5), None);
+        // Tiny Chaos below every readable secondary stays bare.
+        assert_eq!(listing_conversion(1.0, "chaos", 0.04, 314.0, 24.5)
+            .map(|(_, c)| c), Some("exalted"));
         assert_eq!(listing_conversion(2.0, "divine", 2.0, 0.0, 0.0), None);
         assert_eq!(listing_conversion(1.0, "mirror", 0.0, 314.0, 24.5), None);
     }
