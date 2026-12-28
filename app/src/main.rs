@@ -12160,7 +12160,7 @@ fn foreground_snapshot() -> (Option<String>, Option<String>, Option<u32>) {
                 // HWND reuse after PoE closes must never inherit
                 // PoE identity. PID is revalidated every call.
                 if *cached_hwnd == hwnd as usize && *cached_pid == pid {
-                    return (process.clone(), title.clone(), *pid);
+                    return (process.clone(), title.clone(), pid);
                 }
             }
         }
