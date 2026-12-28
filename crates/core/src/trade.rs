@@ -2599,6 +2599,21 @@ pub fn matched_count_label(total: u64) -> String {
 pub fn total_label(total: u64, _shown: usize) -> String {
     format!("{} listings", matched_count_label(total))
 }
+/// Progressive live-search event. Listings may arrive before
+/// extra pages finish, but this never carries an estimate:
+/// Suggested waits for the complete current sample.
+#[derive(Clone)]
+pub struct SearchProgress {
+    pub id: String,
+    pub total: u64,
+    pub listings: Vec<Listing>,
+    pub sample_fetched: usize,
+    pub complete_sample: bool,
+}
+pub fn should_publish_first_page(need_more: bool, fetched: usize,
+                                 available: usize) -> bool {
+    need_more && fetched > 0 && fetched < available
+}
 pub struct SearchResult { pub simplified: bool, pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8,
     /// Stage 2: exact base had zero, these are category similars
     /// with the SAME checked stats (Leonardo v0.1.26). Labelled
@@ -2826,6 +2841,13 @@ pub fn simplify_body(body: &Value) -> Value {
 }
 pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
     -> Result<SearchResult, TradeError> {
+    search_with_progress(league, item, divine_in_exalted,
+        chaos_per_divine, &mut |_| {})
+}
+pub fn search_with_progress(league: &str, item: &Item,
+    divine_in_exalted: f64, chaos_per_divine: f64,
+    progress: &mut dyn FnMut(SearchProgress))
+    -> Result<SearchResult, TradeError> {
     if is_currency_item(item) {
         return exchange_search(league, item, divine_in_exalted, chaos_per_divine);
     }
@@ -2837,10 +2859,15 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // with the POST instead of serially before it: first
     // search of a session used to wait on poe.ninja before
     // GGG even saw the query.
-    let rates_handle = {
+    let (rates_tx, rates_rx) = std::sync::mpsc::channel();
+    {
         let league = league.to_string();
-        std::thread::spawn(move || fetch_currency_rates_map(&league))
-    };
+        std::thread::spawn(move || {
+            let _ = rates_tx.send(fetch_currency_rates_map(&league));
+        });
+    }
+    let mut rates_rx = Some(rates_rx);
+    let mut rates_ready: Option<std::sync::Arc<CurrencyRates>> = None;
     crate::log::log(&format!("trade timing phase=prepare stats_ms={t_stats} rates=parallel"));
     crate::log::log(&format!("trade search item={} base={} rarity={} corrupted={} mods_enabled={} stats_index={}",
         item.name, item.base, item.rarity, item.corrupted,
@@ -2876,11 +2903,14 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // 3s type timeout, and joining here made the fetch wait
     // on it in series after the POST, the 5s search Leonardo
     // felt. Fetch needs no rates, only parsing does.
-    let mut rates_handle = Some(rates_handle);
-    let join_rates = |handle: &mut Option<std::thread::JoinHandle<std::sync::Arc<CurrencyRates>>>| {
+    let mut join_rates = |rx: &mut Option<std::sync::mpsc::Receiver<std::sync::Arc<CurrencyRates>>>,
+                          ready: &mut Option<std::sync::Arc<CurrencyRates>>| {
+        if let Some(rates) = ready.take() {
+            crate::log::log("trade timing phase=rates_wait ms=0");
+            return rates;
+        }
         let t = std::time::Instant::now();
-        let rates = handle.take()
-            .and_then(|h| h.join().ok())
+        let rates = rx.take().and_then(|r| r.recv().ok())
             .unwrap_or_else(|| std::sync::Arc::new(CurrencyRates::new()));
         crate::log::log(&format!(
             "trade timing phase=rates_wait ms={}",
@@ -2896,13 +2926,16 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
         .filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     crate::log::log(&format!("trade search http={status} total={total} result_ids={} unmapped={}",
         ids.len(), unmapped.len()));
+    progress(SearchProgress { id: id.clone(), total,
+        listings: Vec::new(), sample_fetched: 0,
+        complete_sample: total == 0 || ids.is_empty() });
     if total == 0 || ids.is_empty() {
         // One search only, fetch 10 (Leonardo v0.1.31): exact+
         // similar double query spent budget and 429'd. Zero is
         // zero until filters change and Search is pressed.
         crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
         let gem_exchange_price = if item.is_gem() {
-            let rates = join_rates(&mut rates_handle);
+            let rates = join_rates(&mut rates_rx, &mut rates_ready);
             gem_exchange_id(item)
                 .and_then(|id| rates.get(&id).copied())
                 .filter(|per| *per > 0.0)
@@ -2968,13 +3001,43 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
                 bodies.push(fv);
             }
         }
+        let was_first_pair = first_pair;
         fetched = end;
         first_pair = false;
         if page_rows == 0 { break; }
-        if !need_more_pages(&fetch_grouped_counts(&bodies),
-            fetched, ids.len()) { break; }
+        let need_more = need_more_pages(
+            &fetch_grouped_counts(&bodies), fetched, ids.len());
+        if was_first_pair && should_publish_first_page(
+            need_more, fetched, ids.len()) {
+            if rates_ready.is_none() {
+                if let Some(rx) = &rates_rx {
+                    if let Ok(rates) = rx.try_recv() {
+                        rates_ready = Some(rates);
+                    }
+                }
+            }
+            let empty_rates = CurrencyRates::new();
+            let partial_rates = rates_ready.as_deref()
+                .unwrap_or(&empty_rates);
+            let (partial_divine, partial_chaos) = rates_divine_chaos(
+                partial_rates, divine_in_exalted, chaos_per_divine);
+            let mut raw: Vec<Listing> = Vec::new();
+            for fv in &bodies {
+                raw.extend(parse_fetch_listings_rated(fv,
+                    partial_divine, partial_chaos, now,
+                    partial_rates).0);
+            }
+            let listings = group_listings(raw);
+            crate::log::log(&format!(
+                "trade timing phase=first_page_ready ms={} rows={} fetched_ids={fetched}",
+                t_fetch.elapsed().as_millis(), listings.len()));
+            progress(SearchProgress { id: id.clone(), total,
+                listings, sample_fetched: fetched,
+                complete_sample: false });
+        }
+        if !need_more { break; }
     }
-    let rates = join_rates(&mut rates_handle);
+    let rates = join_rates(&mut rates_rx, &mut rates_ready);
     // Conversion rates from the parallel map, fresher than
     // the saved settings rate and with no serial wait.
     let (divine_in_exalted, chaos_per_divine) = rates_divine_chaos(
@@ -5049,6 +5112,12 @@ mod waystone_currency_tests {
         assert_eq!(base_empty_modifier(&it).unwrap().2,"Empty Prefix");
         it.base_empty_side=Some("any".into());
         assert_eq!(base_empty_modifier(&it).unwrap().0,"pseudo.pseudo_number_of_empty_affix_mods");
+    }
+    #[test] fn progressive_first_page_only_before_extra_pages() {
+        assert!(should_publish_first_page(true, 20, 100));
+        assert!(!should_publish_first_page(false, 20, 20));
+        assert!(!should_publish_first_page(true, 100, 100));
+        assert!(!should_publish_first_page(true, 0, 100));
     }
     #[test] fn total_label_10000_plus() {
         assert_eq!(matched_count_label(9_999), "9999");

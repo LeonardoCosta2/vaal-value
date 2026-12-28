@@ -1171,6 +1171,38 @@ fn icon_flights() -> &'static Mutex<std::collections::HashMap<
         std::sync::OnceLock::new();
     FLIGHTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
+fn icon_download_active() -> &'static std::sync::atomic::AtomicUsize {
+    static ACTIVE: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    &ACTIVE
+}
+fn icon_download_gate() -> &'static std::sync::Condvar {
+    static GATE: std::sync::Condvar = std::sync::Condvar::new();
+    &GATE
+}
+struct IconDownloadPermit;
+impl IconDownloadPermit {
+    fn acquire() -> Self {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let mut guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        while icon_download_active().load(
+            std::sync::atomic::Ordering::SeqCst)
+            >= POST_PRICE_ICON_WORKERS {
+            guard = icon_download_gate().wait(guard)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        icon_download_active().fetch_add(1,
+            std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for IconDownloadPermit {
+    fn drop(&mut self) {
+        icon_download_active().fetch_sub(1,
+            std::sync::atomic::Ordering::SeqCst);
+        icon_download_gate().notify_all();
+    }
+}
 fn fetch_icon_flight(key: &str, use_disk: bool,
                      fetch: impl FnOnce() -> Option<Vec<u8>>)
     -> Option<Vec<u8>> {
@@ -1216,18 +1248,24 @@ fn fetch_icon_flight(key: &str, use_disk: bool,
         if use_disk {
             if let Some(bytes) = icon_cache_load(key) { return Some(bytes); }
         }
-        let fetched = std::panic::catch_unwind(
-            std::panic::AssertUnwindSafe(fetch)).ok().flatten()
-            .filter(|bytes| vaal_core::trade::is_art_image_bytes(bytes));
+        let fetched = {
+            let _permit = IconDownloadPermit::acquire();
+            std::panic::catch_unwind(
+                std::panic::AssertUnwindSafe(fetch)).ok().flatten()
+                .filter(|bytes| vaal_core::trade::is_art_image_bytes(bytes))
+        };
         if use_disk {
             if let Some(bytes) = &fetched { icon_cache_save(key, bytes); }
         }
         return fetched;
     }
     // A panicking fetch must still release every follower.
-    let fetched = std::panic::catch_unwind(
-        std::panic::AssertUnwindSafe(fetch)).ok().flatten()
-        .filter(|bytes| vaal_core::trade::is_art_image_bytes(bytes));
+    let fetched = {
+        let _permit = IconDownloadPermit::acquire();
+        std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(fetch)).ok().flatten()
+            .filter(|bytes| vaal_core::trade::is_art_image_bytes(bytes))
+    };
     if use_disk {
         if let Some(bytes) = &fetched {
             let _ = std::panic::catch_unwind(
@@ -2168,6 +2206,9 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
         let name_fetch = candidate.name.clone();
         let base_fetch = candidate.base.clone();
         let url_fetch = candidate.icon_url.clone();
+        let art_state = state.clone();
+        let art_candidate = candidate.clone();
+        std::thread::spawn(move || {
         if let Some(bytes) = fetch_icon_singleflight(&cache_key, move || {
             url_fetch.as_deref().and_then(trade::fetch_image_bytes)
                 .or_else(|| {
@@ -2179,7 +2220,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
                 })
         }) {
             icon_cache_save(&cache_key, &bytes);
-            let mut s = lock_state(&state);
+            let mut s = lock_state(&art_state);
             if s.generation == generation {
                 insert_bounded(&mut s.unique_images,
                     cache_key.clone(), bytes.clone());
@@ -2187,9 +2228,12 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
                     cache_key, bytes.clone());
                 s.item_image = Some(Arc::new(bytes));
                 s.item_art_official = true;
-                s.unique_trend = candidate.trend.clone();
+                s.unique_trend = art_candidate.trend.clone();
             }
+            drop(s);
+            wake_ui();
         }
+        });
         log(&format!("unique chooser single candidate auto base={} name={}", item.base, item.name));
         search_item(state, settings, item, generation, true);
         return true;
@@ -2305,9 +2349,6 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let league = settings.league.clone();
             let probe = item.clone();
             std::thread::spawn(move || {
-                if !wait_for_live_search_priority(&st, generation) {
-                    return;
-                }
                 if let Some(trend) = uniques::fetch_item_trend(&league, &probe) {
                     let mut s = lock_state(&st);
                     if s.generation == generation {
@@ -2366,9 +2407,6 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
         if let Some(skill) = item.grants_skill.clone() {
             let state_skill = state.clone();
             std::thread::spawn(move || {
-                if !wait_for_live_search_priority(&state_skill, generation) {
-                    return;
-                }
                 let skill_fetch = skill.clone();
                 let fetched = fetch_icon_singleflight(
                     &vaal_core::waystones::socketable_art_key("skill", &skill),
@@ -2395,9 +2433,6 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let state_icons = state.clone();
             let item_icons = item.clone();
             std::thread::spawn(move || {
-                if !wait_for_live_search_priority(&state_icons, generation) {
-                    return;
-                }
                 let t = std::time::Instant::now();
                 // Currency art FIRST: it used to queue behind the
                 // slow poe2db base-page fallback, so the currency
@@ -2500,9 +2535,6 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let st = state.clone();
             let league = settings.league.clone();
             std::thread::spawn(move || {
-                if !wait_for_live_search_priority(&st, generation) {
-                    return;
-                }
                 if let Some((rate, chaos)) =
                     trade::fetch_currency_rates(&league) {
                     lock_state(&st).divine_rate_exalted = rate;
@@ -2522,7 +2554,29 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
         // Always a new live search. No listing/estimate cache exists.
         let t_search = std::time::Instant::now();
         log(&format!("live trade search start generation={generation} item={} league={}", item.name, settings.league));
-        match trade::search(&settings.league, &item, settings.divine_rate_exalted, settings.chaos_per_divine) {
+        let progress_state = state.clone();
+        let mut on_progress = move |progress: trade::SearchProgress| {
+            let mut s = lock_state(&progress_state);
+            if s.generation != generation { return; }
+            s.search_id = progress.id;
+            s.search_total = progress.total;
+            s.sample_fetched = progress.sample_fetched;
+            if !progress.listings.is_empty() {
+                s.listings = Arc::new(progress.listings);
+                s.status = "Loading more listings...".into();
+            } else if !progress.complete_sample {
+                s.status = "Trade answered. Fetching listings...".into();
+            }
+            // Progressive rows only. Suggested stays empty
+            // until the complete current sample lands.
+            s.estimate = None;
+            s.checking = true;
+            drop(s);
+            wake_ui();
+        };
+        match trade::search_with_progress(&settings.league, &item,
+            settings.divine_rate_exalted, settings.chaos_per_divine,
+            &mut on_progress) {
             Ok(result) if is_current(&state, generation) => {
                 // Generic no-stat listings never price the item.
                 let est = if result.generic || result.listings.is_empty()
@@ -4574,8 +4628,7 @@ impl App {
                     self.money(ui, est.suggested_amount, &est.currency,
                         34.0, 38.0, col(d::PRICE_MAIN_COLOR), 10.0);
                 } else if state.checking {
-                    ui.label(txt("Waiting for trade response...",
-                        14.0, col(d::TOP_TEXT)));
+                    ui.label(txt(&state.status, 14.0, col(d::TOP_TEXT)));
                 } else {
                     ui.label(txt(&state.status, 14.0, col(d::TOP_TEXT)));
                 }
@@ -5308,7 +5361,7 @@ impl App {
                             ui.label(txt("Adjusted by uses", 11.0, col(d::TOP_TEXT)));
                         }
                     } else if state.checking {
-                        ui.label(txt("Waiting for trade response...", 12.0, col(d::LEAGUE_COLOR)));
+                        ui.label(txt(&state.status, 12.0, col(d::LEAGUE_COLOR)));
                     } else {
                         ui.label(txt(&state.status, 12.0, col(d::TOP_TEXT)));
                     }
@@ -13230,7 +13283,9 @@ mod embedded_icon_tests {
         assert_eq!(super::POST_PRICE_ICON_WORKERS, 2);
         let src = include_str!("main.rs");
         assert!(src.contains("LiveSearchGuard::new(auto_search)"));
-        assert!(src.matches("wait_for_live_search_priority").count() >= 6);
+        assert!(src.contains("search_with_progress"));
+        assert!(src.contains("Loading more listings"));
+        assert!(src.contains("IconDownloadPermit::acquire"));
     }
     #[test] fn post_price_icons_cancelled_on_generation_change() {
         use std::sync::atomic::{AtomicBool, Ordering};
