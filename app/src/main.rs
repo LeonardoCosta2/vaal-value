@@ -97,24 +97,36 @@ const SETTINGS_MUTED: egui::Color32 = egui::Color32::from_rgb(0x92, 0x9e, 0xad);
 const SETTINGS_GOLD: egui::Color32 = egui::Color32::from_rgb(0xd9, 0xb6, 0x5a);
 const SETTINGS_PURPLE: egui::Color32 = egui::Color32::from_rgb(0xa1, 0x6b, 0xea);
 const SETTINGS_SUCCESS: egui::Color32 = egui::Color32::from_rgb(0x78, 0xc9, 0x9a);
-const SETTINGS_SIDEBAR_W: f32 = 262.0;
-const SETTINGS_MAIN_PAD_X: f32 = 38.0;
-const SETTINGS_MAIN_PAD_Y: f32 = 32.0;
-/// Approved Settings geometry: fixed 262 sidebar, main takes
-/// the rest and scrolls by itself, sidebar bottom controls stay
-/// anchored at every height, nav gets the space between brand
-/// and bottom and scrolls when the window is short.
+const SETTINGS_SIDEBAR_W: f32 = 300.0;
+const SETTINGS_COMPACT_SIDEBAR_W: f32 = 262.0;
+const SETTINGS_MAIN_PAD_X: f32 = 48.0;
+const SETTINGS_MAIN_PAD_Y: f32 = 42.0;
+const SETTINGS_COMPACT_PAD_X: f32 = 38.0;
+const SETTINGS_COMPACT_PAD_Y: f32 = 32.0;
+const SETTINGS_CONTROL_H: f32 = 56.0;
+fn settings_wide(width: f32, height: f32) -> bool {
+    width >= 1100.0 && height >= 680.0
+}
+/// Approved Settings geometry: 1280x720 uses a fixed 300
+/// sidebar and fills the main column without scrolling.
+/// Smaller windows keep the compact 262 sidebar, main scrolls
+/// by itself, and sidebar bottom controls stay anchored.
 fn settings_geometry(width: f32, height: f32) -> (f32, f32, f32, f32) {
-    let sidebar_w = SETTINGS_SIDEBAR_W.min(width.max(0.0));
+    let wide = settings_wide(width, height);
+    let wanted = if wide { SETTINGS_SIDEBAR_W }
+        else { SETTINGS_COMPACT_SIDEBAR_W };
+    let sidebar_w = wanted.min(width.max(0.0));
     let main_w = (width - sidebar_w).max(0.0);
-    let bottom_top = (height - 144.0).max(100.0);
-    let nav_h = (bottom_top - 114.0).max(0.0);
+    let bottom_h = if wide { 164.0 } else { 144.0 };
+    let nav_top = if wide { 124.0 } else { 100.0 };
+    let bottom_top = (height - bottom_h).max(nav_top);
+    let nav_h = (bottom_top - nav_top).max(0.0);
     (sidebar_w, main_w, nav_h, bottom_top)
 }
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x3f, 0x28); // moldura mockup
 const OVERLAY_SIZE: [f32; 2] = [500.0, 1100.0]; // slightly wider, long mods fit one line (Leonardo 2026-12-26)
-const SETTINGS_SIZE: [f32; 2] = [860.0, 640.0];
+const SETTINGS_SIZE: [f32; 2] = [1280.0, 720.0];
 // Wide enough that the ready line never wraps/clips
 // (Leonardo: toast text looked broken at 304).
 const TOAST_SIZE: [f32; 2] = [344.0, 72.0];
@@ -2937,6 +2949,13 @@ fn lucide_icon_at(ui: &egui::Ui, kind: &str, center: egui::Pos2, size: f32, colo
             line(&[(19.0,6.0),(19.0,20.0),(17.0,22.0),(7.0,22.0),(5.0,20.0),(5.0,6.0)]);
             line(&[(8.0,6.0),(8.0,4.0),(10.0,2.0),(14.0,2.0),(16.0,4.0),(16.0,6.0)]);
         }
+        "bug" => {
+            p.rect_stroke(egui::Rect::from_min_max(pt(7.0, 6.0), pt(17.0, 21.0)), 5.0*k, stroke);
+            line(&[(12.0,8.0),(12.0,21.0)]);
+            line(&[(8.0,2.0),(8.0,6.0)]); line(&[(16.0,2.0),(16.0,6.0)]);
+            line(&[(5.0,13.0),(2.0,13.0)]); line(&[(22.0,13.0),(19.0,13.0)]);
+            line(&[(5.0,8.0),(3.0,6.0)]); line(&[(19.0,8.0),(21.0,6.0)]);
+        }
         "plus" => {
             line(&[(5.0,12.0),(19.0,12.0)]);
             line(&[(12.0,5.0),(12.0,19.0)]);
@@ -2963,7 +2982,7 @@ fn lucide_icon_at(ui: &egui::Ui, kind: &str, center: egui::Pos2, size: f32, colo
 fn pointer(resp: egui::Response) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
-/// Approved Settings button: 44 high, surface fill, thin
+/// Approved Settings button: 48 high, surface fill, thin
 /// border, uppercase label, optional clean Lucide stroke icon
 /// with no box behind it. Primary is gold with dark text.
 fn settings_button(ui: &mut egui::Ui, label: &str, icon: Option<&str>,
@@ -2971,7 +2990,7 @@ fn settings_button(ui: &mut egui::Ui, label: &str, icon: Option<&str>,
     let text_w = label.chars().count() as f32 * 8.4;
     let natural = text_w + 48.0 + if icon.is_some() { 26.0 } else { 0.0 };
     let w = width.unwrap_or(natural).max(44.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 44.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 48.0), egui::Sense::click());
     let resp = pointer(resp);
     let fill = if primary { SETTINGS_GOLD }
         else if resp.hovered() { egui::Color32::from_rgb(0x26,0x34,0x46) }
@@ -2997,9 +3016,9 @@ fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     settings_button(ui, label, None, Some(ui.available_width()), true, false)
 }
 fn settings_label(ui: &mut egui::Ui, label: &str) {
-    ui.add_space(38.0);
+    ui.add_space(34.0);
     ui.label(txt(&label.to_uppercase(), 13.0, SETTINGS_MUTED));
-    ui.add_space(11.0);
+    ui.add_space(12.0);
 }
 fn settings_note(ui: &mut egui::Ui, text: &str, size: f32) {
     ui.label(txt(text, size, SETTINGS_MUTED));
@@ -3007,7 +3026,7 @@ fn settings_note(ui: &mut egui::Ui, text: &str, size: f32) {
 fn settings_panel<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::none().fill(SETTINGS_SURFACE)
         .stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
-        .inner_margin(egui::Margin::same(22.0))
+        .inner_margin(egui::Margin::same(26.0))
         .show(ui, add).inner
 }
 fn settings_rule(ui: &mut egui::Ui) {
@@ -3021,8 +3040,8 @@ fn settings_text_edit(ui: &mut egui::Ui, value: &mut String, width: f32,
     let mut edit = egui::TextEdit::singleline(value)
         .font(inter(16.0))
         .text_color(SETTINGS_TEXT)
-        .margin(egui::Margin::symmetric(18.0, 14.0))
-        .desired_width((width - 36.0).max(20.0))
+        .margin(egui::Margin::symmetric(20.0, 16.0))
+        .desired_width((width - 40.0).max(20.0))
         .hint_text(egui::RichText::new(hint).font(inter(16.0)).color(SETTINGS_MUTED));
     if center { edit = edit.horizontal_align(egui::Align::Center); }
     if password { edit = edit.password(true); }
@@ -3035,16 +3054,16 @@ fn settings_text_edit(ui: &mut egui::Ui, value: &mut String, width: f32,
     visuals.widgets.active.bg_fill = SETTINGS_INPUT;
     visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, SETTINGS_GOLD);
     visuals.selection.bg_fill = SETTINGS_PURPLE;
-    ui.add_sized([width, 52.0], edit)
+    ui.add_sized([width, SETTINGS_CONTROL_H], edit)
 }
 
 /// Custom dropdown in the approved Settings style: full width,
-/// 52 high, dark input, Lucide ChevronDown in gold, surface
+/// 56 high, dark input, Lucide ChevronDown in gold, surface
 /// popup with gold check on the chosen row.
 fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
                    options: &[String]) -> Option<String> {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 52.0), egui::Sense::click()); let resp = pointer(resp);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, SETTINGS_CONTROL_H), egui::Sense::click()); let resp = pointer(resp);
     let popup_id = egui::Id::new(id).with("popup");
     if resp.clicked() {
         ui.memory_mut(|mem| mem.toggle_popup(popup_id));
@@ -3055,7 +3074,7 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
     ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32,
         if open { SETTINGS_GOLD } else { SETTINGS_BORDER }));
     let galley = ui.painter().layout_no_wrap(selected.to_uppercase(), inter(16.0), SETTINGS_TEXT);
-    paint_galley_centered_y(ui, rect.min.x + 18.0, rect.center().y, galley, SETTINGS_TEXT);
+    paint_galley_centered_y(ui, rect.min.x + 20.0, rect.center().y, galley, SETTINGS_TEXT);
     lucide_icon_at(ui, "chevron-down",
         egui::pos2(rect.max.x - 22.0, rect.center().y), 19.0, SETTINGS_GOLD);
     let mut picked = None;
@@ -3078,7 +3097,7 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     for opt in options {
                         let (r, row) = ui.allocate_exact_size(
-                            egui::vec2(width, 36.0), egui::Sense::click()); let row = pointer(row);
+                            egui::vec2(width, 38.0), egui::Sense::click()); let row = pointer(row);
                         if row.hovered() { ui.painter().rect_filled(r, 0.0, SETTINGS_INPUT); }
                         if opt == selected {
                             lucide_icon_at(ui, "check",
@@ -6370,20 +6389,83 @@ fn ready_toast_ui(ui: &mut egui::Ui, icon: Option<&egui::TextureHandle>) {
     });
 }
 impl App {
+    fn hotkey_self_test(&mut self, ui: &mut egui::Ui, wide: bool) {
+        ui.label(txt("HOTKEY SELF TEST", 18.0, SETTINGS_TEXT));
+        ui.add_space(16.0);
+        let status = self.hotkey_status.lock()
+            .unwrap_or_else(|e| e.into_inner()).clone();
+        if status.hook_active {
+            ui.label(txt("Keyboard hook: active", 15.0, SETTINGS_SUCCESS));
+        } else {
+            ui.label(txt(&format!("Keyboard hook: NOT active {}", status.hook_error),
+                15.0, egui::Color32::from_rgb(240, 120, 110)));
+        }
+        ui.add_space(18.0);
+        settings_panel(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            let bindings = hotkeys::all_bindings(&self.settings);
+            let count = bindings.len();
+            for (i, (binding, action)) in bindings.into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.label(txt(&format!("{} {:?}", binding.label(), action), 15.0, SETTINGS_TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (mark, color) = if status.hook_active { ("READY", SETTINGS_SUCCESS) }
+                            else { ("DEAD", egui::Color32::from_rgb(240, 120, 110)) };
+                        ui.label(txt(mark, 12.0, color));
+                    });
+                });
+                if i + 1 < count {
+                    ui.add_space(11.0);
+                    let w = ui.available_width();
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x2b,0x37,0x48));
+                    ui.add_space(11.0);
+                }
+            }
+        });
+        ui.add_space(20.0);
+        #[cfg(windows)]
+        {
+            let (process, title, _pid) = foreground_snapshot();
+            let _ = title;
+            settings_note(ui, &format!("Foreground app: {} (diagnostic only, not an error)",
+                process.as_deref().map(|p| p.rsplit(['\\','/']).next().unwrap_or(p)).unwrap_or("unknown")), 14.0);
+            ui.add_space(6.0);
+        }
+        if status.last_event_unix > 0 {
+            settings_note(ui, &format!("Last hotkey worked: {} {}s ago ({})",
+                status.last_action,
+                (now_unix() - status.last_event_unix).max(0),
+                status.last_decision), 14.0);
+        } else {
+            settings_note(ui, "Last hotkey: none seen yet. Press Ctrl+D in game, then check here.", 14.0);
+        }
+        ui.add_space(6.0);
+        settings_note(ui, "Diagnostic log is available from Open log folder.", 14.0);
+        ui.add_space(22.0);
+        if settings_button(ui, "Open log folder", Some("folder-open"), None, false, false).clicked() {
+            open_log_folder();
+        }
+        let _ = wide;
+    }
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        // Approved Settings design (Leonardo 2026-12-27):
-        // sidebar 262, palette 1D2836/172131/202B39/151F2D,
-        // Lucide stroke icons, main scrolls alone, sidebar
-        // bottom controls anchored at every height. Logic,
-        // persistence, auth, hotkeys and tray are unchanged.
+        // Approved Settings design (Leonardo 2026-12-28):
+        // 1280x720, sidebar 300, controls 56, no page scroll.
+        // Smaller windows use the compact sidebar and main
+        // scrolls alone. Palette and Lucide icons preserved.
+        // Logic, persistence, auth, hotkeys and tray unchanged.
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let mut changed = false;
         let mut finish_welcome = false;
         let mut close_to_tray = false;
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, SETTINGS_BG);
+        let wide = settings_wide(full.width(), full.height());
         let (sidebar_w, main_w, nav_h, bottom_top) =
             settings_geometry(full.width(), full.height());
+        let side_pad = if wide { 24.0 } else { 20.0 };
+        let nav_top = if wide { 124.0 } else { 100.0 };
         for (id, rect) in [
             ("settings-drag-sidebar", egui::Rect::from_min_size(full.min, egui::vec2(sidebar_w, full.height()))),
             ("settings-drag-header", egui::Rect::from_min_size(
@@ -6403,21 +6485,24 @@ impl App {
         ui.painter().vline(sidebar.max.x - 0.5, sidebar.y_range(),
             egui::Stroke::new(1.0_f32, SETTINGS_BORDER));
         if let Some(tex) = &self.icon {
+            let icon = if wide { 54.0 } else { 46.0 };
             let rect = egui::Rect::from_min_size(
-                egui::pos2(full.min.x + 28.0, full.min.y + 26.0), egui::vec2(46.0, 46.0));
-            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| { image_fit(ui, 46.0, tex); });
+                egui::pos2(full.min.x + if wide { 32.0 } else { 28.0 },
+                    full.min.y + if wide { 30.0 } else { 26.0 }),
+                egui::vec2(icon, icon));
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| { image_fit(ui, icon, tex); });
         }
-        let brand_x = full.min.x + 88.0;
-        let galley = ui.painter().layout_no_wrap("VAAL VALUE".into(), inter(21.0),
+        let brand_x = full.min.x + if wide { 102.0 } else { 88.0 };
+        let galley = ui.painter().layout_no_wrap("VAAL VALUE".into(), inter(if wide { 24.0 } else { 21.0 }),
             egui::Color32::from_rgb(0xf0,0xe6,0xcf));
-        paint_galley_centered_y(ui, brand_x, full.min.y + 40.0, galley,
+        paint_galley_centered_y(ui, brand_x, full.min.y + if wide { 50.0 } else { 40.0 }, galley,
             egui::Color32::from_rgb(0xf0,0xe6,0xcf));
-        let galley = ui.painter().layout_no_wrap("SETTINGS".into(), inter(13.0), SETTINGS_MUTED);
-        paint_galley_centered_y(ui, brand_x, full.min.y + 62.0, galley, SETTINGS_MUTED);
+        let galley = ui.painter().layout_no_wrap(if wide { "PATH OF EXILE 2" } else { "SETTINGS" }.into(), inter(if wide { 12.0 } else { 13.0 }), SETTINGS_MUTED);
+        paint_galley_centered_y(ui, brand_x, full.min.y + if wide { 74.0 } else { 62.0 }, galley, SETTINGS_MUTED);
         let mut picked_tab: Option<String> = None;
         let nav_rect = egui::Rect::from_min_size(
-            egui::pos2(full.min.x + 20.0, full.min.y + 100.0),
-            egui::vec2((sidebar_w - 40.0).max(0.0), nav_h));
+            egui::pos2(full.min.x + side_pad, full.min.y + nav_top),
+            egui::vec2((sidebar_w - side_pad * 2.0).max(0.0), nav_h));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(nav_rect), |ui| {
             ui.set_width(nav_rect.width());
             ui.set_height(nav_rect.height());
@@ -6435,7 +6520,7 @@ impl App {
                     ("About", "About", "info")] {
                     let selected = self.settings_tab == tab;
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(nav_rect.width(), 46.0), egui::Sense::click());
+                        egui::vec2(nav_rect.width(), if wide { 54.0 } else { 46.0 }), egui::Sense::click());
                     let resp = pointer(resp);
                     if selected || resp.hovered() {
                         ui.painter().rect_filled(rect, 0.0, SETTINGS_SURFACE);
@@ -6445,20 +6530,20 @@ impl App {
                             egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
                             0.0, SETTINGS_PURPLE);
                     }
-                    lucide_icon_at(ui, icon, egui::pos2(rect.min.x + 24.0, rect.center().y),
-                        18.0, if selected { SETTINGS_GOLD } else { SETTINGS_MUTED });
+                    lucide_icon_at(ui, icon, egui::pos2(rect.min.x + if wide { 28.0 } else { 24.0 }, rect.center().y),
+                        if wide { 20.0 } else { 18.0 }, if selected { SETTINGS_GOLD } else { SETTINGS_MUTED });
                     let color = if selected { SETTINGS_TEXT } else { SETTINGS_MUTED };
-                    let galley = ui.painter().layout_no_wrap(label.to_uppercase(), inter(15.0), color);
-                    paint_galley_centered_y(ui, rect.min.x + 47.0, rect.center().y, galley, color);
+                    let galley = ui.painter().layout_no_wrap(label.to_uppercase(), inter(if wide { 16.0 } else { 15.0 }), color);
+                    paint_galley_centered_y(ui, rect.min.x + if wide { 54.0 } else { 47.0 }, rect.center().y, galley, color);
                     if resp.clicked() { picked_tab = Some(tab.into()); }
-                    ui.add_space(6.0);
+                    ui.add_space(if wide { 8.0 } else { 6.0 });
                 }
             });
         });
         if let Some(tab) = picked_tab { self.settings_tab = tab; }
         let bottom_rect = egui::Rect::from_min_size(
-            egui::pos2(full.min.x + 20.0, full.min.y + bottom_top),
-            egui::vec2((sidebar_w - 40.0).max(0.0), 124.0));
+            egui::pos2(full.min.x + side_pad, full.min.y + bottom_top),
+            egui::vec2((sidebar_w - side_pad * 2.0).max(0.0), if wide { 140.0 } else { 124.0 }));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bottom_rect), |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             ui.set_width(bottom_rect.width());
@@ -6466,15 +6551,15 @@ impl App {
                 Some(bottom_rect.width()), false, false).clicked() {
                 open_log_folder();
             }
-            ui.add_space(9.0);
+            ui.add_space(if wide { 10.0 } else { 9.0 });
             if settings_button(ui, "Quit Vaal Value", Some("log-out"),
                 Some(bottom_rect.width()), false, false).clicked() {
                 log("quit requested from settings sidebar");
                 let _ = self.settings.save();
                 std::process::exit(0);
             }
-            ui.add_space(9.0);
-            ui.label(txt(&format!("v{VERSION}"), 12.0, SETTINGS_MUTED));
+            ui.add_space(if wide { 10.0 } else { 9.0 });
+            ui.label(txt(&format!("Version {VERSION}"), if wide { 13.0 } else { 12.0 }, SETTINGS_MUTED));
         });
         // Main column, vertical scroll only here.
         let main_rect = egui::Rect::from_min_size(
@@ -6486,13 +6571,15 @@ impl App {
             egui::ScrollArea::vertical().id_salt("settings-main")
                 .auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::none()
-                .inner_margin(egui::Margin::symmetric(SETTINGS_MAIN_PAD_X, SETTINGS_MAIN_PAD_Y))
+                .inner_margin(egui::Margin::symmetric(
+                    if wide { SETTINGS_MAIN_PAD_X } else { SETTINGS_COMPACT_PAD_X },
+                    if wide { SETTINGS_MAIN_PAD_Y } else { SETTINGS_COMPACT_PAD_Y }))
                 .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            ui.set_min_width((main_w - SETTINGS_MAIN_PAD_X * 2.0).max(240.0));
+            ui.set_min_width((main_w - if wide { SETTINGS_MAIN_PAD_X } else { SETTINGS_COMPACT_PAD_X } * 2.0).max(240.0));
             let welcome = !self.settings.first_run_done && self.settings_tab == "General";
             if welcome {
-                ui.label(bold("WELCOME", 34.0, SETTINGS_GOLD));
+                ui.label(bold("WELCOME", if wide { 40.0 } else { 34.0 }, SETTINGS_GOLD));
                 ui.add_space(10.0);
                 settings_note(ui, "Set league and account once. Then hover an item in game and press Ctrl+D.", 15.0);
             } else {
@@ -6505,9 +6592,18 @@ impl App {
                             "Chat commands" => "Chat Commands",
                             other => other,
                         };
-                        ui.label(bold(&title.to_uppercase(), 34.0, SETTINGS_GOLD));
-                        ui.add_space(10.0);
-                        settings_note(ui, "Changes save by themselves.", 15.0);
+                        ui.label(bold(&title.to_uppercase(), if wide { 40.0 } else { 34.0 }, SETTINGS_GOLD));
+                        ui.add_space(if wide { 12.0 } else { 10.0 });
+                        let description = if wide { match self.settings_tab.as_str() {
+                            "General" => "League, language and startup behavior.",
+                            "Price check" => "How live listings become a suggested price.",
+                            "Hotkeys" => "Bindings act only inside Path of Exile 2.",
+                            "Market" => "Account session and league market data.",
+                            "Chat commands" => "One key sends one chat text in game.",
+                            "Updates" => "GitHub releases and one click install.",
+                            _ => "Vaal Value for Path of Exile 2.",
+                        } } else { "Changes save by themselves." };
+                        settings_note(ui, description, if wide { 16.0 } else { 15.0 });
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         if settings_button(ui, "Close to Tray", Some("x"), None, false, false).clicked() {
@@ -6518,7 +6614,6 @@ impl App {
             }
             match self.settings_tab.as_str() {
                 "General" => {
-                    settings_label(ui, "League");
                     let mut leagues = lock_state(&self.state).leagues.clone();
                     if leagues.is_empty() { leagues = Arc::new(self.settings.leagues_cache.clone()); }
                     if leagues.is_empty() {
@@ -6528,33 +6623,67 @@ impl App {
                         Arc::make_mut(&mut leagues)
                             .insert(0, self.settings.league.clone());
                     }
-                    if let Some(picked) = custom_dropdown(ui, "general-league",
-                            &self.settings.league.clone(), &leagues) {
-                        self.settings.league = picked; changed = true;
+                    if wide {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(28.0, 0.0);
+                            let col_w = (ui.available_width() - 28.0) / 2.0;
+                            ui.allocate_ui_with_layout(egui::vec2(col_w, 190.0),
+                                egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                ui.set_width(col_w);
+                                settings_label(ui, "League");
+                                if let Some(picked) = custom_dropdown(ui, "general-league",
+                                        &self.settings.league.clone(), &leagues) {
+                                    self.settings.league = picked; changed = true;
+                                }
+                                ui.add_space(12.0);
+                                settings_note(ui, "Searches use this league. The list refreshes from official trade data.", 15.0);
+                            });
+                            ui.allocate_ui_with_layout(egui::vec2(col_w, 190.0),
+                                egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                ui.set_width(col_w);
+                                settings_label(ui, "Language");
+                                let _ = custom_dropdown(ui, "general-language", "English",
+                                    &["English".to_string()]);
+                                ui.add_space(12.0);
+                                settings_note(ui, "Interface language. English is fully supported.", 15.0);
+                            });
+                        });
+                    } else {
+                        settings_label(ui, "League");
+                        if let Some(picked) = custom_dropdown(ui, "general-league",
+                                &self.settings.league.clone(), &leagues) {
+                            self.settings.league = picked; changed = true;
+                        }
+                        settings_label(ui, "Language");
+                        let _ = custom_dropdown(ui, "general-language", "English",
+                            &["English".to_string()]);
+                        ui.add_space(11.0);
+                        settings_note(ui, "More languages appear only when UI and item parser both pass tests in that language.", 14.0);
+                        ui.add_space(24.0);
                     }
-                    settings_label(ui, "Language");
-                    let _ = custom_dropdown(ui, "general-language", "English",
-                        &["English".to_string()]);
-                    ui.add_space(11.0);
-                    settings_note(ui, "More languages appear only when UI and item parser both pass tests in that language.", 14.0);
-                    ui.add_space(24.0);
                     settings_panel(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             ui.allocate_ui_with_layout(
-                                egui::vec2((ui.available_width()-150.0).max(180.0), 52.0),
+                                egui::vec2((ui.available_width()-170.0).max(180.0), if wide { 76.0 } else { 52.0 }),
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 ui.label(txt("PATH OF EXILE ACCOUNT", 17.0, SETTINGS_TEXT));
-                                ui.add_space(8.0);
+                                ui.add_space(9.0);
                                 if vaal_core::auth::has_session() {
                                     let who = if self.settings.poe_account.is_empty() {
                                         "Logged in".to_string()
                                     } else { format!("Logged in as {}", self.settings.poe_account) };
-                                    ui.label(txt(&who, 15.0, SETTINGS_SUCCESS));
+                                    ui.label(txt(&who, 16.0, SETTINGS_SUCCESS));
                                 } else {
                                     ui.label(txt("Faster searches, account rate limit", 15.0, SETTINGS_MUTED));
+                                }
+                                if wide {
+                                    ui.add_space(9.0);
+                                    settings_note(ui, "Searches use your account rate limit. Session stays on this PC, encrypted.", 15.0);
                                 }
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -6578,14 +6707,14 @@ impl App {
                         ui.add_space(14.0);
                         settings_note(ui, &self.login_status.clone(), 14.0);
                     }
-                    ui.add_space(32.0);
+                    ui.add_space(if wide { 34.0 } else { 32.0 });
                     if welcome {
                         if primary_button(ui, "Start using Vaal Value").clicked() {
                             finish_welcome = true;
                         }
                     } else {
                         changed |= settings_check(ui, &mut self.settings.close_on_game_focus, "Close overlay when game gains focus");
-                        ui.add_space(24.0);
+                        ui.add_space(22.0);
                         let mut start = self.settings.start_with_windows;
                         if settings_check(ui, &mut start, "Start with Windows") {
                             match set_autostart(start) {
@@ -6593,114 +6722,105 @@ impl App {
                                 Err(e) => { log(&format!("autostart failed: {e}")); lock_state(&self.state).status = "Start with Windows could not be changed.".into(); }
                             }
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.add_space(35.0);
+                            ui.add_space(40.0);
                             settings_note(ui, "Off by default. When on, Vaal Value starts in the tray at Windows login.", 14.0);
                         });
                     }
-                    settings_rule(ui);
+                    if !wide { settings_rule(ui); }
                 }
                 "Price check" => {
-                    ui.add_space(34.0);
+                    ui.add_space(42.0);
                     changed |= settings_check(ui, &mut self.settings.instant_buyout_only, "Instant buyout listings only for the estimate");
-                    ui.add_space(34.0);
-                    settings_panel(ui, |ui| {
-                        settings_note(ui, "Exact resistances by type, never only the total. Unknown modifiers stay visible as New.", 14.0);
-                    });
-                    settings_rule(ui);
-                }
-                "Hotkeys" => {
-                    ui.add_space(34.0);
-                    for (label, value) in [("Price check", &mut self.settings.hotkey_price_check),
-                                           ("Pin window", &mut self.settings.hotkey_pin),
-                                           ("Wiki", &mut self.settings.hotkey_wiki),
-                                           ("Expedition pillar", &mut self.settings.hotkey_expedition),
-                                           ("Menu", &mut self.settings.hotkey_menu)] {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(14.0, 0.0);
-                            // Fixed label column: every field
-                            // shares one x, width and baseline.
-                            let label_w = 260.0f32.min(
-                                (ui.available_width() - 204.0).max(140.0));
-                            ui.allocate_ui_with_layout(egui::vec2(label_w, 52.0),
-                                egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.label(txt(label, 16.0, SETTINGS_TEXT));
-                            });
-                            changed |= settings_text_edit(ui, value, 190.0, "", true, false).changed();
-                        });
-                        ui.add_space(16.0);
-                    }
-                    ui.add_space(8.0);
-                    settings_note(ui, "Defaults match Exiled Exchange 2, plus Alt+E Expedition pillar scan. Restart applies changed hotkeys. Hotkeys only act inside Path of Exile 2.", 14.0);
-                    settings_rule(ui);
-                    ui.add_space(34.0);
-                    ui.label(txt("HOTKEY SELF TEST", 18.0, SETTINGS_TEXT));
-                    ui.add_space(16.0);
-                    let status = self.hotkey_status.lock()
-                        .unwrap_or_else(|e| e.into_inner()).clone();
-                    if status.hook_active {
-                        ui.label(txt("Keyboard hook: active", 15.0, SETTINGS_SUCCESS));
-                    } else {
-                        ui.label(txt(&format!("Keyboard hook: NOT active {}", status.hook_error),
-                            15.0, egui::Color32::from_rgb(240, 120, 110)));
-                    }
-                    ui.add_space(18.0);
+                    ui.add_space(38.0);
                     settings_panel(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        let bindings = hotkeys::all_bindings(&self.settings);
-                        let count = bindings.len();
-                        for (i, (binding, action)) in bindings.into_iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                                ui.label(txt(&format!("{} {:?}", binding.label(), action), 15.0, SETTINGS_TEXT));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let (mark, color) = if status.hook_active { ("READY", SETTINGS_SUCCESS) }
-                                        else { ("DEAD", egui::Color32::from_rgb(240, 120, 110)) };
-                                    ui.label(txt(mark, 12.0, color));
-                                });
-                            });
-                            if i + 1 < count {
-                                ui.add_space(11.0);
-                                let w = ui.available_width();
-                                let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
-                                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x2b,0x37,0x48));
-                                ui.add_space(11.0);
-                            }
-                        }
+                        ui.label(txt("EXACT FILTERS", 17.0, SETTINGS_TEXT));
+                        ui.add_space(14.0);
+                        settings_note(ui, "Exact resistances by type, never only the total. Unknown modifiers stay visible as New. Prices are always fresh, with no cached listing shown as current.", 16.0);
                     });
-                    ui.add_space(20.0);
-                    #[cfg(windows)]
-                    {
-                        let (process, title, _pid) = foreground_snapshot();
-                        let _ = title;
-                        settings_note(ui, &format!("Foreground app: {} (diagnostic only, not an error)",
-                            process.as_deref().map(|p| p.rsplit(['\\','/']).next().unwrap_or(p)).unwrap_or("unknown")), 14.0);
-                        ui.add_space(6.0);
-                    }
-                    if status.last_event_unix > 0 {
-                        settings_note(ui, &format!("Last hotkey worked: {} {}s ago ({})",
-                            status.last_action,
-                            (now_unix() - status.last_event_unix).max(0),
-                            status.last_decision), 14.0);
+                    if wide {
+                        ui.add_space(24.0);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(20.0, 0.0);
+                            let card_w = (ui.available_width() - 40.0) / 3.0;
+                            for (label, value) in [("Search", "Live"), ("Status", "Instant buyout"), ("Matched cap", "10000+")] {
+                                ui.allocate_ui_with_layout(egui::vec2(card_w, 96.0),
+                                    egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    egui::Frame::none().fill(SETTINGS_SURFACE)
+                                        .stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
+                                        .inner_margin(egui::Margin::same(22.0))
+                                        .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                        ui.set_width(card_w - 44.0);
+                                        ui.label(txt(&label.to_uppercase(), 13.0, SETTINGS_MUTED));
+                                        ui.add_space(10.0);
+                                        ui.label(txt(value, 22.0, SETTINGS_TEXT));
+                                    });
+                                });
+                            }
+                        });
+                    } else { settings_rule(ui); }
+                }
+                "Hotkeys" => {
+                    ui.add_space(36.0);
+                    let fields = |app: &mut Self, ui: &mut egui::Ui, changed: &mut bool| {
+                        for (label, value) in [("Price check", &mut app.settings.hotkey_price_check),
+                                               ("Pin window", &mut app.settings.hotkey_pin),
+                                               ("Wiki", &mut app.settings.hotkey_wiki),
+                                               ("Expedition pillar", &mut app.settings.hotkey_expedition),
+                                               ("Menu", &mut app.settings.hotkey_menu)] {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(18.0, 0.0);
+                                // Fixed label column: every field
+                                // shares one x, width and baseline.
+                                let field_w = if wide { 220.0 } else { 190.0 };
+                                let label_w = 260.0f32.min(
+                                    (ui.available_width() - field_w - 18.0).max(140.0));
+                                ui.allocate_ui_with_layout(egui::vec2(label_w, SETTINGS_CONTROL_H),
+                                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.label(txt(label, 17.0, SETTINGS_TEXT));
+                                });
+                                *changed |= settings_text_edit(ui, value, field_w, "", true, false).changed();
+                            });
+                            ui.add_space(18.0);
+                        }
+                        settings_note(ui, "Defaults match Exiled Exchange 2, plus Alt+E Expedition pillar scan. Restart applies changed hotkeys. Hotkeys only act inside Path of Exile 2.", 14.0);
+                    };
+                    if wide {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(44.0, 0.0);
+                            let left_w = 520.0;
+                            let right_w = (ui.available_width() - left_w - 44.0).max(280.0);
+                            ui.allocate_ui_with_layout(egui::vec2(left_w, 470.0),
+                                egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                ui.set_width(left_w);
+                                fields(self, ui, &mut changed);
+                            });
+                            ui.allocate_ui_with_layout(egui::vec2(right_w, 470.0),
+                                egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                ui.set_width(right_w);
+                                self.hotkey_self_test(ui, true);
+                            });
+                        });
                     } else {
-                        settings_note(ui, "Last hotkey: none seen yet. Press Ctrl+D in game, then check here.", 14.0);
-                    }
-                    ui.add_space(6.0);
-                    settings_note(ui, "Diagnostic log is available from Open log folder.", 14.0);
-                    ui.add_space(22.0);
-                    if settings_button(ui, "Open log folder", Some("folder-open"), None, false, false).clicked() {
-                        open_log_folder();
+                        fields(self, ui, &mut changed);
+                        settings_rule(ui);
+                        ui.add_space(34.0);
+                        self.hotkey_self_test(ui, false);
                     }
                 }
                 "Market" => {
-                    ui.add_space(38.0);
+                    ui.add_space(if wide { 42.0 } else { 38.0 });
                     settings_panel(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                             ui.allocate_ui_with_layout(
-                                egui::vec2((ui.available_width()-150.0).max(220.0), 86.0),
+                                egui::vec2((ui.available_width()-170.0).max(220.0), if wide { 96.0 } else { 86.0 }),
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 ui.label(txt("PATH OF EXILE ACCOUNT", 17.0, SETTINGS_TEXT));
@@ -6800,17 +6920,17 @@ impl App {
                     }
                     ui.add_space(22.0);
                     settings_note(ui, "New leagues appear here by themselves from the official trade data. Divine rate caches about 31 minutes.", 14.0);
-                    settings_rule(ui);
+                    if !wide { settings_rule(ui); }
                 }
                 "Chat commands" => {
-                    ui.add_space(34.0);
-                    settings_note(ui, "Key sends the chat text in game. Nothing sends without your key press. Restart applies new keys.", 14.0);
-                    ui.add_space(34.0);
+                    ui.add_space(if wide { 26.0 } else { 34.0 });
+                    settings_note(ui, "Key sends the chat text in game. Nothing sends without your key press. Restart applies new keys.", if wide { 16.0 } else { 14.0 });
+                    ui.add_space(if wide { 30.0 } else { 34.0 });
                     let mut remove: Option<usize> = None;
                     for (i, (key, text)) in self.settings.chat_commands.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(14.0, 0.0);
-                            changed |= settings_text_edit(ui, key, 110.0, "F5", true, false).changed();
+                            ui.spacing_mut().item_spacing = egui::vec2(16.0, 0.0);
+                            changed |= settings_text_edit(ui, key, if wide { 140.0 } else { 110.0 }, "F5", true, false).changed();
                             let text_w = (ui.available_width() - 160.0).max(180.0);
                             changed |= settings_text_edit(ui, text, text_w, "/hideout", false, false).changed();
                             if settings_button(ui, "Remove", Some("trash"), None, false, true).clicked() {
@@ -6826,13 +6946,13 @@ impl App {
                         self.settings.chat_commands.push((String::new(), String::new()));
                         changed = true;
                     }
-                    settings_rule(ui);
+                    if !wide { settings_rule(ui); }
                 }
                 "Updates" => {
                     settings_label(ui, "GitHub repo");
                     let repo_w = ui.available_width();
                     changed |= settings_text_edit(ui, &mut self.settings.github_repo, repo_w, "", false, false).changed();
-                    ui.add_space(32.0);
+                    ui.add_space(if wide { 34.0 } else { 32.0 });
                     changed |= settings_check(ui, &mut self.settings.check_updates_on_open, "Check for updates on open");
                     ui.add_space(24.0);
                     settings_note(ui, "When a new version is on GitHub, Update now downloads it, installs it in place and restarts Vaal Value by itself. Your league, hotkeys and login stay saved.", 14.0);
@@ -6915,27 +7035,32 @@ impl App {
                     });
                 }
                 _ => {
-                    ui.add_space(38.0);
+                    ui.add_space(if wide { 70.0 } else { 38.0 });
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(24.0, 0.0);
-                        if let Some(tex) = &self.icon { image_fit(ui, 92.0, tex); }
+                        ui.spacing_mut().item_spacing = egui::vec2(if wide { 42.0 } else { 24.0 }, 0.0);
+                        if let Some(tex) = &self.icon { image_fit(ui, if wide { 120.0 } else { 92.0 }, tex); }
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            ui.add_space(14.0);
-                            ui.label(txt("VAAL VALUE", 28.0,
+                            ui.set_max_width(if wide { 620.0 } else { 520.0 });
+                            ui.add_space(if wide { 6.0 } else { 14.0 });
+                            ui.label(txt("VAAL VALUE", if wide { 42.0 } else { 28.0 },
                                 egui::Color32::from_rgb(0xf0,0xe6,0xcf)));
-                            ui.add_space(8.0);
-                            ui.label(txt(&format!("Version {VERSION}"), 16.0, SETTINGS_GOLD));
+                            ui.add_space(12.0);
+                            ui.label(txt(&format!("Version {VERSION}"), if wide { 18.0 } else { 16.0 }, SETTINGS_GOLD));
+                            ui.add_space(if wide { 24.0 } else { 18.0 });
+                            ui.label(txt(if wide {
+                                "Fast live price checks beside the item, exact filters, clean suggested price and Expedition pillar scan. Tray resident, hotkeys only inside Path of Exile 2."
+                            } else {
+                                "Rust native price check for Path of Exile 2. Icon: Vaal Cultivation Orb."
+                            }, if wide { 17.0 } else { 16.0 }, SETTINGS_MUTED));
+                            ui.add_space(if wide { 30.0 } else { 24.0 });
+                            if settings_button(ui, "Report a bug", Some("bug"), None, false, false).clicked() {
+                                let url = update::report_bug_url(&self.settings.github_repo);
+                                if !url.is_empty() { open_url(&url); }
+                            }
                         });
                     });
-                    ui.add_space(30.0);
-                    ui.label(txt("Rust native price check for Path of Exile 2. Icon: Vaal Cultivation Orb.", 16.0, SETTINGS_MUTED));
-                    ui.add_space(28.0);
-                    if settings_button(ui, "Report a bug", None, None, false, false).clicked() {
-                        let url = update::report_bug_url(&self.settings.github_repo);
-                        if !url.is_empty() { open_url(&url); }
-                    }
-                    settings_rule(ui);
+                    if !wide { settings_rule(ui); }
                 }
             }
             });
@@ -7323,8 +7448,8 @@ fn chip(ui: &mut egui::Ui, label: Option<&str>, value: &str, color: egui::Color3
 fn settings_check(ui: &mut egui::Ui, enabled: &mut bool, label: &str) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(13.0, 0.0);
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+        ui.spacing_mut().item_spacing = egui::vec2(16.0, 0.0);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
         let resp = pointer(resp);
         if resp.clicked() { *enabled = !*enabled; clicked = true; }
         ui.painter().rect_filled(rect, 0.0,
@@ -7332,9 +7457,9 @@ fn settings_check(ui: &mut egui::Ui, enabled: &mut bool, label: &str) -> bool {
         ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0_f32,
             if *enabled { SETTINGS_PURPLE } else { SETTINGS_BORDER }));
         if *enabled {
-            lucide_icon_at(ui, "check", rect.center(), 15.0, egui::Color32::WHITE);
+            lucide_icon_at(ui, "check", rect.center(), 16.0, egui::Color32::WHITE);
         }
-        if pointer(ui.add(egui::Label::new(txt(label, 16.0, SETTINGS_TEXT))
+        if pointer(ui.add(egui::Label::new(txt(label, 17.0, SETTINGS_TEXT))
             .sense(egui::Sense::click()))).clicked() {
             *enabled = !*enabled; clicked = true;
         }
@@ -12971,12 +13096,12 @@ mod embedded_icon_tests {
         assert_eq!(super::settings_pending_next(3), 3);
         assert_eq!(super::settings_pending_next(0), 0);
         // No reveal before the warm frame at final size.
-        assert!(!super::settings_reveal_ready(1, [860.0, 640.0], [860.0, 640.0], 10));
-        assert!(!super::settings_reveal_ready(2, [860.0, 640.0], [860.0, 640.0], 10));
-        assert!(!super::settings_reveal_ready(3, [480.0, 1100.0], [860.0, 640.0], 10));
-        assert!(super::settings_reveal_ready(3, [859.2, 640.0], [860.0, 640.0], 10));
+        assert!(!super::settings_reveal_ready(1, [1280.0, 720.0], [1280.0, 720.0], 10));
+        assert!(!super::settings_reveal_ready(2, [1280.0, 720.0], [1280.0, 720.0], 10));
+        assert!(!super::settings_reveal_ready(3, [480.0, 1100.0], [1280.0, 720.0], 10));
+        assert!(super::settings_reveal_ready(3, [1279.2, 720.0], [1280.0, 720.0], 10));
         // Timeout never strands Settings hidden.
-        assert!(super::settings_reveal_ready(3, [480.0, 1100.0], [860.0, 640.0], 601));
+        assert!(super::settings_reveal_ready(3, [480.0, 1100.0], [1280.0, 720.0], 601));
         let src = include_str!("main.rs");
         let open = src.split("fn open_settings(").nth(1).unwrap()
             .split("fn close_settings(").next().unwrap();
@@ -12992,15 +13117,21 @@ mod embedded_icon_tests {
     }
 
     #[test] fn settings_approved_layout_all_pages_heights() {
-        // Approved 2026-12-27: sidebar 262, main rest and
-        // scrolls alone, bottom controls anchored, nav gets
-        // leftover height and scrolls on short windows.
+        // Approved 2026-12-28: exact 1280x720, sidebar 300,
+        // main 980, controls 56, no page scroll. Smaller
+        // windows keep compact sidebar and main scrolls alone.
+        assert_eq!(super::SETTINGS_SIZE, [1280.0, 720.0]);
+        assert_eq!(super::SETTINGS_CONTROL_H, 56.0);
+        assert!(super::settings_wide(1280.0, 720.0));
+        assert!(!super::settings_wide(1280.0, 640.0));
+        assert_eq!(super::settings_geometry(1280.0, 720.0),
+            (300.0, 980.0, 432.0, 556.0));
         assert_eq!(super::settings_geometry(860.0, 640.0),
-            (262.0, 598.0, 382.0, 496.0));
+            (262.0, 598.0, 396.0, 496.0));
         assert_eq!(super::settings_geometry(860.0, 520.0),
-            (262.0, 598.0, 262.0, 376.0));
+            (262.0, 598.0, 276.0, 376.0));
         assert_eq!(super::settings_geometry(1024.0, 900.0),
-            (262.0, 762.0, 642.0, 756.0));
+            (262.0, 762.0, 656.0, 756.0));
         let (_, _, nav_h, bottom_top) = super::settings_geometry(700.0, 480.0);
         assert!(nav_h > 0.0 && bottom_top + 124.0 <= 480.0);
         let src = include_str!("main.rs");
@@ -13011,7 +13142,7 @@ mod embedded_icon_tests {
             assert!(settings.contains(tab), "missing {tab}");
         }
         for icon in ["scan-search", "keyboard", "store", "message-square",
-                     "refresh", "info", "folder-open", "log-out"] {
+                     "refresh", "info", "folder-open", "log-out", "bug"] {
             assert!(settings.contains(icon), "missing {icon}");
         }
         assert!(settings.contains("settings-main"));
@@ -13023,6 +13154,10 @@ mod embedded_icon_tests {
         assert!(settings.contains("clean_progress_state"));
         assert!(!settings.contains("Cancel download"));
         assert!(!settings.contains("MB/s"));
+        // Wide pages fill instead of ending in the old rule.
+        assert!(settings.contains("if !wide { settings_rule(ui); }"));
+        assert!(settings.contains("let left_w = 520.0"));
+        assert!(settings.contains("hotkey_self_test(ui, true)"));
     }
 
     #[test] fn escape_never_swallowed_by_offscreen_clear_window() {
