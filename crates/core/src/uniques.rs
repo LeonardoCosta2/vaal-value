@@ -74,9 +74,7 @@ pub fn parse_official_candidates(v: &Value, base: &str) -> Vec<UniqueCandidate> 
             }
         }
     }
-    for name in legacy {
-        if !names.contains(&name) { names.push(name); }
-    }
+    let _ = legacy; // legacy-only names never offered
     names.sort();
     names.into_iter().map(|name| UniqueCandidate {
         name, base: base.into(), icon_url: None, trend: None,
@@ -186,11 +184,16 @@ pub fn enrich_candidates(candidates: &mut [UniqueCandidate], overview: &Value) {
 
 type CandidateCache = HashMap<String, Vec<UniqueCandidate>>;
 static OFFICIAL_CACHE: Mutex<Option<(Instant, CandidateCache)>> = Mutex::new(None);
+static OFFICIAL_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);
 static NINJA_CACHE: Mutex<Option<(
     Instant, String, HashMap<String, Arc<Vec<NinjaUniqueLine>>>)>> =
     Mutex::new(None);
 
 fn fetch_json(url: &str) -> Option<Value> {
+    if crate::ratelimit::real_429_remaining_secs() > 0 {
+        crate::log::log("unique data fetch skipped, known 429 gate");
+        return None;
+    }
     let resp = http_client().get(url)
         .timeout(Duration::from_secs(6)).send().ok()?;
     if !resp.status().is_success() {
@@ -208,7 +211,8 @@ fn official_candidate_map(v: &Value) -> CandidateCache {
     let mut map: CandidateCache = HashMap::new();
     for group in v["result"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
         for e in group["entries"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            if e["flags"]["unique"].as_bool() != Some(true) { continue; }
+            if e["flags"]["unique"].as_bool() != Some(true)
+                || e["disc"].as_str() == Some("legacy") { continue; }
             let (Some(base), Some(name)) =
                 (e["type"].as_str(), e["name"].as_str()) else { continue };
             let list = map.entry(base.to_string()).or_default();
@@ -241,8 +245,16 @@ fn official_candidates(base: &str) -> Vec<UniqueCandidate> {
             }
         }
     }
+    if OFFICIAL_FAILURE.lock().unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(300)) {
+        return Vec::new();
+    }
     let Some(v) = fetch_json("https://www.pathofexile.com/api/trade2/data/items")
-    else { return Vec::new() };
+    else {
+        *OFFICIAL_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Instant::now());
+        return Vec::new();
+    };
     let map = official_candidate_map(&v);
     crate::log::log(&format!("official unique index bases={} uniques={}",
         map.len(), map.values().map(|l| l.len()).sum::<usize>()));

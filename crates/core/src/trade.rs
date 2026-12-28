@@ -441,6 +441,12 @@ pub fn currency_id_for_name(name: &str) -> Option<String> {
         .split_whitespace().collect::<Vec<_>>().join("-");
     // Trade currency ids are the slug for orbs/essences/runes etc.
     // (greater-regal-orb, divine-orb is "divine" though).
+    if let Some(rest) = slug.strip_prefix("thaumaturgic-flux-") {
+        let level = rest.trim_matches(|c: char| !c.is_ascii_digit());
+        if !level.is_empty() {
+            return Some(format!("thaumaturgic-flux-{level}"));
+        }
+    }
     Some(match slug.as_str() {
         "divine-orb" => "divine".into(),
         "exalted-orb" => "exalted".into(),
@@ -744,7 +750,8 @@ pub fn parse_exchange_unit_prices(v: &Value, divine_in_exalted: f64,
 pub fn parse_exchange_unit_prices_multi(vs: &[Value],
     divine_in_exalted: f64, chaos_per_divine: f64,
     rates: &CurrencyRates) -> std::collections::HashMap<String, MarketPrice> {
-    let mut by_id: std::collections::HashMap<String, Vec<(f64, f64, f64, String)>> =
+    let mut by_id: std::collections::HashMap<String,
+        Vec<(f64, f64, f64, String, String)>> =
         std::collections::HashMap::new();
     let rows: Vec<&Value> = vs.iter().flat_map(|v| match &v["result"] {
         Value::Object(map) => map.values().collect::<Vec<_>>(),
@@ -772,12 +779,23 @@ pub fn parse_exchange_unit_prices_multi(vs: &[Value],
                 divine_in_exalted, chaos_per_divine, rates)
                 .filter(|p| *p > 0.0) {
                 by_id.entry(item_id.to_string()).or_default()
-                    .push((per, stock / item_amt, ex_amt / item_amt, ex_cur.to_string()));
+                    .push((per, stock / item_amt, ex_amt / item_amt,
+                        ex_cur.to_string(),
+                        r["listing"]["account"]["name"].as_str()
+                            .unwrap_or("").to_string()));
             }
         }
     }
     let mut out = std::collections::HashMap::new();
-    for (id, offers) in by_id {
+    for (id, mut offers) in by_id {
+        // One vote per seller, cheapest offer: one account
+        // cannot manufacture a substantial cluster.
+        offers.sort_by(|a, b| a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal));
+        let mut seen = std::collections::HashSet::new();
+        offers.retain(|o| o.4.is_empty() || seen.insert(o.4.clone()));
+        let offers: Vec<(f64, f64, f64, String)> = offers.into_iter()
+            .map(|o| (o.0, o.1, o.2, o.3)).collect();
         if let Some(pick) = pick_cluster_offer(offers, rates.get(&id).copied()) {
             out.insert(id, pick);
         }
@@ -1427,10 +1445,22 @@ pub fn parse_exchange_listings_rated(v: &Value, divine_in_exalted: f64, chaos_pe
     }
     // EE2 bulk tabs default to Divine offers. Bait 1 Chaos / 5
     // Exalted offers for Auric Gold (1.7 Divine) must not lead.
+    // Cheapest converted offer first across denominations.
+    // Rank-first sorting hid cheaper Chaos and Exalted rows
+    // behind twenty Divine rows (full audit 2026-12-28).
+    // Unknown-rate rows keep denomination rank after priced.
     fn cur_rank(c: &str) -> u8 { match c { "divine" => 0, "chaos" => 1, "exalted" => 2, _ => 3 } }
+    // Select the cheapest converted 20 first so truncation
+    // cannot hide a cheaper Chaos or Exalted row, then keep
+    // the approved Divine-first display so bait never leads.
+    out.sort_by(|a, b| {
+        let ap = if a.price_divine > 0.0 { a.price_divine } else { f64::INFINITY };
+        let bp = if b.price_divine > 0.0 { b.price_divine } else { f64::INFINITY };
+        ap.partial_cmp(&bp).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out.truncate(20);
     out.sort_by(|a, b| cur_rank(&a.currency).cmp(&cur_rank(&b.currency))
         .then(a.amount.partial_cmp(&b.amount).unwrap_or(std::cmp::Ordering::Equal)));
-    out.truncate(20);
     out
 }
 
@@ -2858,8 +2888,16 @@ pub fn simplify_body(body: &Value) -> Value {
         let mut out = Vec::new();
         for g in groups.drain(..) {
             if g["type"] == "count" {
-                if let Some(first) = g["filters"].as_array().and_then(|a| a.first()) {
-                    out.push(json!({"type":"and","filters":[first.clone()]}));
+                // Keep origin equivalence: count min 1 over
+                // every origin is the same OR, only the outer
+                // complexity changes. First-filter-only
+                // silently narrowed the market.
+                let filters: Vec<Value> = g["filters"].as_array()
+                    .map(|a| a.iter().filter(|f| f["disabled"] != true)
+                        .cloned().collect()).unwrap_or_default();
+                if !filters.is_empty() {
+                    out.push(json!({"type":"count","value":{"min":1},
+                        "filters":filters}));
                 }
             } else if g["type"] == "and" {
                 let filters: Vec<Value> = g["filters"].as_array().map(|a| a.iter().filter(|f| f["disabled"] != true).cloned().collect()).unwrap_or_default();
@@ -3168,10 +3206,14 @@ pub fn currency_unit_price_rated(listings: &[Listing],
         // Official cluster wins inside the sanity band
         // (Medved's Saga 5 Chaos x20 = 65 Exalted, in-game 66,
         // poe.ninja stale at 85). No cluster, poe.ninja stays.
-        let offers: Vec<(f64, f64, f64, String)> = listings.iter()
+        let mut by_seller: Vec<&Listing> = listings.iter()
             .filter(|l| l.price_divine > 0.0 && l.stock >= l.bulk_want.max(1.0))
-            // Listing.amount is already per unit on the
-            // exchange path; depth counts fulfillable lots.
+            .collect();
+        by_seller.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine)
+            .unwrap_or(std::cmp::Ordering::Equal));
+        let mut seen = std::collections::HashSet::new();
+        by_seller.retain(|l| l.seller.is_empty() || seen.insert(l.seller.clone()));
+        let offers: Vec<(f64, f64, f64, String)> = by_seller.iter()
             .map(|l| (l.price_divine, l.stock / l.bulk_want.max(1.0),
                       l.amount, l.currency.clone()))
             .collect();
@@ -5923,14 +5965,14 @@ mod fetch_fixture_tests {
         // 1 Divine, bulk 1/1 on every row. Real value ~0.218
         // Divine (poe.ninja Ritual type, verified live), offers
         // like 1 Divine for 4 and 66 Exalted for 1.
-        let offer = |cur: &str, amt: f64, want: f64, stock: f64| json!({"listing":{
-            "indexed":"2026-12-24T14:50:00Z","account":{"name":"s"},
+        let offer = |seller: &str, cur: &str, amt: f64, want: f64, stock: f64| json!({"listing":{
+            "indexed":"2026-12-24T14:50:00Z","account":{"name":seller},
             "offers":[{"exchange":{"currency":cur,"amount":amt},
                         "item":{"currency":"omen-of-dextral-necromancy","amount":want,"stock":stock}}]}});
         let v = json!({"id":"q","total":210,"result":{
-            "a":offer("divine",1.0,1.0,1.0),"b":offer("divine",1.0,4.0,8.0),
-            "c":offer("exalted",66.0,1.0,3.0),"d":offer("exalted",70.0,1.0,2.0),
-            "e":offer("divine",1.0,5.0,10.0)}});
+            "a":offer("a","divine",1.0,1.0,1.0),"b":offer("b","divine",1.0,4.0,8.0),
+            "c":offer("c","exalted",66.0,1.0,3.0),"d":offer("d","exalted",70.0,1.0,2.0),
+            "e":offer("e","divine",1.0,5.0,10.0)}});
         let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
         let mut l = parse_exchange_listings(&v, 301.0, 24.0, now);
         sort_bulk_offers(&mut l);

@@ -55,3 +55,14 @@ Correções:
 ## Testes
 
 Suíte completa verde antes do bump: 346 core, 1 matriz, 45 app, total 392.
+
+## Segunda passagem, v0.4.176
+
+- Thaumaturgic Flux por nível gera `thaumaturgic-flux-20`, nunca slug com parênteses.
+- Unique legacy nunca é oferecido nem auto-identificado, no helper e no mapa de produção.
+- Índice de candidatos unique respeita gate 429 conhecido e falha fica cacheada por 5 minutos, sem repetir request a cada Ctrl+D.
+- Stat index em memória expira em 24 horas igual ao disco, liga nova não exige reiniciar o app da bandeja.
+- Cluster de currency conta um voto por seller, oferta mais barata dele, nos dois caminhos de exchange.
+- Tabela bulk seleciona as 20 ofertas convertidas mais baratas antes de truncar e mantém exibição Divine primeiro para bait não liderar.
+- Retry simplificado preserva equivalência de origem em grupo count min 1, nunca só o primeiro filtro.
+- Pendente com fixture real: variante Djinn Barya por Area Level e trials, sem inventar id oficial. Gem lineage genérico contra estimate exato, página extra incompleta sinalizada, cancelamento de geração antiga e denominação secundária do exchange ficam para correção com prova própria, sem provisório.
