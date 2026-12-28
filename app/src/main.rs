@@ -1661,7 +1661,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // BMP, OCR lines with screen positions. No scroll
             // or click is ever sent to the game; the player
             // scrolls manually and presses Alt+E again.
-            let capture_ocr = || -> Result<(Vec<(String, Option<f32>)>,
+            let capture_ocr = || -> Result<(Vec<(String, Option<f32>, Option<f32>)>,
                 vaal_core::expedition::ScrollPosition), String> {
                 #[cfg(windows)]
                 if win32_hide_for_capture("expedition before capture") {
@@ -1799,8 +1799,10 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                     &mut rewards, &prices);
             }
             log(&format!("expedition rewards recognized={} [{}]", rewards.len(),
-                rewards.iter().map(|r| format!("{} x{} total={:?}",
-                    r.name, r.quantity, r.total_divine()))
+                rewards.iter().map(|r| format!(
+                    "{} x{} total={:?} line={:?} x={:?} y={:?}",
+                    r.name, r.quantity, r.total_divine(),
+                    r.line_index, r.screen_x, r.screen_y))
                     .collect::<Vec<_>>().join(", ")));
             // Reward icons detached, text-only fallback per
             // row: prices show first, icons fill in, joining
@@ -2102,7 +2104,7 @@ fn run_child_bounded(
 
 #[cfg(windows)]
 fn ocr_image_text(path: &std::path::Path)
-    -> Result<Vec<(String, Option<f32>)>, String> {
+    -> Result<Vec<(String, Option<f32>, Option<f32>)>, String> {
     use std::os::windows::process::CommandExt;
     let escaped = path.to_string_lossy().replace('\'', "''");
     let script = format!(r#"
@@ -2137,10 +2139,13 @@ if (-not $engine) {{
 if (-not $engine) {{ throw 'no OCR language available' }}
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 $h = [double]$bitmap.PixelHeight
+$w = [double]$bitmap.PixelWidth
 $result.Lines | ForEach-Object {{
     $y = 0.0
+    $x = 0.0
     if ($h -gt 0) {{ $y = ($_.BoundingRect.Y + $_.BoundingRect.Height / 2) / $h }}
-    [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{{0:F4}}`t{{1}}", $y, $_.Text)
+    if ($w -gt 0) {{ $x = $_.BoundingRect.X / $w }}
+    [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{{0:F4}}`t{{1:F4}}`t{{2}}", $y, $x, $_.Text)
 }}
 "#);
     let mut command = std::process::Command::new("powershell.exe");
@@ -2156,17 +2161,20 @@ $result.Lines | ForEach-Object {{
     }
     let text = String::from_utf8_lossy(&stdout).to_string();
     Ok(text.lines().take(128).map(|line| {
-        match line.split_once('\t') {
-            Some((y, rest)) => (rest.to_string(),
+        let mut parts = line.splitn(3, '\t');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(y), Some(x), Some(rest)) => (rest.to_string(),
                 y.trim().parse::<f32>().ok()
+                    .filter(|v| (0.0..=1.0).contains(v)),
+                x.trim().parse::<f32>().ok()
                     .filter(|v| (0.0..=1.0).contains(v))),
-            None => (line.to_string(), None),
+            _ => (line.to_string(), None, None),
         }
     }).collect())
 }
 #[cfg(not(windows))]
 fn ocr_image_text(_path: &std::path::Path)
-    -> Result<Vec<(String, Option<f32>)>, String> {
+    -> Result<Vec<(String, Option<f32>, Option<f32>)>, String> {
     Err("Expedition scan is Windows only".into())
 }
 

@@ -58,6 +58,7 @@ pub struct PillarReward {
     /// on the game screen.
     pub line_index: Option<usize>,
     pub screen_y: Option<f32>,
+    pub screen_x: Option<f32>,
 }
 impl PillarReward {
     pub fn total_divine(&self) -> Option<f64> {
@@ -382,7 +383,7 @@ pub fn parse_uncut_reward(line: &str, rates: &[NamedRate])
     let unit_divine = rates.iter()
         .find(|r| r.id == id || r.name == name)
         .map(|r| r.divine).filter(|v| *v > 0.0);
-    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None, ambiguous: false, quantity_known: true, line_index: None, screen_y: None })
+    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None, ambiguous: false, quantity_known: true, line_index: None, screen_y: None, screen_x: None })
 }
 
 /// Thaumaturgic Flux prices by level like uncut gems:
@@ -418,7 +419,7 @@ pub fn parse_flux_reward(line: &str, rates: &[NamedRate])
     let unit_divine = rates.iter()
         .find(|r| r.id == id || r.name == name)
         .map(|r| r.divine).filter(|v| *v > 0.0);
-    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None, ambiguous: false, quantity_known: true, line_index: None, screen_y: None })
+    Some(PillarReward { name, id, quantity, unit_divine, gem_category: None, gem_level: None, unit_display: None, ambiguous: false, quantity_known: true, line_index: None, screen_y: None, screen_x: None })
 }
 
 /// Kalguuran / lineage gem choice: exact gem name in the OCR
@@ -458,7 +459,7 @@ pub fn parse_gem_reward(line: &str, rates: &[NamedRate])
     Some(PillarReward { name, id, quantity, unit_divine,
         gem_category: Some(category.to_string()), gem_level: level,
         unit_display: None, ambiguous: false, quantity_known: true,
-        line_index: None, screen_y: None })
+        line_index: None, screen_y: None, screen_x: None })
 }
 
 /// Quantity written beside a reward name: "10x Divine Orb",
@@ -614,15 +615,15 @@ fn reward_line_name_norm(line: &str) -> String {
 /// unmatched line tolerates a misread letter or two. Result is
 /// sorted by total Divine value, best first, unpriced last.
 pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
-    let lines: Vec<(String, Option<f32>)> = ocr_text.lines()
-        .map(|l| (l.to_string(), None)).collect();
+    let lines: Vec<(String, Option<f32>, Option<f32>)> = ocr_text.lines()
+        .map(|l| (l.to_string(), None, None)).collect();
     match_rewards_positioned(&lines, rates)
 }
 
 /// Same match with OCR line positions: screen_y is the line
 /// center as a fraction of capture height, carried onto the
 /// reward so the UI marks where the priced line sits.
-pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
+pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>, Option<f32>)],
                                 rates: &[NamedRate]) -> Vec<PillarReward> {
     // Candidate pool: live reward-family names first (they
     // carry the price), then static names ninja may not list.
@@ -689,7 +690,7 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
                 quantity: qty, unit_divine: cand.2,
                 gem_category: None, gem_level: None, unit_display: None,
                 ambiguous: false, quantity_known: true,
-                line_index: None, screen_y: None,
+                line_index: None, screen_y: None, screen_x: None,
             });
         }
     };
@@ -709,8 +710,42 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
     // OCR wraps "(Level 20)" under Thaumaturgic Flux / uncut
     // gems: join a bare level line onto the previous line so
     // the level prices the variant and never reads as quantity.
-    let mut lines: Vec<(String, Option<f32>)> = Vec::new();
-    for (raw_in, y) in lines_in.iter().take(128) {
+    // Panel anchoring: capture is the full game window, so
+    // loot labels, chat and tooltips share the OCR text with
+    // the pillar rows. Leonardo 2026-12-28: pillar held
+    // Vorana's Saga x1 and Greater Exalted x3, panel showed
+    // Greater Exalted x3 and Greater Augmentation x1, text
+    // read somewhere off the pillar in exact row shape.
+    // When the panel header anchor carries a position, only
+    // lines in the panel column below it may recognize.
+    // No anchor position, no filter: never lose every row
+    // because the header OCR failed.
+    let anchor = lines_in.iter().take(128)
+        .filter_map(|(text, y, x)| {
+            let norm = normalize_ocr(text);
+            let is_anchor = norm.contains("verisiumremnant")
+                || norm.contains("verisiumpillar")
+                || (norm.contains("choose") && norm.contains("reward"))
+                || (norm.contains("escolha") && norm.contains("recompensa"));
+            match (is_anchor, x, y) {
+                (true, Some(x), Some(y)) => Some((*x, *y)),
+                _ => None,
+            }
+        })
+        .min_by(|a, b| a.1.partial_cmp(&b.1)
+            .unwrap_or(std::cmp::Ordering::Equal));
+    let in_panel = |x: &Option<f32>, y: &Option<f32>| -> bool {
+        match (anchor, x, y) {
+            (Some((ax, ay)), Some(x), Some(y)) => {
+                *x >= ax - 0.15 && *x <= ax + 0.30
+                    && *y >= ay - 0.02 && *y <= ay + 0.85
+            }
+            _ => true,
+        }
+    };
+    let mut lines: Vec<(String, Option<f32>, Option<f32>)> = Vec::new();
+    for (raw_in, y, x) in lines_in.iter().take(128) {
+        if !in_panel(x, y) { continue; }
         let raw_owned = raw_in.chars().take(512).collect::<String>();
         let raw = &raw_owned;
         let t = raw.trim().to_lowercase();
@@ -726,9 +761,9 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
                 prev.0.push(' '); prev.0.push_str(raw.trim()); continue;
             }
         }
-        lines.push((raw.to_string(), *y));
+        lines.push((raw.to_string(), *y, *x));
     }
-    for (line_idx, (line_owned, line_y)) in lines.iter().enumerate() {
+    for (line_idx, (line_owned, line_y, line_x)) in lines.iter().enumerate() {
         let line = line_owned.as_str();
         if is_chrome(line) { continue; }
         let norm_line = normalize_ocr(line);
@@ -741,6 +776,7 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
             let mut reward = reward;
             reward.line_index = Some(line_idx);
             reward.screen_y = *line_y;
+            reward.screen_x = *line_x;
             if parse_quantity_known(line).is_none() {
                 reward.quantity_known = false;
             }
@@ -756,8 +792,18 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
         let qty_known = parse_quantity_known(line);
         let qty = qty_known.unwrap_or(1);
         let line_name_norm = reward_line_name_norm(line);
+        // Exact row, or exact name with at most three stray
+        // OCR glyph characters around it (icon noise glued
+        // to the row). A sentence still never matches: its
+        // extra text is far longer than three characters.
         if let Some(cand) = candidates.iter()
-            .find(|c| line_name_norm == normalize_ocr(&c.0)) {
+            .find(|c| {
+                let norm_name = normalize_ocr(&c.0);
+                line_name_norm == norm_name
+                    || (norm_name.len() >= 8
+                        && line_name_norm.len() <= norm_name.len() + 3
+                        && line_name_norm.contains(&norm_name))
+            }) {
             let cand = cand.clone();
             push(&mut found, &cand, qty);
             if let Some(r) = found.iter_mut().rev().find(|r| {
@@ -769,6 +815,7 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
                 if r.line_index.is_none() {
                     r.line_index = Some(line_idx);
                     r.screen_y = *line_y;
+                    r.screen_x = *line_x;
                 }
                 if qty_known.is_none() { r.quantity_known = false; }
             }
@@ -787,7 +834,20 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
                     return None;
                 }
                 let dist = levenshtein(&line_name_norm, &norm_name);
-                if dist <= (norm_name.len() / 10).max(1) {
+                // Tight base distance, plus two-edit tolerance
+                // for short names whose head and tail read
+                // clean ("Vorana's Saga" with a misread middle
+                // was lost entirely, Leonardo 2026-12-28).
+                // A wrapped first line alone ("Greater
+                // Exalted") shares no tail with the full name
+                // and still never matches by itself.
+                let base = (norm_name.len() / 10).max(1);
+                let head_tail = line_name_norm.len() >= 8
+                    && norm_name.len() >= 8
+                    && line_name_norm[..3] == norm_name[..3]
+                    && line_name_norm[line_name_norm.len() - 4..]
+                        == norm_name[norm_name.len() - 4..];
+                if dist <= base || (dist == 2 && head_tail) {
                     Some((dist, i))
                 } else { None }
             }).collect();
@@ -815,7 +875,7 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
                         gem_category: None, gem_level: None,
                         unit_display: None, ambiguous: true,
                         quantity_known: qty_known.is_some(),
-                        line_index: Some(line_idx), screen_y: *line_y,
+                        line_index: Some(line_idx), screen_y: *line_y, screen_x: *line_x,
                     });
                 }
             } else {
@@ -830,6 +890,7 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
                     if r.line_index.is_none() {
                         r.line_index = Some(line_idx);
                         r.screen_y = *line_y;
+                        r.screen_x = *line_x;
                     }
                     if qty_known.is_none() { r.quantity_known = false; }
                 }
@@ -841,8 +902,8 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
     // Joining the whole screen let distant unrelated text
     // assemble a reward name that was never a row.
     for pair in lines.windows(2) {
-        let (a, a_y) = &pair[0];
-        let (b, _b_y) = &pair[1];
+        let (a, a_y, a_x) = &pair[0];
+        let (b, _b_y, _b_x) = &pair[1];
         if is_chrome(a) || is_chrome(b) { continue; }
         let joined = format!("{}{}", reward_line_name_norm(a),
             reward_line_name_norm(b));
@@ -860,6 +921,7 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>)],
         }) {
             if r.line_index.is_none() {
                 r.screen_y = *a_y;
+                r.screen_x = *a_x;
             }
             if parse_quantity_known(a).is_none()
                 && parse_quantity_known(b).is_none() {
@@ -1209,7 +1271,7 @@ pub fn merge_rewards(previous: Vec<PillarReward>,
                     r.unit_divine = reward.unit_divine;
                     r.unit_display = reward.unit_display.clone();
                 }
-                if r.screen_y.is_none() { r.screen_y = reward.screen_y; }
+                if r.screen_y.is_none() { r.screen_y = reward.screen_y; r.screen_x = reward.screen_x; }
                 if r.line_index.is_none() {
                     r.line_index = reward.line_index;
                 }
@@ -1559,6 +1621,45 @@ mod tests {
         assert!(is_pillar_reward_name("Farrul's Rune of Grace"));
     }
 
+    #[test] fn vorana_saga_pillar_never_reads_loot_off_panel() {
+        // Leonardo 2026-12-28: pillar held Vorana's Saga x1
+        // and Greater Exalted x3, panel showed Greater
+        // Exalted x3 and Greater Augmentation x1 in both
+        // reads. Full-screen OCR accepted exact-row text off
+        // the pillar while the Saga line, misread in the
+        // middle, matched nothing. Panel anchoring keeps
+        // off-panel text out, head and tail fuzzy keeps the
+        // Saga, stray glyph noise around a name still rows.
+        let mut all = rates();
+        all.push(NamedRate { name: "Greater Orb of Augmentation".into(),
+            id: "greater-orb-of-augmentation".into(), divine: 0.001136 });
+        all.push(NamedRate { name: "Vorana's Saga".into(),
+            id: "voranas-saga".into(), divine: 0.5 });
+        let lines = vec![
+            ("Verisium Remnant".to_string(), Some(0.20), Some(0.44)),
+            ("Choose a reward".to_string(), Some(0.24), Some(0.43)),
+            ("Greater Exalted Orb x3".to_string(), Some(0.30), Some(0.40)),
+            ("Voreena's Saga".to_string(), Some(0.36), Some(0.40)),
+            // Loot label far left of the panel, exact row shape.
+            ("Greater Orb of Augmentation".to_string(), Some(0.55), Some(0.05)),
+            // Chat text right of the panel.
+            ("Greater Orb of Augmentation".to_string(), Some(0.70), Some(0.88)),
+        ];
+        let rewards = match_rewards_positioned(&lines, &all);
+        let names: Vec<&str> = rewards.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Vorana's Saga", "Greater Exalted Orb"],
+            "{names:?}");
+        assert_eq!(rewards[1].quantity, 3);
+        // Stray glyph glued to the row still recognizes.
+        let glyph = match_rewards("i Vorana's Saga\nGreater Exalted Orb x3", &all);
+        assert!(glyph.iter().any(|r| r.name == "Vorana's Saga"), "{glyph:?}");
+        // No anchor position: fallback keeps every row, a
+        // failed header OCR never empties the panel.
+        let no_anchor = match_rewards(
+            "Greater Orb of Augmentation\nVorana's Saga", &all);
+        assert_eq!(no_anchor.len(), 2, "{no_anchor:?}");
+    }
+
     #[test] fn reward_name_in_a_sentence_is_not_a_row() {
         // Chat, ground loot text and tooltips share the full
         // screen capture. A mention inside a sentence, and a
@@ -1656,9 +1757,9 @@ mod tests {
 
     #[test] fn positioned_lines_carry_screen_y() {
         let lines = vec![
-            ("Verisium Remnant".to_string(), Some(0.1)),
-            ("Aldur's Legacy".to_string(), Some(0.42)),
-            ("Exalted Orb".to_string(), Some(0.8)),
+            ("Verisium Remnant".to_string(), Some(0.1), Some(0.42)),
+            ("Aldur's Legacy".to_string(), Some(0.42), Some(0.40)),
+            ("Exalted Orb".to_string(), Some(0.8), Some(0.40)),
         ];
         let rewards = match_rewards_positioned(&lines, &rates());
         let aldur = rewards.iter().find(|r| r.name == "Aldur's Legacy").unwrap();
