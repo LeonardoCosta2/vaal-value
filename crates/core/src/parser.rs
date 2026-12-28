@@ -262,6 +262,12 @@ pub struct Item {
     #[serde(skip)] pub pseudo_selection: Option<SelectionSnapshot>,
     #[serde(skip)] pub base_selection: Option<SelectionSnapshot>,
     #[serde(default)] pub waystone_tier: Option<u32>,
+    /// Trial coin variant identity (Djinn Barya clipboard
+    /// 2026-12-28): Area Level and Number of Trials decide
+    /// the price, generic exchange slug does not exist in
+    /// poe.ninja Currency or Fragments.
+    #[serde(default)] pub area_level: Option<u32>,
+    #[serde(default)] pub number_of_trials: Option<u32>,
     /// EE2 waystone pseudo rows, checked by default with
     /// min = value; explicit waystone mods start unchecked.
     #[serde(default)] pub waystone_stats: Vec<WaystoneStat>,
@@ -288,7 +294,7 @@ impl Default for Item {
         pseudo_intelligence_enabled: false, pseudo_intelligence_min: None,
         socket_filter_min: None,
         grants_skill: None, grants_skill_level: None, grants_skill_origin: None, grants_skill_enabled: false,
-        base_item_enabled: false, base_empty_side: None, pseudo_selection: None, base_selection: None, waystone_tier: None, waystone_stats: Vec::new(),
+        base_item_enabled: false, base_empty_side: None, pseudo_selection: None, base_selection: None, waystone_tier: None, area_level: None, number_of_trials: None, waystone_stats: Vec::new(),
         modifiers: Vec::new(), properties: Vec::new(), property_filters: Vec::new(),
         raw_text: String::new() } }
 }
@@ -317,6 +323,12 @@ impl Item {
             let line = line.trim();
             line.split(',').any(|tag| tag.trim() == "Lineage")
         })
+    }
+    /// Djinn Barya real clipboard shape: Trial Coins class,
+    /// Currency rarity, Area Level plus Number of Trials.
+    pub fn is_djinn_barya(&self) -> bool {
+        self.name.trim().eq_ignore_ascii_case("Djinn Barya")
+            || self.base.trim().eq_ignore_ascii_case("Djinn Barya")
     }
     pub fn resistances(&self) -> [(&'static str, f64); 4] {
         [("Fire", self.resistance("Fire")), ("Cold", self.resistance("Cold")),
@@ -865,6 +877,8 @@ pub fn parse_item(text: &str) -> Item {
             if let Some(v) = line.strip_prefix("Rarity:") { item.rarity = v.trim().into(); continue; }
             if let Some(v) = line.strip_prefix("Item Level:") { item.item_level = v.trim().parse().ok(); continue; }
             if let Some(v) = line.strip_prefix("Waystone Tier:") { item.waystone_tier = v.trim().parse().ok(); continue; }
+            if let Some(v) = line.strip_prefix("Area Level:") { item.area_level = v.trim().parse().ok(); continue; }
+            if let Some(v) = line.strip_prefix("Number of Trials:") { item.number_of_trials = v.trim().parse().ok(); continue; }
             if line.starts_with("Tier:") && (item.base.contains("Waystone") || item.name.contains("Waystone")) {
                 item.waystone_tier = first_number(line).map(|n| n as u32); continue;
             }
@@ -1553,7 +1567,8 @@ pub fn parse_item(text: &str) -> Item {
     // prose and use descriptions are never New mods
     // (Kulemak's Invitation "Something awaits you in the
     // Well." matched 0 as gear, Leonardo 2026-12-27).
-    if is_exchange_item_class(&item.item_class) {
+    if is_exchange_item_class(&item.item_class)
+        || item.is_djinn_barya() {
         item.modifiers.clear();
     }
     if item.base.is_empty() { item.base = item.item_class.clone(); }

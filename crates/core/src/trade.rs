@@ -530,6 +530,10 @@ pub fn is_currency_item(item: &Item) -> bool {
     // as an item: exact name + ilvl instant listings, never bulk
     // exchange (Leonardo Lavish ilvl80: 8845+, 2 Chaos listings).
     if is_wombgift(item) { return false; }
+    // Djinn Barya rarity is Currency, but no generic
+    // djinn-barya exchange id or poe.ninja row exists:
+    // Area Level variant prices on instant listings.
+    if item.is_djinn_barya() { return false; }
     // Every stackable: currency, forgemarks/bloodvials (Sanguine
     // Iron, Auric Gold), essences, runes/augments, omens, catalysts,
     // fragments. All resolve through exchange + poe.ninja, never
@@ -1992,6 +1996,20 @@ pub fn trade_type_base(base: &str) -> &str {
 /// available. Returns the body plus raw texts of enabled modifiers that
 /// could not be mapped (New mods), so the UI reports them instead of
 /// silently dropping them.
+/// Djinn Barya trials band by Area Level: 24-44 one
+/// trial, 45-59 two, 60-74 three, 75-80 four. Search
+/// min is the item level, max is the band top, so trials
+/// never mix and an 80 never prices beside a 75.
+pub fn djinn_area_band(area_level: u32) -> (u32, u32) {
+    let top = match area_level {
+        0..=44 => 44,
+        45..=59 => 59,
+        60..=74 => 74,
+        75..=80 => 80,
+        other => other,
+    };
+    (area_level, top)
+}
 pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value, Vec<String>) {
     // EE2 status securable = instant buyout. PoE2 "online" is the
     // disjoint asking-price set and EXCLUDES instant listings:
@@ -2177,6 +2195,25 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
                 json!({ "min": il });
         }
     }
+    // Djinn Barya: exact type plus misc area_level inside
+    // its trials band, securable instant listings, no
+    // corrupted, mirrored or sanctified state invented
+    // for a trial coin. Filter key area_level is the
+    // Miscellaneous Area Level filter; live proof pending
+    // rate limit, recorded in the audit report.
+    let is_djinn = item.is_djinn_barya();
+    if is_djinn {
+        query["type"] = json!("Djinn Barya");
+        if let Some(o) = query.as_object_mut() { o.remove("name"); }
+        if let Some(f) = query["filters"].as_object_mut() {
+            f.remove("type_filters");
+        }
+        if let Some(area) = item.area_level {
+            let (min, max) = djinn_area_band(area);
+            query["filters"]["misc_filters"]["filters"]["area_level"] =
+                json!({ "min": min, "max": max });
+        }
+    }
     // Tablet like EE2: exact base type (Ritual Tablet), never
     // the map.tablet category pool, and Not Corrupted below.
     // Godless Dictate matched 2 in EE2 with the 5 exact stats;
@@ -2219,7 +2256,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     // live (4 matched without it, 0 with it; an 8-mod waystone
     // counts corrupted trade-side). Wombgifts search exact
     // name + ilvl only. Neither sends corrupted state.
-    if is_waystone || is_wombgift
+    if is_waystone || is_wombgift || is_djinn
         || (plain_unidentified_jewel && !item.corrupted && !item.twice_corrupted) {
         // no corrupted filter
     } else if item.twice_corrupted {
@@ -2231,7 +2268,7 @@ pub fn search_body_with_stats(item: &Item, stats: Option<&StatIndex>) -> (Value,
     }
     // Waystone misc sends no mirrored/sanctified (Guia
     // parity); tablet sends both false like ordinary gear.
-    if is_waystone {
+    if is_waystone || is_djinn {
         // no mirrored/sanctified filter
     } else if !plain_unidentified_jewel {
         if !item.mirrored { misc["mirrored"] = json!({ "option": "false" }); }
@@ -5606,6 +5643,26 @@ mod fetch_fixture_tests {
         assert_eq!(ex["query"]["have"][0], "chaos", "split denomination query, no 1-Divine page flood");
     }
 
+    #[test] fn djinn_barya_area_level_band_not_exchange() {
+        // Real clipboard fixture, EE2 issue 1124.
+        let it = parse_item("Item Class: Trial Coins\nRarity: Currency\nDjinn Barya\n--------\nArea Level: 66\nNumber of Trials: 3\n--------\nItem Level: 66\n--------\nTake this item to the Relic Altar at the Trial of the Sekhemas.");
+        assert_eq!(it.area_level, Some(66));
+        assert_eq!(it.number_of_trials, Some(3));
+        assert!(!is_currency_item(&it), "never bulk exchange slug");
+        assert!(it.modifiers.iter().all(|m| !m.enabled), "flavour never a filter: {:?}", it.modifiers);
+        let body = search_body(&it);
+        assert_eq!(body["query"]["type"], "Djinn Barya");
+        assert_eq!(body["query"]["status"]["option"], "securable");
+        let area = &body["query"]["filters"]["misc_filters"]["filters"]["area_level"];
+        assert_eq!(area["min"], 66);
+        assert_eq!(area["max"], 74);
+        assert!(body["query"]["filters"]["misc_filters"]["filters"]
+            .get("corrupted").is_none());
+        assert_eq!(djinn_area_band(44), (44, 44));
+        assert_eq!(djinn_area_band(45), (45, 59));
+        assert_eq!(djinn_area_band(75), (75, 80));
+        assert_eq!(djinn_area_band(80), (80, 80));
+    }
     #[test] fn fragment_key_classes_price_on_exchange() {
         // Leonardo 2026-12-27: Kulemak's Invitation, class
         // Map Fragments, opened as gear, flavour became a
@@ -5624,8 +5681,6 @@ mod fetch_fixture_tests {
              "Splinter"),
             ("Breachstones", "Breachstone", "breachstone",
              "Breachstone"),
-            ("Trial Keys", "Djinn Barya", "djinn-barya",
-             "Trial Key"),
             ("Pinnacle Keys", "Weathered Crisis Fragment",
              "weathered-crisis-fragment", "Pinnacle Key"),
             ("Vault Keys", "Olroth's Reliquary Key",
