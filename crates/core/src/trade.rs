@@ -3273,23 +3273,54 @@ pub fn item_icon_fallback_names(item: &Item) -> Vec<String> {
     }
     vec![trade_type_base(&item.base).to_string()]
 }
+/// Art pages for one fallback name. Identified unique
+/// races poe2db and metabot uniques. A base name never
+/// goes to metabot uniques: that namespace is unique
+/// items, and a base slug there can only return another
+/// item art or nothing. Rift Loop Topaz Ring showed a
+/// dark brown ring from poisoned cache, not Topaz art.
+pub fn item_icon_fallback_pages(item: &Item, name: &str) -> Vec<String> {
+    let mut pages = vec![format!(
+        "https://poe2db.tw/us/{}", poe2db_slug(name))];
+    if item.rarity == "Unique" && !item.name.is_empty()
+        && item.name != item.base {
+        pages.push(format!(
+            "https://metabot.gg/en/path-of-exile-2/uniques/{}",
+            slugify(name)));
+    }
+    pages
+}
+/// The og:image file name must carry the item name, compact
+/// and lowercased: TopazRing.webp for Topaz Ring,
+/// SerlesGrit.webp for Serle's Grit. A page that answers
+/// with another item art is rejected, never cached under
+/// this item key.
+pub fn icon_url_matches_name(url: &str, name: &str) -> bool {
+    let compact = |text: &str| text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase()).collect::<String>();
+    let file = url.rsplit('/').next().unwrap_or(url);
+    let wanted = compact(name);
+    !wanted.is_empty() && compact(file).contains(&wanted)
+}
 pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
     // data/items entries carry no icon in PoE2; poe2db page og:image
     // is the official item art.
     let names = item_icon_fallback_names(item);
     for name in names {
-        // Race both art pages: serial page+image fetches took
+        // Race the art pages: serial page+image fetches took
         // over a second and the item box sat blank after the
         // price already landed (Obsidian Dagger, Leonardo).
         let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        for page in [format!("https://poe2db.tw/us/{}", poe2db_slug(&name)),
-                     format!("https://metabot.gg/en/path-of-exile-2/uniques/{}", slugify(&name))] {
+        for page in item_icon_fallback_pages(item, &name) {
             let tx = tx.clone();
+            let name = name.clone();
             std::thread::spawn(move || {
                 if let Ok(resp) = agent().get(&page).send() {
                     if let Ok(html) = read_response_text_limited(resp, MAX_HTML_RESPONSE_BYTES) {
                         if let Some(icon) = parse_og_image(&html)
-                            .filter(|u| !u.contains("metabot_og_card")) {
+                            .filter(|u| !u.contains("metabot_og_card"))
+                            .filter(|u| icon_url_matches_name(u, &name)) {
                             crate::log::log(&format!("item icon fallback page={page} url={icon}"));
                             if let Some(bytes) = fetch_image_bytes(&icon) {
                                 let _ = tx.send(bytes);
@@ -5006,6 +5037,22 @@ mod fetch_fixture_tests {
         let base_only=json!({"result":[{"entries":[
             {"type":"Gold Amulet","text":"Gold Amulet","icon":"https://x/gold.png"}]}]});
         assert!(parse_item_icon_from_data(&base_only,&bonemeld).is_none());
+        // Rift Loop, Topaz Ring: brown ring art from poisoned
+        // cache. Base fallback never races metabot uniques,
+        // and an og:image naming another item is rejected.
+        let ring=parse_item("Item Class: Rings\nRarity: Rare\nRift Loop\nTopaz Ring\n--------\nItem Level: 81");
+        assert_eq!(item_icon_fallback_pages(&ring, "Topaz Ring"),
+            vec!["https://poe2db.tw/us/Topaz_Ring".to_string()]);
+        assert!(icon_url_matches_name(
+            "https://cdn.poe2db.tw/image/Art/2DItems/Rings/Basetypes/TopazRing.webp",
+            "Topaz Ring"));
+        assert!(!icon_url_matches_name(
+            "https://cdn.poe2db.tw/image/Art/2DItems/Rings/Basetypes/IronRing.webp",
+            "Topaz Ring"));
+        assert!(icon_url_matches_name(
+            "https://x/SerlesGrit.webp", "Serle's Grit"));
+        let unique_pages = item_icon_fallback_pages(&bonemeld, "Bonemeld");
+        assert_eq!(unique_pages.len(), 2);
     }
     #[test] fn currency_exchange_path_never_stackable_type() {
         let it = parse_item("Item Class: Stackable Currency\nRarity: Currency\nGreater Regal Orb\n--------\nStack Size: 3/20");

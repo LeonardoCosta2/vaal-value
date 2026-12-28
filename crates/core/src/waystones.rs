@@ -35,7 +35,15 @@ pub fn item_icon_key(item: &Item) -> String {
     else if item.rarity == "Unique" && !item.name.is_empty() && item.name != item.base {
         format!("unique-v2-{}", item.name)
     }
-    else { item.base.clone() }
+    // v3: the unversioned base key is poisoned on Leonardo
+    // PC. Topaz Ring disk cache held a dark brown ring,
+    // 6393 bytes, while the official TopazRing art is the
+    // yellow silver ring he sent, 6568 bytes from the CDN.
+    // An older build saved wrong art under the plain base
+    // name and every later check read it instant, preload
+    // skipped because art was already present. Versioned
+    // key never reads that entry again.
+    else { format!("base-v3-{}", item.base) }
 }
 #[cfg(test)] mod tests {
     use super::*; use crate::parse_item;
@@ -56,7 +64,14 @@ pub fn item_icon_key(item: &Item) -> String {
         assert_eq!(item_icon_key(&unique), "unique-v2-Bonemeld");
         let rare = parse_item("Item Class: Amulets\nRarity: Rare\nDoom Torc\nGold Amulet\n--------\nItem Level: 79");
         assert!(instant_item_icon(&rare).is_some());
-        assert_eq!(item_icon_key(&rare), "Gold Amulet");
+        assert_eq!(item_icon_key(&rare), "base-v3-Gold Amulet");
+    }
+    #[test] fn rare_base_art_key_never_reads_poisoned_cache() {
+        // Rift Loop, Topaz Ring: disk cache instant art was
+        // a dark brown ring, not the yellow silver Topaz
+        // Ring art. The plain base key entry is poisoned.
+        let ring = parse_item("Item Class: Rings\nRarity: Rare\nRift Loop\nTopaz Ring\n--------\nItem Level: 81");
+        assert_eq!(item_icon_key(&ring), "base-v3-Topaz Ring");
     }
     #[test] fn tier15_instant_before_search() {
         let it = parse_item("Item Class: Waystones\nRarity: Rare\nX\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\n--------\nItem Level: 79");

@@ -11673,6 +11673,13 @@ fn hook_clear_down(vk: u32) {
     HOOK_DOWN[(vk / 64) as usize]
         .fetch_and(!bit, std::sync::atomic::Ordering::SeqCst);
 }
+#[cfg(windows)]
+fn hook_is_down(vk: u32) -> bool {
+    if vk >= 128 { return false; }
+    let bit = 1u64 << (vk % 64);
+    HOOK_DOWN[(vk / 64) as usize]
+        .load(std::sync::atomic::Ordering::SeqCst) & bit != 0
+}
 /// Physical modifier sides tracked from hook events only.
 /// Injected keys return before this is touched, so our synthetic
 /// Ctrl+C release cannot erase a Ctrl Leonardo still holds.
@@ -11684,9 +11691,28 @@ fn hook_clear_down(vk: u32) {
 #[cfg(windows)]
 static MODIFIER_MASK: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
+/// Last physical keydown, repeats included, per modifier
+/// family: Ctrl, Alt, Shift, Win. A real hold repeats, so
+/// the age stays small; a phantom bit from a missed release
+/// ages past the stale gate and reconciles away at the
+/// next fresh press. No polling, read only inside the hook.
 #[cfg(windows)]
-fn hook_update_modifier(vk: u32, down: bool) -> u32 {
+static MODIFIER_LAST_DOWN_MS: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+#[cfg(windows)]
+fn hook_update_modifier(vk: u32, raw_vk: u32, scan_code: u32,
+                        flags: u32, down: bool) -> u32 {
     use std::sync::atomic::Ordering;
+    if down {
+        if let Some(family) = hotkeys::modifier_family_index(vk) {
+            MODIFIER_LAST_DOWN_MS[family].store(now_ms(), Ordering::SeqCst);
+        }
+    }
+    let old = MODIFIER_MASK.load(Ordering::SeqCst);
     let mask = MODIFIER_MASK
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |m| {
             Some(hotkeys::update_modifier_mask(m, vk, down))
@@ -11695,6 +11721,54 @@ fn hook_update_modifier(vk: u32, down: bool) -> u32 {
         .unwrap_or_else(|old| old);
     CTRL_HELD_HOOK.store(hotkeys::modifier_mask_state(mask).0,
         Ordering::SeqCst);
+    if mask != old {
+        // Transitions only, repeats never log: the next
+        // stuck key report reads the exact down and up
+        // sequence instead of guessing which key it was.
+        log(&format!(
+            "modifier transition vk={vk:#x} raw={raw_vk:#x} down={down} mask={old:#x}->{mask:#x} scan={scan_code:#x} flags={flags:#x}"));
+    }
+    mask
+}
+/// Clear phantom modifier bits before matching a fresh
+/// press. Leonardo 2026-12-28, v0.4.165: pin, click
+/// outside, plain D matched Ctrl+D four times in Muse,
+/// mask 0x4, left Ctrl release never reached the mask.
+/// Async state plus last-down age separate a phantom from
+/// a real hold, whose keydown repeats keep the age small
+/// and whose Ctrl async state our synthetic copy release
+/// poisons. Fresh presses only: a D repeat mid-hold, Alt
+/// joining for the pin, never reconciles.
+#[cfg(windows)]
+fn hook_reconcile_stale_modifiers(flags: u32) -> u32 {
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" { fn GetAsyncKeyState(vk: i32) -> i16; }
+    let old = MODIFIER_MASK.load(Ordering::SeqCst);
+    if old == 0 { return old; }
+    let async_state = unsafe { hotkeys::ModifierAsync {
+        ctrl: GetAsyncKeyState(0x11) < 0,
+        alt: GetAsyncKeyState(0x12) < 0 || flags & 0x20 != 0,
+        shift: GetAsyncKeyState(0x10) < 0,
+        win: GetAsyncKeyState(0x5B) < 0
+            || GetAsyncKeyState(0x5C) < 0,
+    } };
+    let now = now_ms();
+    let ages = MODIFIER_LAST_DOWN_MS.each_ref().map(|last| {
+        let last = last.load(Ordering::SeqCst);
+        if last == 0 { u64::MAX } else { now.saturating_sub(last) }
+    });
+    let (mask, cleared) =
+        hotkeys::reconcile_stale_modifiers(old, async_state, ages);
+    if cleared != 0 {
+        MODIFIER_MASK.store(mask, Ordering::SeqCst);
+        CTRL_HELD_HOOK.store(hotkeys::modifier_mask_state(mask).0,
+            Ordering::SeqCst);
+        log(&format!(
+            "stale modifier cleared cleared={cleared:#x} mask={old:#x}->{mask:#x} async_ctrl={} async_alt={} async_shift={} async_win={} ages_ms={ages:?}",
+            async_state.ctrl, async_state.alt,
+            async_state.shift, async_state.win));
+    }
     mask
 }
 /// Actions already fired during the current physical hold of
@@ -11778,7 +11852,7 @@ unsafe extern "system" fn keyboard_hook_proc(
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     if matches!(wparam, WM_KEYUP | WM_SYSKEYUP) {
-        let mask = hook_update_modifier(vk, false);
+        let mask = hook_update_modifier(vk, raw_vk, scan_code, flags, false);
         if matches!(vk, 0x11 | 0xA2 | 0xA3)
             && !hotkeys::modifier_mask_state(mask).0 {
             // Wake UI: releasing Ctrl closes the overlay now
@@ -11805,7 +11879,7 @@ unsafe extern "system" fn keyboard_hook_proc(
     // Modifier keys themselves never trigger; they only update
     // the physical modifier mask the next key matches against.
     if hotkeys::modifier_bits(vk) != 0 {
-        hook_update_modifier(vk, true);
+        hook_update_modifier(vk, raw_vk, scan_code, flags, true);
         if matches!(vk, 0x11 | 0xA2 | 0xA3) {
             // Wake UI so the hold arms release-to-close at once,
             // only while a surface is up (hidden window stays
@@ -11821,6 +11895,11 @@ unsafe extern "system" fn keyboard_hook_proc(
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     if vk == 0x1B { // Esc: overlay is no-activate, PoE has keyboard
+        // A fresh Esc also reconciles a phantom modifier, so
+        // the D or F5 after closing is plain again. Repeats
+        // never reconcile, and the clear logs only when it
+        // actually clears, keeping the fast path quiet.
+        if !hook_is_down(vk) { hook_reconcile_stale_modifiers(flags); }
         #[link(name = "user32")] extern "system" { fn IsWindowVisible(h: *mut c_void) -> i32; }
         let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void;
         // Fast path first: no surface on screen means Esc is
@@ -11887,6 +11966,11 @@ unsafe extern "system" fn keyboard_hook_proc(
     // the window is no-activate. Only Settings open over our
     // window or PoE2 is ours; any other foreground app keeps
     // the native Windows shortcut untouched.
+    if matches!(vk, 0x25 | 0x27) && !hook_is_down(vk) {
+        // Phantom Win or Shift must not move Settings on a
+        // plain arrow, and must not stick past the arrow.
+        hook_reconcile_stale_modifiers(flags);
+    }
     if matches!(vk, 0x25 | 0x27)
         && SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
         let mask = MODIFIER_MASK.load(std::sync::atomic::Ordering::SeqCst);
@@ -11924,6 +12008,10 @@ unsafe extern "system" fn keyboard_hook_proc(
     let Some(key) = vk_key_name(vk) else {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     };
+    // Fresh press only: clear a phantom modifier whose
+    // release never arrived before it can turn movement D
+    // into Ctrl+D or plain F5 into a dead Ctrl+F5.
+    if !hook_is_down(vk) { hook_reconcile_stale_modifiers(flags); }
     // Physical mask first: our synthetic Ctrl+C release clears
     // GetAsyncKeyState for a Ctrl still physically held, which
     // is why Ctrl+Alt+D after Ctrl+D logged ctrl=false
@@ -11948,15 +12036,23 @@ unsafe extern "system" fn keyboard_hook_proc(
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     let repeat = hook_mark_down(vk);
-    let (action, tx, ctx, status) = {
+    let (action, tx, ctx, status, is_binding_key) = {
         let Ok(st) = hook_state().lock() else {
             return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
         };
         let action = hotkeys::match_pressed(&st.bindings, ctrl, alt, shift, key);
-        (action, st.tx.clone(), st.ctx.clone(), st.status.clone())
+        let is_binding_key = st.bindings.iter()
+            .any(|(b, _)| b.key.eq_ignore_ascii_case(key));
+        (action, st.tx.clone(), st.ctx.clone(), st.status.clone(),
+         is_binding_key)
     };
     let Some(action) = action else {
-        if key == "D" && (ctrl || alt) {
+        // Every binding key with a modifier held and no
+        // match logs, not only D: a phantom Shift or Ctrl
+        // killing plain F5 was invisible in the log before.
+        if is_binding_key && !repeat
+            && (ctrl || alt || shift
+                || hotkeys::win_key_held(modifier_mask)) {
             log(&format!("hotkey unmatched ctrl={ctrl} alt={alt} shift={shift} key={key} flags={flags:#x} modifier_mask={modifier_mask:#x}"));
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);

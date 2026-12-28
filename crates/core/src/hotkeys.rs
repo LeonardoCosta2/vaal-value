@@ -145,8 +145,74 @@ fn modifier_family_bits(vk: u32) -> u32 {
         0xA0 | 0xA1 | 0x10 => 0b000011 | (1 << 6),
         0xA2 | 0xA3 | 0x11 => 0b001100 | (1 << 7),
         0xA4 | 0xA5 | 0x12 => 0b110000 | (1 << 8),
+        0x5B | 0x5C => (1 << 9) | (1 << 10),
         _ => 0,
     }
+}
+
+/// Family slot for the hook last-down timestamps:
+/// Ctrl, Alt, Shift, Win.
+pub fn modifier_family_index(vk: u32) -> Option<usize> {
+    match vk {
+        0xA2 | 0xA3 | 0x11 => Some(0),
+        0xA4 | 0xA5 | 0x12 => Some(1),
+        0xA0 | 0xA1 | 0x10 => Some(2),
+        0x5B | 0x5C => Some(3),
+        _ => None,
+    }
+}
+
+/// Async modifier state read at a fresh key press, used only
+/// to reconcile a tracked mask whose release event never
+/// arrived. Alt, Shift and Win are never injected by us, so
+/// their async state is trustworthy. Ctrl async is poisoned
+/// by our synthetic Ctrl+C release, which reports Ctrl up
+/// while Leonardo still physically holds it, so Ctrl also
+/// needs the age gate below.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModifierAsync {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+}
+
+/// A physically held modifier repeats its keydown event, so
+/// the last-down age stays small during a real hold, pin
+/// hold included. Past this age with async up, the tracked
+/// Ctrl bit is a phantom from a missed release, not a hold.
+pub const STALE_CTRL_AGE_MS: u64 = 2_500;
+
+/// Clear tracked modifier families whose release was missed.
+/// Leonardo 2026-12-28 log, v0.4.165: Ctrl+D pinned the
+/// overlay, click outside closed it, then plain D in Muse
+/// matched Ctrl+D four times with modifier_mask=0x4, left
+/// Ctrl still tracked, and F5 after Esc did nothing. The
+/// release event never reached the mask, so the phantom
+/// survived every overlay close. Reconciling at the next
+/// fresh key press, before matching, makes plain D plain
+/// and plain F5 fire again without any polling. Returns
+/// the new mask and the bits cleared, for the hook log.
+pub fn reconcile_stale_modifiers(
+    mask: u32,
+    async_state: ModifierAsync,
+    ages_ms: [u64; 4],
+) -> (u32, u32) {
+    let mut cleared = 0;
+    let (ctrl, alt, shift) = modifier_mask_state(mask);
+    if ctrl && !async_state.ctrl && ages_ms[0] > STALE_CTRL_AGE_MS {
+        cleared |= modifier_family_bits(0x11);
+    }
+    if alt && !async_state.alt {
+        cleared |= modifier_family_bits(0x12);
+    }
+    if shift && !async_state.shift {
+        cleared |= modifier_family_bits(0x10);
+    }
+    if win_key_held(mask) && !async_state.win {
+        cleared |= modifier_family_bits(0x5B);
+    }
+    (mask & !cleared, cleared)
 }
 
 pub fn update_modifier_mask(mask: u32, vk: u32, down: bool) -> u32 {
@@ -482,6 +548,73 @@ mod tests {
         assert_eq!(normalize_modifier_vk(0x12, 0x38, 0x01), 0xA5);
         assert_eq!(normalize_modifier_vk(0x10, 0x36, 0), 0xA1);
         assert_eq!(normalize_modifier_vk(0xA2, 0x1D, 0), 0xA2);
+    }
+
+    #[test] fn stale_modifier_reconciles_before_matching() {
+        // Leonardo 2026-12-28, v0.4.165 log: Ctrl+D pinned,
+        // click outside closed, plain D in Muse matched
+        // Ctrl+D four times, mask 0x4, left Ctrl phantom.
+        // The release never reached the mask. At the next
+        // fresh press, async up plus an old last-down age
+        // clears the phantom before matching, so D is
+        // movement again and F5 fires.
+        let b = all_bindings(&Settings {
+            chat_commands: vec![("F5".into(), "/hideout".into())],
+            ..Settings::default()
+        });
+        let phantom = update_modifier_mask(0, 0xA2, true);
+        assert_eq!(phantom, 0x4);
+        let (mask, cleared) = reconcile_stale_modifiers(
+            phantom, ModifierAsync::default(),
+            [8_000, u64::MAX, u64::MAX, u64::MAX]);
+        assert_eq!(mask, 0);
+        assert_ne!(cleared, 0);
+        let (ctrl, alt, shift) = modifier_mask_state(mask);
+        assert_eq!(match_pressed(&b, ctrl, alt, shift, "D"), None);
+        assert_eq!(match_pressed(&b, ctrl, alt, shift, "F5"),
+            Some(Action::ChatCommand("/hideout".into())));
+        // A real Ctrl hold repeats its keydown, age stays
+        // small, and async up is our synthetic copy release
+        // lying. The pin hold and Ctrl+Alt+D keep Ctrl.
+        let (mask, cleared) = reconcile_stale_modifiers(
+            phantom, ModifierAsync::default(),
+            [120, u64::MAX, u64::MAX, u64::MAX]);
+        assert_eq!((mask, cleared), (phantom, 0));
+        // Async Ctrl down always keeps the bit, any age.
+        let (mask, cleared) = reconcile_stale_modifiers(
+            phantom,
+            ModifierAsync { ctrl: true, ..Default::default() },
+            [60_000, u64::MAX, u64::MAX, u64::MAX]);
+        assert_eq!((mask, cleared), (phantom, 0));
+        // Alt, Shift and Win are never injected by us:
+        // async up clears a phantom at once, no age gate.
+        // Alt+Tab and Win+Shift releases the system eats
+        // cannot stick into the next D, Space or arrow.
+        for vk in [0xA4, 0xA0, 0x5B] {
+            let stuck = update_modifier_mask(0, vk, true);
+            let (mask, cleared) = reconcile_stale_modifiers(
+                stuck, ModifierAsync::default(), [0; 4]);
+            assert_eq!(mask, 0, "vk {vk:#x}");
+            assert_ne!(cleared, 0, "vk {vk:#x}");
+        }
+        // Held Alt, Shift or Win, async down, stays tracked
+        // for Alt+E, Shift+Space and Win+Shift+arrow.
+        let held = update_modifier_mask(
+            update_modifier_mask(
+                update_modifier_mask(0, 0xA4, true), 0xA0, true),
+            0x5B, true);
+        let (mask, cleared) = reconcile_stale_modifiers(
+            held,
+            ModifierAsync { ctrl: false, alt: true,
+                            shift: true, win: true },
+            [u64::MAX; 4]);
+        assert_eq!((mask, cleared), (held, 0));
+        assert_eq!(win_shift_arrow_direction(mask, 0x27), Some(1));
+        assert_eq!(modifier_family_index(0xA2), Some(0));
+        assert_eq!(modifier_family_index(0xA5), Some(1));
+        assert_eq!(modifier_family_index(0x10), Some(2));
+        assert_eq!(modifier_family_index(0x5C), Some(3));
+        assert_eq!(modifier_family_index(0x44), None);
     }
 
     #[test] fn win_shift_arrow_sequence_tracked_physically() {
