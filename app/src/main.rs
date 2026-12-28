@@ -5478,6 +5478,11 @@ impl App {
             } else {
                 self.compare_pinned = true;
                 self.compare_open_seq += 1;
+                // Route proof in the log (Leonardo 2026-12-27
+                // tablet still old): every type opens the one
+                // quick panel, no legacy fallback exists.
+                log(&format!("quick panel open class={:?} listing={}",
+                    item.item_class, listing.id));
                 self.compare = Some(CompareData {
                     generation: state.generation,
                     open_seq: self.compare_open_seq,
@@ -5581,8 +5586,9 @@ impl App {
 
     /// Eye click quick view: separate frameless viewport left of
     /// the overlay, centered PoE tooltip of the listing only for
-    /// gear, previous panel as fallback for currency, gem,
-    /// waystone and tablet. Stays until the eye is re-clicked.
+    /// every type, gear, tablet, waystone, currency, gem and
+    /// fragment. No legacy comparison fallback. Stays until the
+    /// eye is re-clicked.
     fn render_compare(&mut self, ctx: &egui::Context) {
         let Some(compare) = self.compare.clone() else {
             self.compare_panel_hovered = false;
@@ -12329,6 +12335,15 @@ mod embedded_icon_tests {
         assert!(src.contains("skill_descriptions"));
         assert!(src.contains("ScrollArea::vertical()"));
         assert!(src.contains("QuickAction::Close"));
+        // Tablet old layout 2026-12-27 was the installed
+        // 0.4.153 binary, not a route: render_compare has
+        // exactly one panel call and no comparison text.
+        let render = src.split("fn render_compare").nth(1).unwrap()
+            .split(concat!("fn quick_panel", "(ui")).next().unwrap();
+        assert_eq!(render.matches(concat!("quick_panel", "(ui")).count(), 1);
+        assert!(!src.contains(concat!("YOUR ", "ITEM")));
+        assert!(!src.contains(concat!("Your item vs ", "listing")));
+        assert!(src.contains("quick panel open class="));
     }
     #[test] fn quick_stat_lines_every_type() {
         // One panel, every type: waystone map stats in
