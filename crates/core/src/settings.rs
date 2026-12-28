@@ -186,6 +186,27 @@ impl Settings {
     }
 }
 
+/// Debounced settings save: editing a field used to write
+/// settings.json every frame the value changed. Mark on
+/// change, save once when the edit settles, flush early on
+/// close, quit and update (audit 2026-12-28).
+#[derive(Debug, Clone, Default)]
+pub struct SaveDebounce { due_ms: Option<u64> }
+impl SaveDebounce {
+    pub const SETTLE_MS: u64 = 600;
+    pub fn mark(&mut self, now_ms: u64) {
+        self.due_ms = Some(now_ms.saturating_add(Self::SETTLE_MS));
+    }
+    pub fn pending(&self) -> bool { self.due_ms.is_some() }
+    /// True once, when the settle window passed.
+    pub fn take_ready(&mut self, now_ms: u64) -> bool {
+        if self.due_ms.is_some_and(|due| now_ms >= due) {
+            self.due_ms = None; true
+        } else { false }
+    }
+    pub fn clear(&mut self) { self.due_ms = None; }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +242,18 @@ mod tests {
         assert_eq!(s.chat_commands.len(), 32);
         assert!(s.chat_commands.iter().all(|(_, t)| t.len() <= 512));
         assert_eq!(s.leagues_cache.len(), 64);
+    }
+    #[test] fn save_debounce_settles_once() {
+        let mut d = SaveDebounce::default();
+        assert!(!d.take_ready(10_000));
+        d.mark(1_000);
+        assert!(d.pending());
+        assert!(!d.take_ready(1_599));
+        d.mark(1_500); // edit continues, window slides
+        assert!(!d.take_ready(2_099));
+        assert!(d.take_ready(2_100));
+        assert!(!d.pending());
+        assert!(!d.take_ready(3_000));
     }
     #[test] fn rate_cache_31_min() {
         let mut s = Settings::default(); s.divine_rate_exalted = 306.0; s.divine_rate_updated_unix = 1000;

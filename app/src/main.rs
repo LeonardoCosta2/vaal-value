@@ -679,6 +679,7 @@ struct App {
     /// paints one blank frame (1), then really hides (2).
     clear_frame_pending: u8,
     settings_tab: String,
+    settings_save: vaal_core::settings::SaveDebounce,
     update_release: Option<update::Release>,
     update_slot: Arc<Mutex<Option<update::UpdateCheck>>>,
     /// Self-update (Leonardo): one click downloads the GitHub
@@ -3802,6 +3803,12 @@ impl App {
         }
     }
     fn close_settings(&mut self, ctx: &egui::Context, reason: &str) {
+        // Debounced edit flushes on close, never waits for
+        // a reopen that may come days later.
+        if self.settings_save.pending() {
+            self.settings_save.clear();
+            let _ = self.settings.save();
+        }
         log(&format!("settings close via {reason}: was={}", self.show_settings));
         self.settings_show_pending = 0;
         self.show_settings = false;
@@ -7008,7 +7015,12 @@ impl App {
         ui.add_space(18.0);
         settings_panel(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            let bindings = hotkeys::all_bindings(&self.settings);
+            let edited: Vec<(String, String)> =
+                hotkeys::all_bindings(&self.settings).into_iter()
+                    .map(|(b, a)| (b.label(), hotkey_action_label(&a)))
+                    .collect();
+            let bindings = ACTIVE_BINDINGS.get().cloned()
+                .unwrap_or_else(|| edited.clone());
             let count = bindings.len();
             for (i, (binding, action)) in bindings.into_iter().enumerate() {
                 let width = ui.available_width();
@@ -7016,8 +7028,7 @@ impl App {
                     egui::vec2(width, 24.0), egui::Sense::hover());
                 let (text_rect, status_rect) =
                     hotkey_status_rects(row.min, width);
-                let text = format!("{} {}", binding.label(),
-                    hotkey_action_label(&action));
+                let text = format!("{binding} {action}");
                 let mut child = ui.new_child(
                     egui::UiBuilder::new().max_rect(text_rect));
                 truncated_label(&mut child, text_rect.width(),
@@ -7039,6 +7050,16 @@ impl App {
             }
         });
         ui.add_space(20.0);
+        {
+            let edited: Vec<(String, String)> =
+                hotkeys::all_bindings(&self.settings).into_iter()
+                    .map(|(b, a)| (b.label(), hotkey_action_label(&a)))
+                    .collect();
+            if ACTIVE_BINDINGS.get().is_some_and(|active| *active != edited) {
+                settings_note(ui, "Bindings above are the active ones. Edited bindings apply after restarting Vaal Value.", 14.0);
+                ui.add_space(6.0);
+            }
+        }
         #[cfg(windows)]
         {
             let (process, title, _pid) = foreground_snapshot();
@@ -7690,11 +7711,20 @@ impl App {
             });
         });
         if changed {
-            let _ = self.settings.save();
+            // Live shared copy updates now, disk save waits
+            // for the edit to settle instead of writing
+            // settings.json every changed frame.
             *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
                 = self.settings.clone();
+            self.settings_save.mark(now_ms());
+            ui.ctx().request_repaint_after(
+                std::time::Duration::from_millis(650));
+        }
+        if self.settings_save.take_ready(now_ms()) {
+            let _ = self.settings.save();
         }
         if close_to_tray {
+            self.settings_save.clear();
             let _ = self.settings.save();
             *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
                 = self.settings.clone();
@@ -12913,6 +12943,13 @@ fn show_native_tray_menu(owner: &mut isize, x: i32, y: i32) -> i32 {
     }
 }
 
+/// Bindings the hook actually installed at startup. The
+/// self test reads these, never the edited settings: an
+/// edited binding is not live until restart, and showing
+/// it READY was a lie (audit 2026-12-28).
+static ACTIVE_BINDINGS: std::sync::OnceLock<Vec<(String, String)>> =
+    std::sync::OnceLock::new();
+
 #[cfg(windows)]
 fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                        tx: EventMailbox, state: Arc<Mutex<CheckState>>,
@@ -12928,6 +12965,9 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
         st.status = Some(status.clone());
         st.state = Some(state);
         st.settings_shared = Some(settings_shared);
+        let _ = ACTIVE_BINDINGS.set(st.bindings.iter()
+            .map(|(b, a)| (b.label(), hotkey_action_label(a)))
+            .collect());
         log(&format!("hotkey bindings: {}",
             st.bindings.iter().map(|(b, a)| format!("{}={a:?}", b.label()))
                 .collect::<Vec<_>>().join(", ")));
@@ -13386,7 +13426,7 @@ fn main() -> eframe::Result {
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
     let app = App { settings, state, show_settings: open_settings_first,
-        toast: ToastState::pending(show_toast_first), settings_show_pending: 0, settings_expected_size: SETTINGS_SIZE, settings_pending_since_ms: 0, clear_frame_pending: 0, settings_tab: "General".into(),
+        toast: ToastState::pending(show_toast_first), settings_show_pending: 0, settings_expected_size: SETTINGS_SIZE, settings_pending_since_ms: 0, clear_frame_pending: 0, settings_tab: "General".into(), settings_save: Default::default(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
