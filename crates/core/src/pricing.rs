@@ -541,6 +541,33 @@ pub fn noncomparable_reason(item: &Item, listing: &Listing) -> Option<&'static s
         .any(|l| l.to_lowercase().contains("maximum quality")) {
         return Some("maximum quality essence, user item has none");
     }
+    // Lineage support exact variant (audit 2026-12-28):
+    // the poe.ninja lineage rate is one generic number per
+    // name, no level, quality, sockets or corrupted split.
+    // The fresh instant estimate must price the exact
+    // variant in hand, never a corrupted or levelled
+    // sibling the Any filters let through. Skill gems keep
+    // the approved min rule, level 21 still compares to 20.
+    if item.is_lineage_gem() {
+        let name_ok = li.name.eq_ignore_ascii_case(&item.name)
+            || li.base.eq_ignore_ascii_case(&item.name);
+        if !name_ok { return Some("lineage different gem"); }
+        if li.corrupted != item.corrupted
+            || li.twice_corrupted != item.twice_corrupted {
+            return Some("lineage corrupted variant");
+        }
+        if let Some(level) = item.gem_level {
+            if li.gem_level() != Some(level) {
+                return Some("lineage level variant");
+            }
+        }
+        if li.gem_quality().unwrap_or(0) != item.quality.unwrap_or(0) {
+            return Some("lineage quality variant");
+        }
+        if li.gem_sockets().unwrap_or(0) != item.sockets {
+            return Some("lineage sockets variant");
+        }
+    }
     // Catalyst quality alone never excludes, and neither does a
     // roll above the checked item's tier range: the search mins
     // already gate comparability, and a listing with a better
@@ -573,6 +600,20 @@ pub fn comparable_listings(item: &Item, listings: &[Listing]) -> Vec<Listing> {
 /// Asking-price listings count: official trade proof 2026-12-24,
 /// Pearl cast/chaos cheapest 1-5 Exalted asking while securable
 /// instant-only showed 3 Breach rings at 65/100/111 Divine.
+/// Gem headline: fresh instant estimate first, generic
+/// poe.ninja lineage rate only as fallback when no usable
+/// instant sample exists. The generic rate has no variant
+/// split and can sit above the cheapest fresh comparable,
+/// which Suggested must never do (audit 2026-12-28).
+/// Returns (amount, currency, from_estimate).
+pub fn gem_headline(estimate: Option<&Estimate>,
+                    currency_price: Option<&(f64, String)>)
+    -> Option<(f64, String, bool)> {
+    if let Some(est) = estimate {
+        return Some((est.suggested_amount, est.currency.clone(), true));
+    }
+    currency_price.map(|(amount, cur)| (*amount, cur.clone(), false))
+}
 pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate> {
     let comparable = comparable_listings(item, listings);
     let usable = comparable.iter()
@@ -972,6 +1013,38 @@ mod tests {
     pub(super) fn l(price: f64, age: f64, seller: &str) -> Listing {
         Listing { price_divine: price, amount: price, currency: "divine".into(), age_minutes: age, bulk_have: 0.0, bulk_want: 0.0,
             instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), stock: 0.0, count: 1, id: seller.into(), icon: String::new(), item: ListingItem::default(), hideout_token: String::new() }
+    }
+    #[test] fn lineage_exact_variant_and_headline() {
+        let item = crate::parser::parse_item(
+            "Item Class: Support Gems\nRarity: Gem\nLundara's Gale\n--------\nSupport, Lineage, Spell\nLevel: 1\n--------\nRequires: Level 65");
+        assert!(item.is_lineage_gem());
+        let row = |price: f64, seller: &str, level: u32,
+                   quality: u32, corrupted: bool| {
+            let mut r = l(price, 10.0, seller);
+            r.item.name = "Lundara's Gale".into();
+            r.item.base = "Lundara's Gale".into();
+            r.item.properties = vec![
+                format!("Level: {level}"),
+                format!("Quality: +{quality}%")];
+            r.item.corrupted = corrupted;
+            r
+        };
+        let rows = vec![
+            row(5.0, "a", 1, 0, false), row(6.0, "b", 1, 0, false),
+            row(1.0, "cheap-corrupted", 1, 0, true),
+            row(2.0, "levelled", 2, 0, false),
+            row(3.0, "quality", 1, 20, false)];
+        let est = estimate_comparable(&item, &rows).unwrap();
+        assert!(est.suggested <= 5.0 && est.suggested > 3.0,
+            "exact variant only: {est:?}");
+        // Fresh estimate beats generic ninja rate headline.
+        let generic = (99.0, "divine".to_string());
+        let (amt, _cur, from_est) =
+            gem_headline(Some(&est), Some(&generic)).unwrap();
+        assert!(from_est && amt < 99.0);
+        let (amt, _cur, from_est) =
+            gem_headline(None, Some(&generic)).unwrap();
+        assert!(!from_est && amt == 99.0);
     }
     #[test] fn estimate_ignores_nonfinite_prices() {
         let rows = vec![l(f64::INFINITY, 10.0, "inf"),

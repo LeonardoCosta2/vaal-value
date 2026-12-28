@@ -7,7 +7,7 @@
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use vaal_core::parser::{clipboard_verdict, parse_item, ClipboardVerdict, Item, Origin};
-use vaal_core::pricing::{conversion_text, currency_label, currency_name, estimate_comparable, format_amount, listing_conversion, Estimate, Listing};
+use vaal_core::pricing::{conversion_text, currency_label, currency_name, estimate_comparable, format_amount, gem_headline, listing_conversion, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
 use vaal_core::hotkeys::{self, Action, HotkeyStatus};
@@ -4721,12 +4721,14 @@ impl App {
                     else { "Not Corrupted" }),
                     13.0, col(d::ITEM_SUB_COLOR)));
                 ui.add_space(16.0);
-                if let Some((amount, cur)) = &state.currency_price {
-                    self.money(ui, *amount, cur, 34.0, 38.0,
+                // Fresh instant estimate is the headline;
+                // generic poe.ninja lineage rate is fallback
+                // only, it has no variant split.
+                if let Some((amount, cur, _from_est)) = gem_headline(
+                    state.estimate.as_ref(),
+                    state.currency_price.as_ref()) {
+                    self.money(ui, amount, &cur, 34.0, 38.0,
                         col(d::PRICE_MAIN_COLOR), 10.0);
-                } else if let Some(est) = &state.estimate {
-                    self.money(ui, est.suggested_amount, &est.currency,
-                        34.0, 38.0, col(d::PRICE_MAIN_COLOR), 10.0);
                 } else if state.checking {
                     ui.label(txt(&state.status, 14.0, col(d::TOP_TEXT)));
                 } else {
