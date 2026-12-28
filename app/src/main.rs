@@ -420,6 +420,9 @@ struct CheckState {
     item_icon_cache: std::collections::HashMap<String, Vec<u8>>,
     /// Listings fetched for the estimate sample (up to 20).
     sample_fetched: usize,
+    /// A fetch or exchange page failed beside landed pages:
+    /// status must say the sample is incomplete.
+    sample_incomplete: bool,
     similar: bool,
     currency_price: Option<(f64, String)>,
     divine_rate_exalted: f64,
@@ -605,7 +608,7 @@ impl CheckState {
         self.search_attempted = false;
         self.last_known = None;
         self.listing_images.clear(); self.listing_images.shrink_to_fit();
-        self.sample_fetched = 0; self.similar = false;
+        self.sample_fetched = 0; self.sample_incomplete = false; self.similar = false;
         self.currency_price = None;
         // A Verisium scan still pricing survives a hide:
         // mouse leave or Esc used to clear it and bump the
@@ -900,7 +903,7 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
     s.search_id.clear(); s.market = None; s.unmapped.clear();
     s.skill_image = None; s.skill_image_for.clear();
-    s.skill_image_pending = false; s.sample_fetched = 0;
+    s.skill_image_pending = false; s.sample_fetched = 0; s.sample_incomplete = false;
     s.similar = false; s.currency_price = None; s.item_image = None; s.item_art_official = false;
     // Ctrl+D supersedes a running Verisium scan: its late
     // result must never replace the item panel.
@@ -2179,7 +2182,7 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) -
         s.estimate = None; s.listings = Arc::new(Vec::new()); 
         s.listing_images.clear(); s.listing_images.shrink_to_fit();
     s.unique_images.clear(); s.unique_images.shrink_to_fit();
-        s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0;
+        s.search_total = 0; s.search_id.clear(); s.sample_fetched = 0; s.sample_incomplete = false;
         s.expedition = None;
         s.unique_candidates = Arc::new(Vec::new());
         s.status = "Checking live trade...".into(); s.generation
@@ -2635,6 +2638,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 let result_total = result.total;
                 let result_generic = result.generic;
                 s.sample_fetched = result.listings.len();
+                s.sample_incomplete = result.sample_incomplete;
                 s.similar = result.similar;
                 s.currency_price = result.currency_price.clone();
                 s.listings = Arc::new(result.listings);
@@ -2668,6 +2672,17 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     "No similar listings with these modifiers. No suggested price from generic listings.".into()
                 } else if est.is_some() { "Live".into() }
                     else { String::new() };
+                if s.sample_incomplete {
+                    // Honest partial sample: a page failed
+                    // beside landed pages, price is from the
+                    // pages that answered only.
+                    if s.status.is_empty() {
+                        s.status = "Some listing pages failed. Sample incomplete.".into();
+                    } else if s.status == "Live" {
+                        s.status = "Live. Some listing pages failed, sample incomplete.".into();
+                    }
+                    log("sample incomplete: failed page beside landed pages");
+                }
                 log(&format!("timing phase=price_ready ms={} total={result_total} sample_fetched={} suggested={:?} valid={} ignored={}",
                     t_search.elapsed().as_millis(), s.sample_fetched,
                     est.as_ref().map(|e| e.suggested), est.as_ref().map(|e| e.valid).unwrap_or(0),

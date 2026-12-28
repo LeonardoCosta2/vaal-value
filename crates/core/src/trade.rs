@@ -2687,7 +2687,19 @@ pub struct SearchResult { pub simplified: bool, pub id: String, pub listings: Ve
     /// only). Generic listings must never become a suggested price:
     /// Fate Nail (>1 Divine) suggested 1 Regal from generic Pearl
     /// Rings. UI shows no similar listings instead.
-    pub generic: bool }
+    pub generic: bool,
+    /// True when at least one fetch or exchange page failed
+    /// while others landed: the sample priced the item but
+    /// is not the complete current sample, and the UI must
+    /// say so instead of reading plain Live (audit
+    /// 2026-12-28, extra page failure was silent).
+    pub sample_incomplete: bool }
+/// Incomplete only when a page failed beside pages that
+/// landed. Every page failing is an error or fallback,
+/// never a partial sample claim.
+pub fn sample_incomplete(failed_pages: usize, ok_pages: usize) -> bool {
+    failed_pages > 0 && ok_pages > 0
+}
 
 /// Generic = no stat filters while the item has enabled mods.
 pub fn is_generic_body(item: &Item, body: &Value) -> bool {
@@ -3015,7 +3027,8 @@ pub fn search_with_progress(league: &str, item: &Item,
         } else { None };
         return Ok(SearchResult { simplified, id, listings: vec![], total, unmapped,
             relaxed: 0, similar: false, currency_price: gem_exchange_price,
-            currency_icon_url: None, generic: is_generic_body(item, &body) });
+            currency_icon_url: None, generic: is_generic_body(item, &body),
+            sample_incomplete: false });
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -3036,6 +3049,7 @@ pub fn search_with_progress(league: &str, item: &Item,
     // old serial extra pages, which stacked seconds when
     // grouped rows stayed under 10 up to 100 fetched.
     let mut fetched = 0usize;
+    let mut failed_pages = 0usize;
     let mut first_pair = true;
     loop {
         let want = if first_pair { first } else { FETCH_MAX_IDS * 2 };
@@ -3063,20 +3077,30 @@ pub fn search_with_progress(league: &str, item: &Item,
                         if (200..300).contains(&status) {
                             page_rows += fetch_page_rows(&fv);
                             bodies.push(fv);
-                        } else if first_error.is_none() {
-                            first_error = Some(http_error_status(
-                                status, &fv, "fetch", retry_after_secs));
+                        } else {
+                            failed_pages += 1;
+                            if first_error.is_none() {
+                                first_error = Some(http_error_status(
+                                    status, &fv, "fetch", retry_after_secs));
+                            }
                         }
                     }
-                    Err(e) => if first_error.is_none() {
-                        first_error = Some(e);
-                    },
+                    Err(e) => {
+                        failed_pages += 1;
+                        if first_error.is_none() {
+                            first_error = Some(e);
+                        }
+                    }
                 }
             } else {
-                // A failed extra page just ends it.
+                // A failed extra page ends paging, and the
+                // result carries sample_incomplete so the
+                // price never reads as a complete sample.
                 let Ok(TradeResponse { status, body: fv, .. }) = resp
-                    else { continue };
-                if !(200..300).contains(&status) { continue; }
+                    else { failed_pages += 1; continue };
+                if !(200..300).contains(&status) {
+                    failed_pages += 1; continue;
+                }
                 fstatus = status;
                 page_rows += fetch_page_rows(&fv);
                 bodies.push(fv);
@@ -3149,7 +3173,8 @@ pub fn search_with_progress(league: &str, item: &Item,
     Ok(SearchResult { simplified, id, listings, total, unmapped, relaxed: 0,
         similar: false, currency_price: gem_exchange_price,
         currency_icon_url: None,
-        generic: is_generic_body(item, &body) })
+        generic: is_generic_body(item, &body),
+        sample_incomplete: sample_incomplete(failed_pages, bodies.len()) })
 }
 
 fn http_error_status(status: u16, v: &Value, what: &str,
@@ -3250,6 +3275,7 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
         .or(if id == "divine" { Some(1.0) } else { None });
     let plan = exchange_plan(&id, reference, item.currency_min_stock);
     let mut bodies_ok: Vec<Value> = Vec::new();
+    let mut failed_pages = 0usize;
     let mut exchange_status = 0u16;
     let mut total: u64 = 0;
     for (page, body) in plan.iter().enumerate() {
@@ -3264,11 +3290,15 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
                     total += v["total"].as_u64().unwrap_or(0);
                     bodies_ok.push(v);
                 } else {
+                    failed_pages += 1;
                     crate::log::log(&format!("trade exchange http={status} body={}, poe.ninja fallback", snippet(&v)));
                     if status == 429 { break; }
                 }
             }
-            Err(e) => crate::log::log(&format!("trade exchange failed {e:?}")),
+            Err(e) => {
+                failed_pages += 1;
+                crate::log::log(&format!("trade exchange failed {e:?}"));
+            }
         }
         // Rescue page only when the primary formed no cluster
         // or thin-market price. A priced primary never pays
@@ -3317,7 +3347,8 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
             return Ok(SearchResult { simplified: false,
                 id: bodies_ok[0]["id"].as_str().unwrap_or_default().into(),
                 listings, total, unmapped: vec![], relaxed: 0, similar: false,
-                currency_price: price, currency_icon_url: icon, generic: false });
+                currency_price: price, currency_icon_url: icon, generic: false,
+                sample_incomplete: sample_incomplete(failed_pages, bodies_ok.len()) });
         }
     }
     // poe.ninja fallback only.
@@ -3329,7 +3360,8 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
                 total: 0, unmapped: vec![], relaxed: 0, similar: false,
                 currency_price: Some(price),
                 currency_icon_url: currency_icon_url(&id).map(String::from),
-                generic: false });
+                generic: false,
+                sample_incomplete: sample_incomplete(failed_pages, bodies_ok.len()) });
         }
     }
     // Honest unavailable within seconds, never stuck checking:
@@ -3338,7 +3370,8 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     Ok(SearchResult { simplified: false, id: String::new(), listings: vec![], total: 0,
         unmapped: vec![], relaxed: 0, similar: false,
         currency_price: None, currency_icon_url: currency_icon_url(&id).map(String::from),
-        generic: false })
+        generic: false,
+        sample_incomplete: sample_incomplete(failed_pages, bodies_ok.len()) })
 }
 
 /// Days since unix epoch for a civil date (Howard Hinnant algorithm).
@@ -5256,6 +5289,11 @@ mod waystone_currency_tests {
         assert_eq!(base_empty_modifier(&it).unwrap().2,"Empty Prefix");
         it.base_empty_side=Some("any".into());
         assert_eq!(base_empty_modifier(&it).unwrap().0,"pseudo.pseudo_number_of_empty_affix_mods");
+    }
+    #[test] fn incomplete_sample_needs_failed_beside_landed() {
+        assert!(sample_incomplete(1, 2));
+        assert!(!sample_incomplete(0, 2));
+        assert!(!sample_incomplete(2, 0));
     }
     #[test] fn progressive_first_page_only_before_extra_pages() {
         assert!(should_publish_first_page(true, 20, 100));
