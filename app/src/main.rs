@@ -756,6 +756,12 @@ fn clipboard_text() -> Option<String> {
 /// Now: write a unique sentinel, simulate Ctrl+C with retries, and
 /// accept only valid item text different from the sentinel. The
 /// overlay is shown only after this returns.
+#[cfg(windows)]
+fn physical_ctrl_held() -> bool {
+    CTRL_HELD_HOOK.load(std::sync::atomic::Ordering::SeqCst)
+}
+#[cfg(not(windows))]
+fn physical_ctrl_held() -> bool { false }
 fn copy_hovered_item() -> Option<String> {
     #[cfg(windows)]
     {
@@ -768,21 +774,38 @@ fn copy_hovered_item() -> Option<String> {
         .and_then(|mut c| c.set_text(sentinel.clone())).is_ok();
     log(&format!("clipboard sentinel written={wrote}"));
     for attempt in 0..3 {
+        if attempt == 1 {
+            // Linked chat item fallback: if the first copy
+            // while Ctrl was held produced nothing, wait
+            // briefly for Leonardo to release Ctrl, then send
+            // one clean Ctrl+C. No Esc, no chat close, no
+            // extra game action.
+            for _ in 0..16 {
+                if !physical_ctrl_held() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            log("clipboard copy retry after ctrl release wait");
+        }
         #[cfg(windows)]
         {
             use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
             match Enigo::new(&EnigoSettings::default()) {
                 Ok(mut enigo) => {
-                    let _ = enigo.key(Key::Control, Direction::Press);
+                    // Chat links: Leonardo already holds Ctrl
+                    // from Ctrl+D. Like EE2, do not toggle a
+                    // modifier already physically pressed, only
+                    // tap C. Synthetic Ctrl press and release
+                    // around C can make the game read a plain C
+                    // in chat input or lose the linked tooltip.
+let physical_ctrl = physical_ctrl_held();
+                    if !physical_ctrl {
+                        let _ = enigo.key(Key::Control, Direction::Press);
+                    }
                     let _ = enigo.key(Key::Unicode('c'), Direction::Click);
-                    let _ = enigo.key(Key::Control, Direction::Release);
-                    // Belt and braces: a failed synthetic release
-                    // would leave GetAsyncKeyState reporting Ctrl
-                    // held, turning plain movement D into Ctrl+D.
-                    // This injected release is filtered by the
-                    // hook, so a physically held Ctrl stays held
-                    // in the tracked mask.
-                    send_key_batch(&[(VK_CONTROL, true)]);
+                    if !physical_ctrl {
+                        let _ = enigo.key(Key::Control, Direction::Release);
+                        send_key_batch(&[(VK_CONTROL, true)]);
+                    }
                 }
                 Err(e) => log(&format!("enigo init failed: {e:?}")),
             }
@@ -1177,7 +1200,49 @@ fn embedded_currency_art(name: &str) -> Option<&'static [u8]> {
         _ => return None,
     })
 }
+#[cfg(windows)]
+fn clipboard_sequence_number() -> u32 {
+    #[link(name = "user32")]
+    extern "system" { fn GetClipboardSequenceNumber() -> u32; }
+    unsafe { GetClipboardSequenceNumber() }
+}
+/// Player's own Ctrl+C on a chat link, stash, merchant or
+/// ground item. The hook only arms this after a physical
+/// Ctrl+C with PoE2 foreground. We never read clipboard
+/// copies from other programs: sequence must change inside
+/// the short window and text must parse as a PoE item.
+#[cfg(windows)]
+fn spawn_manual_ctrl_c_watch(state: Arc<Mutex<CheckState>>, settings: Settings) {
+    static WATCHING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if WATCHING.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    let before_seq = clipboard_sequence_number();
+    capture_ctrl_d_cursor();
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _guard = BoolGuard(&WATCHING);
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if clipboard_sequence_number() == before_seq { continue; }
+            let Some(text) = clipboard_text() else { continue; };
+            if vaal_core::parser::is_poe_item_text(&text) {
+                log("manual ctrl+c clipboard sequence changed, item text accepted");
+                run_check_manual_copy(state, settings, text);
+                return;
+            }
+            log("manual ctrl+c clipboard changed, not item text, ignored");
+            return;
+        }
+        log("manual ctrl+c watch expired, no clipboard change");
+    });
+}
+
 fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
+    run_check_internal(state, settings, None);
+}
+fn run_check_manual_copy(state: Arc<Mutex<CheckState>>, settings: Settings, text: String) {
+    run_check_internal(state, settings, Some(text));
+}
+fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings, manual_text: Option<String>) {
     // Debounce: mashing Ctrl+D is one check, not a burst of
     // searches into the GGG rate limit.
     let now = now_ms();
@@ -1206,15 +1271,20 @@ fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // hand foreground back to PoE2 first or the
             // synthetic Ctrl+C lands on our own window and the
             // clipboard never changes (Leonardo 2026-12-27).
-            #[cfg(windows)] return_foreground_to_poe();
-            let copied = copy_hovered_item();
+            let copied = if let Some(text) = manual_text {
+                log("manual ctrl+c item copy accepted, no synthetic copy sent");
+                Some(text)
+            } else {
+                #[cfg(windows)] return_foreground_to_poe();
+                copy_hovered_item()
+            };
             // Only now take foreground: copy needed PoE2 in front.
             #[cfg(windows)] win32_show("ctrl+d after copy", OVERLAY_SIZE, true);
             let Some(text) = copied else {
                 if is_current(&state, generation) {
                     let mut s = lock_state(&state);
                     s.checking = false;
-                    s.status = "No item copied. Hover an item in game and press Ctrl+D again.".into();
+                    s.status = "No item copied. Hover the item or chat link, close chat input, then Ctrl+D. Or press Ctrl+C on the link.".into();
                 }
                 return;
             };
@@ -12127,7 +12197,7 @@ unsafe extern "system" fn keyboard_hook_proc(
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     let repeat = hook_mark_down(vk);
-    let (action, tx, ctx, status, is_binding_key) = {
+    let (action, tx, ctx, status, is_binding_key, shared_state, shared_settings) = {
         let Ok(st) = hook_state().lock() else {
             return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
         };
@@ -12135,9 +12205,32 @@ unsafe extern "system" fn keyboard_hook_proc(
         let is_binding_key = st.bindings.iter()
             .any(|(b, _)| b.key.eq_ignore_ascii_case(key));
         (action, st.tx.clone(), st.ctx.clone(), st.status.clone(),
-         is_binding_key)
+         is_binding_key, st.state.clone(), st.settings_shared.clone())
     };
     let Some(action) = action else {
+        // Player's own Ctrl+C on a chat link: never swallow
+        // it, game copies the linked item. Arm a short
+        // clipboard sequence watch only with PoE2 foreground,
+        // then price the fresh item text. Custom Ctrl+C
+        // bindings above still win.
+        if vk == 0x43 && ctrl && !alt && !shift && !repeat {
+            let (process, _title, _pid) = foreground_snapshot();
+            let in_poe = process.as_deref()
+                .map(|p| p.contains("PathOfExile")).unwrap_or(false);
+            if in_poe {
+                if let (Some(state), Some(settings_shared)) =
+                    (shared_state, shared_settings) {
+                    let settings = settings_shared.lock()
+                        .unwrap_or_else(|e| e.into_inner()).clone();
+                    log("manual ctrl+c in poe2, clipboard watch armed for chat link");
+                    spawn_manual_ctrl_c_watch(state, settings);
+                    if let Some(tx) = tx {
+                        send_event(&tx, AppEvent::Action(Action::PriceCheck));
+                    }
+                    if let Some(ctx) = ctx { ctx.request_repaint(); }
+                }
+            }
+        }
         // Every binding key with a modifier held and no
         // match logs, not only D: a phantom Shift or Ctrl
         // killing plain F5 was invisible in the log before.
@@ -13205,6 +13298,13 @@ mod embedded_icon_tests {
         assert!(src.matches("mod_input_visuals(").count() >= 3);
         assert!(src.contains("widget.expansion = 0.0;"));
         assert!(src.matches("paint_tier_galleys(").count() >= 4);
+    }
+    #[test] fn chat_link_manual_ctrl_c_and_held_ctrl_copy_wired() {
+        let src = include_str!("main.rs");
+        assert!(src.contains("manual ctrl+c in poe2, clipboard watch armed for chat link"));
+        assert!(src.contains("GetClipboardSequenceNumber"));
+        assert!(src.contains("let physical_ctrl = physical_ctrl_held();"));
+        assert!(src.contains("close chat input, then Ctrl+D. Or press Ctrl+C on the link."));
     }
     #[test] fn chat_macro_is_one_batch_with_no_pauses() {
         // Regression for Leonardo watching F5 open the chat
