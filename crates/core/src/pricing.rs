@@ -224,6 +224,26 @@ impl ListingItem {
         out.extend(explicit);
         out
     }
+    /// Quick view rows for one item class. Tablet and
+    /// waystone mods carry no fractured, desecrated or
+    /// essence origin in game (Leonardo 2026-12-27): even
+    /// when trade buckets a line under those arrays, the
+    /// row reads standard color with its Prefix or Suffix
+    /// section and tier, corrupted stays a chip only.
+    /// Implicit uses remaining keeps the Implicit section.
+    pub fn quick_mod_lines_for_class(&self, item_class: &str)
+        -> Vec<QuickModLine> {
+        let mut lines = self.quick_mod_lines();
+        if matches!(item_class.trim(), "Tablets" | "Tablet"
+            | "Waystones" | "Waystone") {
+            for line in &mut lines {
+                if line.origin.as_deref() != Some("Implicit") {
+                    line.origin = None;
+                }
+            }
+        }
+        lines
+    }
     /// Total defence / weapon DPS line, same builder as our
     /// item so both quick view cards match (Leonardo).
     pub fn total_info_line(&self, item_class: &str) -> Option<String> {
@@ -1727,6 +1747,59 @@ mod currency_tests {
             l.origin.as_deref() == Some("Essence")));
         assert!(lines.iter().any(|l|
             l.origin.as_deref() == Some("Fractured")));
+    }
+    #[test] fn quick_tablet_waystone_standard_origins() {
+        // Tablet: generally 2 prefix and 2 suffix, uses
+        // implicit on top, tiers kept, no special origin
+        // colors even if trade buckets lines elsewhere.
+        let mut tablet = ListingItem::default();
+        tablet.implicit_mods = vec!["10 uses remaining".into()];
+        tablet.explicit_mods = vec![
+            "40% increased Pack Size in Map".into(),
+            "15% increased Rarity of Items found in Map".into()];
+        tablet.desecrated_mods = vec![
+            "20% increased Tribute in Map".into()];
+        tablet.fractured_mods = vec![
+            "10% increased Monster Effectiveness".into()];
+        tablet.mod_affixes = vec![
+            ("40% increased Pack Size in Map".into(), "Prefix".into()),
+            ("20% increased Tribute in Map".into(), "Prefix".into()),
+            ("15% increased Rarity of Items found in Map".into(), "Suffix".into()),
+            ("10% increased Monster Effectiveness".into(), "Suffix".into())];
+        tablet.mod_tiers = vec![
+            ("40% increased Pack Size in Map".into(), 1),
+            ("15% increased Rarity of Items found in Map".into(), 2)];
+        let lines = tablet.quick_mod_lines_for_class("Tablets");
+        assert_eq!(lines[0].section_label(), "Implicit");
+        assert!(lines[0].text.contains("uses remaining"));
+        assert!(lines[1..].iter().all(|l| l.origin.is_none()),
+            "{lines:?}");
+        assert_eq!(lines.iter().filter(|l|
+            l.section_label() == "Prefix").count(), 2);
+        assert_eq!(lines.iter().filter(|l|
+            l.section_label() == "Suffix").count(), 2);
+        assert_eq!(lines[1].tier, Some(1));
+        // Waystone Godless Compass shape: 6 modifiers,
+        // Prefix and Suffix tiers, corrupted chip only.
+        let mut way = ListingItem::default();
+        way.corrupted = true;
+        way.explicit_mods = (0..6).map(|i|
+            format!("Mod {i} in Area")).collect();
+        way.crafted_mods = vec!["Essence shaped mod".into()];
+        way.mod_affixes = (0..6).map(|i| (format!("Mod {i} in Area"),
+            if i < 3 { "Prefix".into() } else { "Suffix".into() }))
+            .collect();
+        way.mod_tiers = (0..6).map(|i|
+            (format!("Mod {i} in Area"), 1)).collect();
+        let lines = way.quick_mod_lines_for_class("Waystones");
+        assert!(lines.iter().all(|l| l.origin.is_none()), "{lines:?}");
+        assert_eq!(lines.iter().filter(|l|
+            l.section_label() == "Prefix").count(), 3);
+        assert!(lines.iter().take(6).all(|l| l.tier == Some(1)));
+        // Gear keeps its origin colors untouched.
+        let gear = tablet.quick_mod_lines_for_class("Staves");
+        assert!(gear.iter().any(|l|
+            l.origin.as_deref() == Some("Desecrated")));
     }
     #[test] fn naming_rule() {
         // Leonardo 2026-12-27: denomination, conversion,

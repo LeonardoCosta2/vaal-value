@@ -493,9 +493,7 @@ pub fn is_currency_item(item: &Item) -> bool {
     // gear search, never stuck checking (Leonardo v0.1.38).
     item.base == "Stackable Currency"
         || item.rarity.eq_ignore_ascii_case("Currency")
-        || matches!(item.item_class.trim(),
-            "Stackable Currency" | "Augments" | "Essences" | "Omens"
-            | "Catalysts" | "Fragments" | "Splinters" | "Trial Keys")
+        || crate::parser::is_exchange_item_class(&item.item_class)
         || item.raw_text.contains("Item Class: Stackable Currency")
         || item.raw_text.contains("Item Class: Augments")
 }
@@ -1443,7 +1441,8 @@ pub fn category_label(item_class: &str) -> String {
 /// stays Currency, gear keeps its rarity.
 pub fn header_category_chip(item: &Item) -> String {
     if is_wombgift(item) { return "Wombgift".into(); }
-    if item.rarity.eq_ignore_ascii_case("Currency")
+    if (item.rarity.eq_ignore_ascii_case("Currency")
+        || crate::parser::is_fragment_key_class(&item.item_class))
         && !item.item_class.trim().is_empty() {
         return category_label(&item.item_class);
     }
@@ -1456,8 +1455,22 @@ pub fn header_category_chip(item: &Item) -> String {
 /// the chips would lie about the search.
 pub fn header_state_chips_apply(item: &Item) -> bool {
     !is_wombgift(item)
+        && !is_currency_item(item)
         && !item.rarity.eq_ignore_ascii_case("Currency")
 }
+/// Currency page subtitle category. Fragment and key
+/// items read their real category alone (Map Fragment,
+/// Breachstone, Trial Key), never "Currency" in front of
+/// it. True stackables keep the Currency prefix.
+pub fn currency_page_category(item: &Item) -> String {
+    let label = category_label(&item.item_class);
+    if crate::parser::is_fragment_key_class(&item.item_class) {
+        label
+    } else {
+        format!("Currency \u{b7} {label}")
+    }
+}
+
 /// Quality min actually sent to trade, EE2 and Guia
 /// parity: charm from 10 up, flask above 20, exceptional
 /// equipment above 20 when not rare (Base item rare too).
@@ -4931,6 +4944,52 @@ mod fetch_fixture_tests {
         let ex = exchange_body("greater-regal-orb");
         assert_eq!(ex["query"]["want"][0], "greater-regal-orb");
         assert_eq!(ex["query"]["have"][0], "chaos", "split denomination query, no 1-Divine page flood");
+    }
+
+    #[test] fn fragment_key_classes_price_on_exchange() {
+        // Leonardo 2026-12-27: Kulemak's Invitation, class
+        // Map Fragments, opened as gear, flavour became a
+        // New mod, 0 matched. Whole family prices by exact
+        // type on the exchange, flavour never a modifier,
+        // no Identified or Not Corrupted chips, real
+        // category on the page.
+        for (class, name, id, label) in [
+            ("Map Fragments", "Kulemak's Invitation",
+             "kulemaks-invitation", "Map Fragment"),
+            ("Map Fragments", "Simulacrum", "simulacrum",
+             "Map Fragment"),
+            ("Fragments", "Ancient Crisis Fragment",
+             "ancient-crisis-fragment", "Fragment"),
+            ("Splinters", "Breach Splinter", "breach-splinter",
+             "Splinter"),
+            ("Breachstones", "Breachstone", "breachstone",
+             "Breachstone"),
+            ("Trial Keys", "Djinn Barya", "djinn-barya",
+             "Trial Key"),
+            ("Pinnacle Keys", "Weathered Crisis Fragment",
+             "weathered-crisis-fragment", "Pinnacle Key"),
+            ("Vault Keys", "Olroth's Reliquary Key",
+             "olroths-reliquary-key", "Vault Key"),
+            ("Reliquary Keys", "Xesht's Reliquary Key",
+             "xeshts-reliquary-key", "Reliquary Key"),
+        ] {
+            let it = parse_item(&format!(
+                "Item Class: {class}\nRarity: Normal\n{name}\n--------\nStack Size: 1/10\n--------\nSomething awaits you in the Well."));
+            assert!(is_currency_item(&it), "{class} exchange page");
+            assert!(it.modifiers.is_empty(),
+                "{class} flavour never a mod: {:?}", it.modifiers);
+            assert_eq!(currency_id_for_item(&it).as_deref(),
+                Some(id), "{class} exact type id");
+            assert_eq!(exchange_body(id)["query"]["want"][0], id);
+            assert!(!header_state_chips_apply(&it),
+                "{class} no state chips without real filters");
+            assert_eq!(header_category_chip(&it), label, "{class}");
+            assert_eq!(currency_page_category(&it), label, "{class}");
+        }
+        // Gear keeps its state chips and rarity chip.
+        let gear = parse_item("Item Class: Rings\nRarity: Rare\nFate Nail\nPearl Ring\n--------\nItem Level: 81");
+        assert!(header_state_chips_apply(&gear));
+        assert_eq!(header_category_chip(&gear), "Rare");
     }
 
     #[test] fn stage2_similar_same_checked_stats_category() {

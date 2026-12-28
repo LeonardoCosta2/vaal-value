@@ -3515,8 +3515,7 @@ impl App {
                 ui.label(bold(&item.name, d::CURRENCY_NAME_SIZE,
                     col(d::ITEM_NAME_COLOR)));
                 ui.add_space(6.0);
-                ui.label(txt(&format!("Currency · {}",
-                    trade::category_label(&item.item_class)),
+                ui.label(txt(&trade::currency_page_category(item),
                     d::CURRENCY_CAT_SIZE, col(d::ITEM_SUB_COLOR)));
                 ui.add_space(18.0);
                 if let Some((amount, cur)) = &state.currency_price {
@@ -5628,29 +5627,6 @@ impl App {
         let listing_is_own = compare.listing.is_own(&self.settings.poe_account);
         let travel_in_flight = self.travel_rx.is_some();
         let travel_status = self.travel_status.clone();
-        let rows_implicit = vaal_core::pricing::align_compare_rows(
-            &compare.item.modifiers.iter()
-                .filter(|m| m.origin == Origin::Implicit)
-                .map(|m| m.name.clone()).collect::<Vec<_>>(),
-            &compare.listing.item.implicit_mods);
-        // Rune socket effects never enter modifier comparison:
-        // socket count + rune names live in the header only.
-        let your_explicit: Vec<&vaal_core::parser::Modifier> = compare.item.modifiers.iter()
-            .filter(|m| m.origin != Origin::Implicit
-                && !m.has_origin(&Origin::Rune) && m.socketable.is_none()).collect();
-        let rows_explicit = vaal_core::pricing::align_compare_rows(
-            &your_explicit.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
-            &compare.listing.item.explicit_compare());
-        let layout = d::compare_layout(d::COMPARE_WIDTH - d::COMPARE_PADDING * 2.0);
-        let rows_h: f32 = rows_implicit.iter().chain(rows_explicit.iter()).map(|row| {
-            let theirs = row.theirs.as_ref().map(|t|
-                format!("{t}{}", compare_diff(row.ours.as_deref(), t)));
-            d::compare_mod_row_height(row.ours.as_deref(),
-                theirs.as_deref(), layout.inner_w)
-        }).sum();
-        let groups = !rows_implicit.is_empty() as usize + !rows_explicit.is_empty() as usize;
-        let rune_rows = compare.item.own_runes().len()
-            .max(compare.listing.item.socketed.len());
         let outer = ctx.input(|i| i.viewport().outer_rect)
             .unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(512.0, 700.0)));
         // Raised beside the overlay, top aligned with it, height
@@ -5658,10 +5634,13 @@ impl App {
         // (Leonardo). Old eye-anchored 760 cap forced scrolling.
         let monitor_h = ctx.input(|i| i.viewport().monitor_size)
             .map(|m| m.y).unwrap_or(outer.height());
-        let row_count = rows_implicit.len() + rows_explicit.len();
-        let gear = quick_is_gear(&compare);
-        let content_height = if gear {
-            let lines = compare.listing.item.quick_mod_lines();
+        // One quick panel for every type (Leonardo
+        // 2026-12-27): gear, tablet, waystone, currency,
+        // gem and fragment all read as the centered PoE
+        // tooltip, listing only, no comparison panel.
+        let content_height = {
+            let lines = compare.listing.item
+                .quick_mod_lines_for_class(&compare.item.item_class);
             let center_w = d::QUICK_WIDTH - d::QUICK_SIDE_COL * 2.0;
             // Measure the same galleys the renderer paints,
             // with the same shrink steps and section gaps.
@@ -5669,7 +5648,10 @@ impl App {
             // Enchant lines as wrapped and counted a skill
             // icon before its art existed, leaving empty
             // space below the mods (Leonardo 2026-12-27).
-            let mut q_rows_h = if lines.is_empty() { 24.0 } else { 0.0 };
+            let mut q_rows_h = if lines.is_empty()
+                && !trade::is_currency_item(&compare.item) {
+                24.0
+            } else { 0.0 };
             let mut previous_section = "";
             for line in &lines {
                 let section = line.section_label();
@@ -5693,17 +5675,14 @@ impl App {
                     .max(d::QUICK_MOD_ROW_H);
             }
             let li = &compare.listing.item;
-            let has_sub = li.properties.iter().any(|p|
-                    p.to_lowercase().starts_with("quality"))
-                || li.sockets.max(li.socketed.len() as u32) > 0
-                || li.total_info_line(&compare.item.item_class).is_some();
+            let stat_lines = quick_stat_lines(&compare).len();
             let has_skill_icon = li.grants.first().map(|grant| {
                 let skill_name = skills::granted_skill_name_from_line(grant)
                     .unwrap_or_else(|| grant.clone());
                 self.socketable_icons.contains_key(&skill_name)
             }).unwrap_or(false);
             let cat_h = 19.0
-                + if has_sub { 19.0 } else { 0.0 }
+                + stat_lines as f32 * 19.0
                 + if li.requirements.is_empty() { 0.0 } else { 17.0 }
                 + if has_skill_icon { d::QUICK_SKILL_ICON + 4.0 }
                   else { 0.0 }
@@ -5713,21 +5692,14 @@ impl App {
             // the mods halfway cap and scroll inside.
             d::quick_panel_height(cat_h, q_rows_h)
                 .min((monitor_h - 16.0).max(320.0))
-        } else {
-            (d::compare_panel_height(rune_rows, groups, rows_h, row_count)
-                + d::COMPARE_TRAVEL_ROW_H
-                + if travel_status.is_empty() { 0.0 } else { 18.0 })
-                .clamp(250.0, monitor_h.max(outer.height()).max(760.0))
         };
-        // Gear quick view approved position (Leonardo
+        // Quick view approved position (Leonardo
         // 2026-12-27 mockup): top rises only to halfway
         // through the measured mods band, bottom aligned
         // with the overlay, height dynamic from content.
         // Taller content scrolls inside, header and
-        // footer fixed. Legacy fallback keeps the price
-        // list band geometry.
-        let band = self.listing_band_rect;
-        let (y, height) = if gear {
+        // footer fixed, every item type.
+        let (y, height) = {
             let mods_center = self.mods_band_rect
                 .map(|b| outer.top()
                     + d::quick_top_limit(b.top(), b.height()));
@@ -5736,23 +5708,12 @@ impl App {
                 content_height);
             (y.max(0.0),
              h.clamp(320.0, (monitor_h - 8.0).max(320.0)))
-        } else {
-            (band.map(|b| outer.top() + b.top())
-                .unwrap_or_else(|| outer.top()).max(0.0),
-             d::quick_list_height(
-                band.map(|b| b.height()).unwrap_or(0.0),
-                content_height)
-                .clamp(320.0, (monitor_h - 8.0).max(320.0)))
         };
         let mut x = outer.left() - d::COMPARE_WIDTH - d::COMPARE_GAP_FROM_OVERLAY;
         if x < 0.0 { x = outer.right() + d::COMPARE_GAP_FROM_OVERLAY; }
-        let your_tex = self.item_tex.as_ref().map(|(_, t)| t.clone());
         let listing_tex = self.listing_icons.get(&compare.listing.item.icon).cloned()
             .or_else(|| self.listing_icons.get(&compare.listing.icon).cloned());
         let currency_tex = self.currency_tex(&compare.listing.currency).cloned();
-        let essence_texes = self.essence_icons.clone();
-        let essence_generic = self.origin_icons.get("Essence").cloned();
-        let origin_texes = self.origin_icons.clone();
         let socketable_texes = self.socketable_icons.clone();
         let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
         let hovered_inner = hovered.clone();
@@ -5804,28 +5765,18 @@ impl App {
                 .fill(col(d::APP_BG))
                 .stroke(egui::Stroke::new(1.0_f32, col(d::APP_BORDER)))
                 .inner_margin(egui::Margin::same(
-                    if gear { 0.0 } else { d::COMPARE_PADDING })))
+                    0.0)))
                 .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
-                if gear {
-                    match quick_panel(ui, &compare, &league,
-                        &listing_tex, &currency_tex, &socketable_texes,
-                        &skill_descriptions, &conversion,
-                        can_travel, travel_in_flight, &travel_status,
-                        listing_is_own) {
-                        QuickAction::Travel => travel_clicked_inner.set(true),
-                        QuickAction::Close => close_clicked_inner.set(true),
-                        QuickAction::None => {}
-                    }
-                } else if legacy_compare_panel(ui, &compare,
-                    &rows_implicit, &rows_explicit,
-                    &your_tex, &listing_tex, &currency_tex,
-                    &essence_texes, &essence_generic,
-                    &origin_texes, &socketable_texes,
+                match quick_panel(ui, &compare, &league,
+                    &listing_tex, &currency_tex, &socketable_texes,
+                    &skill_descriptions, &conversion,
                     can_travel, travel_in_flight, &travel_status,
                     listing_is_own) {
-                    travel_clicked_inner.set(true);
+                    QuickAction::Travel => travel_clicked_inner.set(true),
+                    QuickAction::Close => close_clicked_inner.set(true),
+                    QuickAction::None => {}
                 }
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
             });
@@ -7961,39 +7912,80 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
 #[derive(Clone, Copy, PartialEq)]
 enum QuickAction { None, Travel, Close }
 
-/// Gear gets the v13 centered tooltip. Currency, gem, waystone
-/// and tablet listings keep the previous panel untouched.
-fn quick_is_gear(compare: &CompareData) -> bool {
-    let class = compare.item.item_class.trim().to_lowercase();
-    let rarity = compare.item.rarity.trim().to_lowercase();
-    if compare.listing.item.is_empty() { return false; }
-    if compare.item.is_gem() || rarity == "currency" || rarity == "gem" {
-        return false;
+/// Centered stat lines under the category, shared by the
+/// renderer and the dynamic height estimate so they can
+/// never drift. Waystone map stats, gem level quality and
+/// sockets, currency stack, gear quality sockets total.
+/// Tablet uses remaining is the Implicit mod row itself.
+fn quick_stat_lines(compare: &CompareData) -> Vec<String> {
+    let li = &compare.listing.item;
+    let class = compare.item.item_class.trim();
+    let prop = |names: &[&str]| li.properties.iter()
+        .find(|p| p.split_once(':').is_some_and(|(n, _)|
+            names.iter().any(|w| n.trim().eq_ignore_ascii_case(w))))
+        .cloned();
+    if class == "Waystones" {
+        // Godless Compass shape (Leonardo 2026-12-27):
+        // Tier 15, Monster Level 79, Revives 0, Rarity 13,
+        // Pack 24, Effectiveness 28, Drop Chance 85.
+        let mut out = Vec::new();
+        if let Some(t) = compare.item.waystone_tier {
+            out.push(format!("Waystone Tier: {t}"));
+        }
+        for names in [&["Monster Level"][..],
+            &["Revives Available", "Revives"][..],
+            &["Item Rarity"][..],
+            &["Monster Pack Size", "Pack Size"][..],
+            &["Monster Effectiveness"][..],
+            &["Waystone Drop Chance", "Drop Chance"][..]] {
+            if let Some(p) = prop(names) {
+                if !out.iter().any(|o| o == &p) { out.push(p); }
+            }
+        }
+        return out;
     }
-    !["currency", "gem", "waystone", "tablet"].iter()
-        .any(|k| class.contains(k))
+    if compare.item.is_gem() {
+        let mut out = Vec::new();
+        if let Some(l) = li.gem_level() {
+            out.push(format!("Level: {l}"));
+        }
+        if let Some(q) = li.gem_quality() {
+            out.push(format!("Quality: +{q}%"));
+        }
+        if let Some(n) = li.gem_sockets() {
+            out.push(format!("Gem Sockets: {n}"));
+        }
+        return out;
+    }
+    if trade::is_currency_item(&compare.item) {
+        let mut out = Vec::new();
+        if let Some(p) = prop(&["Stack Size"]) { out.push(p); }
+        let stock = compare.listing.stock;
+        if stock > 0.0 {
+            out.push(format!("Stock x{stock:.0}"));
+        }
+        return out;
+    }
+    if matches!(class, "Tablets" | "Tablet") {
+        return Vec::new();
+    }
+    let mut sub: Vec<String> = Vec::new();
+    if let Some(q) = li.properties.iter()
+        .find(|p| p.to_lowercase().starts_with("quality")) {
+        sub.push(q.clone());
+    }
+    let socket_total = li.sockets.max(li.socketed.len() as u32);
+    if socket_total > 0 {
+        sub.push(format!("Sockets {socket_total}"));
+    }
+    if let Some(total) = li.total_info_line(class) {
+        sub.push(total);
+    }
+    if sub.is_empty() { Vec::new() }
+    else { vec![sub.join(" \u{b7} ")] }
 }
 fn quick_category(item_class: &str) -> String {
-    match item_class.trim() {
-        "Staves" => "Staff".into(),
-        "Body Armours" => "Body Armour".into(),
-        "Helmets" => "Helmet".into(),
-        "Boots" => "Boots".into(),
-        "Gloves" => "Gloves".into(),
-        "Belts" => "Belt".into(),
-        "Amulets" => "Amulet".into(),
-        "Rings" => "Ring".into(),
-        "Shields" => "Shield".into(),
-        "Quivers" => "Quiver".into(),
-        "Foci" => "Focus".into(),
-        "Wands" => "Wand".into(),
-        "Sceptres" => "Sceptre".into(),
-        "Bows" => "Bow".into(),
-        "Crossbows" => "Crossbow".into(),
-        "Quarterstaves" => "Quarterstaff".into(),
-        "Talismans" => "Talisman".into(),
-        other => other.trim_end_matches('s').to_string(),
-    }
+    trade::category_label(item_class)
 }
 /// Paint origin for a halign Center galley. egui centers
 /// such a galley on x zero: rect is minus half width to
@@ -8245,20 +8237,8 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             cat = format!("{cat} \u{b7} Item Level {ilvl}");
         }
         quick_centered(ui, w, 19.0, &cat, inter(15.0), col(d::CHIP_COLOR));
-        let quality = li.properties.iter()
-            .find(|p| p.to_lowercase().starts_with("quality"))
-            .cloned();
-        let mut sub: Vec<String> = Vec::new();
-        if let Some(q) = quality { sub.push(q); }
-        let socket_total = li.sockets.max(li.socketed.len() as u32);
-        if socket_total > 0 {
-            sub.push(format!("Sockets {socket_total}"));
-        }
-        if let Some(total) = li.total_info_line(&compare.item.item_class) {
-            sub.push(total);
-        }
-        if !sub.is_empty() {
-            quick_centered(ui, w, 19.0, &sub.join(" \u{b7} "),
+        for stat in quick_stat_lines(compare) {
+            quick_centered(ui, w, 19.0, &stat,
                 inter(14.0), col((0xdc, 0xe6, 0xf7)));
         }
         if !li.requirements.is_empty() {
@@ -8293,16 +8273,28 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         }
         // Chips centered, rarity border only.
         {
+            // State chips only when the state is real for
+            // this type: currency and fragment listings send
+            // no identified or corrupted filter, so those
+            // chips would lie. Waystone, tablet, gem and
+            // gear keep corrupted state, gear and gem keep
+            // identified.
+            let exchange = trade::is_currency_item(&compare.item);
             let mut chips: Vec<(String, egui::Color32, egui::Color32)> =
-                vec![(rarity.clone(), name_color, name_color)];
-            chips.push((if li.identified { "Identified".into() }
-                else { "Unidentified".into() },
-                col(d::COMPARE_CARD_BORDER), col(d::CHIP_COLOR)));
-            chips.push((if li.corrupted { "Corrupted".into() }
-                else { "Not Corrupted".into() },
-                col(d::COMPARE_CARD_BORDER),
-                if li.corrupted { col(d::CHIP_CORRUPT_COLOR) }
-                else { col(d::CHIP_COLOR) }));
+                Vec::new();
+            if !rarity.is_empty() && rarity != "Currency" {
+                chips.push((rarity.clone(), name_color, name_color));
+            }
+            if !exchange {
+                chips.push((if li.identified { "Identified".into() }
+                    else { "Unidentified".into() },
+                    col(d::COMPARE_CARD_BORDER), col(d::CHIP_COLOR)));
+                chips.push((if li.corrupted { "Corrupted".into() }
+                    else { "Not Corrupted".into() },
+                    col(d::COMPARE_CARD_BORDER),
+                    if li.corrupted { col(d::CHIP_CORRUPT_COLOR) }
+                    else { col(d::CHIP_COLOR) }));
+            }
             if li.mirrored {
                 chips.push(("Mirrored".into(),
                     col(d::COMPARE_CARD_BORDER), col(d::CHIP_COLOR)));
@@ -8321,6 +8313,9 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 chips.push((label, col((0x7a, 0xb8, 0xd9)),
                     col((0xbf, 0xe3, 0xff))));
             }
+            if chips.is_empty() {
+                // No real state to chip, no empty row.
+            } else {
             let widths: Vec<f32> = chips.iter()
                 .map(|(label, _, _)| label.chars().count() as f32 * 7.4 + 18.0)
                 .collect();
@@ -8343,6 +8338,7 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                     rect.center().y, galley, *color);
                 x += cw + 7.0;
             }
+            }
         }
         // Gold separator with diamond.
         {
@@ -8361,8 +8357,10 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 col(d::LEAGUE_COLOR), egui::Stroke::NONE));
         }
         // Mods centered, Prefix Suffix sides, origin panels.
-        let lines = li.quick_mod_lines();
-        if lines.is_empty() {
+        let lines = li.quick_mod_lines_for_class(
+            &compare.item.item_class);
+        if lines.is_empty()
+            && !trade::is_currency_item(&compare.item) {
             quick_centered(ui, w, 24.0,
                 "No modifier data in this listing.",
                 inter(13.0), col(d::TOP_TEXT));
@@ -8661,452 +8659,6 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
     action
 }
 
-fn compare_diff(ours: Option<&str>, theirs: &str) -> String {
-    match ours {
-        Some(a) if vaal_core::pricing::mod_template(a)
-            == vaal_core::pricing::mod_template(theirs) => {
-            let na = vaal_core::pricing::mod_numbers(a);
-            let nb = vaal_core::pricing::mod_numbers(theirs);
-            match (na.first(), nb.first()) {
-                (Some(x), Some(y)) if (y - x).abs() > f64::EPSILON =>
-                    format!("  ({:+.0})", y - x),
-                _ => String::new(),
-            }
-        }
-        _ => String::new(),
-    }
-}
-fn legacy_compare_panel(ui: &mut egui::Ui, compare: &CompareData,
-                 rows_implicit: &[vaal_core::pricing::CompareRow],
-                 rows_explicit: &[vaal_core::pricing::CompareRow],
-                 your_tex: &Option<egui::TextureHandle>,
-                 listing_tex: &Option<egui::TextureHandle>,
-                 currency_tex: &Option<egui::TextureHandle>,
-                 essence_texes: &std::collections::HashMap<String, egui::TextureHandle>,
-                 essence_generic: &Option<egui::TextureHandle>,
-                 origin_texes: &std::collections::HashMap<String, egui::TextureHandle>,
-                 socketable_texes: &std::collections::HashMap<String, egui::TextureHandle>,
-                 can_travel: bool, travel_in_flight: bool,
-                 travel_status: &str, listing_is_own: bool) -> bool {
-    let mut travel_clicked = false;
-    use vaal_core::pricing::CompareVerdict;
-    let total_w = ui.available_width();
-    let col_w = ((total_w - d::COMPARE_CARD_GAP) / 2.0).max(120.0); // exact: general padding already reserved by frame
-    // Quick view header: title only. Price and age live discreetly
-    // inside the listing card, never highlighted in the header
-    // (Leonardo: this screen is the direct item comparison).
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        cell(ui, total_w, 24.0,
-            egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.label(xbold("Quick view", 16.0, col(d::APP_TEXT)));
-            ui.add_space(8.0);
-            ui.label(txt("your item vs listing", 11.0, col(d::TOP_TEXT)));
-        });
-    });
-    ui.add_space(6.0);
-    let y = ui.cursor().top();
-    ui.painter().hline(egui::Rangef::new(ui.cursor().left(),
-        ui.cursor().left() + total_w), y,
-        egui::Stroke::new(2.0_f32, col(d::LEAGUE_COLOR)));
-    ui.add_space(10.0);
-    // Seller name (Leonardo v0.1.94) plus Travel to Hideout
-    // aligned to the right, approved design. Travel only where
-    // the trade site shows it: securable instant listing with a
-    // live hideout token, never on an own listing.
-    {
-        let seller = compare.listing.seller.trim();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            if !seller.is_empty() {
-                ui.label(txt("Seller: ", 13.0, col(d::APP_TEXT)));
-                let avail = (ui.available_width()
-                    - if can_travel { 206.0 } else { 0.0 }).max(60.0);
-                cell(ui, avail, 20.0,
-                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    truncated_label(ui, avail, 20.0, seller,
-                        inter_bold(13.0), col(d::APP_TEXT));
-                });
-            }
-            if can_travel {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            let (rect, resp) = ui.allocate_exact_size(
-                egui::vec2(196.0, 34.0),
-                if travel_in_flight { egui::Sense::hover() }
-                else { egui::Sense::click() });
-            let resp = if travel_in_flight { resp } else { pointer(resp) };
-            ui.painter().rect_filled(rect, d::BUTTON_RADIUS,
-                if travel_in_flight {
-                    egui::Color32::from_rgb(0x2c,0x36,0x48)
-                } else { egui::Color32::from_rgb(0x3a,0x4a,0x63) });
-            ui.painter().rect_stroke(rect, d::BUTTON_RADIUS,
-                egui::Stroke::new(1.0_f32, col(d::LEAGUE_COLOR)));
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER,
-                if travel_in_flight { "Traveling..." }
-                else { "Travel to Hideout" },
-                inter_bold(13.0),
-                if travel_in_flight { col(d::TOP_TEXT) }
-                else { egui::Color32::WHITE });
-            if resp.clicked() && !travel_in_flight {
-                travel_clicked = true;
-            }
-                });
-            }
-        });
-        if !travel_status.is_empty() {
-            truncated_label(ui, total_w, 16.0, travel_status,
-                inter(11.0), col(d::TOP_TEXT));
-        }
-        ui.add_space(if can_travel { d::COMPARE_TRAVEL_ROW_H - 34.0 }
-            else { d::COMPARE_TRAVEL_ROW_H - 20.0 });
-    }
-    let listing = &compare.listing;
-    let li = &listing.item;
-    let listing_name = if !li.name.is_empty() { li.name.clone() }
-        else if !li.base.is_empty() { li.base.clone() }
-        else { compare.item.name.clone() };
-    let listing_base = if li.base.is_empty() { compare.item.base.clone() }
-        else { li.base.clone() };
-    // No ilvl in quick view (Leonardo): base line only, total
-    // defence / DPS line carries the item total both sides.
-    // Own runes from own_runes, duplicates kept: the combined
-    // 40% hybrid line is 2x Perfect Iron Rune, never blank.
-    let headers = [
-        ("Your item", your_tex, compare.item.name.clone(),
-         compare.item.base.clone(),
-         compare.item.total_info_line(),
-         compare.item.grants_skill.clone().map(|s| format!("Grants Skill: {s}")),
-         compare.item.corrupted, compare.item.sockets,
-         compare.item.own_runes(), compare.item.rarity.clone()),
-        (if listing_is_own { "Listing \u{b7} Yours" } else { "Listing" },
-         listing_tex, listing_name, listing_base,
-         li.total_info_line(&compare.item.item_class),
-         li.grants.first().cloned(), li.corrupted, li.sockets, li.socketed.clone(),
-         if li.rarity.is_empty() { compare.item.rarity.clone() } else { li.rarity.clone() }),
-    ];
-    // Equal side-by-side rows: fixed col width, shared row height
-    // from the taller cell, same padding both sides (Leonardo).
-    let row2 = |ui: &mut egui::Ui, h: f32,
-                left: &mut dyn FnMut(&mut egui::Ui),
-                right: &mut dyn FnMut(&mut egui::Ui)| {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            let card = |ui: &mut egui::Ui, side: &mut dyn FnMut(&mut egui::Ui)| {
-                cell(ui, col_w, h, egui::Layout::top_down(egui::Align::Min), |ui| {
-                    egui::Frame::none().fill(col(d::COMPARE_CARD_BG))
-                        .stroke(egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)))
-                        .inner_margin(egui::Margin::symmetric(
-                            d::COMPARE_CARD_PADDING, 6.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(col_w - d::COMPARE_CARD_PADDING * 2.0);
-                            ui.set_min_height((h - 12.0).max(0.0));
-                            side(ui);
-                        });
-                });
-            };
-            card(ui, left);
-            ui.add_space(d::COMPARE_CARD_GAP);
-            card(ui, right);
-        });
-        ui.add_space(4.0);
-    };
-    {
-        let header_rune_rows = headers.iter().map(|h| h.8.len()).max().unwrap_or(0);
-        let mut cells: Vec<Box<dyn FnMut(&mut egui::Ui)>> = headers.iter().map(|(title, tex, name, base, total_line, grants, corrupted, sockets, runes, rarity)| {
-            let (title, tex, name, base, total_line, grants, corrupted, sockets, runes, rarity) =
-                (title.to_string(), (*tex).clone(), name.clone(), base.clone(), total_line.clone(), grants.clone(), *corrupted, *sockets, runes.clone(), rarity.clone());
-            let origin_texes_h = origin_texes.clone();
-            let socketable_texes_h = socketable_texes.clone();
-            let is_listing = title == "Listing";
-            let price_line = if is_listing {
-                let status = if listing.in_demand { "in demand" }
-                    else if listing.gone { "gone" }
-                    else if listing.instant_buyout { "instant buyout" }
-                    else { "online" };
-                Some((listing.amount, listing.currency.clone(),
-                      format!("{} · {}", age_text(listing.age_minutes), status),
-                      currency_tex.clone()))
-            } else { None };
-            Box::new(move |ui: &mut egui::Ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                ui.label(small_caps(&title, d::PANEL_H3_SIZE,
-                    col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
-                ui.add_space(6.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    // Art in its own box, name/base beside it.
-                    egui::Frame::none().fill(col(d::CHIP_BG))
-                        .stroke(egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)))
-                        .inner_margin(egui::Margin::symmetric(4.0, 4.0))
-                        .show(ui, |ui| {
-                            if let Some(tex) = &tex { image_fit(ui, 56.0, tex); }
-                            else { ui.add_space(56.0); }
-                        });
-                    ui.add_space(10.0);
-                    // Fixed text cell beside the art: name/base
-                    // truncate inside it, never under the card edge.
-                    let text_w = (col_w - d::COMPARE_CARD_PADDING * 2.0 - 74.0).max(60.0);
-                    cell(ui, text_w,
-                        72.0, egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        truncated_label(ui, text_w, 24.0, &name,
-                            inter_bold(18.0), col(d::rarity_name_color(&rarity)));
-                        truncated_label(ui, text_w, 18.0, &base,
-                            inter(d::ITEM_SUB_FONT_SIZE), col(d::ITEM_SUB_COLOR));
-                        if let Some(g) = &grants {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                                let mut grants_w = text_w;
-                                if let Some(n) = vaal_core::skills::granted_skill_name_from_line(g) {
-                                    if let Some(tex) = socketable_texes_h.get(&n) {
-                                        image_fit(ui, 18.0, tex);
-                                        ui.add_space(5.0);
-                                        grants_w -= 23.0;
-                                    }
-                                }
-                                truncated_label(ui, grants_w, 18.0, g,
-                                    inter(d::GRANTS_FONT_SIZE), col(d::GRANTS_COLOR));
-                            });
-                        }
-                        if corrupted {
-                            ui.label(txt("Corrupted", d::ITEM_SUB_FONT_SIZE,
-                                col(d::CHIP_CORRUPT_COLOR)));
-                        }
-                    });
-                });
-                // Total defence / weapon DPS, both cards, same
-                // builder: Armour, Evasion, Energy Shield mixed
-                // totals, or Total DPS for martial weapons.
-                ui.add_space(2.0);
-                cell(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
-                    d::COMPARE_TOTAL_LINE_H,
-                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    if let Some(total_line) = &total_line {
-                        truncated_label(ui,
-                            col_w - d::COMPARE_CARD_PADDING * 2.0,
-                            d::COMPARE_TOTAL_LINE_H, total_line,
-                            inter_bold(11.5), col(d::APP_TEXT));
-                    }
-                });
-                // Price on its OWN line below all the name
-                // content (name, base, grants, corrupted), never
-                // sharing the Sockets line: sharing overlapped
-                // "Sockets: 1" with "Exalted Orb" (Leonardo).
-                // Your item pads the same height so both cards
-                // stay aligned.
-                ui.add_space(6.0);
-                if let Some((amount, currency, meta, ctex)) = &price_line {
-                    let inner_w = col_w - d::COMPARE_CARD_PADDING * 2.0;
-                    cell(ui, inner_w, d::COMPARE_SOCKET_LINE_H,
-                        egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        if let Some(tex) = ctex {
-                            image_fit(ui, 13.0, tex);
-                            ui.add_space(4.0);
-                        }
-                        centered_label(ui, &format_amount(*amount),
-                            inter_xbold(11.0), col(d::TOP_TEXT),
-                            d::COMPARE_SOCKET_LINE_H);
-                        if let Some(name) = currency_label(currency) {
-                            ui.add_space(4.0);
-                            centered_label(ui, &name, inter_bold(11.0),
-                                col(d::TOP_TEXT), d::COMPARE_SOCKET_LINE_H);
-                        }
-                        ui.add_space(6.0);
-                        centered_label(ui, meta, inter(10.5),
-                            col(d::TOP_TEXT), d::COMPARE_SOCKET_LINE_H);
-                    });
-                } else {
-                    ui.add_space(d::COMPARE_SOCKET_LINE_H);
-                }
-                // Sockets count alone on its line, then one
-                // aligned rune row each.
-                ui.add_space(2.0);
-                let socket_count = sockets.max(runes.len() as u32);
-                truncated_label(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
-                    16.0, &format!("Sockets: {socket_count}"),
-                    inter_bold(11.0), col(d::APP_TEXT));
-                // Only real runes get a row; an empty socket is
-                // just the count above, never an "Empty socket"
-                // row (Leonardo v0.1.44). Blank pad keeps both
-                // cards aligned when rune counts differ.
-                for name in &runes {
-                    let tex = socketable_texes_h
-                        .get(&vaal_core::socketables::canonical_socketable_name(name))
-                        .or_else(|| origin_texes_h.get("Rune"));
-                    cell(ui, col_w - d::COMPARE_CARD_PADDING * 2.0,
-                        d::COMPARE_RUNE_ROW_H,
-                        egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                        let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(d::COMPARE_RUNE_ICON, d::COMPARE_RUNE_ICON),
-                            egui::Sense::hover());
-                        ui.painter().circle_filled(rect.center(),
-                            d::COMPARE_RUNE_ICON / 2.0,
-                            egui::Color32::from_rgb(0x11,0x18,0x27));
-                        ui.painter().circle_stroke(rect.center(),
-                            d::COMPARE_RUNE_ICON / 2.0,
-                            egui::Stroke::new(2.0_f32,
-                                egui::Color32::from_rgb(0x6f,0x81,0x99)));
-                        if let Some(tex) = tex {
-                            draw_image_fit(ui, egui::Rect::from_center_size(
-                                rect.center(), egui::vec2(18.0, 18.0)), tex);
-                        }
-                        ui.add_space(8.0);
-                        let c = col(vaal_core::socketables::socketable_color(name));
-                        truncated_label(ui,
-                            col_w - d::COMPARE_CARD_PADDING * 2.0
-                                - d::COMPARE_RUNE_ICON - 8.0,
-                            d::COMPARE_RUNE_ROW_H, name, inter(11.0), c);
-                    });
-                }
-                for _ in runes.len()..header_rune_rows {
-                    ui.add_space(d::COMPARE_RUNE_ROW_H);
-                }
-            }) as Box<dyn FnMut(&mut egui::Ui)>
-        }).collect();
-        let mut right = cells.remove(1);
-        let mut left = cells.remove(0);
-        let rune_rows = header_rune_rows;
-        row2(ui, d::compare_header_height(rune_rows) + 28.0 + d::COMPARE_SOCKET_LINE_H + 8.0, &mut *left, &mut *right);
-    }
-    for (group, rows) in [("Implicit", rows_implicit), ("Modifiers", rows_explicit)] {
-        if rows.is_empty() { continue; }
-        let g = group.to_string();
-        let mut gl = |ui: &mut egui::Ui| {
-            ui.add_space(8.0);
-            ui.label(small_caps(&g, d::PANEL_H3_SIZE,
-                col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
-        };
-        let g2 = group.to_string();
-        let mut gr = |ui: &mut egui::Ui| {
-            ui.add_space(8.0);
-            ui.label(small_caps(&g2, d::PANEL_H3_SIZE,
-                col(d::PANEL_H3_COLOR), d::PANEL_H3_LETTER_SPACING_EM, true));
-        };
-        row2(ui, d::COMPARE_GROUP_H, &mut gl, &mut gr);
-        for (row_idx, row) in rows.iter().enumerate() {
-            let theirs_h = row.theirs.as_ref().map(|t|
-                format!("{t}{}", compare_diff(row.ours.as_deref(), t)));
-            let h = d::compare_mod_row_height(row.ours.as_deref(),
-                theirs_h.as_deref(), col_w - d::COMPARE_CARD_PADDING * 2.0);
-            let ours = row.ours.clone();
-            let theirs = row.theirs.clone();
-            let verdict = row.verdict;
-            let item_mods = compare.item.modifiers.clone();
-            let essence_texes2 = essence_texes.clone();
-            let essence_generic2 = essence_generic.clone();
-            let origin_texes2 = origin_texes.clone();
-            let origin_texes3 = origin_texes.clone();
-            let listing_item = compare.listing.item.clone();
-            let mut left = move |ui: &mut egui::Ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                ui.add_space(d::COMPARE_ROW_PADDING_Y);
-                match &ours {
-                    Some(line) => {
-                        // Our tier too, matched markup-insensitive:
-                        // rows carry stripped text, modifier names
-                        // may carry [..|..] markup.
-                        let m = item_mods.iter().find(|m|
-                            vaal_core::pricing::strip_mod_markup(&m.name) == *line)
-                            .or_else(|| item_mods.iter().find(|m|
-                                vaal_core::pricing::mod_template(&m.name)
-                                    == vaal_core::pricing::mod_template(line)
-                                && vaal_core::pricing::mod_numbers(&m.name)
-                                    == vaal_core::pricing::mod_numbers(line)));
-                        let tier = m.and_then(|m| m.tier);
-                        let inner = col_w - d::COMPARE_CARD_PADDING * 2.0;
-                        let icon_w = m.map(|m| m.all_origins().len() as f32 * 22.0).unwrap_or(0.0);
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            let mut line_color = col(d::MOD_LINE_COLOR);
-                            if let Some(m) = m {
-                                for o in m.all_origins() {
-                                    let tex = if o == Origin::Essence {
-                                        m.essence.as_ref()
-                                            .and_then(|e| essence_texes2.get(e))
-                                            .or(essence_generic2.as_ref())
-                                    } else { origin_texes2.get(o.label()) };
-                                    if let Some(tex) = tex {
-                                        image_fit(ui, 18.0, tex);
-                                        ui.add_space(4.0);
-                                    }
-                                    // Forgemark/Bloodmark red wins
-                                    // over plain fractured yellow.
-                                    if matches!(o, Origin::Forgemark | Origin::Bloodmark) {
-                                        line_color = col(d::origin_color(o.label()));
-                                    } else if !matches!(o, Origin::Prefix | Origin::Suffix | Origin::Implicit)
-                                        && line_color == col(d::MOD_LINE_COLOR) {
-                                        line_color = col(d::origin_color(o.label()));
-                                    }
-                                }
-                            }
-                            mod_line_with_tier(ui, (inner - icon_w).max(40.0),
-                                line, line_color, tier);
-                        });
-                    }
-                    None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }
-                }
-            };
-            let ours2 = row.ours.clone();
-            let mut right = move |ui: &mut egui::Ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                ui.add_space(d::COMPARE_ROW_PADDING_Y);
-                match &theirs {
-                    Some(line) => {
-                        let color = match verdict {
-                            CompareVerdict::BetterOrEqual => col(d::COMPARE_BETTER_COLOR),
-                            CompareVerdict::Worse => col(d::COMPARE_WORSE_COLOR),
-                            CompareVerdict::Neutral => col(d::MOD_LINE_COLOR),
-                        };
-                        let diff = compare_diff(ours2.as_deref(), line);
-                        let origin = listing_item.origin_of(line);
-                        let color = if verdict == CompareVerdict::Neutral {
-                            origin.map(|o| col(d::origin_color(o))).unwrap_or(color)
-                        } else { color };
-                        let inner = col_w - d::COMPARE_CARD_PADDING * 2.0;
-                        let icon_w = if origin.is_some() { 22.0 } else { 0.0 };
-                        let tier = listing_item.tier_of(line);
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            if let Some(o) = origin {
-                                if let Some(tex) = origin_texes3.get(o) {
-                                    image_fit(ui, 18.0, tex);
-                                    ui.add_space(4.0);
-                                }
-                            }
-                            mod_line_with_tier(ui, (inner - icon_w).max(40.0),
-                                &format!("{line}{diff}"), color, tier);
-                        });
-                    }
-                    None => { ui.label(txt("-", d::COMPARE_MOD_SIZE, col(d::ORIGIN_COLOR))); }
-                }
-            };
-            row2(ui, h, &mut left, &mut right);
-            if row_idx + 1 < rows.len() {
-                // Separator clipped inside each card, inset by
-                // card padding: the old full available-width
-                // hline leaked past the right card edge and
-                // across the gap (Leonardo screenshot).
-                let y = ui.cursor().top() - 2.0;
-                let x0 = ui.cursor().left();
-                let stroke = egui::Stroke::new(1.0_f32, col(d::COMPARE_ROW_BORDER_TOP));
-                for card_x in [x0, x0 + col_w + d::COMPARE_CARD_GAP] {
-                    ui.painter().hline(egui::Rangef::new(
-                        card_x + d::COMPARE_CARD_PADDING,
-                        card_x + col_w - d::COMPARE_CARD_PADDING), y, stroke);
-                }
-            }
-        }
-    }
-    if li.is_empty() {
-        ui.label(txt("No modifier data in this listing.", 11.0, col(d::TOP_TEXT)));
-    }
-    // Price/status live in the listing card header, one line.
-    travel_clicked
-}
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.clear();
@@ -12767,14 +12319,67 @@ mod embedded_icon_tests {
     #[test] fn quick_view_v13_centered_tooltip_wired() {
         let src = include_str!("main.rs");
         assert!(src.contains("fn quick_panel"));
-        assert!(src.contains("fn quick_is_gear"));
-        assert!(src.contains("legacy_compare_panel"));
+        assert!(!src.contains(concat!("fn legacy_", "compare")),
+            "one quick panel, no comparison panel");
+        assert!(src.contains("quick_mod_lines_for_class"));
+        assert!(src.contains("fn quick_stat_lines"));
         assert!(src.contains("Go to Hideout"));
         assert!(src.contains("Empty Socket"));
-        assert!(src.contains("quick_mod_lines()"));
+        assert!(src.contains("quick_stat_lines(&compare)"));
         assert!(src.contains("skill_descriptions"));
         assert!(src.contains("ScrollArea::vertical()"));
         assert!(src.contains("QuickAction::Close"));
+    }
+    #[test] fn quick_stat_lines_every_type() {
+        // One panel, every type: waystone map stats in
+        // Godless Compass order, gem level quality sockets,
+        // fragment stock, tablet uses stays implicit row,
+        // gear quality sockets total on one line.
+        let listing = |props: Vec<&str>, stock: f64| super::Listing {
+            price_divine: 1.0, amount: 1.0, currency: "divine".into(),
+            age_minutes: 0.0, instant_buyout: true, in_demand: false,
+            gone: false, seller: "Seller".into(), stock, count: 1,
+            bulk_have: 0.0, bulk_want: 0.0, id: "x".into(),
+            icon: String::new(),
+            item: vaal_core::pricing::ListingItem {
+                properties: props.iter().map(|p| p.to_string()).collect(),
+                ..Default::default() },
+            hideout_token: String::new() };
+        let compare = |text: &str, listing: super::Listing| super::CompareData {
+            generation: 1, open_seq: 1,
+            item: vaal_core::parser::parse_item(text), listing };
+        let way = compare(
+            "Item Class: Waystones\nRarity: Rare\nGodless Compass\nWaystone (Tier 15)\n--------\nItem Level: 80",
+            listing(vec!["Monster Level: 79", "Revives Available: 0",
+                "Item Rarity: +13%", "Monster Pack Size: +24%",
+                "Monster Effectiveness: +28%",
+                "Waystone Drop Chance: +85%"], 0.0));
+        assert_eq!(super::quick_stat_lines(&way), vec![
+            "Waystone Tier: 15", "Monster Level: 79",
+            "Revives Available: 0", "Item Rarity: +13%",
+            "Monster Pack Size: +24%",
+            "Monster Effectiveness: +28%",
+            "Waystone Drop Chance: +85%"]);
+        let gem = compare(
+            "Item Class: Skill Gems\nRarity: Gem\nSpark\n--------\nLevel: 20",
+            listing(vec!["Level: 20", "Quality: +20%",
+                "Gem Sockets: 3"], 0.0));
+        assert_eq!(super::quick_stat_lines(&gem), vec![
+            "Level: 20", "Quality: +20%", "Gem Sockets: 3"]);
+        let frag = compare(
+            "Item Class: Map Fragments\nRarity: Normal\nKulemak's Invitation\n--------\nStack Size: 1/10",
+            listing(vec!["Stack Size: 1/10"], 7.0));
+        assert_eq!(super::quick_stat_lines(&frag), vec![
+            "Stack Size: 1/10", "Stock x7"]);
+        let tablet = compare(
+            "Item Class: Tablets\nRarity: Rare\nVoidtouched Myth\nRitual Tablet\n--------\nItem Level: 80",
+            listing(vec![], 0.0));
+        assert!(super::quick_stat_lines(&tablet).is_empty());
+        let gear = compare(
+            "Item Class: Staves\nRarity: Rare\nGhoul Chant\nRoaring Staff\n--------\nItem Level: 82",
+            listing(vec!["Quality: +20%"], 0.0));
+        assert_eq!(super::quick_stat_lines(&gear),
+            vec!["Quality: +20%"]);
     }
     #[test] fn quick_footer_price_button_pixel_alignment() {
         // Leonardo 2026-12-27 screenshot: 2 Exalted icon

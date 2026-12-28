@@ -450,6 +450,31 @@ pub fn total_info_from_properties(props: &[(String, String)],
     get("Spirit").map(|v| format!("Spirit: {v}"))
 }
 
+/// Fragment, key, invitation and splinter classes. These
+/// price by exact type on the Currency Exchange, never as
+/// gear with modifier rows. Clipboard class is plural
+/// "Map Fragments" (Kulemak's Invitation, Leonardo
+/// 2026-12-27), which the old "Fragments" entry missed, so
+/// the flavour sentence became a New mod and matched 0.
+pub fn is_fragment_key_class(item_class: &str) -> bool {
+    matches!(item_class.trim(),
+        "Fragments" | "Fragment" | "Map Fragments" | "Map Fragment"
+        | "Splinters" | "Splinter" | "Breachstones" | "Breachstone"
+        | "Simulacrum" | "Trial Keys" | "Trial Key"
+        | "Pinnacle Keys" | "Pinnacle Key" | "Vault Keys" | "Vault Key"
+        | "Reliquary Keys" | "Reliquary Key" | "Abyss Keys" | "Abyss Key"
+        | "Invitations" | "Invitation" | "Keys" | "Key")
+}
+/// Every class that prices on the exchange by exact type:
+/// stackable currency, augments, essences, omens, catalysts
+/// and the fragment and key family above.
+pub fn is_exchange_item_class(item_class: &str) -> bool {
+    is_fragment_key_class(item_class)
+        || matches!(item_class.trim(),
+            "Stackable Currency" | "Augments" | "Essences"
+            | "Omens" | "Catalysts")
+}
+
 /// Item classes that can carry rune sockets in PoE2.
 pub fn supports_sockets(item_class: &str) -> bool {
     matches!(item_class.trim(), "Helmets" | "Body Armours" | "Gloves" | "Boots"
@@ -1523,6 +1548,13 @@ pub fn parse_item(text: &str) -> Item {
     if item.unidentified && item.rarity != "Unique"
         && item.grants_skill.is_some() {
         item.grants_skill_enabled = true;
+    }
+    // Exchange items have no searchable modifiers: flavour
+    // prose and use descriptions are never New mods
+    // (Kulemak's Invitation "Something awaits you in the
+    // Well." matched 0 as gear, Leonardo 2026-12-27).
+    if is_exchange_item_class(&item.item_class) {
+        item.modifiers.clear();
     }
     if item.base.is_empty() { item.base = item.item_class.clone(); }
     // Tablet uses remaining always gets its pseudo row
