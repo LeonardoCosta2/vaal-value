@@ -345,6 +345,12 @@ struct ExpeditionState {
     rewards: Vec<vaal_core::expedition::PillarReward>,
     status: String,
     checking: bool,
+    /// Own generation, separate from the item search: hiding
+    /// the panel mid-scan bumps the item generation through
+    /// clear_search, and that must not stale a Verisium scan
+    /// Alt+E can reopen. Ctrl+D and a fresh scan invalidate
+    /// this generation instead.
+    generation: u64,
     /// Pill stage and partial-list honesty (Leonardo
     /// 2026-12-27): partial means more rewards may hide
     /// below the fold, best label reads BEST VISIBLE and
@@ -418,6 +424,7 @@ struct CheckState {
     /// Some while the overlay shows the Expedition pillar scan
     /// instead of an item price check.
     expedition: Option<Arc<ExpeditionState>>,
+    expedition_generation: u64,
     /// Unidentified unique chooser: every unique on this base
     /// from the official index, with official art + trend.
     unique_candidates: Arc<Vec<UniqueCandidate>>,
@@ -521,6 +528,9 @@ static EXPEDITION_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 struct ExpeditionPermit;
 impl ExpeditionPermit {
+    fn is_running() -> bool {
+        EXPEDITION_IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst)
+    }
     fn try_acquire() -> Option<Self> {
         if EXPEDITION_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::SeqCst) {
             None
@@ -583,7 +593,17 @@ impl CheckState {
         self.last_known = None;
         self.listing_images.clear(); self.listing_images.shrink_to_fit();
         self.sample_fetched = 0; self.similar = false;
-        self.currency_price = None; self.expedition = None;
+        self.currency_price = None;
+        // A Verisium scan still pricing survives a hide:
+        // mouse leave or Esc used to clear it and bump the
+        // generation, then Alt+E coalesced into the running
+        // scan and showed nothing for tens of seconds
+        // (Leonardo log 2026-12-28, scans of 33s, 11.7s and
+        // 21.3s). Alt+E reopens this same scan. A finished
+        // scan clears as before, so two pillars never mix.
+        if !self.expedition.as_ref().is_some_and(|e| e.checking) {
+            self.expedition = None;
+        }
         self.unique_candidates = Arc::new(Vec::new());
         self.unique_images.clear(); self.unique_images.shrink_to_fit();
         self.unique_trend = None;
@@ -606,6 +626,7 @@ impl CheckState {
             currency_price: self.currency_price.clone(),
             divine_rate_exalted: self.divine_rate_exalted,
             expedition: self.expedition.clone(),
+            expedition_generation: self.expedition_generation,
             unique_candidates: self.unique_candidates.clone(),
             unique_trend: self.unique_trend.clone(),
             ..Default::default()
@@ -863,6 +884,9 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     s.skill_image = None; s.skill_image_for.clear();
     s.skill_image_pending = false; s.sample_fetched = 0;
     s.similar = false; s.currency_price = None; s.item_image = None; s.item_art_official = false;
+    // Ctrl+D supersedes a running Verisium scan: its late
+    // result must never replace the item panel.
+    s.expedition_generation += 1;
     s.expedition = None;
     s.unique_candidates = Arc::new(Vec::new());
     s.unique_trend = None;
@@ -871,6 +895,12 @@ fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
 }
 fn is_current(state: &Arc<Mutex<CheckState>>, generation: u64) -> bool {
     lock_state(state).generation == generation
+}
+fn is_current_expedition(state: &Arc<Mutex<CheckState>>,
+                         generation: u64) -> bool {
+    let s = lock_state(state);
+    s.expedition_generation == generation
+        && s.expedition.as_ref().is_some_and(|e| e.generation == generation)
 }
 
 
@@ -1115,6 +1145,14 @@ fn run_post_price_icon_jobs(state: &Arc<Mutex<CheckState>>,
         &|| is_current(state, generation));
     log(&format!(
         "post-price icons generation={generation} total={total} ran={ran} cancelled={cancelled} cap={POST_PRICE_ICON_WORKERS}"));
+}
+fn run_expedition_icon_jobs(state: &Arc<Mutex<CheckState>>,
+                            generation: u64, jobs: Vec<IconJob>) {
+    let total = jobs.len();
+    let (ran, cancelled) = run_icon_jobs_capped(jobs,
+        &|| is_current_expedition(state, generation));
+    log(&format!(
+        "expedition icons generation={generation} total={total} ran={ran} cancelled={cancelled} cap={POST_PRICE_ICON_WORKERS}"));
 }
 
 /// One download per icon key at a time, disk cache first.
@@ -1370,19 +1408,100 @@ fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings, manual_
 /// highlight the best total. Fully isolated from Ctrl+D: a fresh
 /// price check clears this state and this clears the item state,
 /// so neither flow can break the other.
+#[cfg(windows)]
+fn expedition_surface_open() -> bool {
+    #[link(name = "user32")]
+    extern "system" { fn IsWindowVisible(h: *mut std::ffi::c_void) -> i32; }
+    let hwnd = OVERLAY_HWND.load(std::sync::atomic::Ordering::SeqCst)
+        as *mut std::ffi::c_void;
+    !SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+        && !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) != 0 }
+        && win32_window_on_screen(hwnd)
+}
+#[cfg(not(windows))]
+fn expedition_surface_open() -> bool { false }
+
+/// Show the current Verisium state without starting work.
+/// Alt+E during a running scan coalesces into that scan,
+/// but coalescing must never mean invisible: mouse leave
+/// or Esc can hide the panel while pricing still runs for
+/// tens of seconds, and the next Alt+E is Leonardo asking
+/// to see it again (log 2026-12-28).
+fn reopen_expedition_surface(state: &Arc<Mutex<CheckState>>,
+                             reason: &str) -> bool {
+    {
+        let mut s = lock_state(state);
+        let Some(expedition) = &s.expedition else { return false };
+        let (checking, status) =
+            (expedition.checking, expedition.status.clone());
+        s.checking = checking;
+        s.status = status;
+    }
+    OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(windows)]
+    win32_show(reason, OVERLAY_SIZE, true);
+    #[cfg(not(windows))]
+    let _ = reason;
+    wake_ui();
+    true
+}
+
 fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
-    let Some(expedition_permit) = ExpeditionPermit::try_acquire() else {
-        log("expedition scan coalesced: Alt+E spam joins the running scan, no hide/show, no extra POSTs");
+    // A running scan wins before worker capacity: with the
+    // scan plus one price worker in flight, the busy path
+    // below would otherwise overwrite the running scan
+    // state and stale its result.
+    if ExpeditionPermit::is_running() {
+        match vaal_core::overlay::expedition_alt_e(
+            true, expedition_surface_open()) {
+            vaal_core::overlay::ExpeditionAltE::ReopenRunningScan => {
+                if reopen_expedition_surface(
+                    &state, "expedition reopen running scan") {
+                    log("expedition scan coalesced: Alt+E reopened running scan, no capture, no extra POSTs");
+                } else {
+                    log("expedition scan coalesced: running scan was superseded, nothing to reopen");
+                }
+            }
+            vaal_core::overlay::ExpeditionAltE::AlreadyVisible => {
+                log("expedition scan coalesced: Alt+E joins visible running scan, no capture, no extra POSTs");
+            }
+            vaal_core::overlay::ExpeditionAltE::StartScan => {
+                log("expedition scan coalesced: permit held, no capture, no extra POSTs");
+            }
+        }
+        return;
+    }
+    let Some(permit) = WorkPermit::try_acquire() else {
+        // Never a silent no-op: Alt+E always opens a surface.
+        // No capture starts while both workers are busy, so
+        // show an honest busy panel instead of stale rewards
+        // from another pillar.
+        log("expedition scan busy: two workers already in flight, showing busy panel");
+        {
+            let mut s = lock_state(&state);
+            s.expedition_generation += 1;
+            let generation = s.expedition_generation;
+            s.checking = false;
+            s.item = None; s.estimate = None;
+            s.listings = Arc::new(Vec::new());
+            s.status = "Scan could not start yet. Press Alt+E again in a moment.".into();
+            s.expedition = Some(Arc::new(ExpeditionState {
+                rewards: Vec::new(), checking: false,
+                status: s.status.clone(),
+                stage: vaal_core::expedition::ScanStage::Done,
+                partial: false, generation,
+            }));
+        }
+        reopen_expedition_surface(&state, "expedition busy");
         return;
     };
-    let Some(permit) = WorkPermit::try_acquire() else {
-        // Never a silent no-op (Leonardo: scan read no item):
-        // the running scan still finishes into this state.
-        log("expedition scan dropped: two workers already in flight");
-        let mut s = lock_state(&state);
-        if s.expedition.as_ref().is_some_and(|e| e.checking) {
-            s.status = "Scan already running, one moment...".into();
+    let Some(expedition_permit) = ExpeditionPermit::try_acquire() else {
+        // Another Alt+E won the race after the check above.
+        if !expedition_surface_open() {
+            reopen_expedition_surface(
+                &state, "expedition reopen running scan");
         }
+        log("expedition scan coalesced: Alt+E joins running scan, no capture, no extra POSTs");
         return;
     };
     OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1405,14 +1524,17 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
         let previous_partial = previous_state.as_ref()
             .map(|e| e.partial && !e.rewards.is_empty())
             .unwrap_or(false);
+        s.expedition_generation += 1;
+        let expedition_generation = s.expedition_generation;
         s.expedition = Some(Arc::new(ExpeditionState {
             rewards: previous.clone(), checking: true,
             status: "Reading the pillar choices...".into(),
             stage: vaal_core::expedition::ScanStage::Photo,
             partial: previous_partial,
+            generation: expedition_generation,
         }));
         s.status = "Reading the pillar choices...".into();
-        (s.generation, previous, previous_partial)
+        (expedition_generation, previous, previous_partial)
     };
     let (generation, previous_rewards, previous_partial) = generation;
     std::thread::spawn(move || {
@@ -1431,14 +1553,14 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             };
             let finish = |state: &Arc<Mutex<CheckState>>, rewards: Vec<vaal_core::expedition::PillarReward>, status: String,
                           stage: vaal_core::expedition::ScanStage, partial: bool| {
-                if !is_current(state, generation) { return; }
+                if !is_current_expedition(state, generation) { return; }
                 {
                     let mut s = lock_state(state);
                     s.checking = false;
                     s.checked_at_unix = now_unix();
                     s.expedition = Some(Arc::new(ExpeditionState {
                         rewards, checking: false, status: status.clone(),
-                        stage, partial,
+                        stage, partial, generation,
                     }));
                     s.status = status;
                 }
@@ -1451,7 +1573,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             };
             let set_stage = |stage: vaal_core::expedition::ScanStage,
                              status: &str| {
-                if !is_current(&state, generation) { return; }
+                if !is_current_expedition(&state, generation) { return; }
                 {
                     let mut s = lock_state(&state);
                     if let Some(exp) = &s.expedition {
@@ -1551,13 +1673,13 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // before first paint was the slow feeling, and
             // Leonardo accepts poe.ninja when the main query
             // cannot answer. No blank checking panel.
-            if rewards.len() >= 2 && is_current(&state, generation) {
+            if rewards.len() >= 2 && is_current_expedition(&state, generation) {
                 let mut s = lock_state(&state);
                 s.expedition = Some(Arc::new(ExpeditionState {
                     rewards: rewards.clone(), checking: true,
                     status: "Checking live prices...".into(),
                     stage: vaal_core::expedition::ScanStage::Prices,
-                    partial: previous_partial,
+                    partial: previous_partial, generation,
                 }));
                 s.status = "Checking live prices...".into();
                 drop(s);
@@ -1659,7 +1781,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 }).collect();
                 let st = state.clone();
                 std::thread::spawn(move || {
-                    run_post_price_icon_jobs(&st, generation, jobs);
+                    run_expedition_icon_jobs(&st, generation, jobs);
                 });
             }
             // Manual scroll merge: previous partial read plus
@@ -1695,13 +1817,17 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             log("expedition thread panicked, recovered");
             {
                 let mut s = lock_state(&state2);
-                s.checking = false;
-                s.expedition = Some(Arc::new(ExpeditionState {
-                    rewards: Vec::new(), checking: false,
-                    status: "Expedition scan failed internally, see log. Press Alt+E again.".into(),
-                    stage: vaal_core::expedition::ScanStage::Done,
-                    partial: false,
-                }));
+                if s.expedition_generation == generation
+                    && s.expedition.as_ref()
+                        .is_some_and(|e| e.generation == generation) {
+                    s.checking = false;
+                    s.expedition = Some(Arc::new(ExpeditionState {
+                        rewards: Vec::new(), checking: false,
+                        status: "Expedition scan failed internally, see log. Press Alt+E again.".into(),
+                        stage: vaal_core::expedition::ScanStage::Done,
+                        partial: false, generation,
+                    }));
+                }
             }
             wake_ui();
         }
@@ -10260,6 +10386,18 @@ impl eframe::App for App {
                     self.overlay.show(now_ms());
                     self.mouse_leave.reset();
                     self.compare = None; self.compare_pinned = false;
+                    // Reopening a running scan after mouse
+                    // leave or Esc: restore the checking
+                    // repaint chain the hide cleared.
+                    {
+                        let mut s = lock_state(&self.state);
+                        if let Some(expedition) = &s.expedition {
+                            let (checking, status) = (expedition.checking,
+                                expedition.status.clone());
+                            s.checking = checking;
+                            s.status = status;
+                        }
+                    }
                     // Windows: dispatch thread captures first, then
                     // Win32-shows. UI sync only, never reposition.
                     #[cfg(not(windows))]
@@ -10593,8 +10731,12 @@ impl eframe::App for App {
             // the frame-start snapshot: Ctrl pressed after the
             // frame began still holds the overlay (Leonardo).
             self.overlay.ctrl_held = ctrl_held(ctx);
+            let expedition_checking = lock_state(&self.state)
+                .expedition.as_ref().is_some_and(|e| e.checking);
             let exempt = self.overlay.ctrl_held
                 || self.trade_hold.suppresses_hide()
+                || vaal_core::overlay::expedition_checking_holds_surface(
+                    expedition_checking)
                 || self.overlay.pinned
                 || self.show_settings
                 || self.compare_panel_hovered
@@ -13537,6 +13679,23 @@ mod embedded_icon_tests {
             && st.currency_price.is_none() && st.last_known.is_none());
         assert_eq!(st.leagues.len(), 1);
         assert_eq!(st.divine_rate_exalted, 318.0);
+        // A Verisium scan still pricing survives the hide
+        // that clears the item search, with its own
+        // generation intact for Alt+E to reopen.
+        let mut running = super::CheckState::default();
+        running.generation = 10;
+        running.expedition_generation = 4;
+        running.expedition = Some(std::sync::Arc::new(
+            super::ExpeditionState {
+                checking: true, generation: 4,
+                status: "Checking live prices...".into(),
+                ..Default::default()
+            }));
+        running.clear_search();
+        assert_eq!(running.generation, 11);
+        assert_eq!(running.expedition_generation, 4);
+        assert!(running.expedition.as_ref()
+            .is_some_and(|e| e.checking && e.generation == 4));
         // Input thread never reveals Settings before the UI
         // clears and renders it hidden.
         let src = include_str!("main.rs");
@@ -14263,6 +14422,17 @@ mod embedded_icon_tests {
         assert!(super::ExpeditionPermit::try_acquire().is_none());
         drop(first);
         assert!(super::ExpeditionPermit::try_acquire().is_some());
+        // Coalescing reopens a hidden running scan and
+        // mouse leave cannot hide it while it prices:
+        // Leonardo log 2026-12-28, Alt+E opened, mouse
+        // leave hid at 7s, four later Alt+E presses only
+        // coalesced until the 33s scan ended.
+        let src = include_str!("main.rs");
+        assert!(src.contains("expedition reopen running scan"));
+        assert!(src.contains("expedition_alt_e("));
+        assert!(src.contains(
+            "expedition_checking_holds_surface(\n                    expedition_checking)"));
+        assert!(src.contains("is_current_expedition(&state, generation)"));
     }
 
     #[test] fn tray_click_never_opens_overlay() {

@@ -284,6 +284,38 @@ impl MouseLeaveTracker {
     }
 }
 
+/// What a fresh Alt+E means for the Verisium surface.
+/// Leonardo log 2026-12-28: a scan opened, mouse leave or
+/// Esc hid it while live pricing still had many seconds to
+/// run, and every later Alt+E only coalesced into that scan
+/// without showing anything, so some pillars looked dead.
+/// Coalescing must still reopen the running scan surface;
+/// only a visible surface is a true no-op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpeditionAltE {
+    StartScan,
+    ReopenRunningScan,
+    AlreadyVisible,
+}
+pub fn expedition_alt_e(scan_running: bool,
+                        surface_open: bool) -> ExpeditionAltE {
+    match (scan_running, surface_open) {
+        (false, _) => ExpeditionAltE::StartScan,
+        (true, false) => ExpeditionAltE::ReopenRunningScan,
+        (true, true) => ExpeditionAltE::AlreadyVisible,
+    }
+}
+
+/// A Verisium scan can price for tens of seconds when GGG
+/// is slow. Mouse leave must not hide it mid-scan: the
+/// cursor starts on the pillar, outside the overlay, and
+/// crossing the panel then leaving used to close it before
+/// the result landed. Esc and X still close it, and Alt+E
+/// reopens the same running scan.
+pub fn expedition_checking_holds_surface(checking: bool) -> bool {
+    checking
+}
+
 /// Any surface on screen right now? When false the window is
 /// hidden in the tray and update() must do no rendering, no
 /// texture work and schedule no repaint polls: Leonardo saw CPU
@@ -906,6 +938,27 @@ mod tests {
         assert!(!t.on_cursor(true, false, 1_100 + MOUSE_LEAVE_GRACE_MS));
         assert!(!t.on_cursor(false, false, 2_000));
         assert!(t.on_cursor(false, false, 2_000 + MOUSE_LEAVE_GRACE_MS));
+    }
+    #[test] fn alt_e_reopens_running_verisium_scan() {
+        // Leonardo 2026-12-28: scan hid by mouse leave or
+        // Esc while pricing, later Alt+E coalesced and
+        // showed nothing until the scan ended.
+        assert_eq!(expedition_alt_e(false, false),
+            ExpeditionAltE::StartScan);
+        assert_eq!(expedition_alt_e(false, true),
+            ExpeditionAltE::StartScan);
+        assert_eq!(expedition_alt_e(true, false),
+            ExpeditionAltE::ReopenRunningScan);
+        assert_eq!(expedition_alt_e(true, true),
+            ExpeditionAltE::AlreadyVisible);
+        assert!(expedition_checking_holds_surface(true));
+        assert!(!expedition_checking_holds_surface(false));
+        // The hold is a mouse leave exemption: entering then
+        // leaving during pricing never hides the panel.
+        let mut t = MouseLeaveTracker::default();
+        assert!(!t.on_cursor(true, false, 0));
+        assert!(!t.on_cursor(false,
+            expedition_checking_holds_surface(true), 60_000));
     }
     #[test] fn tray_reopen_after_hide() {
         let mut s = OverlayState::default();
