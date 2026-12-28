@@ -173,7 +173,7 @@ static REAL_429_UNTIL_MS: std::sync::atomic::AtomicU64 =
 
 pub fn note_real_429(retry_after_secs: Option<u64>, now_ms: u64) {
     if let Some(secs) = retry_after_secs.filter(|s| *s > 0) {
-        REAL_429_UNTIL_MS.store(
+        REAL_429_UNTIL_MS.fetch_max(
             now_ms.saturating_add(secs.saturating_mul(1000)),
             std::sync::atomic::Ordering::SeqCst);
     }

@@ -37,7 +37,17 @@ pub fn parse_binding(s: &str) -> Option<Binding> {
             }
         }
     }
-    if b.key.is_empty() { None } else { Some(b) }
+    let supported = b.key == "Space"
+        || (b.key.len() == 1 && b.key.as_bytes()[0].is_ascii_uppercase())
+        || matches!(b.key.as_str(),
+            "F1"|"F2"|"F3"|"F4"|"F5"|"F6"|"F7"|"F8"|"F9"|"F10"|"F11"|"F12");
+    if !supported { return None; }
+    // Bare movement or dodge keys must never be swallowed.
+    // Function keys are the only no-modifier bindings.
+    if !b.ctrl && !b.alt && !b.shift && !b.key.starts_with('F') {
+        return None;
+    }
+    Some(b)
 }
 
 impl Binding {
@@ -56,7 +66,11 @@ impl Binding {
 pub fn all_bindings(settings: &Settings) -> Vec<(Binding, Action)> {
     let mut out = Vec::new();
     let mut push = |s: &str, a: Action| {
-        if let Some(b) = parse_binding(s) { out.push((b, a)); }
+        if let Some(b) = parse_binding(s) {
+            if !out.iter().any(|(existing, _)| existing == &b) {
+                out.push((b, a));
+            }
+        }
     };
     push(&settings.hotkey_price_check, Action::PriceCheck);
     push(&settings.hotkey_pin, Action::PinToggle);

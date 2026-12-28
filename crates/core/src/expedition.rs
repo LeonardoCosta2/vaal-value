@@ -790,6 +790,11 @@ pub fn sort_rewards(rewards: &mut [PillarReward]) {
 pub fn apply_exchange_prices(rewards: &mut Vec<PillarReward>,
                              prices: &std::collections::HashMap<String, MarketPrice>) {
     for reward in rewards.iter_mut() {
+        if reward.ambiguous || !reward.quantity_known {
+            reward.unit_divine = None;
+            reward.unit_display = None;
+            continue;
+        }
         if !reward.is_boon() {
             if let Some(price) = prices.get(&reward.id)
                 .filter(|v| v.divine > 0.0) {

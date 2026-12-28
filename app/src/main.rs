@@ -289,6 +289,8 @@ static COMPARE_OPEN: std::sync::atomic::AtomicBool =
 /// Esc hook asked the UI to close only the quick view.
 static COMPARE_CLOSE_REQUEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static SETTINGS_ESCAPE_REQUEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 fn escape_closes_compare_first(compare_open: bool, settings_open: bool) -> bool {
     compare_open && !settings_open
 }
@@ -436,7 +438,7 @@ struct CheckState {
 /// Bounded insert for icon byte caches: disk cache reloads
 /// evicted art, RAM never grows without limit in a tray app
 /// that runs for days (memory minimum, Leonardo 2026-12-25).
-const MAX_CACHED_ICON_BYTES: usize = 512 * 1024;
+const MAX_CACHED_ICON_BYTES: usize = 1024 * 1024;
 const MAX_ICON_CACHE_ENTRIES: usize = 32;
 const MAX_TEXTURE_CACHE_ENTRIES: usize = 32;
 const MAX_ICON_CACHE_BYTES: usize = 2 * 1024 * 1024;
@@ -474,10 +476,21 @@ fn insert_texture_bounded(
     map.insert(key, tex);
 }
 fn art_bytes_hash(bytes: &[u8]) -> u64 {
+    // Bounded sample: this runs in frame texture checks.
+    // Full hashing every resident icon each frame could
+    // churn megabytes for a decode shortcut.
     let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
+    let mid = bytes.len() / 2;
+    let ranges = [
+        0..bytes.len().min(4096),
+        mid.saturating_sub(2048)..(mid + 2048).min(bytes.len()),
+        bytes.len().saturating_sub(4096)..bytes.len(),
+    ];
+    for range in ranges {
+        for byte in &bytes[range] {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
     }
     hash ^ bytes.len() as u64
 }
@@ -794,6 +807,11 @@ fn copy_hovered_item() -> Option<String> {
     let wrote = arboard::Clipboard::new()
         .and_then(|mut c| c.set_text(sentinel.clone())).is_ok();
     log(&format!("clipboard sentinel written={wrote}"));
+    if !wrote {
+        // Without sentinel, old item text is indistinguishable
+        // from a fresh copy. Never price stale clipboard.
+        return None;
+    }
     for attempt in 0..3 {
         if attempt == 1 {
             // Linked chat item fallback: if the first copy
@@ -1665,11 +1683,10 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             set_stage(vaal_core::expedition::ScanStage::Ocr,
                 "Reading reward names...");
             let ocr_ms = scan_started.elapsed().as_millis();
-            log(&format!("expedition OCR lines={} ms={ocr_ms} scroll={scroll_pos:?} text={}",
-                lines.len(),
-                lines.iter().map(|(l, _)| l.as_str())
-                    .collect::<Vec<_>>().join(" | ")
-                    .chars().take(2000).collect::<String>()));
+            // Never log raw OCR: a wrong-window capture must
+            // not persist private text in the diagnostic log.
+            log(&format!("expedition OCR lines={} ms={ocr_ms} scroll={scroll_pos:?}",
+                lines.len()));
             let rates = rates_handle.join().unwrap_or_default();
             if let Some(exalted) = rates.iter().find(|r| r.id == "exalted") {
                 if exalted.divine > 0.0 {
@@ -1753,7 +1770,8 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                     .map(|r| (r.id.clone(), r.name.clone(),
                               r.gem_category.clone().unwrap_or_default(),
                               r.gem_level)).collect();
-            if !unpriced_gems.is_empty() {
+            if !unpriced_gems.is_empty()
+                && is_current_expedition(&state, generation) {
                 let prices = trade::fetch_gem_unit_prices(
                     &settings.league, &unpriced_gems,
                     divine_in_exalted, &rate_map);
@@ -1769,7 +1787,8 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                     && !r.ambiguous && new_ids.contains(&r.id)) {
                 if !unpriced.contains(&r.id) { unpriced.push(r.id.clone()); }
             }
-            if !unpriced.is_empty() {
+            if !unpriced.is_empty()
+                && is_current_expedition(&state, generation) {
                 let prices = trade::fetch_exchange_unit_prices(
                     &settings.league, &unpriced, divine_in_exalted, &rate_map);
                 vaal_core::expedition::apply_exchange_prices(
@@ -1825,7 +1844,10 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // Manual scroll merge: previous partial read plus
             // this read, deduped. Closing the overlay clears
             // the accumulation, so two pillars never mix.
-            let rewards = if previous_partial
+            let same_pillar = previous_rewards.iter()
+                .filter(|old| rewards.iter().any(|new| new.id == old.id))
+                .count() >= 2;
+            let rewards = if previous_partial && same_pillar
                 && !previous_rewards.is_empty() && !rewards.is_empty() {
                 vaal_core::expedition::merge_rewards(
                     previous_rewards.clone(), rewards)
@@ -1891,6 +1913,7 @@ fn capture_foreground_bmp() -> Result<(std::path::PathBuf,
     #[link(name = "user32")]
     extern "system" {
         fn GetForegroundWindow() -> *mut c_void;
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
         fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
         fn GetDC(hwnd: *mut c_void) -> *mut c_void;
         fn ReleaseDC(hwnd: *mut c_void, dc: *mut c_void) -> i32;
@@ -1908,8 +1931,24 @@ fn capture_foreground_bmp() -> Result<(std::path::PathBuf,
         fn DeleteDC(dc: *mut c_void) -> i32;
     }
     unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() { return Err("no foreground window".into()); }
+        // Capture the PoE window rect, never whatever app is
+        // foreground. Alt+E with overlay foreground used to
+        // photograph our hidden overlay rect, and a fast app
+        // switch could capture private content.
+        let (process, _title, _pid) = foreground_snapshot();
+        let foreground_is_poe = process.as_deref()
+            .map(|p| p.contains("PathOfExile")).unwrap_or(false);
+        let title: Vec<u16> = "Path of Exile 2".encode_utf16()
+            .chain(std::iter::once(0)).collect();
+        let poe_hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        let hwnd = if foreground_is_poe {
+            GetForegroundWindow()
+        } else if !poe_hwnd.is_null() {
+            poe_hwnd
+        } else {
+            return Err("Path of Exile 2 window not found for capture".into());
+        };
+        if hwnd.is_null() { return Err("no PoE window".into()); }
         let mut rect = Rect::default();
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return Err("GetWindowRect failed".into());
@@ -3049,8 +3088,21 @@ fn send_key_batch(keys: &[(u16, bool)]) -> u32 {
 /// trigger, nothing sends alone.
 fn send_chat_command(text: &str) {
     let started = std::time::Instant::now();
-    if let Ok(mut clip) = arboard::Clipboard::new() {
-        let _ = clip.set_text(text.to_string());
+    #[cfg(windows)]
+    {
+        let (process, _title, _pid) = foreground_snapshot();
+        if !process.as_deref().map(|p| p.contains("PathOfExile"))
+            .unwrap_or(false) {
+            log("chat command aborted: PoE2 not foreground");
+            return;
+        }
+    }
+    let wrote = arboard::Clipboard::new()
+        .and_then(|mut clip| clip.set_text(text.to_string())).is_ok();
+    if !wrote {
+        // Enter plus paste would send stale clipboard text.
+        log("chat command aborted: clipboard write failed");
+        return;
     }
     #[cfg(windows)]
     {
@@ -3493,8 +3545,19 @@ fn settings_text_edit(ui: &mut egui::Ui, value: &mut String, width: f32,
 }
 
 fn dropdown_list_rect(field: egui::Rect, options: usize) -> egui::Rect {
-    egui::Rect::from_min_size(field.left_bottom(),
-        egui::vec2(field.width(), options as f32 * 38.0))
+    dropdown_list_rect_in(field, options, f32::MAX)
+}
+fn dropdown_list_rect_in(field: egui::Rect, options: usize,
+                         screen_bottom: f32) -> egui::Rect {
+    let height = (options.min(8) as f32 * 38.0).max(38.0);
+    let below = field.bottom();
+    let top = if below + height <= screen_bottom {
+        below
+    } else {
+        (field.top() - height).max(0.0)
+    };
+    egui::Rect::from_min_size(egui::pos2(field.left(), top),
+        egui::vec2(field.width(), height))
 }
 
 /// Custom dropdown in the approved Settings style: full width,
@@ -3525,7 +3588,8 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
         // late and Leonardo still saw an inner box, double
         // border and shadow (2026-12-28 photo). One Area, one
         // surface, one border, exact field width, flush rows.
-        let list_rect = dropdown_list_rect(rect, options.len());
+        let list_rect = dropdown_list_rect_in(rect, options.len(),
+            ui.ctx().screen_rect().bottom());
         egui::Area::new(popup_id)
             .order(egui::Order::Foreground)
             .fixed_pos(list_rect.min)
@@ -3537,6 +3601,11 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        egui::ScrollArea::vertical()
+                            .id_salt(popup_id.with("scroll"))
+                            .max_height(list_rect.height())
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
                         for opt in options {
                             let (r, row) = ui.allocate_exact_size(
                                 egui::vec2(width, 38.0), egui::Sense::click());
@@ -3558,6 +3627,7 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
                                 r.center().y, galley, color);
                             if row.clicked() { picked = Some(opt.clone()); }
                         }
+                            });
                     });
             });
         let clicked_outside = ui.ctx().input(|i| {
@@ -3613,6 +3683,12 @@ impl App {
         self.edit_cache = None;
         self.listing_icons.clear(); self.listing_icons.shrink_to_fit();
         self.unique_icons.clear(); self.unique_icons.shrink_to_fit();
+        // Hashes must die with their textures. Keeping them
+        // made the next identical listing skip decode forever
+        // and quick view stayed blank (Woe Branch wand).
+        self.art_texture_hashes.retain(|k, _|
+            !k.starts_with("listing:") && !k.starts_with("unique:"));
+        self.art_texture_hashes.shrink_to_fit();
         self.item_tex = None; self.skill_icon = None;
         self.texture_failures.retain(|k| !k.starts_with("listing:") && !k.starts_with("item:"));
         self.texture_failures.shrink_to_fit();
@@ -6297,10 +6373,41 @@ impl App {
                 // quick panel, no legacy fallback exists.
                 log(&format!("quick panel open class={:?} listing={}",
                     item.item_class, listing.id));
+                let quick_url = if !listing.item.icon.is_empty() {
+                    listing.item.icon.clone()
+                } else { listing.icon.clone() };
+                let generation = state.generation;
                 self.compare = Some(Arc::new(CompareData {
-                    generation: state.generation,
+                    generation,
                     open_seq: self.compare_open_seq,
                     item: (**item).clone(), listing }));
+                // Clicked listing jumps the post-price queue.
+                // It still respects the global two-download
+                // gate and singleflight disk cache.
+                if !quick_url.is_empty()
+                    && !self.listing_icons.contains_key(&quick_url)
+                    && !lock_state(&self.state).listing_images
+                        .contains_key(&quick_url) {
+                    let st = self.state.clone();
+                    let job: IconJob = Box::new(move || {
+                        let key = vaal_core::waystones::listing_art_key(&quick_url);
+                        let url_fetch = quick_url.clone();
+                        if let Some(bytes) = fetch_icon_singleflight(&key, move ||
+                            trade::fetch_image_bytes(&url_fetch)) {
+                            if is_current(&st, generation) {
+                                insert_bounded(
+                                    &mut lock_state(&st).listing_images,
+                                    quick_url, bytes);
+                                wake_ui();
+                            }
+                        }
+                    });
+                    let gate_state = self.state.clone();
+                    std::thread::spawn(move || {
+                        run_icon_jobs_capped(vec![job], &move ||
+                            is_current(&gate_state, generation));
+                    });
+                }
             }
             COMPARE_OPEN.store(self.compare.is_some(),
                 std::sync::atomic::Ordering::SeqCst);
@@ -6512,7 +6619,16 @@ impl App {
         let mut x = outer.left() - d::COMPARE_WIDTH - d::COMPARE_GAP_FROM_OVERLAY;
         if x < 0.0 { x = outer.right() + d::COMPARE_GAP_FROM_OVERLAY; }
         let listing_tex = self.listing_icons.get(&compare.listing.item.icon).cloned()
-            .or_else(|| self.listing_icons.get(&compare.listing.icon).cloned());
+            .or_else(|| self.listing_icons.get(&compare.listing.icon).cloned())
+            .or_else(|| {
+                // Same exact identity as the checked item:
+                // main art is this listing base or unique art,
+                // never a similar-search substitute.
+                if trade::listing_identity_matches_item(
+                    &compare.item, &compare.listing.item) {
+                    self.item_tex.as_ref().map(|(_, tex)| tex.clone())
+                } else { None }
+            });
         let currency_tex = self.currency_tex(&compare.listing.currency).cloned();
         let socketable_texes: std::collections::HashMap<
             String, egui::TextureHandle> = self.socketable_icons.iter()
@@ -10264,8 +10380,9 @@ impl eframe::App for App {
             let downloaded: Vec<(String, Vec<u8>)> = {
                 let st = lock_state(&self.state);
                 st.socketable_images.iter()
-                    .filter(|(name, bytes)| self.art_texture_hashes
-                        .get(&format!("socketable:{name}")) != Some(&art_bytes_hash(bytes))
+                    .filter(|(name, bytes)| (!self.socketable_icons.contains_key(*name)
+                        || self.art_texture_hashes
+                        .get(&format!("socketable:{name}")) != Some(&art_bytes_hash(bytes)))
                         && !self.texture_failures.contains(
                             &format!("socketable:{name}:{}", art_bytes_hash(bytes))))
                     .map(|(name, b)| (name.clone(), b.clone())).collect()
@@ -10291,8 +10408,9 @@ impl eframe::App for App {
             let downloaded: Vec<(String, Vec<u8>)> = {
                 let st = lock_state(&self.state);
                 st.unique_images.iter()
-                    .filter(|(name, bytes)| self.art_texture_hashes
-                        .get(&format!("unique:{name}")) != Some(&art_bytes_hash(bytes))
+                    .filter(|(name, bytes)| (!self.unique_icons.contains_key(*name)
+                        || self.art_texture_hashes
+                        .get(&format!("unique:{name}")) != Some(&art_bytes_hash(bytes)))
                         && !self.texture_failures.contains(
                             &format!("unique:{name}:{}", art_bytes_hash(bytes))))
                     .map(|(name, b)| (name.clone(), b.clone())).collect()
@@ -10314,8 +10432,9 @@ impl eframe::App for App {
             let downloaded: Vec<(String, Vec<u8>)> = {
                 let st = lock_state(&self.state);
                 st.currency_images.iter()
-                    .filter(|(id, bytes)| self.art_texture_hashes
-                        .get(&format!("currency:{id}")) != Some(&art_bytes_hash(bytes))
+                    .filter(|(id, bytes)| (!self.currency_icons.contains_key(*id)
+                        || self.art_texture_hashes
+                        .get(&format!("currency:{id}")) != Some(&art_bytes_hash(bytes)))
                         && !self.texture_failures.contains(
                             &format!("currency:{id}:{}", art_bytes_hash(bytes))))
                     .map(|(id, b)| (id.clone(), b.clone())).collect()
@@ -10366,12 +10485,24 @@ impl eframe::App for App {
             let downloaded: Vec<(String, Vec<u8>)> = {
                 let st = lock_state(&self.state);
                 st.listing_images.iter()
-                    .filter(|(url, bytes)| self.art_texture_hashes
-                        .get(&format!("listing:{url}")) != Some(&art_bytes_hash(bytes))
+                    .filter(|(url, bytes)| (!self.listing_icons.contains_key(*url)
+                        || self.art_texture_hashes
+                        .get(&format!("listing:{url}")) != Some(&art_bytes_hash(bytes)))
                         && !self.texture_failures.contains(
                             &format!("listing:{url}:{}", art_bytes_hash(bytes))))
                     .map(|(url, b)| (url.clone(), b.clone())).collect()
             };
+            // The clicked eye wins decode order. HashMap order
+            // could leave its art for a later frame while four
+            // unseen listings decoded first.
+            let selected_url = self.compare.as_ref().map(|c|
+                if !c.listing.item.icon.is_empty() {
+                    c.listing.item.icon.clone()
+                } else { c.listing.icon.clone() });
+            let mut downloaded = downloaded;
+            downloaded.sort_by_key(|(url, _)| {
+                selected_url.as_deref() != Some(url.as_str())
+            });
             if downloaded.len() > 4 {
                 ctx.request_repaint();
             }
@@ -10386,6 +10517,14 @@ impl eframe::App for App {
                         format!("listing:{url}:{}", art_bytes_hash(&bytes))); }
                 }
             }
+        }
+        if self.art_texture_hashes.len() > 160 {
+            // Session-long tray app: hashes are only a decode
+            // shortcut, never identity. Clearing costs one
+            // redecode of resident maps and bounds growth.
+            self.art_texture_hashes.clear();
+            self.art_texture_hashes.shrink_to_fit();
+            ctx.request_repaint();
         }
         } // end overlay-only texture work
         // Hotkey and tray events arrive from the background pump
@@ -10560,6 +10699,18 @@ impl eframe::App for App {
             self.hide_overlay(ctx);
         }
         self.overlay.settings_open = self.show_settings;
+        if SETTINGS_ESCAPE_REQUEST.swap(false,
+            std::sync::atomic::Ordering::SeqCst) && self.show_settings {
+            // Layered Esc: popup, focused edit, then Settings.
+            if ctx.memory(|mem| mem.any_popup_open()) {
+                ctx.memory_mut(|mem| mem.close_popup());
+            } else if let Some(id) = ctx.memory(|mem| mem.focused()) {
+                ctx.memory_mut(|mem| mem.surrender_focus(id));
+            } else {
+                self.close_settings(ctx, "escape");
+            }
+            ctx.request_repaint();
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape))
             && escape_closes_compare_first(self.compare.is_some(), self.show_settings) {
             // Quick view up: this Esc closes only it, the
@@ -12001,16 +12152,18 @@ fn foreground_snapshot() -> (Option<String>, Option<String>, Option<u32>) {
         // on every matched hotkey and Esc.
         static CACHE: Mutex<Option<(usize, Option<String>,
             Option<String>, Option<u32>)>> = Mutex::new(None);
+        let mut raw_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut raw_pid);
+        let pid = if raw_pid == 0 { None } else { Some(raw_pid) };
         if let Ok(cache) = CACHE.lock() {
-            if let Some((cached_hwnd, process, title, pid)) = &*cache {
-                if *cached_hwnd == hwnd as usize {
+            if let Some((cached_hwnd, process, title, cached_pid)) = &*cache {
+                // HWND reuse after PoE closes must never inherit
+                // PoE identity. PID is revalidated every call.
+                if *cached_hwnd == hwnd as usize && *cached_pid == pid {
                     return (process.clone(), title.clone(), *pid);
                 }
             }
         }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        let pid = if pid == 0 { None } else { Some(pid) };
         let mut title_buf = [0u16; 512];
         let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), 512);
         let title = if title_len > 0 {
@@ -12330,6 +12483,22 @@ unsafe extern "system" fn keyboard_hook_proc(
             || pid == Some(std::process::id());
         // Swallow Esc only for a surface really on screen.
         if in_poe {
+            if SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+                if hook_mark_down(vk) { return 1; }
+                SETTINGS_ESCAPE_REQUEST.store(true,
+                    std::sync::atomic::Ordering::SeqCst);
+                INTERACTION_WAKE.store(true,
+                    std::sync::atomic::Ordering::SeqCst);
+                wake_ui();
+                return 1;
+            }
+            if OVERLAY_PINNED.load(std::sync::atomic::Ordering::SeqCst)
+                && !COMPARE_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+                // Pinned exits on X or click outside only.
+                // Esc stays with the game.
+                hook_mark_down(vk);
+                return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+            }
             // Held Esc repeats are one press, one stage:
             // quick view first, overlay on the next press.
             if hook_mark_down(vk) {
@@ -12535,6 +12704,11 @@ unsafe extern "system" fn keyboard_hook_proc(
             .load(std::sync::atomic::Ordering::SeqCst))
         .unwrap_or(0);
     if !hotkeys::repeat_may_fire(repeat, fired_mask, &action) {
+        // Held movement key plus modifier later never fired:
+        // repeats belong to the foreground app or game.
+        if repeat && fired_mask == 0 {
+            return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+        }
         return 1;
     }
     if let Some(slot) = fired_slot {
@@ -13996,6 +14170,15 @@ mod embedded_icon_tests {
         assert!(!src.contains(concat!("YOUR ", "ITEM")));
         assert!(!src.contains(concat!("Your item vs ", "listing")));
         assert!(src.contains("quick panel open class="));
+        // Woe Branch wand 2026-12-28: cleared textures kept
+        // decode hashes, so identical bytes never decoded
+        // again. Presence, not hash alone, gates decode.
+        assert!(src.contains("!self.listing_icons.contains_key(*url)"));
+        assert!(src.contains("!self.socketable_icons.contains_key(*name)"));
+        assert!(src.contains("!self.unique_icons.contains_key(*name)"));
+        assert!(src.contains("!self.currency_icons.contains_key(*id)"));
+        assert!(src.contains("listing_identity_matches_item"));
+        assert!(src.contains("Clicked listing jumps the post-price queue"));
     }
     #[test] fn quick_stat_lines_every_type() {
         // One panel, every type: waystone map stats in

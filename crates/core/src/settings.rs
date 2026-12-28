@@ -112,14 +112,34 @@ impl Settings {
         for league in &mut self.leagues_cache { cap(league, 128); }
         self.leagues_cache.shrink_to_fit();
         if !self.font_size.is_finite() { self.font_size = 13.0; }
+        self.font_size = self.font_size.clamp(9.0, 24.0);
         if !self.overlay_opacity.is_finite() { self.overlay_opacity = 0.97; }
+        self.overlay_opacity = self.overlay_opacity.clamp(0.35, 1.0);
+        if !self.divine_rate_exalted.is_finite()
+            || self.divine_rate_exalted < 0.0 {
+            self.divine_rate_exalted = 0.0;
+        }
+        if !self.chaos_per_divine.is_finite()
+            || self.chaos_per_divine < 0.0 {
+            self.chaos_per_divine = 0.0;
+        }
     }
     pub fn save(&self) -> std::io::Result<()> {
+        // UI and rate refresh can save concurrently. One lock
+        // plus a unique temp prevents torn settings or a
+        // rename stealing the other writer temp file.
+        static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Atomic: write temp, keep last good as .bak, rename over.
         // A kill mid-write can never reset the saved league.
         let p = Self::path();
         if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
-        let tmp = p.with_extension("json.tmp");
+        static TMP_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1,
+            std::sync::atomic::Ordering::SeqCst);
+        let tmp = p.with_extension(format!(
+            "json.tmp-{}-{seq}", std::process::id()));
         // Avoid cloning every string on each save when the
         // in-memory value is already bounded, the normal path.
         // Only a user-edited or oversized value pays the clone.
@@ -133,19 +153,36 @@ impl Settings {
             || self.chat_commands.iter().any(|(k, v)| k.len() > 64 || v.len() > 512)
             || self.leagues_cache.len() > 64
             || self.leagues_cache.iter().any(|v| v.len() > 128)
-            || !self.font_size.is_finite() || !self.overlay_opacity.is_finite();
+            || !self.font_size.is_finite() || !(9.0..=24.0).contains(&self.font_size)
+            || !self.overlay_opacity.is_finite()
+            || !(0.35..=1.0).contains(&self.overlay_opacity)
+            || !self.divine_rate_exalted.is_finite()
+            || self.divine_rate_exalted < 0.0
+            || !self.chaos_per_divine.is_finite()
+            || self.chaos_per_divine < 0.0;
         let bounded;
         let value = if needs_bounding {
             bounded = { let mut b = self.clone(); b.sanitize(); b };
             &bounded
         } else { self };
-        std::fs::write(&tmp, serde_json::to_string_pretty(value).unwrap())?;
-        if p.exists() { let _ = std::fs::copy(&p, p.with_extension("json.bak")); }
-        std::fs::rename(&tmp, &p)
+        let result = (|| {
+            std::fs::write(&tmp,
+                serde_json::to_string_pretty(value)
+                    .map_err(std::io::Error::other)?)?;
+            if p.exists() {
+                let _ = std::fs::copy(&p, p.with_extension("json.bak"));
+            }
+            std::fs::rename(&tmp, &p)
+        })();
+        if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+        result
     }
     /// Divine rate cache: refresh about every 31 minutes.
     pub fn rate_stale(&self, now_unix: i64) -> bool {
-        self.divine_rate_exalted <= 0.0 || now_unix - self.divine_rate_updated_unix > 31 * 60
+        !self.divine_rate_exalted.is_finite()
+            || self.divine_rate_exalted <= 0.0
+            || now_unix.saturating_sub(self.divine_rate_updated_unix) > 31 * 60
+            || self.divine_rate_updated_unix > now_unix.saturating_add(300)
     }
 }
 

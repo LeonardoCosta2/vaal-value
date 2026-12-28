@@ -229,6 +229,11 @@ fn trade_send_json_retry(label: &str,
           if let Some(wait) = retry_delay_secs(status, effective_retry, attempt) {
             crate::log::log(&format!("trade real GGG 429, one retry in {wait}s"));
             std::thread::sleep(std::time::Duration::from_secs(wait));
+            let restricted = crate::ratelimit::real_429_remaining_secs();
+            if restricted > 0 {
+                return Err(TradeError::RateLimited {
+                    retry_after_secs: restricted });
+            }
             continue;
           }
         }
@@ -442,6 +447,14 @@ pub fn currency_id_for_name(name: &str) -> Option<String> {
         "chaos-orb" => "chaos".into(),
         "mirror-of-kalandra" => "mirror".into(),
         "vaal-orb" => "vaal".into(),
+        "regal-orb" => "regal".into(),
+        "orb-of-augmentation" => "aug".into(),
+        "orb-of-alchemy" => "alch".into(),
+        "orb-of-annulment" => "annul".into(),
+        "orb-of-transmutation" => "transmute".into(),
+        "jewellers-orb" => "jewellers".into(),
+        "orb-of-fusing" => "fusing".into(),
+        "orb-of-chance" => "chance".into(),
         "" => return None,
         _ => slug,
     })
@@ -460,7 +473,9 @@ pub fn uncut_gem_id(item: &Item) -> Option<String> {
     let label = format!("{} {}", item.name, item.base).to_lowercase();
     let kind = ["spirit", "skill", "support"].iter()
         .find(|k| label.contains(&format!("uncut {k} gem")))?;
-    let level = item.properties.iter()
+    let level = item.gem_level.filter(|v| *v > 0)
+        .map(|v| v as u32)
+        .or_else(|| item.properties.iter()
         .find(|p| p.name.eq_ignore_ascii_case("Gem Level"))
         .map(|p| p.value as u32)
         .or_else(|| item.raw_text.lines().find_map(|l| {
@@ -473,7 +488,7 @@ pub fn uncut_gem_id(item: &Item) -> Option<String> {
                 .skip_while(|c| !c.is_ascii_digit())
                 .take_while(|c| c.is_ascii_digit())
                 .collect::<String>().parse::<u32>().ok()
-        })?;
+        }))?;
     if !(1..=20).contains(&level) { return None; }
     Some(format!("uncut-{kind}-gem-{level}"))
 }
@@ -497,7 +512,8 @@ pub fn is_currency_item(item: &Item) -> bool {
     // Uncut spirit/skill/support gems price by level through
     // exchange + poe.ninja UncutGems, never a level-mixed
     // category search.
-    if uncut_gem_id(item).is_some() { return true; }
+    if uncut_gem_id(item).is_some()
+        || item.item_class.eq_ignore_ascii_case("Uncut Gems") { return true; }
     // Wombgift clipboard rarity is Currency, but EE2 prices it
     // as an item: exact name + ilvl instant listings, never bulk
     // exchange (Leonardo Lavish ilvl80: 8845+, 2 Chaos listings).
@@ -2650,6 +2666,10 @@ pub fn is_generic_body(item: &Item, body: &Value) -> bool {
         || item.waystone_stats.iter().any(|st| st.enabled)
         || (item.grants_skill_enabled && item.grants_skill.is_some()))
         && body["query"]["stats"][0]["filters"].as_array().map(|a| a.is_empty()).unwrap_or(true)
+        && body["query"]["filters"]["map_filters"]["filters"].as_object()
+            .map(|o| o.keys().all(|k| k == "map_tier")).unwrap_or(true)
+        && body["query"]["filters"]["equipment_filters"]["filters"].as_object()
+            .map(|o| o.is_empty()).unwrap_or(true)
         && item.rarity != "Unique"
 }
 
@@ -2996,15 +3016,24 @@ pub fn search_with_progress(league: &str, item: &Item,
                         "fetch thread".into())))).collect()
             });
         let mut page_rows = 0usize;
+        let mut first_error: Option<TradeError> = None;
         for resp in responses {
             if first_pair {
-                let TradeResponse { status, body: fv, retry_after_secs } = resp?;
-                fstatus = status;
-                if !(200..300).contains(&status) {
-                    return Err(http_error_status(status, &fv, "fetch", retry_after_secs));
+                match resp {
+                    Ok(TradeResponse { status, body: fv, retry_after_secs }) => {
+                        fstatus = status;
+                        if (200..300).contains(&status) {
+                            page_rows += fetch_page_rows(&fv);
+                            bodies.push(fv);
+                        } else if first_error.is_none() {
+                            first_error = Some(http_error_status(
+                                status, &fv, "fetch", retry_after_secs));
+                        }
+                    }
+                    Err(e) => if first_error.is_none() {
+                        first_error = Some(e);
+                    },
                 }
-                page_rows += fetch_page_rows(&fv);
-                bodies.push(fv);
             } else {
                 // A failed extra page just ends it.
                 let Ok(TradeResponse { status, body: fv, .. }) = resp
@@ -3014,6 +3043,9 @@ pub fn search_with_progress(league: &str, item: &Item,
                 page_rows += fetch_page_rows(&fv);
                 bodies.push(fv);
             }
+        }
+        if first_pair && bodies.is_empty() {
+            if let Some(e) = first_error { return Err(e); }
         }
         let was_first_pair = first_pair;
         fetched = end;
@@ -3574,7 +3606,16 @@ pub fn fetch_item_icon_fallback(item: &Item) -> Option<Vec<u8>> {
 pub fn listing_icon_matches_item(
     item: &Item, listing: &crate::pricing::ListingItem,
 ) -> bool {
-    if listing.icon.is_empty() { return false }
+    !listing.icon.is_empty()
+        && listing_identity_matches_item(item, listing)
+}
+
+/// Identity without requiring an icon URL. Quick view uses
+/// this before reusing checked-item art for a listing whose
+/// trade icon field is empty.
+pub fn listing_identity_matches_item(
+    item: &Item, listing: &crate::pricing::ListingItem,
+) -> bool {
     let listing_base = crate::waystones::canonical_art_base(&listing.base);
     let item_base = crate::waystones::canonical_art_base(&item.base);
     if item.is_gem() {
@@ -5343,6 +5384,23 @@ mod fetch_fixture_tests {
         assert!(is_art_image_bytes(&webp));
         assert!(!is_art_image_bytes(b"<html>not art</html>"));
     }
+    #[test] fn quick_identity_wand_empty_listing_icon() {
+        let item = parse_item(
+            "Item Class: Wands\nRarity: Rare\nWoe Branch\nWithered Wand\n--------\nItem Level: 80");
+        let listing = parse_listing_item(&json!({
+            "name": "Woe Branch", "typeLine": "Withered Wand",
+            "baseType": "Withered Wand", "rarity": "rare",
+            "icon": "",
+        }));
+        assert!(listing_identity_matches_item(&item, &listing));
+        assert!(!listing_icon_matches_item(&item, &listing));
+        let other = parse_listing_item(&json!({
+            "name": "Other", "typeLine": "Voltaic Wand",
+            "baseType": "Voltaic Wand", "rarity": "rare",
+            "icon": "",
+        }));
+        assert!(!listing_identity_matches_item(&item, &other));
+    }
     #[test] fn tablet_art_every_type_magic_rare_unique() {
         // Leonardo 2026-12-28: Abyss Tablet magic had no art.
         // Fallback rejected PrecursorTabletAbyss and listing
@@ -5417,6 +5475,9 @@ mod fetch_fixture_tests {
         assert!(is_currency_item(&it));
         assert_eq!(currency_id_for_name("Greater Regal Orb").as_deref(), Some("greater-regal-orb"));
         assert_eq!(currency_id_for_name("Divine Orb").as_deref(), Some("divine"));
+        assert_eq!(currency_id_for_name("Regal Orb").as_deref(), Some("regal"));
+        assert_eq!(currency_id_for_name("Orb of Augmentation").as_deref(), Some("aug"));
+        assert_eq!(currency_id_for_name("Orb of Alchemy").as_deref(), Some("alch"));
         // Sanguine Iron stuck checking v0.1.37: Forgemark stackable.
         let sang=parse_item("Item Class: Stackable Currency\nRarity: Currency\nSanguine Iron\n--------\nStack Size: 1/20\n--------\nApplies a Greater Forgemark in place of a modifier of your choice on a Weapon or Quiver");
         assert!(is_currency_item(&sang));
@@ -6059,18 +6120,31 @@ fn refresh_ninja_rates_locked(league: &str)
     -> (std::sync::Arc<CurrencyRates>,
         std::sync::Arc<Vec<crate::expedition::NamedRate>>) {
     let values = fetch_ninja_overviews(league);
-    let mut merged = CurrencyRates::new();
-    let mut named: Vec<crate::expedition::NamedRate> = Vec::new();
-    let mut named_ids = std::collections::HashSet::new();
+    // Partial refresh merges over previous cache. One failed
+    // type must not erase its rates for 31 minutes.
+    let mut merged = cached_rates_map(league)
+        .map(|(_, rates)| (*rates).clone())
+        .unwrap_or_default();
+    let mut named: Vec<crate::expedition::NamedRate> =
+        cached_named_rates(league, u64::MAX)
+            .map(|rates| (*rates).clone()).unwrap_or_default();
+    let mut named_ids: std::collections::HashSet<String> =
+        named.iter().map(|r| r.id.clone()).collect();
+    let mut fresh_named_ids = std::collections::HashSet::new();
     for v in &values {
         let map = parse_currency_rates_map(v);
         for rate in parse_named_currency_rates_with_map(v, &map) {
-            if named_ids.insert(rate.id.clone()) {
-                named.push(rate);
+            if fresh_named_ids.insert(rate.id.clone()) {
+                if let Some(old) = named.iter_mut()
+                    .find(|r| r.id == rate.id) {
+                    *old = rate;
+                } else if named_ids.insert(rate.id.clone()) {
+                    named.push(rate);
+                }
             }
         }
         for (k, val) in map {
-            merged.entry(k).or_insert(val);
+            merged.insert(k, val);
         }
     }
     named.truncate(1024);

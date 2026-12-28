@@ -518,7 +518,7 @@ pub struct Estimate {
 
 fn median(mut v: Vec<f64>) -> f64 {
     if v.is_empty() { return 0.0; }
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v.sort_by(|a, b| a.total_cmp(b));
     let n = v.len();
     if n % 2 == 1 { v[n/2] } else { (v[n/2-1] + v[n/2]) / 2.0 }
 }
@@ -576,7 +576,7 @@ pub fn comparable_listings(item: &Item, listings: &[Listing]) -> Vec<Listing> {
 pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate> {
     let comparable = comparable_listings(item, listings);
     let usable = comparable.iter()
-        .filter(|l| l.price_divine > 0.0).count();
+        .filter(|l| l.price_divine.is_finite() && l.price_divine > 0.0).count();
     if comparable.len() > 3 && usable * 2 < comparable.len() {
         crate::log::log("estimate withheld: mostly unpriced listings");
         return None;
@@ -644,7 +644,7 @@ fn age_weight(age_minutes: f64) -> f64 {
 /// exact half so equal-weight samples keep the classic median.
 fn weighted_median(mut rows: Vec<(f64, f64)>) -> f64 {
     if rows.is_empty() { return 0.0; }
-    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     let total: f64 = rows.iter().map(|r| r.1).sum();
     let half = total / 2.0;
     let mut cum = 0.0;
@@ -679,7 +679,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     // same seller at 10, 11 and 12 Divine is one market voice.
     let mut pool: Vec<&Listing> = Vec::new();
     for l in listings {
-        if l.price_divine <= 0.0 { ignored += 1; continue; }
+        if l.gone || !l.price_divine.is_finite() || l.price_divine <= 0.0 { ignored += 1; continue; }
         if let Some(e) = pool.iter_mut().find(|e| e.seller == l.seller && !l.seller.is_empty()) {
             ignored += 1;
             if l.price_divine < e.price_divine { *e = l; }
@@ -702,7 +702,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         .filter(|l| l.instant_buyout && !l.gone
             && l.age_minutes >= 1440.0
             && l.price_divine <= pool_cheapest * 1.000_001)
-        .min_by(|a, b| a.price_divine.partial_cmp(&b.price_divine).unwrap());
+        .min_by(|a, b| a.price_divine.total_cmp(&b.price_divine));
     // Stale listings are unsold for a reason. With two or more
     // fresh (<=3d) listings they leave the sample; alone they
     // still price the item rather than inventing nothing.
@@ -730,7 +730,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         let mut fresh_sorted: Vec<&&Listing> = valid.iter()
             .filter(|l| l.age_minutes <= 4320.0).copied().collect();
         if fresh_sorted.is_empty() { fresh_sorted = valid.clone(); }
-        fresh_sorted.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine).unwrap());
+        fresh_sorted.sort_by(|a, b| a.price_divine.total_cmp(&b.price_divine));
         if fresh_sorted.len() < 3 { break; }
         let (cheapest, next) = (fresh_sorted[0], fresh_sorted[1]);
         if cheapest.instant_buyout && cheapest.age_minutes >= 1440.0 {
@@ -762,7 +762,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     let mut fresh_valid: Vec<&&Listing> = valid.iter()
         .filter(|l| l.age_minutes <= 4320.0).copied().collect();
     if fresh_valid.is_empty() { fresh_valid = valid.clone(); }
-    fresh_valid.sort_by(|a, b| a.price_divine.partial_cmp(&b.price_divine).unwrap());
+    fresh_valid.sort_by(|a, b| a.price_divine.total_cmp(&b.price_divine));
     let anchor_listing = fresh_valid[0];
     let anchor = anchor_listing.price_divine;
     let cheapest = anchor;
@@ -854,8 +854,11 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     }
     let round_rel = |v: f64| if v >= 10.0 { v.round() }
         else if v >= 1.0 { (v * 10.0).round() / 10.0 }
-        else { (v * 1000.0).round() / 1000.0 };
-    let step_rel = |v: f64| if v >= 10.0 { 1.0 } else if v >= 1.0 { 0.1 } else { 0.001 };
+        else if v >= 0.01 { (v * 1000.0).round() / 1000.0 }
+        else { (v * 100000.0).round() / 100000.0 };
+    let step_rel = |v: f64| if v >= 10.0 { 1.0 }
+        else if v >= 1.0 { 0.1 }
+        else if v >= 0.01 { 0.001 } else { 0.00001 };
     // Rounding must never break quick < suggested < fair < patient
     // or lift Quick to/above the cheapest anchor.
     let fair_r = round_rel(fair);
@@ -913,12 +916,17 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
     };
     let factor = if units_per_divine > 0.0 { units_per_divine } else { 1.0 };
     let amt = |v: f64| { let a = v * factor;
-        if a >= 10.0 { a.round() } else { (a * 10.0).round() / 10.0 } };
+        if a >= 10.0 { a.round() }
+        else if a >= 1.0 { (a * 10.0).round() / 10.0 }
+        else if a >= 0.01 { (a * 1000.0).round() / 1000.0 }
+        else { (a * 100000.0).round() / 100000.0 } };
     // Same invariant in DISPLAY currency after conversion rounding:
     // 28.5 Divine-equivalent must not round to a Quick at/above a
     // 30 listing, and amounts stay strictly ordered.
     let fair_amount = amt(fair_r);
-    let step_amt = if fair_amount >= 10.0 { 1.0 } else { 0.1 };
+    let step_amt = if fair_amount >= 10.0 { 1.0 }
+        else if fair_amount >= 1.0 { 0.1 }
+        else if fair_amount >= 0.01 { 0.001 } else { 0.00001 };
     let patient_amount = amt(patient).max(fair_amount + step_amt);
     let anchor_amount = anchor * factor;
     let suggested_amount = amt(suggested)
@@ -929,7 +937,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         .min(((anchor_amount - step_amt) / step_amt).floor() * step_amt);
     crate::log::log(&format!(
         "estimate summary listings={} valid_prices={} fresh_anchor={anchor:.4} cluster={cluster} capped_by_unsold={capped_by_unsold} fair={fair:.4} currency={currency} units_per_divine={factor:.4} outputs quick={quick:.4} suggested={suggested:.4} fair={fair_r:.4} patient={patient:.4} amounts quick={quick_amount} suggested={suggested_amount} fair={fair_amount} patient={patient_amount} note={note:?}",
-        listings.iter().filter(|l| l.price_divine > 0.0).count(), prices.len()));
+        listings.iter().filter(|l| l.price_divine.is_finite() && l.price_divine > 0.0).count(), prices.len()));
     let _ = cheapest;
     let ceiling_in_valid = unsold_ceiling.map(|c| valid.iter()
         .any(|l| l.seller == c.seller
@@ -946,7 +954,7 @@ pub fn estimate(listings: &[Listing]) -> Option<Estimate> {
         expected: if chance >= 88 { "likely within 2h".into() } else { "likely within a day".into() },
         valid: valid_count, ignored: ignored_count,
         confidence: {
-            let mut ps = prices.clone(); ps.sort_by(|a,b| a.partial_cmp(b).unwrap());
+            let mut ps = prices.clone(); ps.sort_by(|a,b| a.total_cmp(b));
             let spread = if ps.len() >= 2 && ps[0] > 0.0 { ps[ps.len()-1] / ps[0] } else { 1.0 };
             if valid_count >= 8 && spread <= 2.0 { "high".into() }
             else if valid_count >= 4 && spread <= 4.0 { "medium".into() }
@@ -964,6 +972,25 @@ mod tests {
     pub(super) fn l(price: f64, age: f64, seller: &str) -> Listing {
         Listing { price_divine: price, amount: price, currency: "divine".into(), age_minutes: age, bulk_have: 0.0, bulk_want: 0.0,
             instant_buyout: true, in_demand: false, gone: false, seller: seller.into(), stock: 0.0, count: 1, id: seller.into(), icon: String::new(), item: ListingItem::default(), hideout_token: String::new() }
+    }
+    #[test] fn estimate_ignores_nonfinite_prices() {
+        let rows = vec![l(f64::INFINITY, 10.0, "inf"),
+            l(f64::NAN, 10.0, "nan"), l(5.0, 10.0, "a"),
+            l(6.0, 10.0, "b")];
+        let e = estimate(&rows).unwrap();
+        assert!(e.suggested.is_finite() && e.suggested <= 5.0);
+        assert_eq!(e.ignored, 2);
+    }
+    #[test] fn estimate_gone_and_tiny_never_negative() {
+        let mut gone = l(1.0, 10.0, "gone"); gone.gone = true;
+        let rows = vec![gone, l(5.0, 10.0, "a"), l(6.0, 10.0, "b")];
+        assert!(estimate(&rows).unwrap().suggested > 1.0);
+        let tiny: Vec<Listing> = [0.00014, 0.00016, 0.00018]
+            .iter().enumerate()
+            .map(|(i, p)| l(*p, 10.0, &format!("t{i}"))).collect();
+        let e = estimate(&tiny).unwrap();
+        assert!(e.quick > 0.0 && e.suggested > 0.0
+            && e.quick_amount > 0.0 && e.suggested_amount > 0.0, "{e:?}");
     }
     #[test] fn group_listings_same_seller_and_fetch_more() {
         let rows = vec![l(5.0, 10.0, "a"), l(5.0, 20.0, "a"),
