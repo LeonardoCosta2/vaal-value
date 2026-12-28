@@ -3089,6 +3089,11 @@ fn settings_text_edit(ui: &mut egui::Ui, value: &mut String, width: f32,
     ui.add_sized([width, SETTINGS_CONTROL_H], edit)
 }
 
+fn dropdown_list_rect(field: egui::Rect, options: usize) -> egui::Rect {
+    egui::Rect::from_min_size(field.left_bottom(),
+        egui::vec2(field.width(), options as f32 * 38.0))
+}
+
 /// Custom dropdown in the approved Settings style: full width,
 /// 56 high, dark input, Lucide ChevronDown in gold, surface
 /// popup with gold check on the chosen row.
@@ -3111,38 +3116,57 @@ fn custom_dropdown(ui: &mut egui::Ui, id: &str, selected: &str,
         egui::pos2(rect.max.x - 22.0, rect.center().y), 19.0, SETTINGS_GOLD);
     let mut picked = None;
     if open {
-        egui::popup::popup_below_widget(ui, popup_id, &resp,
-            egui::popup::PopupCloseBehavior::CloseOnClick, |ui| {
-                // Old approved list: one surface, no inner
-                // frame border, rows flush with the field
-                // width. The egui popup default frame plus
-                // our stroke drew a double border and inset
-                // the list (Leonardo photo 2026-12-27).
+        // Own list, never egui popup_below_widget: that helper
+        // wraps content in its popup frame before this closure
+        // runs, so clearing shadow and stroke inside was too
+        // late and Leonardo still saw an inner box, double
+        // border and shadow (2026-12-28 photo). One Area, one
+        // surface, one border, exact field width, flush rows.
+        let list_rect = dropdown_list_rect(rect, options.len());
+        egui::Area::new(popup_id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(list_rect.min)
+            .show(ui.ctx(), |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                ui.visuals_mut().popup_shadow = egui::epaint::Shadow::NONE;
-                ui.visuals_mut().window_stroke =
-                    egui::Stroke::new(0.0_f32, egui::Color32::TRANSPARENT);
-                ui.style_mut().spacing.menu_margin = egui::Margin::ZERO;
                 egui::Frame::none().fill(SETTINGS_SURFACE)
+                    .stroke(egui::Stroke::new(1.0_f32, SETTINGS_BORDER))
                     .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    for opt in options {
-                        let (r, row) = ui.allocate_exact_size(
-                            egui::vec2(width, 38.0), egui::Sense::click()); let row = pointer(row);
-                        if row.hovered() { ui.painter().rect_filled(r, 0.0, SETTINGS_INPUT); }
-                        if opt == selected {
-                            lucide_icon_at(ui, "check",
-                                egui::pos2(r.min.x + 18.0, r.center().y), 15.0, SETTINGS_GOLD);
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        for opt in options {
+                            let (r, row) = ui.allocate_exact_size(
+                                egui::vec2(width, 38.0), egui::Sense::click());
+                            let row = pointer(row);
+                            if row.hovered() {
+                                ui.painter().rect_filled(r, 0.0, SETTINGS_INPUT);
+                            }
+                            if opt == selected {
+                                lucide_icon_at(ui, "check",
+                                    egui::pos2(r.min.x + 18.0, r.center().y),
+                                    15.0, SETTINGS_GOLD);
+                            }
+                            let color = if opt == selected {
+                                SETTINGS_TEXT
+                            } else { SETTINGS_MUTED };
+                            let galley = ui.painter().layout_no_wrap(
+                                opt.clone(), inter(15.0), color);
+                            paint_galley_centered_y(ui, r.min.x + 38.0,
+                                r.center().y, galley, color);
+                            if row.clicked() { picked = Some(opt.clone()); }
                         }
-                        let color = if opt == selected { SETTINGS_TEXT } else { SETTINGS_MUTED };
-                        let galley = ui.painter().layout_no_wrap(opt.clone(), inter(15.0), color);
-                        paint_galley_centered_y(ui, r.min.x + 38.0, r.center().y, galley, color);
-                        if row.clicked() { picked = Some(opt.clone()); }
-                    }
-                });
+                    });
             });
-        if picked.is_some() { ui.ctx().request_repaint(); }
+        let clicked_outside = ui.ctx().input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer.interact_pos().map(|pos|
+                    !rect.contains(pos) && !list_rect.contains(pos))
+                    .unwrap_or(false)
+        });
+        if picked.is_some() || clicked_outside {
+            ui.memory_mut(|mem| mem.close_popup());
+            ui.ctx().request_repaint();
+        }
     }
     picked
 }
@@ -10457,7 +10481,10 @@ fn move_settings_to_adjacent_monitor(direction: i32) {
         1
     }
     let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as *mut c_void;
-    if hwnd.is_null() { return; }
+    if hwnd.is_null() {
+        log("settings monitor move skipped: no hwnd");
+        return;
+    }
     unsafe {
         let mut monitors: Vec<*mut c_void> = Vec::new();
         EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(),
@@ -10472,9 +10499,15 @@ fn move_settings_to_adjacent_monitor(direction: i32) {
             } else { None }
         }).collect();
         works.sort_by_key(|work| work.left);
-        if works.len() < 2 { return; }
+        if works.len() < 2 {
+            log(&format!("settings monitor move skipped: {} monitors", works.len()));
+            return;
+        }
         let mut rect = WinRect::default();
-        if GetWindowRect(hwnd, &mut rect) == 0 { return; }
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            log("settings monitor move skipped: GetWindowRect failed");
+            return;
+        }
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
         let center_x = (rect.left + rect.right) / 2;
         let current = works.iter().position(|work|
@@ -10482,6 +10515,9 @@ fn move_settings_to_adjacent_monitor(direction: i32) {
             .unwrap_or(0);
         let target_index = current as i32 + direction;
         if target_index < 0 || target_index as usize >= works.len() {
+            log(&format!(
+                "settings monitor move skipped: current={current} direction={direction} monitors={}",
+                works.len()));
             return;
         }
         let from = works[current];
@@ -11788,24 +11824,45 @@ unsafe extern "system" fn keyboard_hook_proc(
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     // Win+Shift+Left/Right moves Settings between monitors.
-    // Only with Settings open and our window foreground;
-    // everywhere else the native shortcut is untouched.
+    // Win and Shift are tracked physically in MODIFIER_MASK:
+    // GetAsyncKeyState alone inside the hook missed the combo
+    // on Leonardo's PC (2026-12-28), and Settings can be open
+    // over PoE2 while the game still holds foreground because
+    // the window is no-activate. Only Settings open over our
+    // window or PoE2 is ours; any other foreground app keeps
+    // the native Windows shortcut untouched.
     if matches!(vk, 0x25 | 0x27)
-        && SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst)
-        && (GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0)
-        && GetAsyncKeyState(0x10) < 0 {
-        #[link(name = "user32")]
-        extern "system" { fn GetForegroundWindow() -> *mut c_void; }
-        let ours = OVERLAY_HWND.load(
-            std::sync::atomic::Ordering::SeqCst) as *mut c_void;
-        if !ours.is_null() && GetForegroundWindow() == ours {
-            if hook_mark_down(vk) { return 1; }
-            let direction = if vk == 0x25 { -1 } else { 1 };
-            let _ = std::thread::Builder::new().spawn(move || {
-                move_settings_to_adjacent_monitor(direction);
-                wake_ui();
-            });
-            return 1;
+        && SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+        let mask = MODIFIER_MASK.load(std::sync::atomic::Ordering::SeqCst);
+        let tracked = hotkeys::win_shift_arrow_direction(mask, vk);
+        let async_combo = (GetAsyncKeyState(0x5B) < 0
+            || GetAsyncKeyState(0x5C) < 0)
+            && (GetAsyncKeyState(0x10) < 0
+                || GetAsyncKeyState(0xA0) < 0
+                || GetAsyncKeyState(0xA1) < 0);
+        let direction = tracked.or_else(|| async_combo.then_some(
+            if vk == 0x25 { -1 } else { 1 }));
+        if let Some(direction) = direction {
+            #[link(name = "user32")]
+            extern "system" { fn GetForegroundWindow() -> *mut c_void; }
+            let ours = OVERLAY_HWND.load(
+                std::sync::atomic::Ordering::SeqCst) as *mut c_void;
+            let foreground = GetForegroundWindow();
+            let (process, _title, pid) = foreground_snapshot();
+            let over_game = process.as_deref()
+                .map(|p| p.contains("PathOfExile")).unwrap_or(false)
+                || pid == Some(std::process::id());
+            log(&format!(
+                "win-shift-arrow vk={vk:#x} direction={direction} mask={mask:#x} tracked={} async={async_combo} foreground_ours={} over_game={over_game}",
+                tracked.is_some(), foreground == ours));
+            if !ours.is_null() && (foreground == ours || over_game) {
+                if hook_mark_down(vk) { return 1; }
+                let _ = std::thread::Builder::new().spawn(move || {
+                    move_settings_to_adjacent_monitor(direction);
+                    wake_ui();
+                });
+                return 1;
+            }
         }
     }
     let Some(key) = vk_key_name(vk) else {
@@ -13229,6 +13286,20 @@ mod embedded_icon_tests {
         assert!(settings.contains("if !wide { settings_rule(ui); }"));
         assert!(settings.contains("let left_w = 520.0"));
         assert!(settings.contains("hotkey_self_test(ui, true)"));
+        // Dropdown list is our own flush Area, exact field
+        // width, never the egui popup frame that drew the
+        // inner box and double border in Leonardo's photo.
+        let field = egui::Rect::from_min_size(
+            egui::pos2(400.0, 240.0), egui::vec2(430.0, 56.0));
+        let list = super::dropdown_list_rect(field, 4);
+        assert_eq!(list.min, field.left_bottom());
+        assert_eq!(list.width(), field.width());
+        assert_eq!(list.height(), 152.0);
+        let dropdown = src.split("fn custom_dropdown").nth(1).unwrap()
+            .split("fn app_surface_visible").next().unwrap();
+        assert!(!dropdown.contains("popup_below_widget(ui"));
+        assert!(dropdown.contains("egui::Area::new(popup_id)"));
+        assert!(dropdown.contains("Order::Foreground"));
     }
 
     #[test] fn escape_never_swallowed_by_offscreen_clear_window() {

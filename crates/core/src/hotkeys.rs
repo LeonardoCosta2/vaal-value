@@ -116,6 +116,8 @@ pub fn modifier_bits(vk: u32) -> u32 {
         0x10 => 1 << 6, // VK_SHIFT, side unknown
         0x11 => 1 << 7, // VK_CONTROL, side unknown
         0x12 => 1 << 8, // VK_MENU, side unknown
+        0x5B => 1 << 9, // VK_LWIN
+        0x5C => 1 << 10, // VK_RWIN
         _ => 0,
     }
 }
@@ -168,6 +170,21 @@ pub fn update_modifier_mask(mask: u32, vk: u32, down: bool) -> u32 {
 }
 
 /// (ctrl, alt, shift) from a physical modifier mask.
+pub fn win_key_held(mask: u32) -> bool {
+    mask & ((1 << 9) | (1 << 10)) != 0
+}
+
+/// Win+Shift+arrow sequence from physical hook events. The
+/// Win key must be tracked like every other modifier: reading
+/// only GetAsyncKeyState inside the low level hook missed the
+/// combo on Leonardo's PC, so Settings never moved monitors.
+pub fn win_shift_arrow_direction(mask: u32, vk: u32) -> Option<i32> {
+    if !win_key_held(mask) || !modifier_mask_state(mask).2 {
+        return None;
+    }
+    match vk { 0x25 => Some(-1), 0x27 => Some(1), _ => None }
+}
+
 pub fn modifier_mask_state(mask: u32) -> (bool, bool, bool) {
     (mask & (0b001100 | (1 << 7)) != 0,
      mask & (0b110000 | (1 << 8)) != 0,
@@ -465,6 +482,26 @@ mod tests {
         assert_eq!(normalize_modifier_vk(0x12, 0x38, 0x01), 0xA5);
         assert_eq!(normalize_modifier_vk(0x10, 0x36, 0), 0xA1);
         assert_eq!(normalize_modifier_vk(0xA2, 0x1D, 0), 0xA2);
+    }
+
+    #[test] fn win_shift_arrow_sequence_tracked_physically() {
+        for win in [0x5B, 0x5C] {
+            for shift in [0xA0, 0xA1, 0x10] {
+                let mut mask = update_modifier_mask(0, win, true);
+                assert_eq!(win_shift_arrow_direction(mask, 0x27), None);
+                mask = update_modifier_mask(mask, shift, true);
+                assert_eq!(win_shift_arrow_direction(mask, 0x25), Some(-1));
+                assert_eq!(win_shift_arrow_direction(mask, 0x27), Some(1));
+                mask = update_modifier_mask(mask, shift, false);
+                assert_eq!(win_shift_arrow_direction(mask, 0x27), None);
+                mask = update_modifier_mask(mask, win, false);
+                assert_eq!(mask, 0);
+            }
+        }
+        // Shift first, then Win, same result.
+        let mut mask = update_modifier_mask(0, 0xA0, true);
+        mask = update_modifier_mask(mask, 0x5B, true);
+        assert_eq!(win_shift_arrow_direction(mask, 0x27), Some(1));
     }
 
     #[test] fn repeat_fires_only_on_new_combo_during_same_hold() {
