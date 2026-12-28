@@ -2616,9 +2616,11 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             drop(s);
             wake_ui();
         };
-        match trade::search_with_progress(&settings.league, &item,
+        let cancel_state = state.clone();
+        let cancel = move || !is_current(&cancel_state, generation);
+        match trade::search_with_progress_cancel(&settings.league, &item,
             settings.divine_rate_exalted, settings.chaos_per_divine,
-            &mut on_progress) {
+            &mut on_progress, &cancel) {
             Ok(result) if is_current(&state, generation) => {
                 // Generic no-stat listings never price the item.
                 let est = if result.generic || result.listings.is_empty()

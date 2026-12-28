@@ -373,6 +373,9 @@ pub enum TradeError {
     RateLimited { retry_after_secs: u64 },
     Http { status: u16, detail: String },
     Network(String),
+    /// Generation replaced by a newer Ctrl+D: stop spending
+    /// GGG requests on a result nobody will see.
+    Cancelled,
 }
 impl std::fmt::Display for TradeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -381,6 +384,7 @@ impl std::fmt::Display for TradeError {
                 write!(f, "rate limited, retry in {retry_after_secs}s"),
             TradeError::Http { status, detail } => write!(f, "trade http {status}: {detail}"),
             TradeError::Network(e) => write!(f, "{e}"),
+            TradeError::Cancelled => write!(f, "search cancelled, newer item"),
         }
     }
 }
@@ -404,6 +408,8 @@ impl TradeError {
                 format!("Trade error (HTTP {status}). Try Ctrl+D again in a few seconds. No price invented."),
             TradeError::Network(_) =>
                 "Could not reach the trade site. Try Ctrl+D again in a few seconds. No price invented.".into(),
+            TradeError::Cancelled =>
+                "Search replaced by a newer item.".into(),
         }
     }
     pub fn is_rate_limited(&self) -> bool { matches!(self, TradeError::RateLimited { .. }) }
@@ -2928,12 +2934,30 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     search_with_progress(league, item, divine_in_exalted,
         chaos_per_divine, &mut |_| {})
 }
+/// Cooperative cancellation checkpoint between GGG
+/// requests. In-flight HTTP cannot abort, but a replaced
+/// generation never starts the next POST, fetch pair,
+/// extra page or exchange page (audit 2026-12-28).
+pub fn cancel_checkpoint(cancel: &dyn Fn() -> bool)
+    -> Result<(), TradeError> {
+    if cancel() { Err(TradeError::Cancelled) } else { Ok(()) }
+}
 pub fn search_with_progress(league: &str, item: &Item,
     divine_in_exalted: f64, chaos_per_divine: f64,
     progress: &mut dyn FnMut(SearchProgress))
     -> Result<SearchResult, TradeError> {
+    search_with_progress_cancel(league, item, divine_in_exalted,
+        chaos_per_divine, progress, &|| false)
+}
+pub fn search_with_progress_cancel(league: &str, item: &Item,
+    divine_in_exalted: f64, chaos_per_divine: f64,
+    progress: &mut dyn FnMut(SearchProgress),
+    cancel: &dyn Fn() -> bool)
+    -> Result<SearchResult, TradeError> {
+    cancel_checkpoint(cancel)?;
     if is_currency_item(item) {
-        return exchange_search(league, item, divine_in_exalted, chaos_per_divine);
+        return exchange_search_cancel(league, item,
+            divine_in_exalted, chaos_per_divine, cancel);
     }
     let t0 = std::time::Instant::now();
     let stats = load_stat_index();
@@ -2974,10 +2998,12 @@ pub fn search_with_progress(league: &str, item: &Item,
         urlencode(league), body_summary(&body), body.to_string().len()));
     let t_attempt = std::time::Instant::now();
     let mut simplified = false;
+    cancel_checkpoint(cancel)?;
     let mut resp = trade_post_json(&search_url(league), &body)?;
     if !(200..300).contains(&resp.status) && resp.body.to_string().to_lowercase().contains("too complex") {
         simplified = true;
         crate::log::log("trade search too complex, retry simplified disclosed");
+        cancel_checkpoint(cancel)?;
         resp = trade_post_json(&search_url(league), &simplify_body(&body))?;
     }
     let TradeResponse { status, body: v, retry_after_secs } = resp;
@@ -3052,6 +3078,7 @@ pub fn search_with_progress(league: &str, item: &Item,
     let mut failed_pages = 0usize;
     let mut first_pair = true;
     loop {
+        cancel_checkpoint(cancel)?;
         let want = if first_pair { first } else { FETCH_MAX_IDS * 2 };
         let end = (fetched + want).min(ids.len());
         if fetched >= end { break; }
@@ -3145,6 +3172,7 @@ pub fn search_with_progress(league: &str, item: &Item,
         }
         if !need_more { break; }
     }
+    cancel_checkpoint(cancel)?;
     let rates = join_rates(&mut rates_rx, &mut rates_ready);
     // Conversion rates from the parallel map, fresher than
     // the saved settings rate and with no serial wait.
@@ -3259,7 +3287,8 @@ pub fn currency_unit_price_rated(listings: &[Listing],
 }
 
 /// Bulk exchange path for currency/stackables, by currency id.
-fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64)
+fn exchange_search_cancel(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divine: f64,
+    cancel: &dyn Fn() -> bool)
     -> Result<SearchResult, TradeError> {
     let id = currency_id_for_item(item)
         .ok_or_else(|| TradeError::Network(format!("unknown currency {}", item.name)))?;
@@ -3279,6 +3308,7 @@ fn exchange_search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_
     let mut exchange_status = 0u16;
     let mut total: u64 = 0;
     for (page, body) in plan.iter().enumerate() {
+        cancel_checkpoint(cancel)?;
         match trade_post_json(&exchange_url(league), body) {
             Ok(TradeResponse { status, body: v, .. }) => {
                 exchange_status = status;
@@ -5289,6 +5319,12 @@ mod waystone_currency_tests {
         assert_eq!(base_empty_modifier(&it).unwrap().2,"Empty Prefix");
         it.base_empty_side=Some("any".into());
         assert_eq!(base_empty_modifier(&it).unwrap().0,"pseudo.pseudo_number_of_empty_affix_mods");
+    }
+    #[test] fn cancel_checkpoint_stops_replaced_generation() {
+        assert!(cancel_checkpoint(&|| false).is_ok());
+        assert_eq!(cancel_checkpoint(&|| true),
+            Err(TradeError::Cancelled));
+        assert!(!TradeError::Cancelled.is_rate_limited());
     }
     #[test] fn incomplete_sample_needs_failed_beside_landed() {
         assert!(sample_incomplete(1, 2));
