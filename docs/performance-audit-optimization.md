@@ -2,7 +2,7 @@
 
 Data: 2026-12-28, America/Sao_Paulo.
 Base: v0.4.156, commit 19bdf48.
-Resultado: v0.4.158, com correções da fila de Settings incluídas.
+Resultado: v0.4.159, com correções da fila de Settings incluídas.
 Regras preservadas: funcionalidades, visual aprovado, preço fresco a cada Ctrl+D, nenhum cache velho apresentado como atual, nenhum unsafe novo.
 
 ## Diagnóstico
@@ -66,7 +66,7 @@ Os problemas reais estavam nas bordas: trabalho auxiliar gravando fora da geraç
 
 Ambiente Linux x86_64 desta VM. Windows não foi medido aqui, prova final é o teste de Leonardo no PC.
 
-| Métrica | Antes, v0.4.156 | Depois, v0.4.158 | Observação |
+| Métrica | Antes, v0.4.156 | Depois, v0.4.159 | Observação |
 | --- | --- | --- | --- |
 | Testes | 378 verdes | 378 verdes | 333 core, 1 matriz, 44 app |
 | cargo test quente | 4655 ms | 2765 ms | Mesma máquina, variação de cache e carga, não é ganho de runtime |
@@ -85,7 +85,7 @@ Ambiente Linux x86_64 desta VM. Windows não foi medido aqui, prova final é o t
 1. cargo test --locked --offline --workspace verde, 378 testes.
 2. Grupos testados após cada bloco: core, app, ícones, mailbox, identidades Arc, dropdown e Hotkeys, monitor e atalho.
 3. Soak curto: 20 execuções da suíte completa, 39 segundos, nenhuma falha.
-4. Código cfg(windows) só compila de verdade no GitHub Actions da tag. Hook, monitor principal, Win+Shift+seta, OCR e login precisam da prova no Windows.
+4. As tags v0.4.157 e v0.4.158 falharam no build Windows do GitHub Actions e não geraram release. Causa encontrada com cargo check para x86_64-pc-windows-gnu: send_event recebia o Arc da mailbox sem referência em código cfg(windows), erro E0308 que o Linux não compila. Corrigido na v0.4.159, check Windows GNU local verde, com shim só para as dependências C no check sem link. Hook, monitor principal, Win+Shift+seta, OCR e login ainda precisam da prova no Windows.
 
 ## Problemas restantes
 

@@ -2798,7 +2798,7 @@ pub fn search(league: &str, item: &Item, divine_in_exalted: f64, chaos_per_divin
     // on it in series after the POST, the 5s search Leonardo
     // felt. Fetch needs no rates, only parsing does.
     let mut rates_handle = Some(rates_handle);
-    let mut join_rates = |handle: &mut Option<std::thread::JoinHandle<std::sync::Arc<CurrencyRates>>>| {
+    let join_rates = |handle: &mut Option<std::thread::JoinHandle<std::sync::Arc<CurrencyRates>>>| {
         let t = std::time::Instant::now();
         let rates = handle.take()
             .and_then(|h| h.join().ok())

@@ -11768,7 +11768,7 @@ unsafe extern "system" fn keyboard_hook_proc(
     let needs_ui = !dispatched || !matches!(action,
         Action::ChatCommand(_) | Action::Wiki);
     if needs_ui {
-        if let Some(tx) = tx { send_event(tx, AppEvent::Action(action)); }
+        if let Some(tx) = tx { send_event(&tx, AppEvent::Action(action)); }
         if let Some(ctx) = ctx { ctx.request_repaint(); }
     }
     1 // swallow: D must not move the character
