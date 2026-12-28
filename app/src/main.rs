@@ -11386,7 +11386,7 @@ fn toast_game_monitor_position(log_it: bool) -> Option<[f32; 2]> {
 /// Visible(true) plus request_repaint wakes it for real surfaces.
 #[cfg(windows)]
 fn sync_viewport_visible(visible: bool) {
-    let ctx = hook_state().lock().ok().and_then(|st| st.ctx.clone());
+    let ctx = HOOK_CTX.get().cloned();
     if let Some(ctx) = ctx {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
         ctx.request_repaint();
@@ -12087,8 +12087,7 @@ fn win32_window_on_screen(hwnd: *mut std::ffi::c_void) -> bool {
 /// result landing after it ended must paint by itself.
 #[cfg(windows)]
 fn wake_ui() {
-    let ctx = hook_state().lock().ok().and_then(|st| st.ctx.clone());
-    if let Some(ctx) = ctx { ctx.request_repaint(); }
+    if let Some(ctx) = HOOK_CTX.get() { ctx.request_repaint(); }
 }
 #[cfg(not(windows))]
 fn wake_ui() {}
@@ -12237,6 +12236,54 @@ fn foreground_snapshot() -> (Option<String>, Option<String>, Option<u32>) {
     }
 }
 
+
+
+/// Fast foreground class for the hook callback: cached
+/// PoE2 hwnd plus pid in atomics, revalidated by pid on
+/// every press so HWND reuse never inherits PoE identity.
+/// Full snapshot only on a new foreground window. Returns
+/// class plus process and title for the worker log; on the
+/// cached path those stay None and the log reads unknown,
+/// decision correctness never depends on them.
+#[cfg(windows)]
+static FG_POE_HWND: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(windows)]
+static FG_POE_PID: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+#[cfg(windows)]
+fn foreground_fast() -> (hotkeys::Foreground, Option<String>, Option<String>) {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+    }
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return (hotkeys::Foreground::Other, None, None);
+    }
+    let mut raw_pid: u32 = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut raw_pid); }
+    if raw_pid == std::process::id() {
+        return (hotkeys::Foreground::OwnApp, None, None);
+    }
+    if raw_pid != 0
+        && FG_POE_HWND.load(Ordering::SeqCst) == hwnd as usize
+        && FG_POE_PID.load(Ordering::SeqCst) == raw_pid {
+        return (hotkeys::Foreground::Poe2, None, None);
+    }
+    let (process, title, pid) = foreground_snapshot();
+    let class = hotkeys::classify_foreground(
+        process.as_deref(), title.as_deref(), pid,
+        std::process::id());
+    if class == hotkeys::Foreground::Poe2 {
+        FG_POE_HWND.store(hwnd as usize, Ordering::SeqCst);
+        FG_POE_PID.store(raw_pid, Ordering::SeqCst);
+    }
+    (class, process, title)
+}
 
 /// Windows input thread: owns the low level keyboard hook AND the
 /// tray icon on one dedicated thread with its own Win32 message pump.
@@ -12410,6 +12457,159 @@ fn hook_state() -> &'static Mutex<HookState> {
     }))
 }
 
+
+/// Hook callback budget (audit 2026-12-28): the low level
+/// keyboard callback only reads atomics, matches the
+/// immutable binding snapshot and try_sends one small job.
+/// No log, no format, no thread spawn and no state lock in
+/// the callback, Windows removes slow low level hooks and
+/// every millisecond there is input lag in game. Four
+/// pre-spawned workers run the jobs, same parallelism the
+/// old per-press spawn had, bounded queue of 64.
+#[cfg(windows)]
+struct HookSnapshot {
+    bindings: Vec<(hotkeys::Binding, Action)>,
+    tx: EventMailbox,
+    status: Arc<Mutex<HotkeyStatus>>,
+    state: Arc<Mutex<CheckState>>,
+    settings_shared: Arc<Mutex<Settings>>,
+}
+#[cfg(windows)]
+static HOOK_SNAPSHOT: std::sync::OnceLock<HookSnapshot> =
+    std::sync::OnceLock::new();
+#[cfg(windows)]
+static HOOK_CTX: std::sync::OnceLock<egui::Context> =
+    std::sync::OnceLock::new();
+#[cfg(windows)]
+enum HookJob {
+    EscapeHide,
+    MoveSettings(i32),
+    ManualCtrlC,
+    Unmatched { ctrl: bool, alt: bool, shift: bool,
+        key: &'static str, flags: u32, mask: u32 },
+    WikiIgnored { ctrl: bool, alt: bool, shift: bool,
+        key: &'static str, mask: u32 },
+    WinShiftArrow { vk: u32, direction: i32, mask: u32,
+        tracked: bool, async_combo: bool, ours: bool,
+        over_game: bool },
+    Hotkey { action: Action, ctrl: bool, alt: bool,
+        shift: bool, key: &'static str, repeat: bool,
+        mask: u32, process: Option<String>,
+        title: Option<String>, allowed: bool },
+}
+#[cfg(windows)]
+static HOOK_JOBS: std::sync::OnceLock<
+    std::sync::mpsc::SyncSender<HookJob>> =
+    std::sync::OnceLock::new();
+#[cfg(windows)]
+static ESCAPE_HIDE_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static HOOK_JOBS_DROPPED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(windows)]
+fn queue_hook_job(job: HookJob) -> bool {
+    match HOOK_JOBS.get() {
+        Some(tx) => match tx.try_send(job) {
+            Ok(()) => true,
+            Err(_) => {
+                HOOK_JOBS_DROPPED.fetch_add(1,
+                    std::sync::atomic::Ordering::SeqCst);
+                false
+            }
+        },
+        None => false,
+    }
+}
+#[cfg(windows)]
+fn spawn_hook_workers() {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<HookJob>(64);
+    if HOOK_JOBS.set(tx).is_err() { return; }
+    let rx = Arc::new(Mutex::new(rx));
+    for _ in 0..4 {
+        let rx = rx.clone();
+        std::thread::spawn(move || loop {
+            let job = {
+                let guard = rx.lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.recv()
+            };
+            let Ok(job) = job else { return };
+            let dropped = HOOK_JOBS_DROPPED.swap(0,
+                std::sync::atomic::Ordering::SeqCst);
+            if dropped > 0 {
+                log(&format!(
+                    "hook jobs dropped queue full count={dropped}"));
+            }
+            run_hook_job(job);
+        });
+    }
+}
+#[cfg(windows)]
+fn run_hook_job(job: HookJob) {
+    let Some(snap) = HOOK_SNAPSHOT.get() else { return };
+    match job {
+        HookJob::EscapeHide => {
+            let _guard = BoolGuard(&ESCAPE_HIDE_RUNNING);
+            log("escape hide via hook (no-activate overlay)");
+            win32_hide_clearing("escape hook");
+            wake_ui();
+        }
+        HookJob::MoveSettings(direction) => {
+            move_settings_to_adjacent_monitor(direction);
+            wake_ui();
+        }
+        HookJob::ManualCtrlC => {
+            let settings = snap.settings_shared.lock()
+                .unwrap_or_else(|e| e.into_inner()).clone();
+            log("manual ctrl+c in poe2, clipboard watch armed for chat link");
+            spawn_manual_ctrl_c_watch(snap.state.clone(), settings);
+            send_event(&snap.tx, AppEvent::Action(Action::PriceCheck));
+            wake_ui();
+        }
+        HookJob::Unmatched { ctrl, alt, shift, key, flags, mask } => {
+            log(&format!("hotkey unmatched ctrl={ctrl} alt={alt} shift={shift} key={key} flags={flags:#x} modifier_mask={mask:#x}"));
+        }
+        HookJob::WikiIgnored { ctrl, alt, shift, key, mask } => {
+            log(&format!(
+                "hotkey wiki ignored no item overlay open ctrl={ctrl} alt={alt} shift={shift} key={key} modifier_mask={mask:#x}"));
+        }
+        HookJob::WinShiftArrow { vk, direction, mask, tracked,
+                async_combo, ours, over_game } => {
+            log(&format!(
+                "win-shift-arrow vk={vk:#x} direction={direction} mask={mask:#x} tracked={tracked} async={async_combo} foreground_ours={ours} over_game={over_game}"));
+        }
+        HookJob::Hotkey { action, ctrl, alt, shift, key, repeat,
+                mask, process, title, allowed } => {
+            let foreground = format!("{} ({})",
+                process.as_deref()
+                    .map(|p| p.rsplit(['\\', '/']).next().unwrap_or(p))
+                    .unwrap_or("unknown"),
+                title.as_deref().unwrap_or("no title"));
+            let decision = if allowed {
+                "allowed, swallowed, overlay action sent"
+            } else { "ignored outside PoE2, passed through" };
+            log(&format!("hotkey event {action:?} ctrl={ctrl} alt={alt} shift={shift} key={key} repeat={repeat} modifier_mask={mask:#x} foreground={foreground} decision={decision}"));
+            if let Ok(mut st) = snap.status.lock() {
+                st.record(now_unix(), &format!("{action:?}"),
+                    &foreground, decision);
+            }
+            if !allowed { return; }
+            // ChatCommand and Wiki are fully handled by
+            // dispatch. Queueing them for the UI too made
+            // F5 fire twice (Leonardo log 2026-12-25).
+            let needs_ui = !matches!(action,
+                Action::ChatCommand(_) | Action::Wiki);
+            dispatch_action(action.clone(), &snap.state,
+                &snap.settings_shared);
+            if needs_ui {
+                send_event(&snap.tx, AppEvent::Action(action));
+                wake_ui();
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 fn vk_key_name(vk: u32) -> Option<&'static str> {
     Some(match vk {
@@ -12525,9 +12725,8 @@ unsafe extern "system" fn keyboard_hook_proc(
             || !win32_window_on_screen(hwnd) {
             return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
         }
-        let (process, _t, pid) = foreground_snapshot();
-        let in_poe = process.as_deref().map(|p| p.contains("PathOfExile")).unwrap_or(false)
-            || pid == Some(std::process::id());
+        let (fg_class, _p, _t) = foreground_fast();
+        let in_poe = fg_class != hotkeys::Foreground::Other;
         // Swallow Esc only for a surface really on screen.
         if in_poe {
             if SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
@@ -12565,23 +12764,13 @@ unsafe extern "system" fn keyboard_hook_proc(
                 wake_ui();
                 return 1;
             }
-            static ESCAPE_HIDE_RUNNING: std::sync::atomic::AtomicBool =
-                std::sync::atomic::AtomicBool::new(false);
             if !ESCAPE_HIDE_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                if std::thread::Builder::new().spawn(|| {
-                    let _guard = BoolGuard(&ESCAPE_HIDE_RUNNING);
-                    log("escape hide via hook (no-activate overlay)");
-                    win32_hide_clearing("escape hook");
-                }).is_err() {
+                if !queue_hook_job(HookJob::EscapeHide) {
                     ESCAPE_HIDE_RUNNING.store(false,
                         std::sync::atomic::Ordering::SeqCst);
                 }
             }
-            // Wake UI: it consumes OVERLAY_FORCE_HIDE and closes
-            // the quick preview viewport with the overlay.
-            if let Ok(st) = hook_state().lock() {
-                if let Some(ctx) = &st.ctx { ctx.request_repaint(); }
-            }
+            wake_ui();
             return 1;
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
@@ -12616,19 +12805,14 @@ unsafe extern "system" fn keyboard_hook_proc(
             let ours = OVERLAY_HWND.load(
                 std::sync::atomic::Ordering::SeqCst) as *mut c_void;
             let foreground = GetForegroundWindow();
-            let (process, _title, pid) = foreground_snapshot();
-            let over_game = process.as_deref()
-                .map(|p| p.contains("PathOfExile")).unwrap_or(false)
-                || pid == Some(std::process::id());
-            log(&format!(
-                "win-shift-arrow vk={vk:#x} direction={direction} mask={mask:#x} tracked={} async={async_combo} foreground_ours={} over_game={over_game}",
-                tracked.is_some(), foreground == ours));
+            let (fg_class, _p, _t) = foreground_fast();
+            let over_game = fg_class != hotkeys::Foreground::Other;
+            queue_hook_job(HookJob::WinShiftArrow {
+                vk, direction, mask, tracked: tracked.is_some(),
+                async_combo, ours: foreground == ours, over_game });
             if !ours.is_null() && (foreground == ours || over_game) {
                 if hook_mark_down(vk) { return 1; }
-                let _ = std::thread::Builder::new().spawn(move || {
-                    move_settings_to_adjacent_monitor(direction);
-                    wake_ui();
-                });
+                queue_hook_job(HookJob::MoveSettings(direction));
                 return 1;
             }
         }
@@ -12664,16 +12848,12 @@ unsafe extern "system" fn keyboard_hook_proc(
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     let repeat = hook_mark_down(vk);
-    let (action, tx, ctx, status, is_binding_key, shared_state, shared_settings) = {
-        let Ok(st) = hook_state().lock() else {
-            return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
-        };
-        let action = hotkeys::match_pressed(&st.bindings, ctrl, alt, shift, key);
-        let is_binding_key = st.bindings.iter()
-            .any(|(b, _)| b.key.eq_ignore_ascii_case(key));
-        (action, st.tx.clone(), st.ctx.clone(), st.status.clone(),
-         is_binding_key, st.state.clone(), st.settings_shared.clone())
+    let Some(snap) = HOOK_SNAPSHOT.get() else {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     };
+    let action = hotkeys::match_pressed(&snap.bindings, ctrl, alt, shift, key);
+    let is_binding_key = snap.bindings.iter()
+        .any(|(b, _)| b.key.eq_ignore_ascii_case(key));
     let Some(action) = action else {
         // Player's own Ctrl+C on a chat link: never swallow
         // it, game copies the linked item. Arm a short
@@ -12681,21 +12861,9 @@ unsafe extern "system" fn keyboard_hook_proc(
         // then price the fresh item text. Custom Ctrl+C
         // bindings above still win.
         if vk == 0x43 && ctrl && !alt && !shift && !repeat {
-            let (process, _title, _pid) = foreground_snapshot();
-            let in_poe = process.as_deref()
-                .map(|p| p.contains("PathOfExile")).unwrap_or(false);
-            if in_poe {
-                if let (Some(state), Some(settings_shared)) =
-                    (shared_state, shared_settings) {
-                    let settings = settings_shared.lock()
-                        .unwrap_or_else(|e| e.into_inner()).clone();
-                    log("manual ctrl+c in poe2, clipboard watch armed for chat link");
-                    spawn_manual_ctrl_c_watch(state, settings);
-                    if let Some(tx) = tx {
-                        send_event(&tx, AppEvent::Action(Action::PriceCheck));
-                    }
-                    if let Some(ctx) = ctx { ctx.request_repaint(); }
-                }
+            let (fg_class, _p, _t) = foreground_fast();
+            if fg_class == hotkeys::Foreground::Poe2 {
+                queue_hook_job(HookJob::ManualCtrlC);
             }
         }
         // Every binding key with a modifier held and no
@@ -12704,7 +12872,8 @@ unsafe extern "system" fn keyboard_hook_proc(
         if is_binding_key && !repeat
             && (ctrl || alt || shift
                 || hotkeys::win_key_held(modifier_mask)) {
-            log(&format!("hotkey unmatched ctrl={ctrl} alt={alt} shift={shift} key={key} flags={flags:#x} modifier_mask={modifier_mask:#x}"));
+            queue_hook_job(HookJob::Unmatched { ctrl, alt, shift,
+                key, flags, mask: modifier_mask });
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     };
@@ -12733,8 +12902,8 @@ unsafe extern "system" fn keyboard_hook_proc(
     if matches!(action, Action::Wiki)
         && !hotkeys::wiki_may_open(overlay_open) {
         if !repeat {
-            log(&format!(
-                "hotkey wiki ignored no item overlay open ctrl={ctrl} alt={alt} shift={shift} key={key} modifier_mask={modifier_mask:#x}"));
+            queue_hook_job(HookJob::WikiIgnored { ctrl, alt, shift,
+                key, mask: modifier_mask });
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
@@ -12762,72 +12931,14 @@ unsafe extern "system" fn keyboard_hook_proc(
         HOOK_FIRED[slot].fetch_or(hotkeys::action_bit(&action),
             std::sync::atomic::Ordering::SeqCst);
     }
-    let (process, title, pid) = foreground_snapshot();
-    let allowed = hotkeys::is_allowed_foreground_overlay(
-        &action, process.as_deref(), title.as_deref(), pid,
-        std::process::id(), overlay_open);
-    let foreground = format!("{} ({})",
-        process.as_deref().map(|p| p.rsplit(['\\','/']).next().unwrap_or(p)).unwrap_or("unknown"),
-        title.as_deref().unwrap_or("no title"));
-    let decision = if allowed { "allowed, swallowed, overlay action sent" }
-        else { "ignored outside PoE2, passed through" };
-    log(&format!("hotkey event {action:?} ctrl={ctrl} alt={alt} shift={shift} key={key} repeat={repeat} modifier_mask={modifier_mask:#x} foreground={foreground} decision={decision}"));
-    if let Some(status) = &status {
-        if let Ok(mut st) = status.lock() {
-            st.record(now_unix(), &format!("{action:?}"), &foreground, decision);
-        }
-    }
+    let (fg_class, process, title) = foreground_fast();
+    let allowed = hotkeys::is_allowed_foreground_class(
+        &action, fg_class, overlay_open);
+    queue_hook_job(HookJob::Hotkey { action, ctrl, alt, shift,
+        key, repeat, mask: modifier_mask, process, title,
+        allowed });
     if !allowed {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
-    }
-    // Show + start work from here, never wait for hidden UI wake.
-    // Spawned so the hook callback itself returns fast (Windows
-    // removes slow low level hooks).
-    let mut dispatched = false;
-    {
-        let (state, settings_shared) = {
-            let st = hook_state().lock().unwrap_or_else(|e| e.into_inner());
-            (st.state.clone(), st.settings_shared.clone())
-        };
-        if let (Some(state), Some(settings_shared)) = (state, settings_shared) {
-            if DISPATCH_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 4 {
-                DISPATCH_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                log("hotkey dispatch dropped: queue full");
-            } else {
-                dispatched = true;
-                let action2 = action.clone();
-                // Builder spawn: a failed thread creation in
-                // the keyboard hook must not panic into Windows.
-                match std::thread::Builder::new().spawn(move || {
-                    let _guard = CountGuard(&DISPATCH_IN_FLIGHT);
-                    dispatch_action(action2, &state, &settings_shared);
-                }) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        DISPATCH_IN_FLIGHT.fetch_sub(1,
-                            std::sync::atomic::Ordering::SeqCst);
-                        log(&format!("hotkey dispatch spawn failed: {e}"));
-                    }
-                }
-            }
-        } else {
-            log("dispatch skipped: shared state not wired yet");
-        }
-    }
-    // ChatCommand and Wiki are fully handled by dispatch.
-    // Queueing them for the UI too made F5 fire twice:
-    // Leonardo log 2026-12-25 21:50:56Z F5 macro sent, then
-    // 21:51:10Z the next Ctrl+D woke the hidden UI, it
-    // drained the stale ChatCommand event and sent /hideout
-    // again with no F5 press. The running guard only covers
-    // a drain inside the macro itself, never minutes later.
-    // Only queue when dispatch never ran (state not wired)
-    // or the action needs UI sync.
-    let needs_ui = !dispatched || !matches!(action,
-        Action::ChatCommand(_) | Action::Wiki);
-    if needs_ui {
-        if let Some(tx) = tx { send_event(&tx, AppEvent::Action(action)); }
-        if let Some(ctx) = ctx { ctx.request_repaint(); }
     }
     1 // swallow: D must not move the character
 }
@@ -12963,8 +13074,13 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             std::sync::atomic::Ordering::SeqCst);
         st.tx = Some(tx.clone());
         st.status = Some(status.clone());
-        st.state = Some(state);
-        st.settings_shared = Some(settings_shared);
+        st.state = Some(state.clone());
+        st.settings_shared = Some(settings_shared.clone());
+        let _ = HOOK_SNAPSHOT.set(HookSnapshot {
+            bindings: st.bindings.clone(), tx: tx.clone(),
+            status: status.clone(), state,
+            settings_shared,
+        });
         let _ = ACTIVE_BINDINGS.set(st.bindings.iter()
             .map(|(b, a)| (b.label(), hotkey_action_label(a)))
             .collect());
@@ -12972,6 +13088,7 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
             st.bindings.iter().map(|(b, a)| format!("{}={a:?}", b.label()))
                 .collect::<Vec<_>>().join(", ")));
     }
+    spawn_hook_workers();
     spawn_mouse_leave_watcher();
     std::thread::spawn(move || {
         use std::ffi::c_void;
@@ -13472,6 +13589,7 @@ fn main() -> eframe::Result {
             // tray click can wake a hidden window immediately, and
             // keep waking periodically so queued events are drained
             // even if a repaint request is coalesced while hidden.
+            let _ = HOOK_CTX.set(cc.egui_ctx.clone());
             if let Ok(mut st) = hook_state().lock() {
                 st.ctx = Some(cc.egui_ctx.clone());
             }
@@ -14198,11 +14316,30 @@ mod embedded_icon_tests {
         let esc = src.split("if vk == 0x1B {").nth(1).unwrap()
             .split("let Some(key) = vk_key_name(vk)").next().unwrap();
         let on_screen = esc.find("win32_window_on_screen(hwnd)").unwrap();
-        let snapshot = esc.find("foreground_snapshot()").unwrap();
+        let snapshot = esc.find("foreground_fast()").unwrap();
         assert!(on_screen < snapshot,
             "closed overlay Esc must pass before any snapshot");
         assert!(esc.contains(
             "INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);"));
+    }
+
+    #[test] fn hook_callback_no_log_spawn_or_state_lock() {
+        // Audit 2026-12-28: callback only atomics, snapshot
+        // match and try_send. Log, format, spawn and locks
+        // live on the pre-spawned hook workers.
+        let src = include_str!("main.rs");
+        let cb = src.split("unsafe extern \"system\" fn keyboard_hook_proc(")
+            .nth(1).unwrap()
+            .split("/// Native Windows tray context menu").next().unwrap();
+        assert!(!cb.contains("log("), "log in hook callback");
+        assert!(!cb.contains("Builder::new().spawn"),
+            "spawn in hook callback");
+        assert!(!cb.contains("hook_state().lock"),
+            "state lock in hook callback");
+        assert!(!cb.contains("send_event("),
+            "mailbox lock in hook callback");
+        assert!(cb.contains("queue_hook_job(HookJob::Hotkey"));
+        assert!(src.contains("fn spawn_hook_workers()"));
     }
 
     #[test] fn quick_view_v13_centered_tooltip_wired() {
@@ -14615,7 +14752,7 @@ mod embedded_icon_tests {
         let esc = src.split("if vk == 0x1B {").nth(1).unwrap()
             .split("let Some(key) = vk_key_name(vk)").next().unwrap();
         let compare_first = esc.find("COMPARE_CLOSE_REQUEST.store(true").unwrap();
-        let overlay_hide = esc.find("win32_hide_clearing").unwrap();
+        let overlay_hide = esc.find("HookJob::EscapeHide").unwrap();
         assert!(compare_first < overlay_hide,
             "quick view Esc must be taken before the overlay hide");
         assert!(esc.contains("COMPARE_OPEN.swap(false"),

@@ -427,7 +427,18 @@ pub fn is_allowed_foreground_overlay(action: &Action,
                              process_name: Option<&str>,
                              title: Option<&str>, pid: Option<u32>,
                              own_pid: u32, overlay_open: bool) -> bool {
-    match classify_foreground(process_name, title, pid, own_pid) {
+    is_allowed_foreground_class(action,
+        classify_foreground(process_name, title, pid, own_pid),
+        overlay_open)
+}
+
+/// Same gate from a precomputed foreground class: the hook
+/// callback caches the PoE2 pid and classifies without
+/// process or title strings on the hot path.
+pub fn is_allowed_foreground_class(action: &Action,
+                                   class: Foreground,
+                                   overlay_open: bool) -> bool {
+    match class {
         Foreground::Poe2 => true,
         Foreground::OwnApp => matches!(action,
             Action::PinToggle | Action::Menu)
