@@ -8094,11 +8094,16 @@ fn trade_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
     }
     resp
 }
-/// Trade link button, optionally disabled (rate limit countdown):
-/// dimmed, no click sense, timer in the label.
+/// Search button during the hover dwell: functionally
+/// disabled, with hover sense only so leaving cancels and a
+/// click cannot bypass the wait. Paint stays identical to
+/// the enabled button. The old dimmed disabled paint showed
+/// for the one or two frames inside the 20ms dwell, then
+/// the button hid when checking started, which read as a
+/// flicker before disappearing (Leonardo 2026-12-28).
 fn trade_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     if enabled { return trade_link(ui, text); }
-    let width = text.chars().count() as f32 * 6.1 + d::TRADE_LINK_PADDING_X * 2.0;
+    let width = trade_link_width(text);
     let height = d::TRADE_LINK_FONT_SIZE * d::LINE_HEIGHT_NORMAL
         + d::TRADE_LINK_PADDING_Y * 2.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
@@ -8106,11 +8111,11 @@ fn trade_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
     // pointer cursor must stay during that disabled hover
     // (Leonardo 2026-12-25).
     let resp = pointer(resp);
-    ui.painter().rect_filled(rect, d::BUTTON_RADIUS, col(d::MOD_INPUT_BG));
+    ui.painter().rect_filled(rect, d::BUTTON_RADIUS, col(d::TRADE_LINK_BG));
     ui.painter().rect_stroke(rect, d::BUTTON_RADIUS,
-        egui::Stroke::new(1.0_f32, col(d::MOD_INPUT_BORDER)));
+        egui::Stroke::new(1.0_f32, col(d::TRADE_LINK_BORDER)));
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text,
-        inter_bold(d::TRADE_LINK_FONT_SIZE), col(d::ORIGIN_COLOR));
+        inter_bold(d::TRADE_LINK_FONT_SIZE), col(d::TRADE_LINK_COLOR));
     resp
 }
 /// .chip: bg #17181d, radius 4, padding 4/8, 11px, value white bold.
@@ -15084,6 +15089,26 @@ mod embedded_icon_tests {
         assert!(src.contains("re-search worker spawning generation="));
     }
 
+    #[test] fn search_hover_pending_paints_like_enabled_no_flicker() {
+        // Leonardo 2026-12-28: Search flickered before
+        // disappearing on hover. Pending used dimmed input
+        // colors for the frames inside the 20ms dwell, then
+        // checking hid the button. Pending must stay hover
+        // sense only, click cannot bypass, with paint and
+        // geometry identical to enabled.
+        let src = include_str!("main.rs");
+        let start = src.find("fn trade_link_enabled").unwrap();
+        let end = src[start..].find("fn chip_width").unwrap() + start;
+        let body = &src[start..end];
+        assert!(body.contains("egui::Sense::hover()"));
+        assert!(body.contains("trade_link_width(text)"));
+        assert!(body.contains("col(d::TRADE_LINK_BG)"));
+        assert!(body.contains("col(d::TRADE_LINK_BORDER)"));
+        assert!(body.contains("col(d::TRADE_LINK_COLOR)"));
+        assert!(!body.contains("MOD_INPUT_BG"));
+        assert!(!body.contains("MOD_INPUT_BORDER"));
+        assert!(!body.contains("ORIGIN_COLOR"));
+    }
     #[test] fn origin_icons_decode() {
         for (name, bytes) in [
             ("desecrated", include_bytes!("../../assets/origin/desecrated.png").as_slice()),

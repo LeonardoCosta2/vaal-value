@@ -603,6 +603,32 @@ mod tests {
         assert!(!h.on_hover_at(true, 3200));
         assert!(h.on_hover_at(true, 3220));
     }
+    #[test] fn search_hover_frame_sequence_has_no_intermediate_state() {
+        // Frame sequence behind the flicker Leonardo saw
+        // 2026-12-28: visible enabled, visible pending for
+        // the 20ms dwell, fire, then hidden while checking.
+        // Pending is a functional state only, the app paints
+        // it exactly like enabled, so no dim frame can show
+        // before the button disappears.
+        let mut h = HoverTrigger::default();
+        assert!(search_button_visible(false, true, 123, true));
+        assert!(!h.on_hover_at(false, 0));
+        assert!(!h.pending());
+        assert!(!h.on_hover_at(true, 100));
+        assert!(h.pending());
+        assert!(!h.on_hover_at(true, 110));
+        assert!(h.pending());
+        assert!(h.on_hover_at(true, 120));
+        assert!(!h.pending());
+        assert!(!search_button_visible(true, false, 0, true));
+        // Parked cursor never repeats, leaving re-arms.
+        assert!(!h.on_hover_at(true, 500));
+        assert!(!h.on_hover_at(false, 600));
+        assert!(!h.on_hover_at(true, 700));
+        assert!(h.pending());
+        assert!(!h.on_hover_at(false, 710));
+        assert!(!h.pending());
+    }
     #[test] fn search_button_never_loops_after_failed_search() {
         // Entry, waiting for filters: visible.
         assert!(search_button_visible(false, false, 0, false));
