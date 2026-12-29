@@ -15,6 +15,77 @@ pub struct NamedRate {
     pub divine: f64,
 }
 
+/// One OCR line with its word-union rectangle as fractions of
+/// the capture. Windows.Media.Ocr exposes BoundingRect on each
+/// word, not on the line. Reading a line rectangle silently
+/// produced x=0 and y=0 on Leonardo's PC in v0.4.180, so the
+/// panel filter accepted the whole screen and a Greater
+/// Augmentation outside the pillar survived.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrLine {
+    pub text: String,
+    pub y: Option<f32>,
+    pub x: Option<f32>,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+}
+impl OcrLine {
+    pub fn text_only(text: impl Into<String>) -> Self {
+        Self { text: text.into(), y: None, x: None,
+               width: None, height: None }
+    }
+    pub fn positioned(text: impl Into<String>, y: f32, x: f32,
+                      width: f32, height: f32) -> Self {
+        Self { text: text.into(), y: Some(y), x: Some(x),
+               width: Some(width), height: Some(height) }
+    }
+    fn valid_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let (y, x, w, h) = (self.y?, self.x?, self.width?, self.height?);
+        // Zero is the failed-rectangle sentinel, never a panel
+        // at the capture corner. Degenerate or out-of-frame
+        // rectangles are missing positions, not bounds.
+        if x <= 0.0 || y <= 0.0 || w <= 0.0 || h <= 0.0
+            || x >= 1.0 || y >= 1.0 || w > 1.0 || h > 1.0
+            || x + w > 1.001 || y + h / 2.0 > 1.001 {
+            return None;
+        }
+        Some((x, y, w, h))
+    }
+}
+
+/// Reward-panel bounds inferred from a positioned header or
+/// subtitle. Fractions of the capture: left, top, right, bottom.
+pub fn expedition_panel_bounds(lines: &[OcrLine])
+    -> Option<(f32, f32, f32, f32)> {
+    let mut anchors: Vec<(f32, f32, f32, f32, bool)> = Vec::new();
+    for line in lines.iter().take(128) {
+        let Some((x, y, w, h)) = line.valid_rect() else { continue };
+        let norm = normalize_ocr(&line.text);
+        let header = norm.contains("verisiumremnant")
+            || norm.contains("verisiumpillar");
+        let subtitle = (norm.contains("choose") && norm.contains("reward"))
+            || (norm.contains("escolha") && norm.contains("recompensa"));
+        if header || subtitle {
+            anchors.push((x, y, w, h, header));
+        }
+    }
+    // Prefer the header, then the highest subtitle. A second
+    // anchor near the first only confirms the same panel.
+    anchors.sort_by(|a, b| b.4.cmp(&a.4)
+        .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)));
+    let &(ax, ay, aw, ah, header) = anchors.first()?;
+    let center = ax + aw / 2.0;
+    // Header text is narrower than the panel. The floor keeps
+    // long reward rows inside at common aspect ratios, the cap
+    // keeps chat and loot columns outside. Reward text starts
+    // left of center, so the right edge is not a second column.
+    let half = (aw * 1.45).clamp(0.16, 0.21);
+    let top = ay - ah / 2.0 - 0.015;
+    let bottom = ay + if header { 0.72 } else { 0.66 };
+    Some(((center - half).max(0.0), top.max(0.0),
+          (center + half).min(1.0), bottom.min(1.0)))
+}
+
 /// Market price in the denomination the market actually
 /// trades in (Leonardo 2026-12-25): a Divine-priced row reads
 /// Divine, a Chaos cluster reads Chaos, never converted to
@@ -615,15 +686,15 @@ fn reward_line_name_norm(line: &str) -> String {
 /// unmatched line tolerates a misread letter or two. Result is
 /// sorted by total Divine value, best first, unpriced last.
 pub fn match_rewards(ocr_text: &str, rates: &[NamedRate]) -> Vec<PillarReward> {
-    let lines: Vec<(String, Option<f32>, Option<f32>)> = ocr_text.lines()
-        .map(|l| (l.to_string(), None, None)).collect();
+    let lines: Vec<OcrLine> = ocr_text.lines()
+        .map(OcrLine::text_only).collect();
     match_rewards_positioned(&lines, rates)
 }
 
 /// Same match with OCR line positions: screen_y is the line
 /// center as a fraction of capture height, carried onto the
 /// reward so the UI marks where the priced line sits.
-pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>, Option<f32>)],
+pub fn match_rewards_positioned(lines_in: &[OcrLine],
                                 rates: &[NamedRate]) -> Vec<PillarReward> {
     // Candidate pool: live reward-family names first (they
     // carry the price), then static names ninja may not list.
@@ -720,32 +791,30 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>, Option<f32>)],
     // lines in the panel column below it may recognize.
     // No anchor position, no filter: never lose every row
     // because the header OCR failed.
-    let anchor = lines_in.iter().take(128)
-        .filter_map(|(text, y, x)| {
-            let norm = normalize_ocr(text);
-            let is_anchor = norm.contains("verisiumremnant")
-                || norm.contains("verisiumpillar")
-                || (norm.contains("choose") && norm.contains("reward"))
-                || (norm.contains("escolha") && norm.contains("recompensa"));
-            match (is_anchor, x, y) {
-                (true, Some(x), Some(y)) => Some((*x, *y)),
-                _ => None,
+    let bounds = expedition_panel_bounds(lines_in);
+    let in_panel = |line: &OcrLine| -> bool {
+        match bounds {
+            Some((left, top, right, bottom)) => {
+                // A positioned panel is proof of where rows may
+                // live. A line with no valid rectangle cannot
+                // borrow that proof, and a row below the panel
+                // in the same column is loot or tooltip text.
+                let Some((x, y, w, _h)) = line.valid_rect() else {
+                    return false;
+                };
+                x >= left && x + w <= right && y >= top && y <= bottom
             }
-        })
-        .min_by(|a, b| a.1.partial_cmp(&b.1)
-            .unwrap_or(std::cmp::Ordering::Equal));
-    let in_panel = |x: &Option<f32>, y: &Option<f32>| -> bool {
-        match (anchor, x, y) {
-            (Some((ax, ay)), Some(x), Some(y)) => {
-                *x >= ax - 0.15 && *x <= ax + 0.30
-                    && *y >= ay - 0.02 && *y <= ay + 0.85
-            }
-            _ => true,
+            // Header and subtitle both malformed or unpositioned:
+            // keep the read and let the row-cluster pass below
+            // drop isolated off-panel rows. Never empty a panel
+            // only because its chrome OCR failed.
+            None => true,
         }
     };
-    let mut lines: Vec<(String, Option<f32>, Option<f32>)> = Vec::new();
-    for (raw_in, y, x) in lines_in.iter().take(128) {
-        if !in_panel(x, y) { continue; }
+    let mut lines: Vec<OcrLine> = Vec::new();
+    for line_in in lines_in.iter().take(128) {
+        if !in_panel(line_in) { continue; }
+        let raw_in = &line_in.text;
         let raw_owned = raw_in.chars().take(512).collect::<String>();
         let raw = &raw_owned;
         let t = raw.trim().to_lowercase();
@@ -758,13 +827,17 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>, Option<f32>)],
             .unwrap_or(false);
         if bare_level {
             if let Some(prev) = lines.last_mut() {
-                prev.0.push(' '); prev.0.push_str(raw.trim()); continue;
+                prev.text.push(' '); prev.text.push_str(raw.trim()); continue;
             }
         }
-        lines.push((raw.to_string(), *y, *x));
+        let mut kept = line_in.clone();
+        kept.text = raw.to_string();
+        lines.push(kept);
     }
-    for (line_idx, (line_owned, line_y, line_x)) in lines.iter().enumerate() {
-        let line = line_owned.as_str();
+    for (line_idx, ocr_line) in lines.iter().enumerate() {
+        let line = ocr_line.text.as_str();
+        let line_y = &ocr_line.y;
+        let line_x = &ocr_line.x;
         if is_chrome(line) { continue; }
         let norm_line = normalize_ocr(line);
         if norm_line.len() < 4 { continue; }
@@ -901,9 +974,11 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>, Option<f32>)],
     // for anything still missing, quantity from either line.
     // Joining the whole screen let distant unrelated text
     // assemble a reward name that was never a row.
-    for pair in lines.windows(2) {
-        let (a, a_y, a_x) = &pair[0];
-        let (b, _b_y, _b_x) = &pair[1];
+    for (pair_idx, pair) in lines.windows(2).enumerate() {
+        let a = &pair[0].text;
+        let a_y = &pair[0].y;
+        let a_x = &pair[0].x;
+        let b = &pair[1].text;
         if is_chrome(a) || is_chrome(b) { continue; }
         let joined = format!("{}{}", reward_line_name_norm(a),
             reward_line_name_norm(b));
@@ -920,6 +995,7 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>, Option<f32>)],
                 })
         }) {
             if r.line_index.is_none() {
+                r.line_index = Some(pair_idx);
                 r.screen_y = *a_y;
                 r.screen_x = *a_x;
             }
@@ -930,6 +1006,65 @@ pub fn match_rewards_positioned(lines_in: &[(String, Option<f32>, Option<f32>)],
         }
     }
 
+    if bounds.is_none() && found.len() >= 3 {
+        // No positioned chrome: panel rows still form one OCR
+        // sequence and, when positions exist, one left-aligned
+        // column with row-sized vertical gaps. Leonardo's
+        // 2026-12-28 read had Vorana line 1, Greater Exalted
+        // line 2 and false Greater Augmentation line 7, all
+        // positions zero. Keep the first dense row cluster and
+        // drop a later isolated row instead of pricing text
+        // from elsewhere on screen. A cluster covering every
+        // row changes nothing.
+        let mut order: Vec<usize> = (0..found.len()).collect();
+        order.sort_by_key(|&i| found[i].line_index.unwrap_or(usize::MAX));
+        let mut keep: Vec<bool> = vec![false; found.len()];
+        let mut cluster: Vec<usize> = Vec::new();
+        for &idx in &order {
+            let joins = match cluster.last() {
+                None => true,
+                Some(&prev) => {
+                    let line_gap = found[idx].line_index
+                        .zip(found[prev].line_index)
+                        .map(|(a, b)| a.saturating_sub(b));
+                    let sequence = line_gap.map(|g| g <= 3).unwrap_or(false);
+                    let geometry = match (found[idx].screen_x,
+                                          found[idx].screen_y,
+                                          found[prev].screen_x,
+                                          found[prev].screen_y) {
+                        (Some(x), Some(y), Some(px), Some(py))
+                            if x > 0.0 && y > 0.0 && px > 0.0 && py > 0.0 => {
+                            (x - px).abs() <= 0.10
+                                && y >= py && y - py <= 0.12
+                        }
+                        _ => false,
+                    };
+                    // Valid geometry is stronger than OCR order:
+                    // a far column or a drop below the panel
+                    // breaks the cluster even on the next line.
+                    if found[idx].screen_x.map(|x| x > 0.0).unwrap_or(false)
+                        && found[prev].screen_x.map(|x| x > 0.0).unwrap_or(false) {
+                        geometry
+                    } else {
+                        sequence
+                    }
+                }
+            };
+            if joins {
+                cluster.push(idx);
+            } else if cluster.len() >= 2 {
+                break;
+            } else {
+                cluster.clear();
+                cluster.push(idx);
+            }
+        }
+        if cluster.len() >= 2 && cluster.len() < found.len() {
+            for idx in cluster { keep[idx] = true; }
+            let mut i = 0;
+            found.retain(|_| { let k = keep[i]; i += 1; k });
+        }
+    }
     found.truncate(32);
     found.shrink_to_fit();
     sort_rewards(&mut found);
@@ -1636,14 +1771,17 @@ mod tests {
         all.push(NamedRate { name: "Vorana's Saga".into(),
             id: "voranas-saga".into(), divine: 0.5 });
         let lines = vec![
-            ("Verisium Remnant".to_string(), Some(0.20), Some(0.44)),
-            ("Choose a reward".to_string(), Some(0.24), Some(0.43)),
-            ("Greater Exalted Orb x3".to_string(), Some(0.30), Some(0.40)),
-            ("Voreena's Saga".to_string(), Some(0.36), Some(0.40)),
+            OcrLine::positioned("Verisium Remnant", 0.20, 0.44, 0.12, 0.03),
+            OcrLine::positioned("Choose a reward", 0.24, 0.43, 0.14, 0.03),
+            OcrLine::positioned("Greater Exalted Orb x3", 0.30, 0.40, 0.16, 0.03),
+            OcrLine::positioned("Voreena's Saga", 0.36, 0.40, 0.10, 0.03),
             // Loot label far left of the panel, exact row shape.
-            ("Greater Orb of Augmentation".to_string(), Some(0.55), Some(0.05)),
+            OcrLine::positioned("Greater Orb of Augmentation", 0.55, 0.05, 0.18, 0.03),
             // Chat text right of the panel.
-            ("Greater Orb of Augmentation".to_string(), Some(0.70), Some(0.88)),
+            OcrLine::positioned("Greater Orb of Augmentation", 0.70, 0.88, 0.10, 0.03),
+            // Same column, below the panel: tooltip or loot
+            // behind the pillar is still not a reward row.
+            OcrLine::positioned("Greater Orb of Augmentation", 0.96, 0.40, 0.18, 0.03),
         ];
         let rewards = match_rewards_positioned(&lines, &all);
         let names: Vec<&str> = rewards.iter().map(|r| r.name.as_str()).collect();
@@ -1658,6 +1796,49 @@ mod tests {
         let no_anchor = match_rewards(
             "Greater Orb of Augmentation\nVorana's Saga", &all);
         assert_eq!(no_anchor.len(), 2, "{no_anchor:?}");
+    }
+
+    #[test] fn zero_ocr_positions_never_anchor_or_keep_false_row() {
+        // Exact v0.4.180 log shape: Vorana line 1, Greater
+        // Exalted line 2, false Greater Augmentation line 7,
+        // every x and y zero because the OCR script read a
+        // rectangle the line object does not carry. Zero is
+        // missing position, and the dense first row cluster
+        // wins over the isolated later row.
+        let mut all = rates();
+        all.push(NamedRate { name: "Greater Orb of Augmentation".into(),
+            id: "greater-orb-of-augmentation".into(), divine: 0.001136 });
+        all.push(NamedRate { name: "Vorana's Saga".into(),
+            id: "voranas-saga".into(), divine: 0.04962 });
+        let zero = |text: &str| OcrLine::positioned(text, 0.0, 0.0, 0.0, 0.0);
+        let lines = vec![
+            zero("Verisium Remnant"),
+            zero("Vorana's Saga"),
+            zero("Greater Exalted Orb x3"),
+            zero("Life 1/1"),
+            zero("Energy Shield 8600"),
+            zero("Fire Resistance 75%"),
+            zero("Cold Resistance 75%"),
+            zero("Greater Orb of Augmentation"),
+        ];
+        assert_eq!(expedition_panel_bounds(&lines), None);
+        let rewards = match_rewards_positioned(&lines, &all);
+        let names: Vec<&str> = rewards.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Greater Exalted Orb", "Vorana's Saga"],
+            "{names:?}");
+        assert_eq!(rewards[0].quantity, 3);
+        // Malformed chrome with real row geometry: the aligned
+        // panel column wins, a far exact row does not join it.
+        let malformed = vec![
+            OcrLine::positioned("Verisium Remnant", 0.0, 0.0, 0.0, 0.0),
+            OcrLine::positioned("Vorana's Saga", 0.30, 0.40, 0.10, 0.03),
+            OcrLine::positioned("Greater Exalted Orb x3", 0.36, 0.40, 0.16, 0.03),
+            OcrLine::positioned("Greater Orb of Augmentation", 0.42, 0.05, 0.18, 0.03),
+        ];
+        let rewards = match_rewards_positioned(&malformed, &all);
+        let names: Vec<&str> = rewards.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Greater Exalted Orb", "Vorana's Saga"],
+            "{names:?}");
     }
 
     #[test] fn reward_name_in_a_sentence_is_not_a_row() {
@@ -1757,9 +1938,9 @@ mod tests {
 
     #[test] fn positioned_lines_carry_screen_y() {
         let lines = vec![
-            ("Verisium Remnant".to_string(), Some(0.1), Some(0.42)),
-            ("Aldur's Legacy".to_string(), Some(0.42), Some(0.40)),
-            ("Exalted Orb".to_string(), Some(0.8), Some(0.40)),
+            OcrLine::positioned("Verisium Remnant", 0.1, 0.42, 0.12, 0.03),
+            OcrLine::positioned("Aldur's Legacy", 0.42, 0.40, 0.11, 0.03),
+            OcrLine::positioned("Exalted Orb", 0.8, 0.40, 0.09, 0.03),
         ];
         let rewards = match_rewards_positioned(&lines, &rates());
         let aldur = rewards.iter().find(|r| r.name == "Aldur's Legacy").unwrap();

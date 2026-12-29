@@ -1661,7 +1661,7 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             // BMP, OCR lines with screen positions. No scroll
             // or click is ever sent to the game; the player
             // scrolls manually and presses Alt+E again.
-            let capture_ocr = || -> Result<(Vec<(String, Option<f32>, Option<f32>)>,
+            let capture_ocr = || -> Result<(Vec<vaal_core::expedition::OcrLine>,
                 vaal_core::expedition::ScrollPosition), String> {
                 #[cfg(windows)]
                 if win32_hide_for_capture("expedition before capture") {
@@ -1689,8 +1689,13 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
             let ocr_ms = scan_started.elapsed().as_millis();
             // Never log raw OCR: a wrong-window capture must
             // not persist private text in the diagnostic log.
-            log(&format!("expedition OCR lines={} ms={ocr_ms} scroll={scroll_pos:?}",
-                lines.len()));
+            let positioned = lines.iter()
+                .filter(|l| l.x.map(|x| x > 0.0).unwrap_or(false)
+                    && l.y.map(|y| y > 0.0).unwrap_or(false))
+                .count();
+            log(&format!("expedition OCR lines={} positioned={positioned} panel_bounds={:?} ms={ocr_ms} scroll={scroll_pos:?}",
+                lines.len(),
+                vaal_core::expedition::expedition_panel_bounds(&lines)));
             let rates = rates_handle.join().unwrap_or_default();
             if let Some(exalted) = rates.iter().find(|r| r.id == "exalted") {
                 if exalted.divine > 0.0 {
@@ -2104,7 +2109,7 @@ fn run_child_bounded(
 
 #[cfg(windows)]
 fn ocr_image_text(path: &std::path::Path)
-    -> Result<Vec<(String, Option<f32>, Option<f32>)>, String> {
+    -> Result<Vec<vaal_core::expedition::OcrLine>, String> {
     use std::os::windows::process::CommandExt;
     let escaped = path.to_string_lossy().replace('\'', "''");
     let script = format!(r#"
@@ -2141,11 +2146,31 @@ $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]
 $h = [double]$bitmap.PixelHeight
 $w = [double]$bitmap.PixelWidth
 $result.Lines | ForEach-Object {{
-    $y = 0.0
-    $x = 0.0
-    if ($h -gt 0) {{ $y = ($_.BoundingRect.Y + $_.BoundingRect.Height / 2) / $h }}
-    if ($w -gt 0) {{ $x = $_.BoundingRect.X / $w }}
-    [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{{0:F4}}`t{{1:F4}}`t{{2}}", $y, $x, $_.Text)
+    # OcrLine has no BoundingRect. Each OcrWord does. Reading
+    # the missing line property silently yielded 0,0 for every
+    # line on Leonardo's PC, disabling the panel filter.
+    $words = @($_.Words)
+    $y = -1.0
+    $x = -1.0
+    $lineW = -1.0
+    $lineH = -1.0
+    if ($words.Count -gt 0 -and $h -gt 0 -and $w -gt 0) {{
+        $left = ($words | ForEach-Object {{ $_.BoundingRect.X }} |
+            Measure-Object -Minimum).Minimum
+        $top = ($words | ForEach-Object {{ $_.BoundingRect.Y }} |
+            Measure-Object -Minimum).Minimum
+        $right = ($words | ForEach-Object {{
+            $_.BoundingRect.X + $_.BoundingRect.Width }} |
+            Measure-Object -Maximum).Maximum
+        $bottom = ($words | ForEach-Object {{
+            $_.BoundingRect.Y + $_.BoundingRect.Height }} |
+            Measure-Object -Maximum).Maximum
+        $x = $left / $w
+        $y = (($top + $bottom) / 2) / $h
+        $lineW = ($right - $left) / $w
+        $lineH = ($bottom - $top) / $h
+    }}
+    [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{{0:F4}}`t{{1:F4}}`t{{2:F4}}`t{{3:F4}}`t{{4}}", $y, $x, $lineW, $lineH, $_.Text)
 }}
 "#);
     let mut command = std::process::Command::new("powershell.exe");
@@ -2160,22 +2185,36 @@ $result.Lines | ForEach-Object {{
             String::from_utf8_lossy(&stderr).chars().take(300).collect::<String>()));
     }
     let text = String::from_utf8_lossy(&stdout).to_string();
-    Ok(text.lines().take(128).map(|line| {
-        let mut parts = line.splitn(3, '\t');
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some(y), Some(x), Some(rest)) => (rest.to_string(),
-                y.trim().parse::<f32>().ok()
-                    .filter(|v| (0.0..=1.0).contains(v)),
-                x.trim().parse::<f32>().ok()
-                    .filter(|v| (0.0..=1.0).contains(v))),
-            _ => (line.to_string(), None, None),
-        }
-    }).collect())
+    Ok(parse_ocr_output(&text))
 }
 #[cfg(not(windows))]
 fn ocr_image_text(_path: &std::path::Path)
-    -> Result<Vec<(String, Option<f32>, Option<f32>)>, String> {
+    -> Result<Vec<vaal_core::expedition::OcrLine>, String> {
     Err("Expedition scan is Windows only".into())
+}
+
+/// Parse y, x, width, height, text rows from the OCR script.
+/// Zero and negative geometry is a failed rectangle, never a
+/// line at the capture corner.
+fn parse_ocr_output(text: &str)
+    -> Vec<vaal_core::expedition::OcrLine> {
+    text.lines().take(128).map(|line| {
+        let mut parts = line.splitn(5, '\t');
+        let parsed = (parts.next(), parts.next(), parts.next(),
+                      parts.next(), parts.next());
+        match parsed {
+            (Some(y), Some(x), Some(w), Some(h), Some(rest)) => {
+                let valid = |v: &str| v.trim().parse::<f32>().ok()
+                    .filter(|n| *n > 0.0 && *n <= 1.0);
+                vaal_core::expedition::OcrLine {
+                    text: rest.to_string(),
+                    y: valid(y), x: valid(x),
+                    width: valid(w), height: valid(h),
+                }
+            }
+            _ => vaal_core::expedition::OcrLine::text_only(line),
+        }
+    }).collect()
 }
 
 /// Search with the current modifier enabled/Min/Max state. Used by Ctrl+D
@@ -15132,4 +15171,21 @@ mod embedded_icon_tests {
         assert!(src.contains("if toggled { response.surrender_focus(); }"));
     }
 
+    #[test] fn ocr_output_zero_geometry_is_missing_position() {
+        // v0.4.180 log: every reward x=0 y=0. The script read
+        // BoundingRect from OcrLine, which has none. Words carry
+        // the rectangles, and zero geometry must parse as no
+        // position so it can never anchor a fake panel.
+        let lines = super::parse_ocr_output(
+            "0.0000\t0.0000\t0.0000\t0.0000\tGreater Orb of Augmentation\n\
+             0.3600\t0.4000\t0.1600\t0.0300\tGreater Exalted Orb x3");
+        assert_eq!(lines[0].x, None);
+        assert_eq!(lines[0].y, None);
+        assert_eq!(lines[1].x, Some(0.4));
+        assert_eq!(lines[1].width, Some(0.16));
+        let src = include_str!("main.rs");
+        assert!(src.contains("$words = @($_.Words)"));
+        assert!(src.contains("$_.BoundingRect.X"));
+        assert!(!src.contains(concat!("$y = ($_.Bounding", "Rect.Y")));
+    }
 }
