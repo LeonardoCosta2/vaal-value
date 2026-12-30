@@ -5382,11 +5382,12 @@ impl App {
         // One-line meta shrinks to fit, never wraps the
         // Item Level number onto its own line.
         let meta_font = header_meta.first().map(|line| {
-            let w = ui.painter().layout(line.clone(),
-                inter(d::ITEM_SUB_FONT_SIZE), col(d::APP_TEXT),
-                f32::INFINITY).size().x
-                + line.chars().count() as f32
-                    * d::ITEM_SUB_FONT_SIZE * d::LETTER_SPACING_EM;
+            // Measure the styled job itself, bold label and
+            // larger gold number included, so the shrink
+            // decision matches what actually paints.
+            let w = ui.fonts(|f| f.layout_job(
+                header_meta_job(line, d::ITEM_SUB_FONT_SIZE)))
+                .size().x;
             d::fit_font_size(d::ITEM_SUB_FONT_SIZE, w,
                 d::item_text_width(total), 10.0)
         }).unwrap_or(d::ITEM_SUB_FONT_SIZE);
@@ -5400,8 +5401,13 @@ impl App {
             + d::ITEM_SUB_MARGIN_TOP
             + header_meta.iter().enumerate().map(|(i, line)| {
                 (if i == 0 { 0.0 } else { 2.0 })
-                    + wrapped_h(line, inter(if i == 0 {
-                        meta_font } else { 12.0 }))
+                    + if i == 0 {
+                        ui.fonts(|f| f.layout_job(
+                            header_meta_job(line, meta_font)))
+                            .size().y
+                    } else {
+                        wrapped_h(line, inter(12.0))
+                    }
             }).sum::<f32>();
         let meta_lines = 1.0 + if state.estimate.is_some() { 1.0 } else { 0.0 }
             + if state.checked_at_unix > 0 || state.checking { 1.0 } else { 0.0 };
@@ -5547,10 +5553,11 @@ impl App {
                     ui.add_space(d::ITEM_SUB_MARGIN_TOP);
                     for (i, line) in header_meta.iter().enumerate() {
                         if i > 0 { ui.add_space(2.0); }
-                        ui.add(egui::Label::new(txt(line,
-                            if i == 0 { meta_font } else { 12.0 },
-                            if i == 0 { col(d::ITEM_SUB_COLOR) }
-                            else { col(d::TOP_TEXT) }))
+                        // Styled segments, one centered
+                        // baseline, Item Level highlighted
+                        // light (approved mockup 2026-12-30).
+                        ui.add(egui::Label::new(header_meta_job(line,
+                            if i == 0 { meta_font } else { 12.0 }))
                             .wrap_mode(egui::TextWrapMode::Extend));
                     }
                 });
@@ -8192,6 +8199,86 @@ fn mixed_number_job_shifted(text: &str, letter_font: egui::FontId,
                 valign: egui::Align::Center,
                 extra_letter_spacing: letter_spacing,
                 ..Default::default() });
+        }
+    }
+    job
+}
+/// Header meta line as styled segments on one centered
+/// baseline (approved mockup 2026-12-30, Brood Song):
+/// regular segments muted, separators dimmer, Item Level
+/// label white bold and its number gold one point larger.
+/// Digit runs inside regular segments get the Cinzel
+/// section with the same center shift as the mixed jobs,
+/// so no number hangs below the letters.
+fn header_meta_job(line: &str, size: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let spacing = size * d::LETTER_SPACING_EM;
+    let mut push = |job: &mut egui::text::LayoutJob, text: &str,
+                    font: egui::FontId, color: egui::Color32,
+                    number_size: Option<f32>| {
+        let line_height = match number_size {
+            Some(ns) => size * d::LINE_HEIGHT_NORMAL
+                - 2.0 * number_center_shift(size, ns),
+            None => size * d::LINE_HEIGHT_NORMAL,
+        };
+        job.append(text, 0.0, egui::TextFormat {
+            font_id: font, color,
+            line_height: Some(line_height),
+            valign: egui::Align::Center,
+            extra_letter_spacing: spacing,
+            ..Default::default() });
+    };
+    for seg in d::header_meta_segments(line) {
+        match seg {
+            d::MetaSegment::Sep => push(&mut job, " \u{b7} ",
+                inter(size), col(d::META_SEP_COLOR), None),
+            d::MetaSegment::ItemLevelLabel => push(&mut job,
+                "Item Level ", inter_bold(size),
+                col(d::ITEM_LEVEL_LABEL_COLOR), None),
+            d::MetaSegment::ItemLevelNumber(num) => {
+                let ns = size + d::ITEM_LEVEL_NUMBER_BUMP;
+                push(&mut job, &num, numbers_font(ns),
+                    col(d::ITEM_LEVEL_NUMBER_COLOR), Some(ns));
+            }
+            d::MetaSegment::Text(text) => {
+                // Split digit runs so Quality +20% aligns
+                // on the same baseline as the letters.
+                let chars: Vec<char> = text.chars().collect();
+                let mut i = 0;
+                while i < chars.len() {
+                    let sign = (chars[i] == '+' || chars[i] == '-')
+                        && chars.get(i + 1)
+                            .map(|c| c.is_ascii_digit()).unwrap_or(false);
+                    if chars[i].is_ascii_digit() || sign {
+                        let start = i;
+                        if sign { i += 1; }
+                        while i < chars.len()
+                            && (chars[i].is_ascii_digit()
+                                || chars[i] == '.' || chars[i] == ',') {
+                            i += 1;
+                        }
+                        if i < chars.len() && chars[i] == '%' { i += 1; }
+                        let value: String =
+                            chars[start..i].iter().collect();
+                        push(&mut job, &value, numbers_font(size),
+                            col(d::ITEM_SUB_COLOR), Some(size));
+                    } else {
+                        let start = i;
+                        while i < chars.len()
+                            && !chars[i].is_ascii_digit()
+                            && !((chars[i] == '+' || chars[i] == '-')
+                                && chars.get(i + 1)
+                                    .map(|c| c.is_ascii_digit())
+                                    .unwrap_or(false)) {
+                            i += 1;
+                        }
+                        let rest: String =
+                            chars[start..i].iter().collect();
+                        push(&mut job, &rest, inter(size),
+                            col(d::ITEM_SUB_COLOR), None);
+                    }
+                }
+            }
         }
     }
     job

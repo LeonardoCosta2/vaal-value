@@ -267,6 +267,15 @@ pub const GRANTS_ICON_SIZE: f32 = 18.0;
 pub const ITEM_SUB_MARGIN_TOP: f32 = 2.0;
 pub const ITEM_SUB_FONT_SIZE: f32 = 12.5;
 pub const ITEM_SUB_COLOR: Rgb = (0xae, 0xb9, 0xc8);
+/// Header meta separators sit dimmer than the segments
+/// (approved mockup 2026-12-30, Brood Song meta).
+pub const META_SEP_COLOR: Rgb = (0x5d, 0x6b, 0x80);
+/// Item Level gets a light highlight in the header meta
+/// (Leonardo approved mockup 2026-12-30): label white bold,
+/// number gold and one point larger, no box and no glow.
+pub const ITEM_LEVEL_LABEL_COLOR: Rgb = (0xf2, 0xf4, 0xf8);
+pub const ITEM_LEVEL_NUMBER_COLOR: Rgb = (0xd9, 0xb6, 0x5a);
+pub const ITEM_LEVEL_NUMBER_BUMP: f32 = 1.0;
 pub const META_FONT_SIZE: f32 = 11.0;
 pub const META_LINE_HEIGHT: f32 = 1.5;
 /// .meta is `auto` in the grid; fixed budget for its longest line
@@ -925,6 +934,35 @@ pub fn header_meta_line(name: &str, base: &str,
     parts.join(" · ")
 }
 
+/// One styled piece of a header meta line. The renderer
+/// paints every piece on the same centered baseline, so
+/// the Item Level number never hangs below the letters
+/// the way the single-label fallback digits did
+/// (Leonardo screenshot 2026-12-30, Brood Song).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MetaSegment {
+    Text(String),
+    Sep,
+    ItemLevelLabel,
+    ItemLevelNumber(String),
+}
+/// Split a header meta line into styled segments. Works
+/// for the gear line and for the Wombgift and tablet
+/// identity lines, which carry Item Level the same way.
+pub fn header_meta_segments(line: &str) -> Vec<MetaSegment> {
+    let mut out = Vec::new();
+    for (i, part) in line.split(" \u{b7} ").enumerate() {
+        if i > 0 { out.push(MetaSegment::Sep); }
+        if let Some(num) = part.strip_prefix("Item Level ") {
+            out.push(MetaSegment::ItemLevelLabel);
+            out.push(MetaSegment::ItemLevelNumber(num.to_string()));
+        } else if !part.is_empty() {
+            out.push(MetaSegment::Text(part.to_string()));
+        }
+    }
+    out
+}
+
 /// .item grid 1fr column: 64px img, auto meta, two 12px gaps,
 /// 12px padding each side.
 pub fn item_text_width(total: f32) -> f32 {
@@ -994,6 +1032,27 @@ mod tests {
         assert_eq!(header_meta_line("Chronal Sceptre",
             "Chronal Sceptre", None, "Sceptre", None),
             "Category Sceptre");
+    }
+    #[test] fn header_meta_segments_highlight_item_level() {
+        // Approved mockup 2026-12-30, exact reported item.
+        assert_eq!(header_meta_segments(
+            "Chiming Staff \u{b7} Item Level 81 \u{b7} Category Staff \u{b7} Quality +20%"),
+            vec![MetaSegment::Text("Chiming Staff".into()),
+                MetaSegment::Sep,
+                MetaSegment::ItemLevelLabel,
+                MetaSegment::ItemLevelNumber("81".into()),
+                MetaSegment::Sep,
+                MetaSegment::Text("Category Staff".into()),
+                MetaSegment::Sep,
+                MetaSegment::Text("Quality +20%".into())]);
+        // Wombgift keeps its plus, no level stays plain.
+        assert_eq!(header_meta_segments("Wombgift \u{b7} Item Level 81+"),
+            vec![MetaSegment::Text("Wombgift".into()),
+                MetaSegment::Sep,
+                MetaSegment::ItemLevelLabel,
+                MetaSegment::ItemLevelNumber("81+".into())]);
+        assert_eq!(header_meta_segments("Category Sceptre"),
+            vec![MetaSegment::Text("Category Sceptre".into())]);
     }
     #[test] fn header_name_shrinks_to_one_line() {
         assert_eq!(fit_font_size(25.0, 200.0, 258.0, 14.0), 25.0);
