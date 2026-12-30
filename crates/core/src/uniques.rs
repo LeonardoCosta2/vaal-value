@@ -53,6 +53,19 @@ pub fn canonical_unique_base(base: &str) -> &str {
         .unwrap_or(base)
 }
 
+/// The official index still carries GGG's unfinished-unique
+/// placeholder rows: name "Incomplete", flags.unique true, on
+/// bases whose only real unique is another name (Leonardo
+/// 2026-12-30: unidentified Bastard Sword offered Incomplete
+/// with no art beside Shiversting, the only unique on that
+/// base). Incomplete placeholders are not drop-enabled
+/// uniques a player can match art against, so they are never
+/// chooser candidates. Filtering them also lets a one-unique
+/// base auto identify instead of asking.
+fn is_placeholder_unique_name(name: &str) -> bool {
+    name.is_empty() || name == "Incomplete"
+}
+
 /// Every unique on this exact base from official data/items.
 /// Legacy discriminator rows are skipped when a current row for
 /// the same name exists; names dedupe, order is alphabetical.
@@ -66,7 +79,8 @@ pub fn parse_official_candidates(v: &Value, base: &str) -> Vec<UniqueCandidate> 
                 || e["flags"]["unique"].as_bool() != Some(true) {
                 continue;
             }
-            let Some(name) = e["name"].as_str().filter(|n| !n.is_empty()) else { continue };
+            let Some(name) = e["name"].as_str()
+                .filter(|n| !is_placeholder_unique_name(n)) else { continue };
             if e["disc"].as_str() == Some("legacy") {
                 if !legacy.iter().any(|n| n == name) { legacy.push(name.into()); }
             } else if !names.iter().any(|n| n == name) {
@@ -214,7 +228,9 @@ fn official_candidate_map(v: &Value) -> CandidateCache {
             if e["flags"]["unique"].as_bool() != Some(true)
                 || e["disc"].as_str() == Some("legacy") { continue; }
             let (Some(base), Some(name)) =
-                (e["type"].as_str(), e["name"].as_str()) else { continue };
+                (e["type"].as_str(), e["name"].as_str()
+                    .filter(|n| !is_placeholder_unique_name(n)))
+                else { continue };
             let list = map.entry(base.to_string()).or_default();
             if !list.iter().any(|c| c.name == name) {
                 list.push(UniqueCandidate { name: name.into(), base: base.into(),
@@ -347,6 +363,9 @@ mod tests {
                 {"type":"Artillery Bow","name":"Widowhail","flags":{"unique":true}},
                 {"type":"Kalguuran Forgehammer","name":"Serle's Grit","flags":{"unique":true}},
                 {"type":"Utility Belt","name":"Mageblood","flags":{"unique":true}},
+                {"type":"Bastard Sword","name":"Incomplete","flags":{"unique":true}},
+                {"type":"Bastard Sword","name":"Shiversting","flags":{"unique":true}},
+                {"type":"Placeholder Base","name":"Incomplete","flags":{"unique":true}},
                 {"type":"Linen Belt","name":"Midnight Braid","disc":"legacy","flags":{"unique":true}},
                 {"type":"Linen Belt","name":"Midnight Braid","flags":{"unique":true}}
             ]},
@@ -395,6 +414,30 @@ mod tests {
             assert_eq!(cached.len(), 1, "cache lookup {base}");
             assert_eq!(cached[0].name, "Serle's Grit");
         }
+    }
+
+    #[test]
+    fn incomplete_placeholder_never_a_candidate() {
+        // Leonardo 2026-12-30: unidentified Bastard Sword
+        // chooser showed Incomplete (no art) beside
+        // Shiversting. Incomplete is GGG's unfinished-unique
+        // placeholder row in the official index, not a real
+        // unique on the base, so Bastard Sword resolves to
+        // Shiversting alone and auto identifies.
+        let c = parse_official_candidates(&official(), "Bastard Sword");
+        assert_eq!(c.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["Shiversting"]);
+        // Production cache map filters it too, and a base with
+        // only the placeholder yields zero candidates, which
+        // falls through to the base search instead of asking
+        // the user to match art that does not exist.
+        let map = official_candidate_map(&official());
+        let cached = candidates_for_base(&map, "Bastard Sword");
+        assert_eq!(cached.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["Shiversting"]);
+        assert!(candidates_for_base(&map, "Placeholder Base").is_empty());
+        assert!(parse_official_candidates(&official(), "Placeholder Base")
+            .is_empty());
     }
 
     #[test]
