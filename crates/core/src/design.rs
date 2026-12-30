@@ -235,11 +235,11 @@ pub const ITEM_GRID_GAP: f32 = 14.0;
 /// as circles in the header labels (Leonardo 2026-12-25).
 pub const ITEM_IMG_BOX: f32 = 64.0;
 pub const ITEM_IMG_H: f32 = 82.0;
-/// Small balls only (Leonardo screenshot 2026-12-25: 24px
-/// circles swallowed the whole 48x72 art). 15px keeps the
-/// rune readable without covering the item; the click
-/// target stays larger than the drawing.
-pub const RUNE_CIRCLE_SIZE: f32 = 15.0;
+/// Small balls only (Leonardo screenshots 2026-12-25 and
+/// 2026-12-30: big circles swallowed the header art).
+/// 12px keeps the rune readable without covering the
+/// item; the click target stays larger than the drawing.
+pub const RUNE_CIRCLE_SIZE: f32 = 12.0;
 pub const HEADER_LABEL_ROW_H: f32 = 22.0;
 pub const SOCKET_INPUT_WIDTH: f32 = 30.0;
 pub const ITEM_IMG_BG: Rgb = (0x14, 0x1c, 0x27);
@@ -882,6 +882,49 @@ pub fn compare_mod_row_height(_ours: Option<&str>, _theirs: Option<&str>,
     44.0
 }
 
+/// One-line header text (Leonardo approved mockup
+/// 2026-12-30, Exceptional Chronal Sceptre): the font only
+/// shrinks as much as the measured label needs to fit its
+/// column, never wraps and never truncates the name.
+pub fn fit_font_size(base: f32, measured_w: f32, avail_w: f32,
+                     min: f32) -> f32 {
+    if measured_w > avail_w && measured_w > 0.0 && avail_w > 0.0 {
+        (base * avail_w / measured_w).max(min)
+    } else { base }
+}
+fn strip_quality_prefix(s: &str) -> &str {
+    s.strip_prefix("Exceptional ")
+        .or_else(|| s.strip_prefix("Superior "))
+        .unwrap_or(s)
+}
+/// Header meta on ONE line (approved mockup 2026-12-30):
+/// "Item Level 82 · Category Sceptre". The base repeats
+/// only when the item name does not already say it, so a
+/// normal or magic base item never prints its own name
+/// twice and pushes Category behind the chips. Rare and
+/// unique names keep their base, Exceptional and Superior
+/// prefixes compare canonically on both sides.
+pub fn header_meta_line(name: &str, base: &str,
+                        item_level: Option<u32>, category: &str,
+                        quality: Option<u32>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let name_c = strip_quality_prefix(name.trim());
+    let base_c = strip_quality_prefix(base.trim());
+    if !base_c.is_empty() && name_c != base_c {
+        parts.push(base_c.to_string());
+    }
+    if let Some(il) = item_level {
+        parts.push(format!("Item Level {il}"));
+    }
+    if !category.trim().is_empty() {
+        parts.push(format!("Category {}", category.trim()));
+    }
+    if let Some(q) = quality {
+        parts.push(format!("Quality +{q}%"));
+    }
+    parts.join(" · ")
+}
+
 /// .item grid 1fr column: 64px img, auto meta, two 12px gaps,
 /// 12px padding each side.
 pub fn item_text_width(total: f32) -> f32 {
@@ -926,6 +969,38 @@ mod tests {
         assert_eq!(rarity_name_color("Normal"), NORMAL_NAME_COLOR);
         assert_eq!(rarity_name_color("Unique"), UNIQUE_NAME_COLOR);
         assert_eq!(rarity_name_color("Rare"), ITEM_NAME_COLOR);
+    }
+    #[test] fn header_meta_never_repeats_the_base() {
+        // Approved mockup 2026-12-30, exact reported item.
+        assert_eq!(header_meta_line("Exceptional Chronal Sceptre",
+            "Exceptional Chronal Sceptre", Some(82), "Sceptre", None),
+            "Item Level 82 · Category Sceptre");
+        assert_eq!(header_meta_line("Superior Topaz Ring",
+            "Superior Topaz Ring", Some(81), "Ring", None),
+            "Item Level 81 · Category Ring");
+        assert_eq!(header_meta_line("Chronal Sceptre",
+            "Exceptional Chronal Sceptre", Some(82), "Sceptre", None),
+            "Item Level 82 · Category Sceptre");
+        // Rare and unique names keep their real base.
+        assert_eq!(header_meta_line("Woe Branch", "Withered Wand",
+            Some(80), "Wand", None),
+            "Withered Wand · Item Level 80 · Category Wand");
+        assert_eq!(header_meta_line("Serle's Grit",
+            "Exceptional Kalguuran Forgehammer", Some(81), "Mace", None),
+            "Kalguuran Forgehammer · Item Level 81 · Category Mace");
+        assert_eq!(header_meta_line("Pain Hold", "Lazuli Ring",
+            Some(82), "Ring", Some(20)),
+            "Lazuli Ring · Item Level 82 · Category Ring · Quality +20%");
+        assert_eq!(header_meta_line("Chronal Sceptre",
+            "Chronal Sceptre", None, "Sceptre", None),
+            "Category Sceptre");
+    }
+    #[test] fn header_name_shrinks_to_one_line() {
+        assert_eq!(fit_font_size(25.0, 200.0, 258.0, 14.0), 25.0);
+        let shrunk = fit_font_size(25.0, 340.0, 258.0, 14.0);
+        assert!(shrunk < 25.0 && shrunk >= 14.0);
+        assert_eq!(fit_font_size(25.0, 900.0, 258.0, 14.0), 14.0);
+        assert_eq!(fit_font_size(25.0, 0.0, 258.0, 14.0), 25.0);
     }
     #[test] fn poe_like_font_and_button_radius() {
         // Extra weight reverted (Leonardo): Regular/Bold/ExtraBold.
@@ -1329,7 +1404,7 @@ mod tests {
         assert_eq!(PRICE_MAIN_SIZE, 30.0); assert_eq!(PRICE_ALT_SIZE, 17.0);
         // Smaller header art, standardized mod type scale.
         assert_eq!(ITEM_IMG_BOX, 64.0); assert_eq!(ITEM_IMG_H, 82.0);
-        assert_eq!(RUNE_CIRCLE_SIZE, 15.0);
+        assert_eq!(RUNE_CIRCLE_SIZE, 12.0);
         assert_eq!(SOCKET_INPUT_WIDTH, 30.0); // visible type-in box
         assert_eq!(SUGGESTED_WIDTH, 118.0);
         assert!(SUGGESTED_FONT_SIZE > PRICE_SUB_SIZE * 2.0);

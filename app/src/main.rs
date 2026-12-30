@@ -4090,7 +4090,7 @@ impl App {
     fn money(&self, ui: &mut egui::Ui, amount: f64, currency: &str,
              icon_size: f32, font_size: f32, color: egui::Color32, gap: f32) {
         money_row(ui, self.currency_tex(currency), amount, currency,
-                  icon_size, font_size, color, gap, true, 11.0);
+                  icon_size, font_size, color, gap, true, 11.0, false);
     }
     /// Currency page main price (approved polish): official
     /// currency icon, big number, currency name legible
@@ -4099,15 +4099,31 @@ impl App {
         money_row(ui, self.currency_tex(currency), amount, currency,
                   d::CURRENCY_PRICE_ICON, d::CURRENCY_PRICE_FONT,
                   col(d::PRICE_MAIN_COLOR), d::CURRENCY_PRICE_GAP,
-                  true, d::CURRENCY_PRICE_NAME_SIZE);
+                  true, d::CURRENCY_PRICE_NAME_SIZE, false);
     }
-    /// Suggested price only: currency image plus number, never
-    /// the currency name written out (Leonardo: no Chaos
-    /// before the number, the image says it).
+    /// Suggested price (approved mockup 2026-12-30): icon,
+    /// number and the currency name written out, "27
+    /// Exalted", so the denomination never depends on
+    /// reading a small icon. The whole row shrinks to fit
+    /// the fixed Suggested column, values unchanged.
     fn money_suggested(&self, ui: &mut egui::Ui, amount: f64, currency: &str) {
+        let amount_w = ui.painter().layout_no_wrap(
+            format_amount(amount),
+            inter_xbold(d::SUGGESTED_FONT_SIZE),
+            col(d::PRICE_MAIN_COLOR)).size().x;
+        let name_w = ui.painter().layout_no_wrap(
+            currency_name(currency), inter_bold(12.0),
+            col(d::PRICE_MAIN_COLOR)).size().x;
+        let natural = d::SUGGESTED_ICON_SIZE + 6.0 + amount_w
+            + 6.0 + name_w;
+        let scale = if natural > d::SUGGESTED_WIDTH {
+            (d::SUGGESTED_WIDTH / natural).max(0.7)
+        } else { 1.0 };
         money_row(ui, self.currency_tex(currency), amount, currency,
-                  d::SUGGESTED_ICON_SIZE, d::SUGGESTED_FONT_SIZE,
-                  col(d::PRICE_MAIN_COLOR), 6.0, false, 11.0);
+                  d::SUGGESTED_ICON_SIZE * scale,
+                  d::SUGGESTED_FONT_SIZE * scale,
+                  col(d::PRICE_MAIN_COLOR), 6.0 * scale, true,
+                  12.0 * scale, true);
     }
     fn listing_money(&self, ui: &mut egui::Ui, l: &Listing) {
         self.money(ui, l.amount, &l.currency, d::LISTING_ICON_SIZE,
@@ -5292,22 +5308,19 @@ impl App {
         let is_waystone = item.waystone_tier.is_some()
             || item.item_class == "Waystones";
         // .item grid: 64px 1fr auto, gap 12, padding 12, align center.
-        // Item name never truncates (Leonardo 2026-12-25): it
-        // wraps whole in the text column and the band grows by
-        // the measured galley height, same job the label paints.
-        let name_job = {
-            let mut job = egui::text::LayoutJob::default();
-            job.wrap.max_width = d::item_text_width(total);
-            job.append(&item.name, 0.0, egui::TextFormat {
-                font_id: inter_bold(d::ITEM_NAME_SIZE),
-                color: col(d::rarity_name_color(&item.rarity)),
-                line_height: Some(d::ITEM_NAME_SIZE * d::LINE_HEIGHT_NORMAL),
-                extra_letter_spacing: d::ITEM_NAME_SIZE * d::LETTER_SPACING_EM,
-                ..Default::default() });
-            job
-        };
-        let name_h = ui.painter().layout_job(name_job).size().y
-            .max(d::ITEM_NAME_SIZE * d::LINE_HEIGHT_NORMAL);
+        // Item name on ONE line (approved mockup 2026-12-30):
+        // never truncates and never wraps, the font only
+        // shrinks as much as the measured name needs to fit
+        // the text column, same rule as Grants Skill.
+        let name_w = ui.painter().layout(item.name.clone(),
+            inter_bold(d::ITEM_NAME_SIZE),
+            col(d::rarity_name_color(&item.rarity)),
+            f32::INFINITY).size().x
+            + item.name.chars().count() as f32
+                * d::ITEM_NAME_SIZE * d::LETTER_SPACING_EM;
+        let name_font = d::fit_font_size(d::ITEM_NAME_SIZE, name_w,
+            d::item_text_width(total), 14.0);
+        let name_h = name_font * d::LINE_HEIGHT_NORMAL;
         // Header info wraps whole below the name (never
         // truncated), then existing-design labels: rarity,
         // identified/unidentified tier, corrupted state.
@@ -5330,54 +5343,53 @@ impl App {
             let w = ui.painter().layout(label.clone(),
                 inter_bold(d::GRANTS_FONT_SIZE), col(d::APP_TEXT),
                 f32::INFINITY).size().x;
-            if w > avail && w > 0.0 {
-                (d::GRANTS_FONT_SIZE * avail / w).max(10.0)
-            } else { d::GRANTS_FONT_SIZE }
+            d::fit_font_size(d::GRANTS_FONT_SIZE, w, avail, 10.0)
         }).unwrap_or(d::GRANTS_FONT_SIZE);
         // Sub and category lines are measured wrapped, so the
         // band always grows to fit them and the chips row
         // below never overlaps or clips them.
-        let header_sub = if trade::is_wombgift(item) {
-            // Ilvl is a floor like EE2, never exact level:
-            // 79+ says listings at 80 belong (Leonardo).
-            match item.item_level {
+        // Meta lines under the name. Gear reads as ONE line
+        // (approved mockup 2026-12-30): base only when the
+        // name does not already say it, then Item Level and
+        // Category together, so nothing wraps or clips
+        // behind the chips. Wombgift and tablet keep their
+        // own two-line identity.
+        let quality_chip_class = item.item_class == "Charms"
+            || item.item_class.ends_with("Flasks");
+        let header_quality = if !is_waystone && !quality_chip_class {
+            item.quality
+        } else { None };
+        let header_meta: Vec<String> = if trade::is_wombgift(item) {
+            vec![match item.item_level {
                 Some(il) => format!("Wombgift · Item Level {il}+"),
                 None => "Wombgift".into(),
-            }
-        } else { match item.item_level {
-            // Unique subtitle is the real base. Exceptional
-            // is quality identity in the chip and query, not
-            // a second long name wrapping under Serle's Grit.
-            Some(il) => format!("{} · Item Level {}",
-                if item.rarity == "Unique" {
-                    uniques::canonical_unique_base(&item.base)
-                } else { &item.base }, il),
-            None => if item.rarity == "Unique" {
-                uniques::canonical_unique_base(&item.base).to_string()
-            } else { item.base.clone() },
-        } };
-        let header_cat = {
-            let cat = trade::category_label(&item.item_class);
-            let mut parts = if trade::is_wombgift(item) {
-                vec!["Category Wombgift".into()]
-            } else if trade::is_tablet(item) {
-                vec![format!("Exact {} \u{b7} {}", item.base,
-                    if item.twice_corrupted { "Twice Corrupted" }
-                    else if item.corrupted { "Corrupted" }
-                    else { "Not Corrupted" })]
-            } else { vec![format!("Category {cat}")] };
-            // Charm and flask quality lives in the header
-            // chip row, where the plus sign can say whether
-            // it filters. Other gear keeps the text here.
-            let quality_chip_class = item.item_class == "Charms"
-                || item.item_class.ends_with("Flasks");
-            if !is_waystone && !quality_chip_class {
-                if let Some(q) = item.quality {
-                    parts.push(format!("Quality +{q}%"));
-                }
-            }
-            parts.join(" · ")
+            }, "Category Wombgift".into()]
+        } else if trade::is_tablet(item) {
+            vec![match item.item_level {
+                Some(il) => format!("{} · Item Level {}",
+                    item.base, il),
+                None => item.base.clone(),
+            }, format!("Exact {} \u{b7} {}", item.base,
+                if item.twice_corrupted { "Twice Corrupted" }
+                else if item.corrupted { "Corrupted" }
+                else { "Not Corrupted" })]
+        } else {
+            vec![d::header_meta_line(&item.name, &item.base,
+                item.item_level,
+                &trade::category_label(&item.item_class),
+                header_quality)]
         };
+        // One-line meta shrinks to fit, never wraps the
+        // Item Level number onto its own line.
+        let meta_font = header_meta.first().map(|line| {
+            let w = ui.painter().layout(line.clone(),
+                inter(d::ITEM_SUB_FONT_SIZE), col(d::APP_TEXT),
+                f32::INFINITY).size().x
+                + line.chars().count() as f32
+                    * d::ITEM_SUB_FONT_SIZE * d::LETTER_SPACING_EM;
+            d::fit_font_size(d::ITEM_SUB_FONT_SIZE, w,
+                d::item_text_width(total), 10.0)
+        }).unwrap_or(d::ITEM_SUB_FONT_SIZE);
         let wrapped_h = |text: &str, font: egui::FontId| {
             ui.painter().layout(text.to_string(), font,
                 col(d::APP_TEXT), d::item_text_width(total)).size().y
@@ -5386,8 +5398,11 @@ impl App {
             + if grants_label.is_some() {
                 d::GRANTS_MARGIN_TOP + d::GRANTS_ICON_SIZE } else { 0.0 }
             + d::ITEM_SUB_MARGIN_TOP
-            + wrapped_h(&header_sub, inter(d::ITEM_SUB_FONT_SIZE))
-            + 2.0 + wrapped_h(&header_cat, inter(12.0));
+            + header_meta.iter().enumerate().map(|(i, line)| {
+                (if i == 0 { 0.0 } else { 2.0 })
+                    + wrapped_h(line, inter(if i == 0 {
+                        meta_font } else { 12.0 }))
+            }).sum::<f32>();
         let meta_lines = 1.0 + if state.estimate.is_some() { 1.0 } else { 0.0 }
             + if state.checked_at_unix > 0 || state.checking { 1.0 } else { 0.0 };
         // Trend block is fixed height: 18 row + 4 margin +
@@ -5488,7 +5503,7 @@ impl App {
                     let diameter = (d::RUNE_CIRCLE_SIZE)
                         .min((rect.width() - 4.0) / cols - 2.0)
                         .min((rect.height() - 4.0) / rows - 2.0)
-                        .max(11.0);
+                        .max(10.0);
                     for ((idx, tex, enabled), (fx, fy)) in
                         overlay_runes.iter().zip(layout.iter()) {
                         let center = egui::pos2(
@@ -5510,8 +5525,8 @@ impl App {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     ui.add_space(((item_row_h - text_h) / 2.0).max(0.0));
                     ui.add(egui::Label::new(bold(&item.name,
-                        d::ITEM_NAME_SIZE, col(d::rarity_name_color(&item.rarity))))
-                        .wrap_mode(egui::TextWrapMode::Wrap));
+                        name_font, col(d::rarity_name_color(&item.rarity))))
+                        .wrap_mode(egui::TextWrapMode::Extend));
                     if let Some(skill) = &item.grants_skill {
                         ui.add_space(d::GRANTS_MARGIN_TOP);
                         ui.horizontal(|ui| {
@@ -5530,12 +5545,14 @@ impl App {
                         });
                     }
                     ui.add_space(d::ITEM_SUB_MARGIN_TOP);
-                    ui.add(egui::Label::new(txt(&header_sub,
-                        d::ITEM_SUB_FONT_SIZE, col(d::ITEM_SUB_COLOR)))
-                        .wrap_mode(egui::TextWrapMode::Wrap));
-                    ui.add_space(2.0);
-                    ui.add(egui::Label::new(txt(&header_cat, 12.0, col(d::TOP_TEXT)))
-                        .wrap_mode(egui::TextWrapMode::Wrap));
+                    for (i, line) in header_meta.iter().enumerate() {
+                        if i > 0 { ui.add_space(2.0); }
+                        ui.add(egui::Label::new(txt(line,
+                            if i == 0 { meta_font } else { 12.0 },
+                            if i == 0 { col(d::ITEM_SUB_COLOR) }
+                            else { col(d::TOP_TEXT) }))
+                            .wrap_mode(egui::TextWrapMode::Extend));
+                    }
                 });
                 ui.add_space(d::ITEM_GRID_GAP);
                 // Suggested right: currency img+number only, Quick/Fair one line.
@@ -5615,7 +5632,23 @@ impl App {
                             self.money_suggested(ui, e.suggested_amount, &e.currency);
                         });
                         ui.add_space(4.0);
-                        ui.label(txt(&format!("Quick {} · Fair {}", format_amount(e.quick_amount), format_amount(e.fair_amount)), 12.0, col(d::TOP_TEXT)));
+                        // Mockup: "Quick 25 · Fair 30 Exalted",
+                        // currency written, values unchanged,
+                        // font shrinks to the column one line.
+                        let qf = format!("Quick {} · Fair {} {}",
+                            format_amount(e.quick_amount),
+                            format_amount(e.fair_amount),
+                            currency_name(&e.currency));
+                        let qf_w = ui.painter().layout(qf.clone(),
+                            inter(12.0), col(d::TOP_TEXT),
+                            f32::INFINITY).size().x
+                            + qf.chars().count() as f32 * 12.0
+                                * d::LETTER_SPACING_EM;
+                        let qf_font = d::fit_font_size(12.0, qf_w,
+                            d::SUGGESTED_WIDTH, 9.5);
+                        ui.add(egui::Label::new(txt(&qf, qf_font,
+                            col(d::TOP_TEXT)))
+                            .wrap_mode(egui::TextWrapMode::Extend));
                         if e.uses_adjusted {
                             ui.add_space(2.0);
                             ui.label(txt("Adjusted by uses", 11.0, col(d::TOP_TEXT)));
@@ -9449,7 +9482,7 @@ fn age_label_right(ui: &mut egui::Ui, age_minutes: f64, height: f32) {
 fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
              amount: f64, currency: &str, icon_size: f32,
              font_size: f32, color: egui::Color32, gap: f32,
-             show_name: bool, name_size: f32) {
+             show_name: bool, name_size: f32, force_name: bool) {
     // Exact rect, image and every text centered on the same
     // center line (Leonardo 2026-12-25: header and currency
     // text fell below the currency image). egui horizontal
@@ -9457,7 +9490,12 @@ fn money_row(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>,
     let amount_galley = ui.painter().layout_no_wrap(
         format_amount(amount), inter_xbold(font_size), color);
     let name_galley = if show_name {
-        currency_label(currency).map(|name| ui.painter()
+        // force_name writes Divine too (Suggested header,
+        // approved mockup); other rows keep the label rule.
+        let label = if force_name {
+            Some(currency_name(currency))
+        } else { currency_label(currency) };
+        label.map(|name| ui.painter()
             .layout_no_wrap(name, inter_bold(name_size), color))
     } else { None };
     let mut width = amount_galley.size().x;
