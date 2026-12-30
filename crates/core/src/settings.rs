@@ -181,6 +181,8 @@ impl Settings {
     pub fn rate_stale(&self, now_unix: i64) -> bool {
         !self.divine_rate_exalted.is_finite()
             || self.divine_rate_exalted <= 0.0
+            || !self.chaos_per_divine.is_finite()
+            || self.chaos_per_divine <= 0.0
             || now_unix.saturating_sub(self.divine_rate_updated_unix) > 31 * 60
             || self.divine_rate_updated_unix > now_unix.saturating_add(300)
     }
@@ -256,7 +258,11 @@ mod tests {
         assert!(!d.take_ready(3_000));
     }
     #[test] fn rate_cache_31_min() {
-        let mut s = Settings::default(); s.divine_rate_exalted = 306.0; s.divine_rate_updated_unix = 1000;
+        let mut s = Settings::default(); s.divine_rate_exalted = 306.0; s.chaos_per_divine = 13.38; s.divine_rate_updated_unix = 1000;
         assert!(!s.rate_stale(1000 + 30 * 60)); assert!(s.rate_stale(1000 + 32 * 60));
+        // A missing Chaos leg is stale even with a fresh
+        // Exalted leg, the pair refreshes together.
+        s.chaos_per_divine = 0.0;
+        assert!(s.rate_stale(1000 + 30 * 60));
     }
 }

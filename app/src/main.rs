@@ -25,6 +25,19 @@ use std::sync::mpsc::{sync_channel, Receiver};
 fn lock_state(state: &Arc<Mutex<CheckState>>) -> std::sync::MutexGuard<'_, CheckState> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
+/// Write the Divine rate pair as one snapshot. Either leg
+/// missing or invalid keeps the previous pair whole, so
+/// header, listing conversion and quick view can never
+/// mix a fresh Exalted rate with a stale Chaos rate.
+fn set_rate_pair(state: &Arc<Mutex<CheckState>>,
+                 divine_in_exalted: f64, chaos_per_divine: f64) {
+    if divine_in_exalted > 0.0 && divine_in_exalted.is_finite()
+        && chaos_per_divine > 0.0 && chaos_per_divine.is_finite() {
+        let mut s = lock_state(state);
+        s.divine_rate_exalted = divine_in_exalted;
+        s.chaos_per_divine = chaos_per_divine;
+    }
+}
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -425,7 +438,11 @@ struct CheckState {
     sample_incomplete: bool,
     similar: bool,
     currency_price: Option<(f64, String)>,
+    /// Rate pair from one snapshot, always written together:
+    /// a fresh Exalted leg beside a stale Chaos leg broke
+    /// conversion on Steel Panorama 2026-12-30.
     divine_rate_exalted: f64,
+    chaos_per_divine: f64,
     /// Some while the overlay shows the Expedition pillar scan
     /// instead of an item price check.
     expedition: Option<Arc<ExpeditionState>>,
@@ -641,6 +658,7 @@ impl CheckState {
             search_attempted: self.search_attempted,
             currency_price: self.currency_price.clone(),
             divine_rate_exalted: self.divine_rate_exalted,
+            chaos_per_divine: self.chaos_per_divine,
             expedition: self.expedition.clone(),
             expedition_generation: self.expedition_generation,
             unique_candidates: self.unique_candidates.clone(),
@@ -1697,10 +1715,11 @@ fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
                 lines.len(),
                 vaal_core::expedition::expedition_panel_bounds(&lines)));
             let rates = rates_handle.join().unwrap_or_default();
-            if let Some(exalted) = rates.iter().find(|r| r.id == "exalted") {
-                if exalted.divine > 0.0 {
-                    lock_state(&state).divine_rate_exalted = 1.0 / exalted.divine;
-                }
+            if let (Some(exalted), Some(chaos)) = (
+                rates.iter().find(|r| r.id == "exalted" && r.divine > 0.0),
+                rates.iter().find(|r| r.id == "chaos" && r.divine > 0.0)) {
+                set_rate_pair(&state,
+                    1.0 / exalted.divine, 1.0 / chaos.divine);
             }
             let mut rewards = vaal_core::expedition::match_rewards_positioned(
                 &lines, &rates);
@@ -2630,7 +2649,7 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             std::thread::spawn(move || {
                 if let Some((rate, chaos)) =
                     trade::fetch_currency_rates(&league) {
-                    lock_state(&st).divine_rate_exalted = rate;
+                    set_rate_pair(&st, rate, chaos);
                     // Save only rate fields onto the freshest
                     // settings on disk: a whole clone captured
                     // before the fetch could revert a user
@@ -2651,6 +2670,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
         let mut on_progress = move |progress: trade::SearchProgress| {
             let mut s = lock_state(&progress_state);
             if s.generation != generation { return; }
+            if progress.divine_in_exalted > 0.0
+                && progress.divine_in_exalted.is_finite()
+                && progress.chaos_per_divine > 0.0
+                && progress.chaos_per_divine.is_finite() {
+                s.divine_rate_exalted = progress.divine_in_exalted;
+                s.chaos_per_divine = progress.chaos_per_divine;
+            }
             s.search_id = progress.id;
             s.search_total = progress.total;
             s.sample_fetched = progress.sample_fetched;
@@ -2678,6 +2704,13 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     || (result.currency_price.is_some() && !trade::is_gem_item(&item)) { None }
                     else { estimate_comparable(&item, &result.listings) };
                 let mut s = lock_state(&state);
+                if result.divine_in_exalted > 0.0
+                    && result.divine_in_exalted.is_finite()
+                    && result.chaos_per_divine > 0.0
+                    && result.chaos_per_divine.is_finite() {
+                    s.divine_rate_exalted = result.divine_in_exalted;
+                    s.chaos_per_divine = result.chaos_per_divine;
+                }
                 s.search_id = result.id;
                 s.unmapped = result.unmapped;
                 // Own base art only: a listing icon counts only
@@ -3875,8 +3908,14 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui) {
         // Rate fetched on check thread lands in shared state;
         // App.settings copy never saw it (rate loading forever).
-        let state_rate = lock_state(&self.state).divine_rate_exalted;
-        if state_rate > 0.0 { self.settings.divine_rate_exalted = state_rate; }
+        let (state_rate, state_chaos) = {
+            let s = lock_state(&self.state);
+            (s.divine_rate_exalted, s.chaos_per_divine)
+        };
+        if state_rate > 0.0 && state_chaos > 0.0 {
+            self.settings.divine_rate_exalted = state_rate;
+            self.settings.chaos_per_divine = state_chaos;
+        }
         // .top exactly: padding 10/12, orb 26, league 12px 800 gold,
         // rate icons 20 gap 6, border-bottom #484a54. Leonardo later
         // rule: X close slot reserved first at the right, league
@@ -14130,6 +14169,7 @@ mod embedded_icon_tests {
         st.currency_price = Some((5.0, "chaos".into()));
         st.leagues = std::sync::Arc::new(vec!["Conquerors of Wraeclast".into()]);
         st.divine_rate_exalted = 318.0;
+        st.chaos_per_divine = 13.38;
         st.clear_search();
         assert_eq!(st.generation, 8);
         assert!(!st.checking && st.item.is_none()
@@ -14139,6 +14179,7 @@ mod embedded_icon_tests {
             && st.currency_price.is_none() && st.last_known.is_none());
         assert_eq!(st.leagues.len(), 1);
         assert_eq!(st.divine_rate_exalted, 318.0);
+        assert_eq!(st.chaos_per_divine, 13.38);
         // A Verisium scan still pricing survives the hide
         // that clears the item search, with its own
         // generation intact for Alt+E to reopen.

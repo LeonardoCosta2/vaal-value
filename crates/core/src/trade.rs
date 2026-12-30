@@ -2712,6 +2712,13 @@ pub struct SearchProgress {
     pub listings: Vec<Listing>,
     pub sample_fetched: usize,
     pub complete_sample: bool,
+    /// Rate pair that priced these listings. Conversion in
+    /// the UI must use this same pair, never a fresh Exalted
+    /// rate beside a stale Chaos rate (Steel Panorama
+    /// 2026-12-30: header 368 Exalted, conversion still at
+    /// an old 25.7 Chaos per Divine).
+    pub divine_in_exalted: f64,
+    pub chaos_per_divine: f64,
 }
 pub fn should_publish_first_page(need_more: bool, fetched: usize,
                                  available: usize) -> bool {
@@ -2736,7 +2743,12 @@ pub struct SearchResult { pub simplified: bool, pub id: String, pub listings: Ve
     /// is not the complete current sample, and the UI must
     /// say so instead of reading plain Live (audit
     /// 2026-12-28, extra page failure was silent).
-    pub sample_incomplete: bool }
+    pub sample_incomplete: bool,
+    /// Rate pair that priced these listings, same contract
+    /// as SearchProgress: header, conversion, ordering and
+    /// Suggested all read one snapshot.
+    pub divine_in_exalted: f64,
+    pub chaos_per_divine: f64 }
 /// Incomplete only when a page failed beside pages that
 /// landed. Every page failing is an error or fallback,
 /// never a partial sample claim.
@@ -2853,13 +2865,15 @@ pub fn dominant_offer_currency(listings: &[Listing],
 pub fn rates_divine_chaos(rates: &CurrencyRates,
     fallback_divine_in_exalted: f64, fallback_chaos_per_divine: f64)
     -> (f64, f64) {
-    let divine_in_exalted = rates.get("exalted").copied()
-        .filter(|r| *r > 0.0).map(|r| 1.0 / r)
-        .unwrap_or(fallback_divine_in_exalted);
-    let chaos_per_divine = rates.get("chaos").copied()
-        .filter(|r| *r > 0.0).map(|r| 1.0 / r)
-        .unwrap_or(fallback_chaos_per_divine);
-    (divine_in_exalted, chaos_per_divine)
+    // Atomic pair: a fresh Exalted rate beside a stale
+    // Chaos rate breaks the Divine/Exalted/Chaos triangle
+    // on screen. Both fresh from this map, or the saved
+    // pair whole, never a mix of two snapshots.
+    match (rates.get("exalted").copied().filter(|r| *r > 0.0),
+           rates.get("chaos").copied().filter(|r| *r > 0.0)) {
+        (Some(exalted), Some(chaos)) => (1.0 / exalted, 1.0 / chaos),
+        _ => (fallback_divine_in_exalted, fallback_chaos_per_divine),
+    }
 }
 fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
                     chaos_per_divine: f64, rates: &CurrencyRates)
@@ -3075,23 +3089,27 @@ pub fn search_with_progress_cancel(league: &str, item: &Item,
         ids.len(), unmapped.len()));
     progress(SearchProgress { id: id.clone(), total,
         listings: Vec::new(), sample_fetched: 0,
-        complete_sample: total == 0 || ids.is_empty() });
+        complete_sample: total == 0 || ids.is_empty(),
+        divine_in_exalted, chaos_per_divine });
     if total == 0 || ids.is_empty() {
         // One search only, fetch 10 (Leonardo v0.1.31): exact+
         // similar double query spent budget and 429'd. Zero is
         // zero until filters change and Search is pressed.
         crate::log::log(&format!("trade timing phase=done_zero total_ms={}", t0.elapsed().as_millis()));
-        let gem_exchange_price = if item.is_gem() {
+        let (gem_exchange_price, pair) = if item.is_gem() {
             let rates = join_rates(&mut rates_rx, &mut rates_ready);
-            gem_exchange_id(item)
+            let pair = rates_divine_chaos(&rates,
+                divine_in_exalted, chaos_per_divine);
+            (gem_exchange_id(item)
                 .and_then(|id| rates.get(&id).copied())
                 .filter(|per| *per > 0.0)
-                .and_then(|per| currency_display_price(per, divine_in_exalted))
-        } else { None };
+                .and_then(|per| currency_display_price(per, pair.0)), pair)
+        } else { (None, (divine_in_exalted, chaos_per_divine)) };
         return Ok(SearchResult { simplified, id, listings: vec![], total, unmapped,
             relaxed: 0, similar: false, currency_price: gem_exchange_price,
             currency_icon_url: None, generic: is_generic_body(item, &body),
-            sample_incomplete: false });
+            sample_incomplete: false,
+            divine_in_exalted: pair.0, chaos_per_divine: pair.1 });
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -3205,7 +3223,9 @@ pub fn search_with_progress_cancel(league: &str, item: &Item,
                 t_fetch.elapsed().as_millis(), listings.len()));
             progress(SearchProgress { id: id.clone(), total,
                 listings, sample_fetched: fetched,
-                complete_sample: false });
+                complete_sample: false,
+                divine_in_exalted: partial_divine,
+                chaos_per_divine: partial_chaos });
         }
         if !need_more { break; }
     }
@@ -3239,7 +3259,8 @@ pub fn search_with_progress_cancel(league: &str, item: &Item,
         similar: false, currency_price: gem_exchange_price,
         currency_icon_url: None,
         generic: is_generic_body(item, &body),
-        sample_incomplete: sample_incomplete(failed_pages, bodies.len()) })
+        sample_incomplete: sample_incomplete(failed_pages, bodies.len()),
+        divine_in_exalted, chaos_per_divine })
 }
 
 fn http_error_status(status: u16, v: &Value, what: &str,
@@ -3415,7 +3436,8 @@ fn exchange_search_cancel(league: &str, item: &Item, divine_in_exalted: f64, cha
                 id: bodies_ok[0]["id"].as_str().unwrap_or_default().into(),
                 listings, total, unmapped: vec![], relaxed: 0, similar: false,
                 currency_price: price, currency_icon_url: icon, generic: false,
-                sample_incomplete: sample_incomplete(failed_pages, bodies_ok.len()) });
+                sample_incomplete: sample_incomplete(failed_pages, bodies_ok.len()),
+                divine_in_exalted, chaos_per_divine });
         }
     }
     // poe.ninja fallback only.
@@ -3428,7 +3450,8 @@ fn exchange_search_cancel(league: &str, item: &Item, divine_in_exalted: f64, cha
                 currency_price: Some(price),
                 currency_icon_url: currency_icon_url(&id).map(String::from),
                 generic: false,
-                sample_incomplete: sample_incomplete(failed_pages, bodies_ok.len()) });
+                sample_incomplete: sample_incomplete(failed_pages, bodies_ok.len()),
+                divine_in_exalted, chaos_per_divine });
         }
     }
     // Honest unavailable within seconds, never stuck checking:
@@ -3438,7 +3461,8 @@ fn exchange_search_cancel(league: &str, item: &Item, divine_in_exalted: f64, cha
         unmapped: vec![], relaxed: 0, similar: false,
         currency_price: None, currency_icon_url: currency_icon_url(&id).map(String::from),
         generic: false,
-        sample_incomplete: sample_incomplete(failed_pages, bodies_ok.len()) })
+        sample_incomplete: sample_incomplete(failed_pages, bodies_ok.len()),
+        divine_in_exalted, chaos_per_divine })
 }
 
 /// Days since unix epoch for a civil date (Howard Hinnant algorithm).
@@ -3808,13 +3832,24 @@ mod tests {
     #[test] fn rates_map_converts_without_serial_wait() {
         let mut rates = CurrencyRates::new();
         rates.insert("exalted".into(), 1.0 / 358.0);
-        rates.insert("chaos".into(), 1.0 / 25.7);
-        let (d, c) = rates_divine_chaos(&rates, 300.0, 20.0);
+        rates.insert("chaos".into(), 1.0 / 13.38);
+        let (d, c) = rates_divine_chaos(&rates, 368.0, 25.7);
         assert!((d - 358.0).abs() < 0.001);
-        assert!((c - 25.7).abs() < 0.001);
-        // Missing or zero entries keep the saved rate.
+        assert!((c - 13.38).abs() < 0.001);
+        // Triangle closes on one snapshot: 358 Exalted per
+        // Divine over 13.38 Chaos per Divine is the Exalted
+        // price of one Chaos, no stale leg.
+        assert!(((d / c) - (358.0 / 13.38)).abs() < 0.001);
+        // Missing entries keep the saved pair whole. A lone
+        // fresh Exalted rate never pairs with stale Chaos:
+        // Steel Panorama 2026-12-30 read header 368 Exalted
+        // beside conversion at an old 25.7 Chaos per Divine,
+        // so 6 Divine read 154 Chaos instead of about 82.
         let (d, c) = rates_divine_chaos(&CurrencyRates::new(), 300.0, 20.0);
         assert_eq!((d, c), (300.0, 20.0));
+        let mut lone = CurrencyRates::new();
+        lone.insert("exalted".into(), 1.0 / 368.0);
+        assert_eq!(rates_divine_chaos(&lone, 300.0, 20.0), (300.0, 20.0));
     }
     #[test] fn leagues_parse_and_fallback() {
         let v = json!({"result":[{"id":"Conquerors of Wraeclast"},{"id":"Standard"}]});

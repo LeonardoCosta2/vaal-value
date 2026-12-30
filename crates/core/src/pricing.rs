@@ -1824,6 +1824,15 @@ mod currency_tests {
         // Tiny Chaos below every readable secondary stays bare.
         assert_eq!(listing_conversion(1.0, "chaos", 0.04, 314.0, 24.5)
             .map(|(_, c)| c), Some("exalted"));
+        // Steel Panorama 2026-12-30, live triangle about
+        // 370 Exalted and 13.7 Chaos per Divine: 6 Divine
+        // reads about 82 Chaos, never 154, and 85 Chaos
+        // reads about 6.2 Divine, never 3.31. The stale
+        // 25.7 Chaos leg was the whole bug.
+        let (amt, cur) = listing_conversion(6.0, "divine", 6.0, 370.0, 13.7).unwrap();
+        assert_eq!(cur, "chaos"); assert!((amt - 82.2).abs() < 0.01);
+        let (amt, cur) = listing_conversion(85.0, "chaos", 85.0 / 13.7, 370.0, 13.7).unwrap();
+        assert_eq!(cur, "divine"); assert!((amt - 6.20).abs() < 0.01);
         assert_eq!(listing_conversion(2.0, "divine", 2.0, 0.0, 0.0), None);
         assert_eq!(listing_conversion(1.0, "mirror", 0.0, 314.0, 24.5), None);
     }
