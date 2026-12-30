@@ -50,6 +50,30 @@ pub fn parse_binding(s: &str) -> Option<Binding> {
     Some(b)
 }
 
+/// Build a binding from a Settings capture button. The same
+/// rules as typed settings apply: letters and Space need a
+/// modifier, function keys may stand alone, and unsupported
+/// keys never become a dead saved binding.
+pub fn binding_from_parts(ctrl: bool, alt: bool, shift: bool,
+                          key: &str) -> Option<Binding> {
+    let mut label = String::new();
+    if ctrl { label.push_str("Ctrl+"); }
+    if alt { label.push_str("Alt+"); }
+    if shift { label.push_str("Shift+"); }
+    label.push_str(key);
+    parse_binding(&label)
+}
+
+/// Action already using a candidate binding, ignoring the
+/// action being edited. Chat commands count too, so capture
+/// can never silently steal F5 hideout or another hotkey.
+pub fn binding_conflict(settings: &Settings, own: &Action,
+                        candidate: &Binding) -> Option<Action> {
+    all_bindings(settings).into_iter()
+        .find(|(binding, action)| binding == candidate && action != own)
+        .map(|(_, action)| action)
+}
+
 impl Binding {
     pub fn label(&self) -> String {
         let mut parts = Vec::new();
@@ -476,6 +500,24 @@ mod tests {
         assert_eq!(action_for(&s, &parse_binding("Alt+E").unwrap()), Some(Action::Expedition));
         assert_eq!(action_for(&s, &parse_binding("Shift+Space").unwrap()), Some(Action::Menu));
         assert_eq!(action_for(&s, &parse_binding("Ctrl+W").unwrap()), None);
+    }
+
+    #[test] fn capture_binding_rules_and_conflicts() {
+        assert_eq!(binding_from_parts(true, false, false, "Q")
+            .unwrap().label(), "Ctrl+Q");
+        assert_eq!(binding_from_parts(false, false, false, "F6")
+            .unwrap().label(), "F6");
+        assert_eq!(binding_from_parts(false, false, false, "Q"), None);
+        assert_eq!(binding_from_parts(false, false, false, "Space"), None);
+        assert_eq!(binding_from_parts(true, false, false, "Enter"), None);
+        let s = Settings::default();
+        assert_eq!(binding_conflict(&s, &Action::Wiki,
+            &parse_binding("Ctrl+D").unwrap()), Some(Action::PriceCheck));
+        assert_eq!(binding_conflict(&s, &Action::PriceCheck,
+            &parse_binding("Ctrl+D").unwrap()), None);
+        assert_eq!(binding_conflict(&s, &Action::Wiki,
+            &parse_binding("F5").unwrap()),
+            Some(Action::ChatCommand("/hideout".into())));
     }
 
     #[test] fn chat_command_binding_from_settings() {

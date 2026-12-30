@@ -168,6 +168,70 @@ fn hotkey_action_label(action: &hotkeys::Action) -> String {
         hotkeys::Action::ChatCommand(text) => format!("Chat {text}"),
     }
 }
+const HOTKEY_FIELDS: [(&str, hotkeys::Action); 5] = [
+    ("Price check", hotkeys::Action::PriceCheck),
+    ("Pin window", hotkeys::Action::PinToggle),
+    ("Wiki", hotkeys::Action::Wiki),
+    ("Expedition pillar", hotkeys::Action::Expedition),
+    ("Menu", hotkeys::Action::Menu),
+];
+fn hotkey_field_value(settings: &Settings, index: usize) -> &str {
+    match index {
+        0 => &settings.hotkey_price_check,
+        1 => &settings.hotkey_pin,
+        2 => &settings.hotkey_wiki,
+        3 => &settings.hotkey_expedition,
+        _ => &settings.hotkey_menu,
+    }
+}
+fn set_hotkey_field_value(settings: &mut Settings, index: usize,
+                          value: String) {
+    match index {
+        0 => settings.hotkey_price_check = value,
+        1 => settings.hotkey_pin = value,
+        2 => settings.hotkey_wiki = value,
+        3 => settings.hotkey_expedition = value,
+        _ => settings.hotkey_menu = value,
+    }
+}
+fn active_binding_labels() -> Vec<(String, String)> {
+    ACTIVE_BINDINGS.read()
+        .unwrap_or_else(|e| e.into_inner()).clone()
+}
+/// Apply saved bindings to the live hook without a restart.
+/// The callback reads one atomic pointer to a leaked immutable
+/// vec, so it still takes no lock and allocates nothing. A
+/// replaced vec is intentionally leaked: it is a few small
+/// bindings, edits are user paced, and freeing it could race
+/// a callback already reading it.
+fn apply_hotkey_bindings(settings: &Settings) {
+    let bindings = hotkeys::all_bindings(settings);
+    *ACTIVE_BINDINGS.write().unwrap_or_else(|e| e.into_inner()) =
+        bindings.iter()
+            .map(|(b, a)| (b.label(), hotkey_action_label(a)))
+            .collect();
+    #[cfg(windows)]
+    {
+        SPACE_WITHOUT_SHIFT_PASSES.store(
+            !bindings.iter().any(|(b, _)| !b.shift
+                && b.key.eq_ignore_ascii_case("Space")),
+            std::sync::atomic::Ordering::SeqCst);
+        let ptr = Box::leak(Box::new(bindings));
+        HOOK_BINDINGS_PTR.store(ptr,
+            std::sync::atomic::Ordering::Release);
+    }
+    log(&format!("hotkey bindings applied: {}",
+        hotkeys::all_bindings(settings).iter()
+            .map(|(b, a)| format!("{}={a:?}", b.label()))
+            .collect::<Vec<_>>().join(", ")));
+}
+fn set_hotkey_capture_active(active: bool) {
+    #[cfg(windows)]
+    HOTKEY_CAPTURE_ACTIVE.store(active,
+        std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(windows))]
+    let _ = active;
+}
 const PANEL: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x22, 0x30);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x3f, 0x28); // moldura mockup
 const OVERLAY_SIZE: [f32; 2] = [500.0, 1100.0]; // slightly wider, long mods fit one line (Leonardo 2026-12-26)
@@ -698,6 +762,8 @@ struct App {
     clear_frame_pending: u8,
     settings_tab: String,
     settings_save: vaal_core::settings::SaveDebounce,
+    hotkey_capture: Option<usize>,
+    hotkey_capture_error: String,
     update_release: Option<update::Release>,
     update_slot: Arc<Mutex<Option<update::UpdateCheck>>>,
     /// Self-update (Leonardo): one click downloads the GitHub
@@ -3886,6 +3952,9 @@ impl App {
         }
     }
     fn close_settings(&mut self, ctx: &egui::Context, reason: &str) {
+        self.hotkey_capture = None;
+        self.hotkey_capture_error.clear();
+        set_hotkey_capture_active(false);
         // Debounced edit flushes on close, never waits for
         // a reopen that may come days later.
         if self.settings_save.pending() {
@@ -7110,8 +7179,8 @@ impl App {
                 hotkeys::all_bindings(&self.settings).into_iter()
                     .map(|(b, a)| (b.label(), hotkey_action_label(&a)))
                     .collect();
-            let bindings = ACTIVE_BINDINGS.get().cloned()
-                .unwrap_or_else(|| edited.clone());
+            let active = active_binding_labels();
+            let bindings = if active.is_empty() { edited.clone() } else { active };
             let count = bindings.len();
             for (i, (binding, action)) in bindings.into_iter().enumerate() {
                 let width = ui.available_width();
@@ -7146,8 +7215,9 @@ impl App {
                 hotkeys::all_bindings(&self.settings).into_iter()
                     .map(|(b, a)| (b.label(), hotkey_action_label(&a)))
                     .collect();
-            if ACTIVE_BINDINGS.get().is_some_and(|active| *active != edited) {
-                settings_note(ui, "Bindings above are the active ones. Edited bindings apply after restarting Vaal Value.", 14.0);
+            let active = active_binding_labels();
+            if !active.is_empty() && active != edited {
+                settings_note(ui, "Bindings above are the active ones. A captured binding applies at once and saves on this PC.", 14.0);
                 ui.add_space(6.0);
             }
         }
@@ -7174,6 +7244,55 @@ impl App {
             open_log_folder();
         }
         let _ = wide;
+    }
+    fn process_hotkey_capture(&mut self, ui: &egui::Ui) -> bool {
+        let Some(index) = self.hotkey_capture else { return false };
+        set_hotkey_capture_active(true);
+        let events = ui.ctx().input(|i| i.events.clone());
+        for event in events {
+            let egui::Event::Key { key, pressed: true, repeat: false,
+                                   modifiers, .. } = event else { continue };
+            if key == egui::Key::Escape {
+                self.hotkey_capture = None;
+                self.hotkey_capture_error.clear();
+                set_hotkey_capture_active(false);
+                log("hotkey capture cancelled with Esc");
+                return false;
+            }
+            let key_name = format!("{key:?}");
+            let Some(candidate) = hotkeys::binding_from_parts(
+                modifiers.ctrl || modifiers.command,
+                modifiers.alt, modifiers.shift, &key_name) else {
+                self.hotkey_capture_error =
+                    "Use Ctrl, Alt or Shift with a letter or Space. Function keys can stand alone.".into();
+                continue;
+            };
+            let own = &HOTKEY_FIELDS[index].1;
+            if let Some(conflict) =
+                hotkeys::binding_conflict(&self.settings, own, &candidate) {
+                self.hotkey_capture_error = format!(
+                    "{} is already used by {}. Press another combination or Esc.",
+                    candidate.label(), hotkey_action_label(&conflict));
+                continue;
+            }
+            let label = candidate.label();
+            set_hotkey_field_value(&mut self.settings, index, label.clone());
+            self.hotkey_capture = None;
+            self.hotkey_capture_error.clear();
+            set_hotkey_capture_active(false);
+            match self.settings.save() {
+                Ok(()) => log(&format!(
+                    "hotkey capture saved {}={label}", HOTKEY_FIELDS[index].0)),
+                Err(e) => {
+                    self.hotkey_capture_error =
+                        "Binding applied, but saving it on this PC failed.".into();
+                    log(&format!("hotkey capture save failed: {e}"));
+                }
+            }
+            apply_hotkey_bindings(&self.settings);
+            return true;
+        }
+        false
     }
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         // Approved Settings design (Leonardo 2026-12-28):
@@ -7267,7 +7386,13 @@ impl App {
                 }
             });
         });
-        if let Some(tab) = picked_tab { self.settings_tab = tab; }
+        if let Some(tab) = picked_tab {
+            if tab != "Hotkeys" && self.hotkey_capture.take().is_some() {
+                self.hotkey_capture_error.clear();
+                set_hotkey_capture_active(false);
+            }
+            self.settings_tab = tab;
+        }
         let bottom_rect = egui::Rect::from_min_size(
             egui::pos2(full.min.x + side_pad, full.min.y + bottom_top),
             egui::vec2((sidebar_w - side_pad * 2.0).max(0.0), if wide { 140.0 } else { 124.0 }));
@@ -7492,16 +7617,10 @@ impl App {
                 }
                 "Hotkeys" => {
                     ui.add_space(if tall { 54.0 } else { 36.0 });
-                    let fields = |app: &mut Self, ui: &mut egui::Ui, changed: &mut bool| {
-                        for (label, value) in [("Price check", &mut app.settings.hotkey_price_check),
-                                               ("Pin window", &mut app.settings.hotkey_pin),
-                                               ("Wiki", &mut app.settings.hotkey_wiki),
-                                               ("Expedition pillar", &mut app.settings.hotkey_expedition),
-                                               ("Menu", &mut app.settings.hotkey_menu)] {
-                            // Reserve the whole row first.
-                            // allocate_ui_with_layout shrank the
-                            // label column to its text, moving
-                            // every field x in Leonardo's photo.
+                    changed |= self.process_hotkey_capture(ui);
+                    let fields = |app: &mut Self, ui: &mut egui::Ui| {
+                        for (index, (label, _action)) in
+                            HOTKEY_FIELDS.iter().enumerate() {
                             let field_w = if wide { 220.0 } else { 190.0 };
                             let label_w = 260.0f32.min(
                                 (ui.available_width() - field_w - 18.0).max(140.0));
@@ -7511,17 +7630,54 @@ impl App {
                             let (label_rect, field_rect) =
                                 hotkey_row_rects(row.min, label_w, field_w);
                             let galley = ui.painter().layout_no_wrap(
-                                label.into(), inter(17.0), SETTINGS_TEXT);
+                                (*label).into(), inter(17.0), SETTINGS_TEXT);
                             paint_galley_centered_y(ui, label_rect.min.x,
                                 label_rect.center().y, galley, SETTINGS_TEXT);
+                            let capturing = app.hotkey_capture == Some(index);
                             let mut child = ui.new_child(
                                 egui::UiBuilder::new().max_rect(field_rect));
                             child.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            *changed |= settings_text_edit(&mut child,
-                                value, field_w, "", true, false).changed();
+                            let (rect, resp) = child.allocate_exact_size(
+                                field_rect.size(), egui::Sense::click());
+                            let resp = pointer(resp);
+                            child.painter().rect_filled(rect, 0.0,
+                                if capturing || resp.hovered() {
+                                    egui::Color32::from_rgb(0x26,0x34,0x46)
+                                } else { SETTINGS_INPUT });
+                            child.painter().rect_stroke(rect, 0.0,
+                                egui::Stroke::new(1.0_f32,
+                                    if capturing { SETTINGS_GOLD }
+                                    else { SETTINGS_BORDER }));
+                            let shown = if capturing { "Press keys...".to_string() }
+                                else { hotkey_field_value(&app.settings, index).to_string() };
+                            let color = if capturing { SETTINGS_GOLD } else { SETTINGS_TEXT };
+                            let galley = child.painter().layout_no_wrap(
+                                shown, inter(16.0), color);
+                            paint_galley_centered_y(&child,
+                                rect.center().x - galley.size().x / 2.0,
+                                rect.center().y, galley, color);
+                            if resp.clicked() {
+                                if capturing {
+                                    app.hotkey_capture = None;
+                                    set_hotkey_capture_active(false);
+                                    log("hotkey capture cancelled by button");
+                                } else {
+                                    app.hotkey_capture = Some(index);
+                                    app.hotkey_capture_error.clear();
+                                    set_hotkey_capture_active(true);
+                                    log(&format!(
+                                        "hotkey capture started {}", label));
+                                }
+                                ui.ctx().request_repaint();
+                            }
                             ui.add_space(if tall { 30.0 } else { 18.0 });
                         }
-                        settings_note(ui, "Defaults match Exiled Exchange 2, plus Alt+E Expedition pillar scan. Restart applies changed hotkeys. Hotkeys only act inside Path of Exile 2.", 14.0);
+                        if !app.hotkey_capture_error.is_empty() {
+                            ui.label(txt(&app.hotkey_capture_error.clone(),
+                                14.0, egui::Color32::from_rgb(240, 190, 150)));
+                            ui.add_space(10.0);
+                        }
+                        settings_note(ui, "Click a binding, then press the new combination. Esc cancels. It saves on this PC and applies at once. Hotkeys only act inside Path of Exile 2.", 14.0);
                     };
                     if wide {
                         ui.horizontal_top(|ui| {
@@ -7532,7 +7688,7 @@ impl App {
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 ui.set_width(left_w);
-                                fields(self, ui, &mut changed);
+                                fields(self, ui);
                             });
                             ui.allocate_ui_with_layout(egui::vec2(right_w, if tall { 660.0 } else { 470.0 }),
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -7542,7 +7698,7 @@ impl App {
                             });
                         });
                     } else {
-                        fields(self, ui, &mut changed);
+                        fields(self, ui);
                         settings_rule(ui);
                         ui.add_space(34.0);
                         self.hotkey_self_test(ui, false);
@@ -7659,7 +7815,7 @@ impl App {
                 }
                 "Chat commands" => {
                     ui.add_space(if tall { 54.0 } else if wide { 26.0 } else { 34.0 });
-                    settings_note(ui, "Key sends the chat text in game. Nothing sends without your key press. Restart applies new keys.", if wide { 16.0 } else { 14.0 });
+                    settings_note(ui, "Key sends the chat text in game. Nothing sends without your key press. New keys apply at once and save on this PC.", if wide { 16.0 } else { 14.0 });
                     ui.add_space(if tall { 48.0 } else if wide { 30.0 } else { 34.0 });
                     let mut remove: Option<usize> = None;
                     for (i, (key, text)) in self.settings.chat_commands.iter_mut().enumerate() {
@@ -7807,6 +7963,13 @@ impl App {
             // settings.json every changed frame.
             *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
                 = self.settings.clone();
+            let edited: Vec<(String, String)> =
+                hotkeys::all_bindings(&self.settings).into_iter()
+                    .map(|(b, a)| (b.label(), hotkey_action_label(&a)))
+                    .collect();
+            if active_binding_labels() != edited {
+                apply_hotkey_bindings(&self.settings);
+            }
             self.settings_save.mark(now_ms());
             ui.ctx().request_repaint_after(
                 std::time::Duration::from_millis(650));
@@ -7815,6 +7978,9 @@ impl App {
             let _ = self.settings.save();
         }
         if close_to_tray {
+            self.hotkey_capture = None;
+            self.hotkey_capture_error.clear();
+            set_hotkey_capture_active(false);
             self.settings_save.clear();
             let _ = self.settings.save();
             *self.settings_shared.lock().unwrap_or_else(|e| e.into_inner())
@@ -10844,8 +11010,13 @@ impl eframe::App for App {
         self.overlay.settings_open = self.show_settings;
         if SETTINGS_ESCAPE_REQUEST.swap(false,
             std::sync::atomic::Ordering::SeqCst) && self.show_settings {
-            // Layered Esc: popup, focused edit, then Settings.
-            if ctx.memory(|mem| mem.any_popup_open()) {
+            // Layered Esc: hotkey capture, popup, focused
+            // edit, then Settings.
+            if self.hotkey_capture.take().is_some() {
+                self.hotkey_capture_error.clear();
+                set_hotkey_capture_active(false);
+                log("hotkey capture cancelled with Esc");
+            } else if ctx.memory(|mem| mem.any_popup_open()) {
                 ctx.memory_mut(|mem| mem.close_popup());
             } else if let Some(id) = ctx.memory(|mem| mem.focused()) {
                 ctx.memory_mut(|mem| mem.surrender_focus(id));
@@ -12398,7 +12569,6 @@ fn foreground_fast() -> (hotkeys::Foreground, Option<String>, Option<String>) {
 /// per tray-icon docs, so tray clicks can never starve either.
 #[cfg(windows)]
 struct HookState {
-    bindings: Vec<(hotkeys::Binding, Action)>,
     tx: Option<EventMailbox>,
     ctx: Option<egui::Context>,
     status: Option<Arc<Mutex<HotkeyStatus>>>,
@@ -12549,7 +12719,7 @@ static HOOK_STATE: std::sync::OnceLock<Mutex<HookState>> = std::sync::OnceLock::
 #[cfg(windows)]
 fn hook_state() -> &'static Mutex<HookState> {
     HOOK_STATE.get_or_init(|| Mutex::new(HookState {
-        bindings: Vec::new(), tx: None, ctx: None, status: None, state: None, settings_shared: None,
+        tx: None, ctx: None, status: None, state: None, settings_shared: None,
     }))
 }
 
@@ -12564,7 +12734,6 @@ fn hook_state() -> &'static Mutex<HookState> {
 /// old per-press spawn had, bounded queue of 64.
 #[cfg(windows)]
 struct HookSnapshot {
-    bindings: Vec<(hotkeys::Binding, Action)>,
     tx: EventMailbox,
     status: Arc<Mutex<HotkeyStatus>>,
     state: Arc<Mutex<CheckState>>,
@@ -12576,6 +12745,19 @@ static HOOK_SNAPSHOT: std::sync::OnceLock<HookSnapshot> =
 #[cfg(windows)]
 static HOOK_CTX: std::sync::OnceLock<egui::Context> =
     std::sync::OnceLock::new();
+/// Live bindings for the hook callback. Settings capture
+/// swaps this pointer to a new leaked immutable vec, so a
+/// changed hotkey applies at once with no callback lock.
+#[cfg(windows)]
+static HOOK_BINDINGS_PTR: std::sync::atomic::AtomicPtr<
+    Vec<(hotkeys::Binding, Action)>> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+/// While a Settings capture button waits for keys, the hook
+/// passes named keys to Settings instead of firing Pin or
+/// Menu from our own foreground and swallowing the combo.
+#[cfg(windows)]
+static HOTKEY_CAPTURE_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
 enum HookJob {
     EscapeHide,
@@ -12870,6 +13052,10 @@ unsafe extern "system" fn keyboard_hook_proc(
         }
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
+    if HOTKEY_CAPTURE_ACTIVE.load(std::sync::atomic::Ordering::SeqCst)
+        && SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
     // Win+Shift+Left/Right moves Settings between monitors.
     // Win and Shift are tracked physically in MODIFIER_MASK:
     // GetAsyncKeyState alone inside the hook missed the combo
@@ -12943,11 +13129,20 @@ unsafe extern "system" fn keyboard_hook_proc(
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }
     let repeat = hook_mark_down(vk);
-    let Some(snap) = HOOK_SNAPSHOT.get() else {
+    if HOOK_SNAPSHOT.get().is_none() {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+    }
+    let bindings_ptr = HOOK_BINDINGS_PTR.load(
+        std::sync::atomic::Ordering::Acquire);
+    let bindings: &[(hotkeys::Binding, Action)] = if bindings_ptr.is_null() {
+        &[]
+    } else {
+        // Leaked on apply and never freed, see
+        // apply_hotkey_bindings.
+        unsafe { &*bindings_ptr }
     };
-    let action = hotkeys::match_pressed(&snap.bindings, ctrl, alt, shift, key);
-    let is_binding_key = snap.bindings.iter()
+    let action = hotkeys::match_pressed(bindings, ctrl, alt, shift, key);
+    let is_binding_key = bindings.iter()
         .any(|(b, _)| b.key.eq_ignore_ascii_case(key));
     let Some(action) = action else {
         // Player's own Ctrl+C on a chat link: never swallow
@@ -13149,12 +13344,10 @@ fn show_native_tray_menu(owner: &mut isize, x: i32, y: i32) -> i32 {
     }
 }
 
-/// Bindings the hook actually installed at startup. The
-/// self test reads these, never the edited settings: an
-/// edited binding is not live until restart, and showing
-/// it READY was a lie (audit 2026-12-28).
-static ACTIVE_BINDINGS: std::sync::OnceLock<Vec<(String, String)>> =
-    std::sync::OnceLock::new();
+/// Bindings the hook is actually using right now. Capture
+/// swaps them live, and the self test reads this same list.
+static ACTIVE_BINDINGS: std::sync::RwLock<Vec<(String, String)>> =
+    std::sync::RwLock::new(Vec::new());
 
 #[cfg(windows)]
 fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
@@ -13162,27 +13355,16 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
                        settings_shared: Arc<Mutex<Settings>>) {
     {
         let mut st = hook_state().lock().unwrap_or_else(|e| e.into_inner());
-        st.bindings = hotkeys::all_bindings(&settings);
-        SPACE_WITHOUT_SHIFT_PASSES.store(
-            !st.bindings.iter().any(|(b, _)| !b.shift
-                && b.key.eq_ignore_ascii_case("Space")),
-            std::sync::atomic::Ordering::SeqCst);
         st.tx = Some(tx.clone());
         st.status = Some(status.clone());
         st.state = Some(state.clone());
         st.settings_shared = Some(settings_shared.clone());
         let _ = HOOK_SNAPSHOT.set(HookSnapshot {
-            bindings: st.bindings.clone(), tx: tx.clone(),
-            status: status.clone(), state,
+            tx: tx.clone(), status: status.clone(), state,
             settings_shared,
         });
-        let _ = ACTIVE_BINDINGS.set(st.bindings.iter()
-            .map(|(b, a)| (b.label(), hotkey_action_label(a)))
-            .collect());
-        log(&format!("hotkey bindings: {}",
-            st.bindings.iter().map(|(b, a)| format!("{}={a:?}", b.label()))
-                .collect::<Vec<_>>().join(", ")));
     }
+    apply_hotkey_bindings(&settings);
     spawn_hook_workers();
     spawn_mouse_leave_watcher();
     std::thread::spawn(move || {
@@ -13638,7 +13820,7 @@ fn main() -> eframe::Result {
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
     let app = App { settings, state, show_settings: open_settings_first,
-        toast: ToastState::pending(show_toast_first), settings_show_pending: 0, settings_expected_size: SETTINGS_SIZE, settings_pending_since_ms: 0, clear_frame_pending: 0, settings_tab: "General".into(), settings_save: Default::default(),
+        toast: ToastState::pending(show_toast_first), settings_show_pending: 0, settings_expected_size: SETTINGS_SIZE, settings_pending_since_ms: 0, clear_frame_pending: 0, settings_tab: "General".into(), settings_save: Default::default(), hotkey_capture: None, hotkey_capture_error: String::new(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
@@ -14349,6 +14531,14 @@ mod embedded_icon_tests {
         assert!(settings.contains("if !wide { settings_rule(ui); }"));
         assert!(settings.contains("let left_w = 520.0"));
         assert!(settings.contains("hotkey_self_test(ui, true)"));
+        // Hotkey fields are capture buttons, not typed text:
+        // click, press combo, Esc cancels, save and live apply.
+        assert!(settings.contains("Press keys..."));
+        assert!(settings.contains("process_hotkey_capture(ui)"));
+        assert!(src.contains("HOTKEY_CAPTURE_ACTIVE"));
+        assert!(src.contains("hotkey capture saved"));
+        assert!(src.contains("apply_hotkey_bindings(&self.settings)"));
+        assert!(!settings.contains("Restart applies changed hotkeys"));
         // Dropdown list is our own flush Area, exact field
         // width, never the egui popup frame that drew the
         // inner box and double border in Leonardo's photo.
