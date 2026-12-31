@@ -1,4 +1,3 @@
-use crate::ritual::RitualMark;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::PathBuf;
@@ -19,17 +18,7 @@ pub struct Settings {
     /// Expedition Verisium pillar scan (Alt+E, Leonardo).
     /// Missing in old settings files: container default fills it.
     pub hotkey_expedition: String,
-    /// Ritual Favours trash mark toggle (Ctrl+E) and the
-    /// mark layer manual override (Ctrl+Shift+E); the layer
-    /// otherwise follows the Favours window automatically.
-    /// Missing in old settings files: container default
-    /// fills them.
-    pub hotkey_ritual_mark: String,
-    pub hotkey_ritual_marks_toggle: String,
     pub hotkey_menu: String,
-    /// Ritual items already judged trash, X marks saved on
-    /// this PC. The layer itself always starts hidden.
-    #[serde(default)] pub ritual_marks: Vec<RitualMark>,
     pub chat_commands: Vec<(String, String)>,
     pub github_repo: String,       // "owner/repo", filled when Leonardo creates it
     pub check_updates_on_open: bool,
@@ -52,10 +41,7 @@ impl Default for Settings {
             font_size: 13.0, overlay_opacity: 0.97, close_on_game_focus: true,
             start_with_windows: false,
             hotkey_price_check: "Ctrl+D".into(), hotkey_pin: "Ctrl+Alt+D".into(),
-            hotkey_wiki: "Alt+W".into(), hotkey_expedition: "Alt+E".into(),
-            hotkey_ritual_mark: "Ctrl+E".into(),
-            hotkey_ritual_marks_toggle: "Ctrl+Shift+E".into(),
-            hotkey_menu: "Shift+Space".into(), ritual_marks: vec![],
+            hotkey_wiki: "Alt+W".into(), hotkey_expedition: "Alt+E".into(), hotkey_menu: "Shift+Space".into(),
             chat_commands: vec![("F5".into(), "/hideout".into())], github_repo: String::new(),
             check_updates_on_open: true, instant_buyout_only: false,
             divine_rate_exalted: 0.0, divine_rate_updated_unix: 0, chaos_per_divine: 0.0,
@@ -118,10 +104,7 @@ impl Settings {
         cap(&mut self.github_repo, 256); cap(&mut self.poe_account, 128);
         for hotkey in [&mut self.hotkey_price_check, &mut self.hotkey_pin,
                        &mut self.hotkey_wiki, &mut self.hotkey_expedition,
-                       &mut self.hotkey_ritual_mark,
-                       &mut self.hotkey_ritual_marks_toggle,
                        &mut self.hotkey_menu] { cap(hotkey, 64); }
-        crate::ritual::sanitize_marks(&mut self.ritual_marks);
         self.chat_commands.truncate(32);
         for (key, text) in &mut self.chat_commands { cap(key, 64); cap(text, 512); }
         self.chat_commands.shrink_to_fit();
@@ -165,14 +148,7 @@ impl Settings {
             || self.poe_account.len() > 128
             || [&self.hotkey_price_check, &self.hotkey_pin,
                 &self.hotkey_wiki, &self.hotkey_expedition,
-                &self.hotkey_ritual_mark,
-                &self.hotkey_ritual_marks_toggle,
                 &self.hotkey_menu].iter().any(|v| v.len() > 64)
-            || self.ritual_marks.len() > crate::ritual::MAX_RITUAL_MARKS
-            || self.ritual_marks.iter().any(|m| m.fingerprint == 0
-                || m.label.len() > 128
-                || !m.x.is_finite() || !(0.0..=1.0).contains(&m.x)
-                || !m.y.is_finite() || !(0.0..=1.0).contains(&m.y))
             || self.chat_commands.len() > 32
             || self.chat_commands.iter().any(|(k, v)| k.len() > 64 || v.len() > 512)
             || self.leagues_cache.len() > 64
@@ -245,41 +221,6 @@ mod tests {
         assert_eq!(old.hotkey_expedition, "Alt+E");
         assert_eq!(old.league, "Standard");
     }
-    #[test] fn ritual_defaults_and_old_settings_fill_them() {
-        let s = Settings::default();
-        assert_eq!(s.hotkey_ritual_mark, "Ctrl+E");
-        assert_eq!(s.hotkey_ritual_marks_toggle, "Ctrl+Shift+E");
-        assert!(s.ritual_marks.is_empty());
-        // Settings saved before ritual marks have none of the
-        // three fields; defaults fill them, prefs survive.
-        let old: Settings = serde_json::from_str(
-            r#"{"league":"Standard","hotkey_expedition":"Alt+E"}"#)
-            .unwrap();
-        assert_eq!(old.hotkey_ritual_mark, "Ctrl+E");
-        assert_eq!(old.hotkey_ritual_marks_toggle, "Ctrl+Shift+E");
-        assert!(old.ritual_marks.is_empty());
-        assert_eq!(old.league, "Standard");
-        // Marks round trip through settings.json untouched.
-        let mut s = Settings::default();
-        s.ritual_marks.push(RitualMark { fingerprint: 42,
-            label: "Behemoth Gyre".into(), x: 0.3, y: 0.4,
-            panel_anchored: true });
-        let back: Settings = serde_json::from_str(
-            &serde_json::to_string(&s).unwrap()).unwrap();
-        assert_eq!(back.ritual_marks, s.ritual_marks);
-        // Marks saved before panel anchoring have no
-        // panel_anchored field and window-space positions:
-        // settings still load, sanitize drops the marks,
-        // every other pref survives.
-        let mut legacy: Settings = serde_json::from_str(
-            r#"{"league":"Standard","ritual_marks":[
-                {"fingerprint":42,"label":"Behemoth Gyre",
-                 "x":0.3,"y":0.4}]}"#).unwrap();
-        assert_eq!(legacy.ritual_marks.len(), 1);
-        legacy.sanitize();
-        assert!(legacy.ritual_marks.is_empty());
-        assert_eq!(legacy.league, "Standard");
-    }
     #[test] fn f5_hideout_is_default_chat_command() {
         assert_eq!(Settings::default().chat_commands,
             vec![("F5".to_string(), "/hideout".to_string())]);
@@ -299,16 +240,10 @@ mod tests {
         let mut s = Settings::default();
         s.chat_commands = (0..100).map(|i| (format!("F{i}"), "x".repeat(1000))).collect();
         s.leagues_cache = (0..100).map(|i| format!("League {i}")).collect();
-        s.ritual_marks = (0..300u64).map(|i| RitualMark {
-            fingerprint: i + 1, label: "x".repeat(500),
-            x: 0.5, y: 0.5, panel_anchored: true }).collect();
         s.sanitize();
         assert_eq!(s.chat_commands.len(), 32);
         assert!(s.chat_commands.iter().all(|(_, t)| t.len() <= 512));
         assert_eq!(s.leagues_cache.len(), 64);
-        assert_eq!(s.ritual_marks.len(),
-            crate::ritual::MAX_RITUAL_MARKS);
-        assert!(s.ritual_marks.iter().all(|m| m.label.len() <= 128));
     }
     #[test] fn save_debounce_settles_once() {
         let mut d = SaveDebounce::default();

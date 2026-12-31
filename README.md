@@ -26,8 +26,6 @@ Every hotkey only works while Path of Exile 2 is in focus. Outside the game, not
 | Ctrl+Alt+D | Pin the overlay open |
 | Alt+W | Open the item wiki |
 | Alt+E | Read the Expedition Verisium pillar and price its rewards |
-| Ctrl+E | Mark or unmark the hovered Ritual Favours item as trash |
-| Ctrl+Shift+E | Force the Ritual trash marks on or off (manual override) |
 | Shift+Space | Open Settings |
 | F5 | Return to your hideout, the `/hideout` command |
 | Esc | Close the overlay and quick preview |
@@ -86,14 +84,6 @@ Prices come from the live official exchange first. poe.ninja only steps in when 
 It recognizes Expedition rewards: currency and orbs of every tier, alloys, sagas, crests, starlit ore, fluxes including Thaumaturgic Flux by level, verisium, logbooks, triskelions, runes including Aldur and Warding runes, uncut skill, support, and spirit gems by level, and Kalguuran skills and lineage supports as items, priced by exact name on instant trade listings. A permanent Boon shows as permanent, take it. A row without a price shows price unavailable, never an invented number.
 
 If fewer than 2 choices are recognized, open the pillar fully and press Alt+E again.
-
-## Marking Ritual trash
-
-In the Ritual Favours window most items are trash, and it is easy to price check the same bad item twice. Hover an item you already judged and press Ctrl+E: a big red X is stamped over it, meaning trash, do not check again. Press Ctrl+E on the same item to remove the X. If you defer an item and it comes back in another slot, Ctrl+E on it moves the X to the new slot instead of removing it.
-
-The marks follow the Favours window on their own: they appear when it opens, disappear when you close it, press Esc, offer tribute, or alt-tab away, and come back when you return. Rerolling replaces the board, so a click on the reroll button clears the marks and the new items start clean; buying or deferring an item never clears the rest. Marking an item also turns the marks on at once, and they start hidden every time the app opens. Marks are saved on this PC with your settings and survive restarting the app. Settings, Hotkeys shows how many marks are saved and can clear them all.
-
-Detection is visual: while marks exist, the app samples the game window in memory about twice a second and looks for the panel's gold banner, tribute bar and dark grid, wherever the panel sits. Nothing is written to disk, and no sampling happens with no marks saved. Marks are anchored to the panel itself, so opening or closing your inventory, which shoves the Favours window sideways, carries every X with its item. At unusual resolutions or UI scales detection can miss; Ctrl+Shift+E then forces the marks on or off until the window next opens or closes. It is a fallback, not part of the normal flow.
 
 ## Login and market
 

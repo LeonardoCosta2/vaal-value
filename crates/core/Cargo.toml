@@ -1,6 +1,6 @@
 [package]
 name = "vaal-core"
-version = "0.4.191"
+version = "0.4.188"
 edition = "2021"
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -3,9 +3,8 @@ name: Cleanup old releases
 # Manual cleanup: Actions tab, "Cleanup old releases", "Run workflow".
 # It can also be triggered without the GitHub UI by pushing a tag named
 # cleanup-releases-<anything>. That trigger tag deletes itself at the end.
-# Exact keep list, never newest count: v0.4.188 is the safety backup and
-# v0.4.191 is current. A newest count rule would keep v0.4.190 instead of
-# the backup, because v0.4.189 never released.
+# Exact keep list, never newest count: v0.4.188 is the safety version
+# Leonardo chose to return to and the only release kept.
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +12,7 @@ on:
         description: "Comma separated exact release tags to keep"
         type: string
         required: true
-        default: "v0.4.188,v0.4.191"
+        default: "v0.4.188"
       delete_tags:
         description: "Also delete every git tag not in the keep list"
         type: boolean
@@ -49,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          keep_tags="${KEEP_TAGS_INPUT:-v0.4.188,v0.4.191}"
+          keep_tags="${KEEP_TAGS_INPUT:-v0.4.188}"
           dry_run="${DRY_RUN_INPUT:-false}"
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             delete_tags="true"
