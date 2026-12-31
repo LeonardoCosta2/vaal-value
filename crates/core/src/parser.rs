@@ -2442,6 +2442,55 @@ pub fn clipboard_verdict(sentinel: &str, text: &str) -> ClipboardVerdict {
     } else { ClipboardVerdict::Fresh }
 }
 
+/// Why a Ctrl+D copy failed, approved mockup 2026-12-30.
+/// Each cause gets its own overlay status and action, never
+/// one generic message for mouse, chat, focus and clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyFailure { NoFresh, ChatText, PoeFocus, ClipboardBusy }
+impl CopyFailure {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NoFresh => "no_fresh",
+            Self::ChatText => "chat_text",
+            Self::PoeFocus => "poe_focus",
+            Self::ClipboardBusy => "clipboard_busy",
+        }
+    }
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::NoFresh => "No fresh item copy. The game did not copy a new item, your mouse may have left the item or linked tooltip. Hover the item again and press Ctrl+D.",
+            Self::ChatText => "Copy reached chat or text. Clipboard changed, but the copied text was not a PoE item. Close chat input, hover the link, then Ctrl+D.",
+            Self::PoeFocus => "PoE2 did not regain focus. The copy was not sent because the game was not confirmed in foreground. Click PoE2 once, hover the item, then Ctrl+D.",
+            Self::ClipboardBusy => "Clipboard is busy. Windows did not accept the freshness marker, so old item text was not trusted. Press Ctrl+D again. Details were written to the log.",
+        }
+    }
+}
+
+/// One copy attempt observation. Sequence is the Windows
+/// clipboard sequence after our sentinel write: unchanged
+/// means the game copied nothing new, changed with non item
+/// text means chat or another text field took the Ctrl+C,
+/// changed with valid item text different from the sentinel
+/// is the only fresh proof. Old item text never prices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyObservation { Fresh, NoFresh, ChatText }
+pub fn copy_observation(sentinel: &str, text: Option<&str>,
+                        seq_before: u32, seq_after: u32) -> CopyObservation {
+    match text {
+        Some(t) if t != sentinel && is_poe_item_text(t) => CopyObservation::Fresh,
+        Some(t) if seq_after != seq_before && t != sentinel => CopyObservation::ChatText,
+        _ => CopyObservation::NoFresh,
+    }
+}
+pub fn clipboard_content_kind(sentinel: &str, text: Option<&str>) -> &'static str {
+    match text {
+        None => "unreadable",
+        Some(t) if t == sentinel => "sentinel",
+        Some(t) if is_poe_item_text(t) => "item",
+        Some(_) => "text",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2739,6 +2788,26 @@ mod fresh_validation_tests {
         assert_eq!(clipboard_verdict("SENTINEL", "681730"), ClipboardVerdict::Invalid);
         let it=parse_item(item);
         assert_eq!(it.name,"Marchioness"); assert_eq!(it.base,"Lunar Amulet");
+    }
+    #[test] fn copy_failure_causes_and_statuses() {
+        let item="Item Class: Amulets\nRarity: Rare\nMarchioness\nLunar Amulet\n--------\nItem Level: 82";
+        assert_eq!(copy_observation("S", Some(item), 10, 11), CopyObservation::Fresh);
+        assert_eq!(copy_observation("S", Some("S"), 10, 10), CopyObservation::NoFresh);
+        assert_eq!(copy_observation("S", Some("hello chat"), 10, 11), CopyObservation::ChatText);
+        assert_eq!(copy_observation("S", Some("hello chat"), 10, 10), CopyObservation::NoFresh);
+        assert_eq!(copy_observation(item, Some(item), 10, 10), CopyObservation::NoFresh);
+        assert_eq!(copy_observation("S", None, 10, 11), CopyObservation::NoFresh);
+        assert_eq!(clipboard_content_kind("S", Some("S")), "sentinel");
+        assert_eq!(clipboard_content_kind("S", Some(item)), "item");
+        assert_eq!(clipboard_content_kind("S", Some("x")), "text");
+        assert_eq!(clipboard_content_kind("S", None), "unreadable");
+        for (f, title) in [(CopyFailure::NoFresh, "No fresh item copy"),
+            (CopyFailure::ChatText, "Copy reached chat or text"),
+            (CopyFailure::PoeFocus, "PoE2 did not regain focus"),
+            (CopyFailure::ClipboardBusy, "Clipboard is busy")] {
+            assert!(f.status().starts_with(title), "{}", f.status());
+            assert!(!f.label().is_empty());
+        }
     }
     #[test] fn mnemonic_breach_ring_mods_searchable() {
         let t = "Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n{ Breach Implicit Modifier }\n6(4-6)% increased maximum Mana (implicit)\n--------\n{ Breach Prefix Modifier \"Passionate\" (Tier: 1) }\n36(33-40)% increased Chaos Damage\n{ Suffix Modifier \"of the Essence\" (Tier: 1) }\n20(17-20)% increased Cast Speed (essence)";
