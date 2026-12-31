@@ -330,6 +330,8 @@ static PRICE_CHECK_ITEM_READY: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static PRICE_CHECK_PRESS_SEQ: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+static OVERLAY_SURFACE_OPEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// UI acknowledgement for a tray/Menu Settings wake: bumped
 /// when the UI frame actually processes the event. The wake
 /// retries until this moves, so a wake the invisible
@@ -1494,6 +1496,12 @@ fn spawn_manual_ctrl_c_watch(state: Arc<Mutex<CheckState>>, settings: Settings) 
 
 fn close_price_check_silently(state: &Arc<Mutex<CheckState>>) {
     PRICE_CHECK_ITEM_READY.store(0, std::sync::atomic::Ordering::SeqCst);
+    // Total silence when nothing is open: do not touch a
+    // ready toast, Settings, or a parked hidden window.
+    if !OVERLAY_SURFACE_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+        || SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let _generation = begin_fresh_check(state);
     {
         let mut s = lock_state(state);
@@ -3992,6 +4000,12 @@ impl App {
         lock_state(&self.state).clear_search();
     }
     fn hide_overlay_reason(&mut self, ctx: &egui::Context, reason: &str) {
+        PRICE_CHECK_PRESS_SEQ.fetch_add(1,
+            std::sync::atomic::Ordering::SeqCst);
+        PRICE_CHECK_ITEM_READY.store(0,
+            std::sync::atomic::Ordering::SeqCst);
+        OVERLAY_SURFACE_OPEN.store(false,
+            std::sync::atomic::Ordering::SeqCst);
         self.settings_show_pending = 0;
         self.clear_last_search();
         self.compare_panel_hovered = false;
@@ -4280,7 +4294,9 @@ impl App {
         // Wiki/PoEDB/Why fixed at the bottom with padding, never
         // glued to the edge and never scrolling away; the old
         // hotkey footer text under them is gone (Leonardo).
-        let bottom_h = 56.0; // mockup footer band
+        let bottom_h = if lock_state(&self.state).expedition.is_some() {
+            62.0
+        } else { 52.0 };
         let body_h = (ui.available_height() - bottom_h).max(120.0);
         // No scrollbar on the overlay itself (Leonardo): header,
         // item, mods and bottom bar stay fixed; only the price
@@ -4314,7 +4330,8 @@ impl App {
         } else {
             &["Wiki", "PoEDB", "Craft of Exile", "Why this price?"]
         };
-        band(ui, col(d::FOOT_BG), 12.0, 11.0,
+        band(ui, col(d::FOOT_BG), 12.0,
+             if expedition { 10.0 } else { 11.0 },
              Some(col(d::PANEL_BORDER)), |ui| {
             ui.set_width(total - d::PANEL_PADDING_X * 2.0);
             let bw = (total - d::PANEL_PADDING_X * 2.0
@@ -4323,7 +4340,9 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for (i, label) in labels.iter().enumerate() {
                     if i > 0 { ui.add_space(8.0); }
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click());
+                    let button_h = if expedition { 42.0 } else { 30.0 };
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(bw, button_h), egui::Sense::click());
                     let resp = pointer(resp);
                     ui.painter().rect_filled(rect, 6.0,
                         if resp.hovered() { col(d::MOD_HOVER_BG) }
@@ -4340,13 +4359,19 @@ impl App {
                         "Craft of Exile" => "hammer",
                         _ => "circle-help",
                     };
-                    let content_w = 16.0 + 7.0 + galley.size().x;
-                    let x = rect.center().x - content_w / 2.0;
-                    lucide_icon_at(ui, icon,
-                        egui::pos2(x + 8.0, rect.center().y), 16.0,
-                        col(d::APP_TEXT));
-                    paint_galley_centered_y(ui, x + 23.0,
-                        rect.center().y, galley, col(d::APP_TEXT));
+                    if expedition {
+                        let content_w = 16.0 + 8.0 + galley.size().x;
+                        let x = rect.center().x - content_w / 2.0;
+                        lucide_icon_at(ui, icon,
+                            egui::pos2(x + 8.0, rect.center().y), 16.0,
+                            col(d::APP_TEXT));
+                        paint_galley_centered_y(ui, x + 24.0,
+                            rect.center().y, galley, col(d::APP_TEXT));
+                    } else {
+                        paint_galley_centered_y(ui,
+                            rect.center().x - galley.size().x / 2.0,
+                            rect.center().y, galley, col(d::APP_TEXT));
+                    }
                     if resp.clicked() && !base.is_empty() {
                         match *label {
                             "Wiki" => open_url(&hotkeys::wiki_url(&base)),
@@ -4377,11 +4402,11 @@ impl App {
                     draw_image_fit(ui, rect, tex);
                 }
                 ui.add_space(8.0);
-                ui.label(bold("Verisium Pillar", 30.0,
+                ui.label(bold("VERISIUM PILLAR", 34.0,
                     col(d::LEAGUE_COLOR)));
                 ui.add_space(4.0);
-                ui.label(txt("Expedition Reward · Live Prices",
-                    13.0, col(d::TOP_TEXT)));
+                ui.label(txt("EXPEDITION REWARD · LIVE PRICES",
+                    12.0, col(d::TOP_TEXT)));
                 ui.add_space(14.0);
                 let (rule, _) = ui.allocate_exact_size(
                     egui::vec2(total - 36.0, 1.0), egui::Sense::hover());
@@ -4397,7 +4422,7 @@ impl App {
                         exp.stage, exp.partial);
                     let widths: Vec<f32> = pills.iter().map(|(label, _)| {
                         ui.painter().layout_no_wrap(
-                            label.to_string(), inter(11.5),
+                            label.to_uppercase(), inter(11.5),
                             egui::Color32::WHITE).size().x + 22.0
                     }).collect();
                     let total_w: f32 = widths.iter().sum::<f32>()
@@ -4425,7 +4450,7 @@ impl App {
                         ui.painter().rect_stroke(rect, 5.0,
                             egui::Stroke::new(1.0_f32, border));
                         let galley = ui.painter().layout_no_wrap(
-                            label.to_string(), inter(11.5), text_col);
+                            label.to_uppercase(), inter(11.5), text_col);
                         ui.painter().galley(egui::pos2(
                             rect.center().x - galley.size().x / 2.0,
                             rect.center().y - galley.size().y / 2.0),
@@ -4525,8 +4550,8 @@ impl App {
                     }
                     None => {
                         (ui.fonts(|f| f.layout_job(mixed_number_job(
-                            "Price Unavailable",
-                            inter(12.0), col(d::TOP_TEXT), 0.0))), None)
+                            "PRICE UNAVAILABLE",
+                            inter(11.0), col(d::TOP_TEXT), 0.0))), None)
                     }
                 } };
             let price_icon_w = if price_currency.as_deref()
@@ -4554,47 +4579,15 @@ impl App {
         let content_h = d::verisium_content_height_cards(&card_heights);
         let list_h = d::verisium_list_height(
             content_h, (ui.available_height() - 8.0).max(0.0));
-        let positioned = exp.rewards.iter()
-            .filter(|r| r.screen_y.is_some()).count();
-        let strip_visible = d::verisium_strip_visible(positioned);
-        // Reserve the exact list rect first so the scroll
-        // clip, the strip and the card margins all share
-        // one geometry.
         let (list_rect, _) = ui.allocate_exact_size(
             egui::vec2(card_w, list_h), egui::Sense::hover());
-        // Screen position strip, only when at least two
-        // lines can be compared on it, drawn in the left
-        // margin at the list height, never over the card
-        // and never a stray line beside a single reward.
-        if strip_visible {
-            let strip_x = list_rect.left()
-                - d::VERISIUM_LIST_PAD_X + d::VERISIUM_STRIP_CENTER_X;
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(strip_x - 1.0, list_rect.top() + 4.0),
-                    egui::vec2(2.0, (list_h - 8.0).max(1.0))),
-                1.0, col(d::PANEL_BORDER));
-            for reward in &exp.rewards {
-                if let Some(y) = reward.screen_y {
-                    let is_best = reward.total_divine()
-                        .map(|t| t > 0.0 && (t - best_total).abs() < f64::EPSILON)
-                        .unwrap_or(false);
-                    let dot_y = list_rect.top() + 4.0
-                        + y.clamp(0.0, 1.0) * (list_h - 8.0).max(1.0);
-                    ui.painter().circle_filled(
-                        egui::pos2(strip_x, dot_y),
-                        if is_best { 5.0 } else { 3.0 },
-                        if is_best { GREEN }
-                        else if reward.ambiguous { col(d::TOP_TEXT) }
-                        else { col(d::LEAGUE_COLOR) });
-                }
-            }
-        }
         let mut list_ui = ui.new_child(egui::UiBuilder::new()
             .max_rect(list_rect)
             .layout(egui::Layout::top_down(egui::Align::Min)));
         list_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         egui::ScrollArea::vertical().id_salt("expedition-rewards")
+            .scroll_bar_visibility(
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .max_height(list_h)
             .auto_shrink([false, false])
             .show(&mut list_ui, |ui| {
@@ -4663,7 +4656,7 @@ impl App {
                     // inside the list clip by badge room.
                     let galley = ui.painter().layout_no_wrap(
                         if exp.partial { "BEST VISIBLE" } else { "BEST PICK" }
-                            .to_string(), inter(12.0),
+                            .to_string(), inter(11.0),
                         egui::Color32::WHITE);
                     let badge_w = galley.size().x
                         + d::VERISIUM_BEST_PICK_PAD_X * 2.0;
@@ -9293,7 +9286,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         ui.painter().rect_stroke(row_rect, 6.0,
             egui::Stroke::new(1.0_f32, col(d::MOD_HOVER_BORDER)));
     } else if m.enabled {
-        ui.painter().rect_filled(row_rect, 0.0,
+        ui.painter().rect_filled(row_rect, 6.0,
             egui::Color32::from_rgb(0x21, 0x2c, 0x3c));
     }
     ui.add_space(d::MOD_PADDING_Y);
@@ -11107,6 +11100,9 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         } // end overlay-only texture work
+        OVERLAY_SURFACE_OPEN.store(
+            self.overlay.visible && !self.show_settings,
+            std::sync::atomic::Ordering::SeqCst);
         // Ctrl+D shows only after the worker proves a fresh
         // valid item. The press event below never shows.
         let ready_generation = PRICE_CHECK_ITEM_READY.swap(
@@ -11190,6 +11186,10 @@ impl eframe::App for App {
                     // 2026-12-26): holding Ctrl auto-pins at
                     // 2s, so toggling here unpinned it and
                     // releasing Ctrl closed the overlay.
+                    if !self.overlay.visible || self.show_settings {
+                        log("hotkey pin ignored: no item surface open");
+                        continue;
+                    }
                     log("hotkey pin");
                     let pinned = self.overlay.pin(now_ms());
                     lock_state(&self.state).pinned = pinned;
@@ -12596,6 +12596,14 @@ fn win32_hide(_reason: &str) -> bool { false }
 /// framebuffer and stopped frames from running to clear it.
 #[cfg(windows)]
 fn win32_hide_clearing(reason: &str) {
+    if reason != "ctrl+d no valid item" {
+        PRICE_CHECK_PRESS_SEQ.fetch_add(1,
+            std::sync::atomic::Ordering::SeqCst);
+        PRICE_CHECK_ITEM_READY.store(0,
+            std::sync::atomic::Ordering::SeqCst);
+    }
+    OVERLAY_SURFACE_OPEN.store(false,
+        std::sync::atomic::Ordering::SeqCst);
     win32_offscreen_for_settings(reason);
     OVERLAY_FORCE_HIDE.store(true, std::sync::atomic::Ordering::SeqCst);
     INTERACTION_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -12686,7 +12694,14 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
             log("dispatch price check: copying hovered item first while PoE2 foreground, overlay shows after copy");
             run_check(state.clone(), settings);
         }
-        Action::PinToggle => { win32_show("pin", OVERLAY_SIZE, true); }
+        Action::PinToggle => {
+            if OVERLAY_SURFACE_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+                && !SETTINGS_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+                win32_show("pin", OVERLAY_SIZE, true);
+            } else {
+                log("pin ignored: no item surface open");
+            }
+        }
         Action::Menu => {
             // Never reveal here: the shared framebuffer still
             // holds the last item search. The UI event clears
@@ -13121,8 +13136,6 @@ fn run_hook_job(job: HookJob) {
                 .unwrap_or_else(|e| e.into_inner()).clone();
             log("manual ctrl+c in poe2, clipboard watch armed for chat link");
             spawn_manual_ctrl_c_watch(snap.state.clone(), settings);
-            send_event(&snap.tx, AppEvent::Action(Action::PriceCheck));
-            wake_ui();
         }
         HookJob::Unmatched { ctrl, alt, shift, key, flags, mask } => {
             log(&format!("hotkey unmatched ctrl={ctrl} alt={alt} shift={shift} key={key} flags={flags:#x} modifier_mask={mask:#x}"));
@@ -15646,8 +15659,8 @@ mod embedded_icon_tests {
         assert!(!src.contains(concat!("vec2(3.0, row_rect", ".height())")));
         assert!(!src.contains(concat!("vec2(3.0, rect", ".height())\n            0.0, col(d::SELECTION_PURPLE)")));
         // Verisium approved composition, no Why in expedition.
-        assert!(src.contains("Expedition Reward · Live Prices"));
-        assert!(src.contains("Price Unavailable"));
+        assert!(src.contains("EXPEDITION REWARD · LIVE PRICES"));
+        assert!(src.contains("PRICE UNAVAILABLE"));
         assert!(src.contains("&[\"Wiki\", \"PoEDB\", \"Craft of Exile\"]"));
         assert!(src.contains("book-open"));
         assert!(src.contains("database"));

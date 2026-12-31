@@ -76,7 +76,7 @@ pub const VERISIUM_TITLE_ICON: f32 = 64.0;
 pub const VERISIUM_TITLE_GAP: f32 = 12.0;
 pub const VERISIUM_ROW_ICON: f32 = 34.0;
 pub const VERISIUM_PRICE_ICON: f32 = 26.0;
-pub const VERISIUM_PRICE_FONT: f32 = 22.0;
+pub const VERISIUM_PRICE_FONT: f32 = 26.0;
 pub const VERISIUM_PRICE_GAP: f32 = 8.0;
 pub const VERISIUM_CARD_BG: Rgb = (0x18, 0x23, 0x31);
 pub const VERISIUM_CARD_RADIUS: f32 = 7.0;
@@ -84,24 +84,24 @@ pub const VERISIUM_BEST_CARD_BG: Rgb = (0x1e, 0x2b, 0x3a);
 pub const VERISIUM_BEST_CARD_BORDER: Rgb = (0x3f, 0x8a, 0x5c);
 pub const VERISIUM_BEST_CARD_RADIUS: f32 = 7.0;
 pub const VERISIUM_BEST_PICK_BG: Rgb = (0x1f, 0x7a, 0x3a);
-pub const VERISIUM_BEST_PICK_H: f32 = 22.0;
-pub const VERISIUM_BEST_PICK_PAD_X: f32 = 14.0;
-pub const VERISIUM_BEST_PICK_LEFT: f32 = 18.0;
+pub const VERISIUM_BEST_PICK_H: f32 = 20.0;
+pub const VERISIUM_BEST_PICK_PAD_X: f32 = 12.0;
+pub const VERISIUM_BEST_PICK_LEFT: f32 = 16.0;
 /// Exact reward-card heights (Leonardo 2026-12-25 screenshot:
 /// one Masterwork Rune card stretched the full overlay height).
 /// A card is one row only, icon plus vertical padding, never
 /// the scroll viewport height.
 pub const VERISIUM_CARD_PAD: f32 = 18.0;
-pub const VERISIUM_BEST_CARD_PAD: f32 = 18.0;
+pub const VERISIUM_BEST_CARD_PAD: f32 = 21.0;
 pub const VERISIUM_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_CARD_PAD * 2.0;
 pub const VERISIUM_BEST_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_BEST_CARD_PAD * 2.0;
 pub const VERISIUM_LIST_GAP: f32 = 10.0;
-pub const VERISIUM_PRICE_NAME_SIZE: f32 = 13.0;
+pub const VERISIUM_PRICE_NAME_SIZE: f32 = 11.0;
 /// Equal list margins on both sides (Leonardo 2026-12-27:
 /// the card read decentralized and glued to the right edge).
 /// The capture-position strip lives inside the left margin,
 /// so it never pushes the card off center.
-pub const VERISIUM_LIST_PAD_X: f32 = 18.0;
+pub const VERISIUM_LIST_PAD_X: f32 = 17.0;
 pub const VERISIUM_STRIP_CENTER_X: f32 = VERISIUM_LIST_PAD_X / 2.0;
 /// Room above the best card inside the scroll clip: badge
 /// overlap plus breathing, so BEST PICK is never cut by
@@ -1423,13 +1423,13 @@ mod tests {
         assert!(VERISIUM_PRICE_FONT <= VERISIUM_PRICE_ICON);
         // One reward is one compact row, never full height.
         assert_eq!(VERISIUM_CARD_H, 70.0);
-        assert_eq!(VERISIUM_BEST_CARD_H, 70.0);
+        assert_eq!(VERISIUM_BEST_CARD_H, 76.0);
     }
     #[test] fn verisium_list_anchors_top_dynamic_height() {
         // One best reward: badge room + card + gap only,
         // far below a full overlay viewport.
         let one = verisium_content_height(&[true]);
-        assert_eq!(one, VERISIUM_BADGE_ROOM + 70.0 + 10.0);
+        assert_eq!(one, VERISIUM_BADGE_ROOM + 76.0 + 10.0);
         // Badge top sits 4px below the scroll clip top.
         assert_eq!(VERISIUM_BADGE_ROOM - VERISIUM_BEST_PICK_H / 2.0, 4.0);
         // Card margins equal, strip inside the left margin.
