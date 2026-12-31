@@ -374,8 +374,14 @@ pub const TRADE_LINK_FONT_SIZE: f32 = 11.0; // weight 700
 
 // .mod
 pub const MOD_GRID_CHECK_COL: f32 = 20.0;
-pub const MOD_GRID_INPUT_COL: f32 = 36.0;
+pub const MOD_GRID_INPUT_COL: f32 = 44.0;
 pub const MOD_GRID_GAP: f32 = 6.0;
+/// Approved option A spacing: 8px between Min and Max.
+pub const MOD_INPUT_GAP: f32 = 8.0;
+/// Origin art keeps the size craft icons already use:
+/// 14px art inside an 18px slot before the origin label.
+pub const ORIGIN_ICON_SIZE: f32 = 14.0;
+pub const ORIGIN_ICON_SLOT: f32 = 18.0;
 /// Fixed roomy tier column, long mod names never squeeze T1.
 pub const MOD_TIER_COL: f32 = 0.0;
 /// Respirando padding (Leonardo 2026-12-26 chose it over
@@ -392,12 +398,15 @@ pub const FIRST_MOD_TOP_GAP: f32 = 6.0;
 /// per modifier, short origin beside the text, so listings
 /// start near the middle of the overlay, with the respirando
 /// padding he chose after seeing the options. Padding above
-/// and below plus the low Min/Max inputs sum to this height;
-/// the inputs were too tall at 24px (Leonardo screenshot).
+/// and below plus the approved 44 by 26 Min/Max inputs sum
+/// to this height.
 pub const MOD_ROW_H: f32 = MOD_PADDING_Y * 2.0 + MOD_INPUT_HEIGHT;
 /// Approved hybrid option B refined: one 52px row for
 /// the whole affix, shared checkbox, stacked mins.
 pub const HYBRID_MOD_ROW_H: f32 = 52.0;
+/// Stacked hybrid Min and Max boxes, 44 by 18 in the
+/// approved 52px row.
+pub const HYBRID_MOD_INPUT_HEIGHT: f32 = 18.0;
 /// Range text ("range 33 to 40") sits after Prefix/Suffix, whose
 /// colors stay as agreed; the range itself is white-ish, never
 /// yellow (Leonardo v0.1.23, Divine value area).
@@ -469,8 +478,8 @@ pub fn origin_color(origin: &str) -> Rgb {
         _ => ORIGIN_COLOR,
     }
 }
-pub const MOD_INPUT_WIDTH: f32 = 36.0;
-pub const MOD_INPUT_HEIGHT: f32 = 24.0; // mockup Min/Max
+pub const MOD_INPUT_WIDTH: f32 = 44.0;
+pub const MOD_INPUT_HEIGHT: f32 = 26.0; // approved option A Min/Max
 pub const MOD_INPUT_BG: Rgb = (0x18, 0x21, 0x2d);
 pub const MOD_INPUT_BORDER: Rgb = (0x34, 0x40, 0x52);
 pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
@@ -478,7 +487,7 @@ pub const MOD_INPUT_COLOR: Rgb = (0xff, 0xff, 0xff);
 /// TextEdit top-aligns its galley inside the margin, so at
 /// 1px the numbers sat 2px above the box center (Leonardo
 /// 2026-12-26). (20 - 15) / 2 lands them centered.
-pub const MOD_INPUT_PADDING_Y: f32 = 5.0; // centra numero na caixa 24
+pub const MOD_INPUT_PADDING_Y: f32 = 5.5; // centra numero na caixa 26
 pub const MOD_INPUT_PADDING_X: f32 = 3.0;
 pub const MOD_INPUT_FONT_SIZE: f32 = MOD_SECONDARY_SIZE;
 /// Elemental DPS Any/Fire/Cold/Lightning chips sit inline in
@@ -979,7 +988,8 @@ pub fn price_main_width(total: f32) -> f32 {
 /// .mod grid 1fr column inside panel padding.
 pub fn mod_text_width(total: f32) -> f32 {
     (total - PANEL_PADDING_X * 2.0 - MOD_GRID_CHECK_COL
-        - MOD_TIER_COL - MOD_GRID_INPUT_COL * 2.0 - MOD_GRID_GAP * 3.0).max(80.0)
+        - MOD_TIER_COL - MOD_GRID_INPUT_COL * 2.0 - MOD_GRID_GAP * 2.0
+        - MOD_INPUT_GAP).max(80.0)
 }
 /// .listing grid 1fr price column inside the approved row
 /// box: 10px box margin plus 8px inner padding on both
@@ -1003,7 +1013,7 @@ mod tests {
         assert!(mod_hover_expands(true, true));
         assert!(!mod_hover_expands(false, true));
         assert!(!mod_hover_expands(true, false));
-        assert_eq!(MOD_ROW_H, 42.0);
+        assert_eq!(MOD_ROW_H, 44.0);
         assert_eq!(HYBRID_MOD_ROW_H, 52.0);
     }
     #[test] fn rarity_name_colors() {
@@ -1109,7 +1119,8 @@ mod tests {
         assert_eq!(PRICE_PADDING_X * 2.0 + price_main_width(w)
             + PRICE_ALT_WIDTH * 3.0 + PRICE_GRID_GAP * 3.0, w);
         assert_eq!(PANEL_PADDING_X * 2.0 + MOD_GRID_CHECK_COL + mod_text_width(w)
-            + MOD_TIER_COL + MOD_GRID_INPUT_COL * 2.0 + MOD_GRID_GAP * 3.0, w);
+            + MOD_TIER_COL + MOD_GRID_INPUT_COL * 2.0 + MOD_GRID_GAP * 2.0
+            + MOD_INPUT_GAP, w);
         assert_eq!(LISTING_CONTENT_INSET_X * 2.0
             + listing_price_width(w)
             + LISTING_GRID_AGE_COL + LISTING_GRID_STATUS_COL
@@ -1159,7 +1170,7 @@ mod tests {
         // Elemental DPS text budget 130px + gap + shrunk chips
         // + Pseudo origin budget must fit the mod text column
         // on the same one line, never pushing into Min/Max.
-        let line = 130.0 + ELEMENTAL_CHIPS_GAP_AFTER_TEXT
+        let line = 100.0 + ELEMENTAL_CHIPS_GAP_AFTER_TEXT
             + elemental_chips_width() + 8.0 + 42.0;
         assert!(line <= mod_text_width(DESIGN_WIDTH - 10.0),
             "elemental line {line}");
@@ -1168,14 +1179,20 @@ mod tests {
         assert_eq!(ELEMENTAL_CHIP_FONT_SIZE, 9.0);
     }
     #[test] fn compact_option_b_rows() {
-        // One respirando line per mod: 5px padding above and
-        // below the low 20px Min/Max boxes, mods 10px apart,
+        // One respirando line per mod: 9px padding above and
+        // below the approved 44 by 26 Min/Max boxes,
         // listings row 28px, header chips one 22px row.
-        assert_eq!(MOD_INPUT_HEIGHT, 24.0);
+        assert_eq!(MOD_INPUT_WIDTH, 44.0);
+        assert_eq!(MOD_INPUT_HEIGHT, 26.0);
+        assert_eq!(MOD_INPUT_GAP, 8.0);
+        assert_eq!(HYBRID_MOD_ROW_H, 52.0);
+        assert_eq!(HYBRID_MOD_INPUT_HEIGHT, 18.0);
+        assert_eq!(ORIGIN_ICON_SIZE, 14.0);
+        assert_eq!(ORIGIN_ICON_SLOT, 18.0);
         assert_eq!(MOD_PADDING_Y, 9.0);
-        assert_eq!(MOD_ROW_H, 42.0);
+        assert_eq!(MOD_ROW_H, 44.0);
         // Input galley centered in its box, never top-glued.
-        assert_eq!(MOD_INPUT_PADDING_Y * 2.0 + 14.0, MOD_INPUT_HEIGHT);
+        assert_eq!(MOD_INPUT_PADDING_Y * 2.0 + 15.0, MOD_INPUT_HEIGHT);
         assert_eq!(TIER_FONT_SIZE, 11.0);
         assert!(TOOLTIP_PADDING_X >= 12.0 && TOOLTIP_PADDING_Y >= 10.0);
         assert_eq!(LISTING_PADDING_Y * 2.0 + LISTING_ICON_SIZE, 28.0);

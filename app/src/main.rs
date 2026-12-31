@@ -9702,11 +9702,29 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                         _ => 9 });
                 let same_essence = members.iter().all(|&j|
                     item_edit.modifiers[j].essence == first.essence);
+                // Crafted hybrid identity only from the whole
+                // guaranteed pair, Transcendent Alloy. Plain
+                // Crafted gets no invented icon, essence needs
+                // one shared specific essence, desecrated and
+                // fractured use their copied origin art.
+                let member_refs: Vec<(&str, Option<(f64, f64)>)> =
+                    members.iter().map(|&j| {
+                        let m = &item_edit.modifiers[j];
+                        (m.name.as_str(), m.range)
+                    }).collect();
+                let crafted_label = if priority == Some(Origin::Crafted) {
+                    vaal_core::essences::crafted_hybrid_icon_label(
+                        &item_edit.item_class, &member_refs)
+                } else { None };
                 let tex = priority.as_ref().and_then(|o| {
                     if *o == Origin::Essence && same_essence {
                         first.essence.as_ref()
                             .and_then(|e| essence_icons.get(e))
                             .or_else(|| origin_icons.get(o.label()))
+                    } else if let Some(label) = crafted_label {
+                        origin_icons.get(label)
+                    } else if *o == Origin::Crafted {
+                        None
                     } else { origin_icons.get(o.label()) }
                 });
                 let gap = if *first_mod_row {
@@ -9821,7 +9839,7 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
         egui::vec2(d::mod_text_width(total), content_h));
     let inputs_rect = egui::Rect::from_min_size(
         egui::pos2(text_rect.right() + d::MOD_GRID_GAP, text_rect.top()),
-        egui::vec2(d::MOD_INPUT_WIDTH * 2.0 + d::MOD_GRID_GAP,
+        egui::vec2(d::MOD_INPUT_WIDTH * 2.0 + d::MOD_INPUT_GAP,
             content_h));
     let pointer_pos = ui.input(|i| i.pointer.hover_pos())
         .filter(|pos| ui.clip_rect().contains(*pos));
@@ -9877,7 +9895,7 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
         });
         ui.add_space(d::MOD_GRID_GAP);
         let text_w = d::mod_text_width(total);
-        let origin_icon_w = if origin_tex.is_some() { 18.0 } else { 0.0 };
+        let origin_icon_w = if origin_tex.is_some() { d::ORIGIN_ICON_SLOT } else { 0.0 };
         let origin_w = ui.painter().layout_no_wrap(
             origin_label.clone(), inter(d::ORIGIN_SIZE),
             origin_color).size().x + origin_icon_w + 8.0;
@@ -9930,7 +9948,7 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
                     if let Some(tex) = origin_tex {
                         draw_image_fit(ui, egui::Rect::from_center_size(
                             egui::pos2(x + 7.0, click_rect.center().y),
-                            egui::vec2(14.0, 14.0)), tex);
+                            egui::vec2(d::ORIGIN_ICON_SIZE, d::ORIGIN_ICON_SIZE)), tex);
                     }
                     x += origin_icon_w;
                 }
@@ -9997,7 +10015,7 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
                             .font(inter(10.0))
                             .color(col(d::ORIGIN_COLOR)));
                     mod_input_visuals(ui);
-                    let input_h = (slot_h - 2.0).max(12.0);
+                    let input_h = d::HYBRID_MOD_INPUT_HEIGHT.min(slot_h - 1.0).max(10.0);
                     ui.add_space((slot_h - input_h) / 2.0);
                     let response = ui.add_sized(
                         [d::MOD_INPUT_WIDTH, input_h], edit);
@@ -10009,7 +10027,7 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
                     }
                 }
             });
-            if is_min { ui.add_space(d::MOD_GRID_GAP); }
+            if is_min { ui.add_space(d::MOD_INPUT_GAP); }
         }
     });
     if toggle {
@@ -10060,7 +10078,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         egui::vec2(d::mod_text_width(total), d::MOD_INPUT_HEIGHT));
     let inputs_rect = egui::Rect::from_min_size(
         egui::pos2(text_rect.right() + d::MOD_GRID_GAP, text_rect.top()),
-        egui::vec2(d::MOD_INPUT_WIDTH * 2.0 + d::MOD_GRID_GAP,
+        egui::vec2(d::MOD_INPUT_WIDTH * 2.0 + d::MOD_INPUT_GAP,
             d::MOD_INPUT_HEIGHT));
     let pointer_pos = ui.input(|i| i.pointer.hover_pos())
         .filter(|pos| ui.clip_rect().contains(*pos));
@@ -10143,7 +10161,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         let grants_icon_w = if is_grants && !origin_texes.is_empty() {
             22.0 } else { 0.0 };
         let origin_icon_w = if origin_short.is_some()
-            && !origin_texes.is_empty() { 18.0 } else { 0.0 };
+            && !origin_texes.is_empty() { d::ORIGIN_ICON_SLOT } else { 0.0 };
         let origin_w = origin_short.as_ref().map(|s| {
             ui.painter().layout_no_wrap(s.clone(),
                 inter(d::ORIGIN_SIZE), origin_color).size().x
@@ -10238,7 +10256,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                     if let Some(tex) = origin_texes.first() {
                         draw_image_fit(ui, egui::Rect::from_center_size(
                             egui::pos2(x + 7.0, rect.center().y),
-                            egui::vec2(14.0, 14.0)), tex);
+                            egui::vec2(d::ORIGIN_ICON_SIZE, d::ORIGIN_ICON_SIZE)), tex);
                     }
                     x += origin_icon_w;
                 }
@@ -10267,7 +10285,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
         ui.add_space(d::MOD_GRID_GAP);
         if m.value.is_none() {
             // No numeric roll: no Min/Max boxes (Leonardo).
-            ui.add_space(d::MOD_INPUT_WIDTH * 2.0 + d::MOD_GRID_GAP);
+            ui.add_space(d::MOD_INPUT_WIDTH * 2.0 + d::MOD_INPUT_GAP);
             return;
         }
         for (value, hint) in [(&mut m.min, "Min"), (&mut m.max, "Max")] {
@@ -10295,7 +10313,7 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
                 *value = text.trim().parse().ok();
                 *dirty = true;
             }
-            if hint == "Min" { ui.add_space(d::MOD_GRID_GAP); }
+            if hint == "Min" { ui.add_space(d::MOD_INPUT_GAP); }
         }
     });
     ui.add_space(d::MOD_PADDING_Y);
@@ -11724,6 +11742,7 @@ impl eframe::App for App {
                 ("Essence", include_bytes!("../../assets/origin/essence.png").as_slice()),
                 ("Rune", include_bytes!("../../assets/origin/rune.png").as_slice()),
                 ("Corrupted", include_bytes!("../../assets/currency/vaal.webp").as_slice()),
+                ("Transcendent Alloy", vaal_core::essences::transcendent_alloy_icon()),
             ] { if let Some(t)=load_texture(ctx,label,bytes){ self.origin_icons.insert(label.into(),t);} }
             for e in vaal_core::essences::all_essences() {
                 if let Some(t)=load_texture(ctx,e.label,e.icon){ self.essence_icons.insert(e.label.into(),t);} }
@@ -15283,7 +15302,7 @@ mod embedded_icon_tests {
         // Respirando mod padding and Min/Max with no hover
         // effect (Leonardo 2026-12-26).
         assert_eq!(vaal_core::design::MOD_PADDING_Y, 9.0);
-        assert_eq!(vaal_core::design::MOD_ROW_H, 42.0);
+        assert_eq!(vaal_core::design::MOD_ROW_H, 44.0);
         assert!(src.matches("mod_input_visuals(").count() >= 3);
         assert!(src.contains("widget.expansion = 0.0;"));
         assert!(src.matches("paint_tier_galleys(").count() >= 4);
@@ -15376,6 +15395,12 @@ mod embedded_icon_tests {
         assert!(hybrid.contains("HYBRID_MOD_ROW_H"));
         assert!(hybrid.contains("\"Fixed\""));
         assert!(hybrid.contains("visible_members"));
+        assert!(hybrid.contains("ORIGIN_ICON_SLOT"));
+        assert!(hybrid.contains("ORIGIN_ICON_SIZE"));
+        assert!(hybrid.contains("HYBRID_MOD_INPUT_HEIGHT"));
+        assert!(hybrid.contains("MOD_INPUT_GAP"));
+        assert!(src.contains("crafted_hybrid_icon_label"));
+        assert!(src.contains("Transcendent Alloy"));
         let marker = src.split("fn render_inventory_marker(")
             .nth(1).unwrap().split("fn render_ready_toast(")
             .next().unwrap();
@@ -16357,9 +16382,9 @@ mod embedded_icon_tests {
         assert!(src.contains("fn quick_tooltip"));
         assert!(src.contains("d::TOOLTIP_PADDING_X"));
         assert_eq!(vaal_core::design::DESIGN_WIDTH, 500.0);
-        assert_eq!(vaal_core::design::MOD_INPUT_HEIGHT, 24.0);
+        assert_eq!(vaal_core::design::MOD_INPUT_HEIGHT, 26.0);
         assert!(src.contains("no duplicate total line or big gap"));
-        assert_eq!(vaal_core::design::MOD_ROW_H, 42.0);
+        assert_eq!(vaal_core::design::MOD_ROW_H, 44.0);
     }
     #[test] fn compact_header_labels_one_line_sockets_editable() {
         // Leonardo 2026-12-25: labels all on one row, socket

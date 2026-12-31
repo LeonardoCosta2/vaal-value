@@ -53,6 +53,45 @@ pub fn fracturing_orb_icon() -> &'static [u8] {
     include_bytes!("../../../assets/origin/fractured.png")
 }
 
+/// Official Transcendent Alloy art, embedded offline. It is
+/// shown only for the guaranteed hybrid pair below, never
+/// as a generic Crafted icon.
+pub fn transcendent_alloy_icon() -> &'static [u8] {
+    include_bytes!("../../../assets/origin/transcendent-alloy.png")
+}
+
+/// Identity of a crafted hybrid when the whole advanced
+/// header proves it. Transcendent Alloy guarantees Gain
+/// Elemental Damage as Extra Cold plus Cast Speed, with
+/// staff ranges 11 to 16 and 39 to 47, wand and focus
+/// ranges 7 to 11 and 26 to 31. A plain copy never calls
+/// this as a group, and a crafted pair outside those exact
+/// ranges stays plain Crafted with no invented icon.
+pub fn crafted_hybrid_icon_label(
+    item_class: &str,
+    members: &[(&str, Option<(f64, f64)>)],
+) -> Option<&'static str> {
+    if members.len() != 2 { return None; }
+    let (gain_range, cast_range) = match item_class {
+        "Staves" | "Warstaves" => ((11.0, 16.0), (39.0, 47.0)),
+        "Wands" | "Foci" => ((7.0, 11.0), (26.0, 31.0)),
+        _ => return None,
+    };
+    let is_gain = |(name, range): &(&str, Option<(f64, f64)>)| {
+        let name = name.to_lowercase();
+        name.contains("gain")
+            && name.contains("of elemental damage as extra cold damage")
+            && *range == Some(gain_range)
+    };
+    let is_cast = |(name, range): &(&str, Option<(f64, f64)>)| {
+        name.to_lowercase().contains("increased cast speed")
+            && *range == Some(cast_range)
+    };
+    if members.iter().any(is_gain) && members.iter().any(is_cast) {
+        Some("Transcendent Alloy")
+    } else { None }
+}
+
 /// Infer which essence guarantees this modifier text.
 /// Returns None when the text is not a known essence guarantee,
 /// so the UI falls back to the plain Essence label and icon
@@ -121,6 +160,35 @@ mod tests {
         let icon = fracturing_orb_icon();
         assert!(icon.len() > 1000);
         assert_eq!(&icon[1..4], b"PNG");
+    }
+    #[test] fn transcendent_alloy_identity_needs_exact_pair() {
+        let icon = transcendent_alloy_icon();
+        assert!(icon.len() > 1000);
+        assert_eq!(&icon[1..4], b"PNG");
+        let staff = [
+            ("Gain 11% of Elemental Damage as Extra Cold Damage",
+                Some((11.0, 16.0))),
+            ("46% increased Cast Speed", Some((39.0, 47.0))),
+        ];
+        assert_eq!(crafted_hybrid_icon_label("Staves", &staff),
+            Some("Transcendent Alloy"));
+        let wand = [
+            ("28% increased Cast Speed", Some((26.0, 31.0))),
+            ("Gain 9% of Elemental Damage as Extra Cold Damage",
+                Some((7.0, 11.0))),
+        ];
+        assert_eq!(crafted_hybrid_icon_label("Wands", &wand),
+            Some("Transcendent Alloy"));
+        // Same words, wrong ranges or class: plain Crafted,
+        // no icon invented from a resemblance.
+        let wrong_range = [
+            ("Gain 11% of Elemental Damage as Extra Cold Damage",
+                Some((5.0, 10.0))),
+            ("46% increased Cast Speed", Some((39.0, 47.0))),
+        ];
+        assert_eq!(crafted_hybrid_icon_label("Staves", &wrong_range), None);
+        assert_eq!(crafted_hybrid_icon_label("Rings", &staff), None);
+        assert_eq!(crafted_hybrid_icon_label("Staves", &staff[..1]), None);
     }
     #[test] fn essence_identity_from_mod_text() {
         assert_eq!(essence_for_mod("Gain 18% of Damage as Extra Fire Damage"),
