@@ -1029,6 +1029,36 @@ pub fn centered_position(work: RectI, width: i32, height: i32) -> (i32, i32) {
     ((work.left + (work.right - work.left - width) / 2).clamp(work.left, max_x),
      (work.top + (work.bottom - work.top - height) / 2).clamp(work.top, max_y))
 }
+/// Inventory marker approved 2026-12-31: white veil at
+/// 5 percent over the game monitor, clean spotlight at
+/// the Ctrl+D cursor, one gold dot, no ring. Geometry is
+/// logical points for the egui viewport, from physical
+/// monitor rect, physical cursor and DPI scale. The
+/// spotlight is an approximate cell around the cursor,
+/// never a claim about exact item bounds.
+pub const INVENTORY_VEIL_ALPHA: u8 = 13;
+pub const INVENTORY_SPOT_HALF: f32 = 90.0;
+pub const INVENTORY_DOT_RADIUS: f32 = 7.0;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InventoryMarkerGeometry {
+    pub position: [f32; 2],
+    pub size: [f32; 2],
+    pub center: [f32; 2],
+}
+pub fn inventory_marker_geometry(monitor: RectI,
+                                 cursor: (i32, i32),
+                                 scale: f32)
+    -> InventoryMarkerGeometry {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    InventoryMarkerGeometry {
+        position: [monitor.left as f32 / scale,
+                   monitor.top as f32 / scale],
+        size: [(monitor.right - monitor.left) as f32 / scale,
+               (monitor.bottom - monitor.top) as f32 / scale],
+        center: [(cursor.0 - monitor.left) as f32 / scale,
+                 (cursor.1 - monitor.top) as f32 / scale],
+    }
+}
 pub fn toast_position(work: RectI, width: i32, height: i32) -> (i32, i32) {
     ((work.left + ((work.right - work.left - width) / 2)).max(work.left + 4),
      (work.bottom - height - 24).max(work.top + 4))
@@ -1259,5 +1289,20 @@ mod tray_size_tests {
         let poe=RectI{left:0,top:0,right:2560,bottom:1440};
         assert_eq!(responsive_size_for(Some(poe),work,[760.0,560.0],1.25,false),(950,700));
         assert_eq!(responsive_size_for(None,work,[520.0,1100.0],1.25,true),(650,1382));
+    }
+}
+
+#[cfg(test)]
+mod inventory_marker_tests {
+    use super::*;
+    #[test]
+    fn marker_negative_monitor_and_dpi() {
+        let g = inventory_marker_geometry(
+            RectI { left: -1920, top: 0, right: 0, bottom: 1080 },
+            (-960, 540), 1.25);
+        assert_eq!(g.position, [-1536.0, 0.0]);
+        assert_eq!(g.size, [1536.0, 864.0]);
+        assert_eq!(g.center, [768.0, 432.0]);
+        assert_eq!(INVENTORY_VEIL_ALPHA, 13);
     }
 }

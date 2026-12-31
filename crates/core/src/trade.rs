@@ -1967,6 +1967,7 @@ pub fn activate_base_item(item: &mut Item) {
             }
         }
     }
+    crate::parser::sync_hybrid_group_defaults(item);
 }
 
 /// Base item searches the item's own rarity on the exact

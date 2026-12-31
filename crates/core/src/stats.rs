@@ -879,10 +879,45 @@ impl StatIndex {
                         || overseer_variant) {
                         let ids = self.map_modifier_ids_for(m, context);
                         if ids.len() > 1 {
-                            let mut value = json!({});
-                            if let Some(min) = fmin { value["min"] = json!(min); }
-                            if let Some(max) = fmax { value["max"] = json!(max); }
-                            or_groups.push(json!({"type":"count","value":{"min":1},"filters":ids.into_iter().map(|id| json!({"id":id,"value":value.clone(),"disabled":false})).collect::<Vec<_>>()}));
+                            // Duplicate special rolls sum
+                            // before the family OR: one
+                            // count group at the summed
+                            // min, never two groups the
+                            // same listing stat can satisfy
+                            // separately.
+                            let existing = or_groups.iter_mut().find(|g| {
+                                g["filters"].as_array().map(|fs| {
+                                    fs.len() == ids.len() && fs.iter()
+                                        .all(|f| f["id"].as_str()
+                                            .map(|id| ids.iter()
+                                                .any(|x| x == id))
+                                            .unwrap_or(false))
+                                }).unwrap_or(false)
+                            });
+                            if let Some(g) = existing {
+                                if let Some(fs) = g["filters"]
+                                    .as_array_mut() {
+                                    for f in fs {
+                                        if let Some(min) = fmin {
+                                            let old = f["value"]["min"]
+                                                .as_f64().unwrap_or(0.0);
+                                            f["value"]["min"] =
+                                                json!(old + min);
+                                        }
+                                        if let Some(max) = fmax {
+                                            let old = f["value"]["max"]
+                                                .as_f64().unwrap_or(0.0);
+                                            f["value"]["max"] =
+                                                json!(old + max);
+                                        }
+                                    }
+                                }
+                            } else {
+                                let mut value = json!({});
+                                if let Some(min) = fmin { value["min"] = json!(min); }
+                                if let Some(max) = fmax { value["max"] = json!(max); }
+                                or_groups.push(json!({"type":"count","value":{"min":1},"filters":ids.into_iter().map(|id| json!({"id":id,"value":value.clone(),"disabled":false})).collect::<Vec<_>>()}));
+                            }
                             continue;
                         }
                     }

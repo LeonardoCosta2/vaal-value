@@ -811,6 +811,7 @@ struct App {
     /// string) each frame capped scroll below 60fps.
     edit_cache: Option<(Arc<Item>, Item)>,
     compare_last_pos: [f32; 2],
+    marker_last_gen: u64,
     /// Price list band rect in overlay-local coordinates,
     /// measured every overlay frame. Quick view opens top
     /// aligned with this band at exactly its height.
@@ -1061,6 +1062,73 @@ static LAST_CTRL_D_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 static CTRL_D_CURSOR_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
 static CTRL_D_CURSOR_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static CTRL_D_CURSOR_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[derive(Clone, Copy)]
+struct InventoryMarker {
+    generation: u64,
+    geometry: vaal_core::overlay::InventoryMarkerGeometry,
+}
+static INVENTORY_MARKER: std::sync::Mutex<Option<InventoryMarker>> =
+    std::sync::Mutex::new(None);
+static INVENTORY_MARKER_GEN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+fn clear_inventory_marker() {
+    if let Ok(mut marker) = INVENTORY_MARKER.lock() {
+        *marker = None;
+    }
+}
+#[cfg(windows)]
+fn set_inventory_marker_from_cursor() {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromPoint(pt: [i32; 2], flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(monitor: *mut c_void,
+                           info: *mut MonitorInfo) -> i32;
+    }
+    #[link(name = "shcore")]
+    extern "system" {
+        fn GetDpiForMonitor(monitor: *mut c_void, dpi_type: u32,
+                            dpi_x: *mut u32, dpi_y: *mut u32) -> i32;
+    }
+    let Some(cursor) = ctrl_d_cursor() else {
+        clear_inventory_marker();
+        return;
+    };
+    unsafe {
+        let monitor = MonitorFromPoint([cursor.0, cursor.1], 2);
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect::default(),
+            rc_work: WinRect::default(), flags: 0 };
+        if monitor.is_null()
+            || GetMonitorInfoW(monitor, &mut info) == 0 {
+            clear_inventory_marker();
+            return;
+        }
+        let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+        // MDT_EFFECTIVE_DPI = 0. The shcore declaration
+        // above is the real export; user32 has none.
+        let _ = GetDpiForMonitor(monitor, 0, &mut dpi_x, &mut dpi_y);
+        let scale = if dpi_x == 0 { 1.0 } else { dpi_x as f32 / 96.0 };
+        let rect = vaal_core::overlay::RectI {
+            left: info.rc_monitor.left, top: info.rc_monitor.top,
+            right: info.rc_monitor.right,
+            bottom: info.rc_monitor.bottom };
+        let geometry = vaal_core::overlay::inventory_marker_geometry(
+            rect, cursor, scale);
+        let generation = INVENTORY_MARKER_GEN.fetch_add(
+            1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if let Ok(mut marker) = INVENTORY_MARKER.lock() {
+            *marker = Some(InventoryMarker { generation, geometry });
+        }
+        log(&format!(
+            "inventory marker set cursor={},{} monitor={},{},{},{} dpi={dpi_x} veil=5% dot only",
+            cursor.0, cursor.1, rect.left, rect.top,
+            rect.right, rect.bottom));
+    }
+}
+#[cfg(not(windows))]
+fn set_inventory_marker_from_cursor() { clear_inventory_marker(); }
 #[cfg(windows)]
 fn capture_ctrl_d_cursor() {
     use std::sync::atomic::Ordering;
@@ -1495,6 +1563,7 @@ fn spawn_manual_ctrl_c_watch(state: Arc<Mutex<CheckState>>, settings: Settings) 
 }
 
 fn close_price_check_silently(state: &Arc<Mutex<CheckState>>) {
+    clear_inventory_marker();
     PRICE_CHECK_ITEM_READY.store(0, std::sync::atomic::Ordering::SeqCst);
     // Total silence when nothing is open: do not touch a
     // ready toast, Settings, or a parked hidden window.
@@ -1624,6 +1693,7 @@ fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings, manual_
             PRICE_CHECK_ITEM_READY.store(generation,
                 std::sync::atomic::Ordering::SeqCst);
             item_shown.store(true, std::sync::atomic::Ordering::SeqCst);
+            set_inventory_marker_from_cursor();
             #[cfg(windows)]
             win32_show("ctrl+d valid item", OVERLAY_SIZE, true);
             wake_ui();
@@ -4000,6 +4070,7 @@ impl App {
         lock_state(&self.state).clear_search();
     }
     fn hide_overlay_reason(&mut self, ctx: &egui::Context, reason: &str) {
+        clear_inventory_marker();
         PRICE_CHECK_PRESS_SEQ.fetch_add(1,
             std::sync::atomic::Ordering::SeqCst);
         PRICE_CHECK_ITEM_READY.store(0,
@@ -4032,6 +4103,7 @@ impl App {
     /// Shift+Space) funnels here: state, shared atomic, overlay
     /// exemptions and the Win32 resize all move together, logged.
     fn open_settings(&mut self, ctx: &egui::Context, reason: &str) {
+        clear_inventory_marker();
         log(&format!("settings open via {reason}: was={} visible={}",
             self.show_settings, self.overlay.visible));
         // Clear first, render Settings hidden, reveal after:
@@ -7292,6 +7364,86 @@ impl App {
     /// dismisses the toast and opens the overlay on its own
     /// surface, never resizing this window (Leonardo
     /// 2026-12-27).
+    /// Inventory marker viewport: transparent, mouse
+    /// passthrough, no focus, no taskbar, always on top.
+    /// White veil at 5 percent with a clean spotlight
+    /// square at the Ctrl+D cursor and one gold dot, no
+    /// ring. It never tracks inventory scrolling or item
+    /// movement; closing the overlay clears it and a new
+    /// Ctrl+D recaptures the point.
+    fn render_inventory_marker(&mut self, ctx: &egui::Context) {
+        if self.show_settings || !self.overlay.visible {
+            return;
+        }
+        let marker = INVENTORY_MARKER.lock().ok()
+            .and_then(|m| *m);
+        let Some(marker) = marker else { return };
+        let g = marker.geometry;
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Vaal Value inventory marker")
+            .with_inner_size(g.size)
+            .with_position(g.position)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_transparent(true)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_active(false)
+            .with_mouse_passthrough(true)
+            .with_close_button(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false);
+        let marker_id = egui::ViewportId::from_hash_of(
+            "vaal-inventory-marker");
+        if self.marker_last_gen != marker.generation {
+            ctx.send_viewport_cmd_to(marker_id,
+                egui::ViewportCommand::InnerSize(
+                    egui::vec2(g.size[0], g.size[1])));
+            ctx.send_viewport_cmd_to(marker_id,
+                egui::ViewportCommand::OuterPosition(
+                    egui::pos2(g.position[0], g.position[1])));
+            self.marker_last_gen = marker.generation;
+        }
+        ctx.show_viewport_immediate(marker_id, builder,
+            move |ctx, _class| {
+            egui::CentralPanel::default().frame(
+                egui::Frame::none().fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::ZERO))
+                .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                let center = egui::pos2(
+                    rect.min.x + g.center[0],
+                    rect.min.y + g.center[1]);
+                let half = vaal_core::overlay::INVENTORY_SPOT_HALF;
+                let spot = egui::Rect::from_center_size(
+                    center, egui::vec2(half * 2.0, half * 2.0))
+                    .intersect(rect);
+                let veil = egui::Color32::from_rgba_unmultiplied(
+                    255, 255, 255,
+                    vaal_core::overlay::INVENTORY_VEIL_ALPHA);
+                let painter = ui.painter();
+                // Four veil rects leave the spotlight clean.
+                painter.rect_filled(egui::Rect::from_min_max(
+                    rect.min, egui::pos2(rect.max.x, spot.min.y)),
+                    0.0, veil);
+                painter.rect_filled(egui::Rect::from_min_max(
+                    egui::pos2(rect.min.x, spot.max.y), rect.max),
+                    0.0, veil);
+                painter.rect_filled(egui::Rect::from_min_max(
+                    egui::pos2(rect.min.x, spot.min.y),
+                    egui::pos2(spot.min.x, spot.max.y)), 0.0, veil);
+                painter.rect_filled(egui::Rect::from_min_max(
+                    egui::pos2(spot.max.x, spot.min.y),
+                    egui::pos2(rect.max.x, spot.max.y)), 0.0, veil);
+                painter.circle_filled(center,
+                    vaal_core::overlay::INVENTORY_DOT_RADIUS,
+                    SETTINGS_GOLD);
+            });
+        });
+        #[cfg(windows)]
+        apply_marker_window_style();
+    }
+
     fn render_ready_toast(&mut self, ctx: &egui::Context) {
         if !self.toast.is_showing() { return; }
         let icon = self.icon.clone();
@@ -9169,14 +9321,61 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
     let mut shown: Vec<usize> = Vec::new();
     for &i in &visible {
         if shown.contains(&i) { continue; }
+        // Hybrid object first: every member of the advanced
+        // header renders once as the 52px option B row.
+        // Represented members stay in the joined text with
+        // a Total slot, visible members share one checkbox.
+        let hybrid_group = item_edit.modifiers[i].group;
+        if hybrid_group != 0 {
+            let members: Vec<usize> = item_edit.modifiers.iter()
+                .enumerate()
+                .filter(|(_, m)| m.group == hybrid_group
+                    && m.socketable.is_none()
+                    && !m.has_origin(&Origin::Rune)
+                    && !m.name.starts_with("Allocates "))
+                .map(|(j, _)| j).collect();
+            if members.len() > 1 {
+                let visible_members: Vec<usize> = members.iter()
+                    .copied().filter(|j| visible.contains(j))
+                    .collect();
+                shown.extend(visible_members.iter().copied());
+                let first = &item_edit.modifiers[members[0]];
+                let priority = first.all_origins().into_iter()
+                    .min_by_key(|o| match o {
+                        Origin::Forgemark | Origin::Bloodmark => 0,
+                        Origin::Breach => 1, Origin::Desecrated => 2,
+                        Origin::Essence => 3, Origin::Fractured => 4,
+                        Origin::Corrupted => 5, Origin::Crafted => 6,
+                        Origin::Enchant => 7, Origin::Rune => 8,
+                        _ => 9 });
+                let same_essence = members.iter().all(|&j|
+                    item_edit.modifiers[j].essence == first.essence);
+                let tex = priority.as_ref().and_then(|o| {
+                    if *o == Origin::Essence && same_essence {
+                        first.essence.as_ref()
+                            .and_then(|e| essence_icons.get(e))
+                            .or_else(|| origin_icons.get(o.label()))
+                    } else { origin_icons.get(o.label()) }
+                });
+                let gap = if *first_mod_row {
+                    *first_mod_row = false; d::FIRST_MOD_TOP_GAP
+                } else { 0.0 };
+                hybrid_mod_row(ui, total, item_edit, &members,
+                    &visible_members, dirty, editing_filter,
+                    tex, gap);
+                continue;
+            }
+        }
         let group: Vec<usize> = if pseudo_tab {
             let first = &item_edit.modifiers[i];
-            if first.value.is_some() && first.essence.is_none()
+            if first.group == 0 && first.value.is_some()
+                && first.essence.is_none()
                 && first.all_origins().len() == 1
                 && matches!(first.origin, Origin::Prefix | Origin::Suffix) {
                 visible.iter().copied().filter(|&j| {
                     let m = &item_edit.modifiers[j];
-                    m.origin == first.origin && m.value.is_some()
+                    m.group == 0 && m.origin == first.origin
+                        && m.value.is_some()
                         && m.essence.is_none()
                         && template(&m.name) == template(&first.name)
                 }).collect()
@@ -9241,6 +9440,241 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
             item_edit.modifiers[i].max =
                 combined.max.map(|v| v - rest);
         }
+    }
+}
+/// Hybrid affix as one object, option B refined approved
+/// 2026-12-31: 52px row, shared checkbox, one origin and
+/// tier, joined text truncated at rest, hover completes
+/// the text in the same height while origin and tier hide,
+/// stacked Min and Max in text order, Fixed seal instead
+/// of a box for a fixed or no-number component, Total for
+/// a component represented by a pseudo or property row.
+#[allow(clippy::too_many_arguments)]
+fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
+                  item: &mut Item, members: &[usize],
+                  visible_members: &[usize],
+                  dirty: &mut bool, editing: &mut bool,
+                  origin_tex: Option<&egui::TextureHandle>,
+                  extra_top: f32) {
+    let row_h = d::HYBRID_MOD_ROW_H;
+    let content_h = row_h - 14.0;
+    let row_rect = egui::Rect::from_min_size(
+        egui::pos2(ui.cursor().left() - 6.0, ui.cursor().top()),
+        egui::vec2(total - d::PANEL_PADDING_X * 2.0 + 12.0,
+            row_h + extra_top));
+    let text_rect = egui::Rect::from_min_size(
+        egui::pos2(ui.cursor().left() + d::MOD_GRID_CHECK_COL
+            + d::MOD_GRID_GAP,
+            ui.cursor().top() + 7.0 + extra_top),
+        egui::vec2(d::mod_text_width(total), content_h));
+    let inputs_rect = egui::Rect::from_min_size(
+        egui::pos2(text_rect.right() + d::MOD_GRID_GAP, text_rect.top()),
+        egui::vec2(d::MOD_INPUT_WIDTH * 2.0 + d::MOD_GRID_GAP,
+            content_h));
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos())
+        .filter(|pos| ui.clip_rect().contains(*pos));
+    let name_hovered = pointer_pos.is_some_and(|pos| text_rect.contains(pos));
+    let row_hovered = pointer_pos.is_some_and(|pos|
+        row_rect.contains(pos) && !inputs_rect.contains(pos));
+    let all_enabled = visible_members.iter()
+        .all(|&j| item.modifiers[j].enabled);
+    if row_hovered {
+        ui.painter().rect_filled(row_rect, 6.0, col(d::MOD_HOVER_BG));
+        ui.painter().rect_stroke(row_rect, 6.0,
+            egui::Stroke::new(1.0_f32, col(d::MOD_HOVER_BORDER)));
+    } else if all_enabled {
+        ui.painter().rect_filled(row_rect, 6.0,
+            egui::Color32::from_rgb(0x21, 0x2c, 0x3c));
+    }
+    let first = item.modifiers[members[0]].clone();
+    let joined = members.iter()
+        .map(|&j| item.modifiers[j].name.clone())
+        .collect::<Vec<_>>().join(", ");
+    let priority_origin = first.all_origins().into_iter()
+        .min_by_key(|o| match o {
+            Origin::Forgemark | Origin::Bloodmark => 0,
+            Origin::Breach => 1, Origin::Desecrated => 2,
+            Origin::Essence => 3, Origin::Fractured => 4,
+            Origin::Corrupted => 5, Origin::Crafted => 6,
+            Origin::Enchant => 7, Origin::Rune => 8, _ => 9 });
+    let special = first.all_origins().iter().any(|o| matches!(o,
+        Origin::Fractured | Origin::Forgemark | Origin::Bloodmark
+        | Origin::Breach | Origin::Desecrated | Origin::Essence
+        | Origin::Corrupted | Origin::Rune | Origin::Crafted
+        | Origin::Enchant));
+    let rest = if special {
+        col(d::origin_color(priority_origin.as_ref()
+            .map(|o| o.label()).unwrap_or(first.origin.label())))
+    } else { col(d::MOD_LINE_COLOR) };
+    let origin_label = priority_origin.as_ref()
+        .map(|o| o.label()).unwrap_or(first.origin.label()).to_string();
+    let origin_color = col(d::origin_color(&origin_label));
+    ui.add_space(7.0);
+    let hr_y = ui.cursor().top() - 7.0 + 0.5;
+    if extra_top > 0.0 { ui.add_space(extra_top); }
+    let mut row_left = ui.cursor().left();
+    let mut toggle = false;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        row_left = ui.cursor().left();
+        let mut checked = all_enabled;
+        cell(ui, d::MOD_GRID_CHECK_COL, content_h,
+            egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.add_space((content_h - d::CHECK_SIZE) / 2.0);
+            if mod_check(ui, &mut checked) { toggle = true; }
+        });
+        ui.add_space(d::MOD_GRID_GAP);
+        let text_w = d::mod_text_width(total);
+        let origin_icon_w = if origin_tex.is_some() { 18.0 } else { 0.0 };
+        let origin_w = ui.painter().layout_no_wrap(
+            origin_label.clone(), inter(d::ORIGIN_SIZE),
+            origin_color).size().x + origin_icon_w + 8.0;
+        let tier_reserve = if first.tier.is_some() { 34.0 } else { 0.0 };
+        let name_avail = (text_w - tier_reserve - origin_w).max(40.0);
+        let expanded = name_hovered;
+        let mut job = mod_line_job_sized(&joined,
+            col(d::MOD_VAL_COLOR), rest, d::MOD_FONT_SIZE);
+        job.wrap.max_width = if expanded { text_w } else { name_avail };
+        job.wrap.max_rows = 2;
+        job.wrap.break_anywhere = false;
+        let galley = ui.fonts(|f| f.layout_job(job));
+        let name_clicked = cell(ui, text_w, content_h,
+            egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            let (click_rect, name_resp) = ui.allocate_exact_size(
+                egui::vec2(text_w, content_h), egui::Sense::click());
+            let name_resp = pointer(name_resp);
+            ui.painter().galley(
+                egui::pos2(click_rect.min.x,
+                    click_rect.center().y - galley.size().y / 2.0),
+                galley.clone(), rest);
+            if !expanded {
+                if let Some(tier) = first.tier {
+                    let end_x = click_rect.min.x
+                        + galley.rows.first()
+                            .map(|r| r.rect.max.x)
+                            .unwrap_or(galley.size().x);
+                    let (fill, text, outline) = d::tier_style(tier);
+                    let (tier_letter, tier_digit, tw) = tier_galleys(ui,
+                        tier, d::TIER_FONT_SIZE, col(text), 0.0);
+                    let chip = egui::Rect::from_center_size(
+                        egui::pos2(end_x + 6.0
+                            + (tw + d::TIER_PADDING_X * 2.0) / 2.0,
+                            click_rect.center().y),
+                        egui::vec2(tw + d::TIER_PADDING_X * 2.0, 15.0));
+                    if let Some(bg) = fill {
+                        ui.painter().rect_filled(chip, 3.0, col(bg));
+                    }
+                    if let Some(line_c) = outline {
+                        ui.painter().rect_stroke(chip, 3.0,
+                            egui::Stroke::new(1.0_f32, col(line_c)));
+                    }
+                    paint_tier_galleys(ui, chip.center().x - tw / 2.0,
+                        chip.center().y, tier_letter, tier_digit, 0.0,
+                        col(text));
+                }
+                let mut x = click_rect.max.x - origin_w + 8.0;
+                if origin_icon_w > 0.0 {
+                    if let Some(tex) = origin_tex {
+                        draw_image_fit(ui, egui::Rect::from_center_size(
+                            egui::pos2(x + 7.0, click_rect.center().y),
+                            egui::vec2(14.0, 14.0)), tex);
+                    }
+                    x += origin_icon_w;
+                }
+                let og = ui.painter().layout_no_wrap(
+                    origin_label.clone(), inter(d::ORIGIN_SIZE),
+                    origin_color);
+                ui.painter().galley(
+                    egui::pos2(x, click_rect.center().y - og.size().y / 2.0),
+                    og, origin_color);
+            }
+            pressed_down(ui, &name_resp)
+        });
+        if name_clicked { toggle = true; }
+        ui.add_space(d::MOD_GRID_GAP);
+        // Stacked Min then Max, same order as the text.
+        let n = members.len().max(1) as f32;
+        let slot_h = content_h / n;
+        for is_min in [true, false] {
+            cell(ui, d::MOD_INPUT_WIDTH, content_h,
+                egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                for &j in members {
+                    let represented = !visible_members.contains(&j);
+                    let fixed = item.modifiers[j].value.is_none()
+                        || item.modifiers[j].range
+                            .map(|(lo, hi)| lo >= hi).unwrap_or(false);
+                    if represented || fixed {
+                        let label = if is_min {
+                            if represented { "Total" } else { "Fixed" }
+                        } else { "" };
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(d::MOD_INPUT_WIDTH, slot_h),
+                            egui::Sense::hover());
+                        if !label.is_empty() {
+                            let g = ui.painter().layout_no_wrap(
+                                label.to_string(), inter(10.0),
+                                col(d::ORIGIN_COLOR));
+                            ui.painter().galley(
+                                egui::pos2(rect.center().x - g.size().x / 2.0,
+                                    rect.center().y - g.size().y / 2.0),
+                                g, col(d::ORIGIN_COLOR));
+                        }
+                        continue;
+                    }
+                    let value = if is_min {
+                        &mut item.modifiers[j].min
+                    } else {
+                        &mut item.modifiers[j].max
+                    };
+                    let mut text = value.map(|v| if v.fract() == 0.0 {
+                        format!("{v:.0}")
+                    } else {
+                        format!("{v:.2}").trim_end_matches('0')
+                            .trim_end_matches('.').to_string()
+                    }).unwrap_or_default();
+                    let edit = egui::TextEdit::singleline(&mut text)
+                        .font(inter(11.0))
+                        .text_color(col(d::MOD_INPUT_COLOR))
+                        .horizontal_align(egui::Align::Center)
+                        .margin(egui::Margin::symmetric(2.0, 1.0))
+                        .desired_width(d::MOD_INPUT_WIDTH)
+                        .hint_text(egui::RichText::new(
+                            if is_min { "Min" } else { "Max" })
+                            .font(inter(10.0))
+                            .color(col(d::ORIGIN_COLOR)));
+                    mod_input_visuals(ui);
+                    let input_h = (slot_h - 2.0).max(12.0);
+                    ui.add_space((slot_h - input_h) / 2.0);
+                    let response = ui.add_sized(
+                        [d::MOD_INPUT_WIDTH, input_h], edit);
+                    ui.add_space((slot_h - input_h) / 2.0);
+                    if response.has_focus() { *editing = true; }
+                    if response.changed() {
+                        *value = text.trim().parse().ok();
+                        *dirty = true;
+                    }
+                }
+            });
+            if is_min { ui.add_space(d::MOD_GRID_GAP); }
+        }
+    });
+    if toggle {
+        let next = !all_enabled;
+        for &j in visible_members {
+            item.modifiers[j].enabled = next;
+        }
+        *dirty = true;
+        wake_interaction(ui);
+    }
+    ui.add_space(7.0);
+    if extra_top == 0.0 {
+        ui.painter().hline(
+            egui::Rangef::new(row_left,
+                row_left + total - d::PANEL_PADDING_X * 2.0),
+            hr_y,
+            egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
     }
 }
 /// .mod grid 18px 1fr 52px 52px gap 8, padding 7/0, border-top,
@@ -11496,6 +11930,7 @@ impl eframe::App for App {
                 self.overlay(ui);
             }
         });
+        self.render_inventory_marker(ctx);
         self.render_ready_toast(ctx);
         if self.settings_show_pending > 0 && self.show_settings {
             // Advance 1 to 2 to 3, then hold at 3 rendering
@@ -11861,6 +12296,47 @@ fn apply_toast_window_style() {
             log(&format!("ready toast own HWND captured: {:#x}", hwnd as isize));
         }
         apply_background_window_style(hwnd as isize);
+    }
+}
+
+
+#[cfg(windows)]
+fn apply_marker_window_style() {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16)
+            -> *mut c_void;
+        fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32,
+                             value: isize) -> isize;
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void,
+                        x: i32, y: i32, cx: i32, cy: i32,
+                        flags: u32) -> i32;
+    }
+    let title: Vec<u16> = "Vaal Value inventory marker"
+        .encode_utf16().chain([0]).collect();
+    let hwnd = unsafe {
+        FindWindowW(std::ptr::null(), title.as_ptr()) };
+    if hwnd.is_null()
+        || hwnd as isize == OVERLAY_HWND.load(
+            std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    apply_background_window_style(hwnd as isize);
+    unsafe {
+        let old = GetWindowLongPtrW(hwnd, -20);
+        // WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_NOACTIVATE,
+        // WS_EX_TOOLWINDOW: click-through, never focused,
+        // never in taskbar or Alt-Tab.
+        let new = old | 0x0008_0000 | 0x0000_0020
+            | 0x0800_0000 | 0x0000_0080;
+        let new = new & !0x0004_0000; // WS_EX_APPWINDOW
+        if new != old {
+            SetWindowLongPtrW(hwnd, -20, new);
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
+        }
     }
 }
 
@@ -12596,6 +13072,7 @@ fn win32_hide(_reason: &str) -> bool { false }
 /// framebuffer and stopped frames from running to clear it.
 #[cfg(windows)]
 fn win32_hide_clearing(reason: &str) {
+    clear_inventory_marker();
     if reason != "ctrl+d no valid item" {
         PRICE_CHECK_PRESS_SEQ.fetch_add(1,
             std::sync::atomic::Ordering::SeqCst);
@@ -14119,7 +14596,7 @@ fn main() -> eframe::Result {
         hotkey_status, settings_shared, visuals_set: false,
         texture_failures: Default::default(), filters_dirty: false, filters_dirty_generation: 0, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(), last_frame_start_ms: 0,
         compare: None, compare_panel_hovered: false, compare_pinned: false,
-        compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], edit_cache: None,
+        compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], marker_last_gen: 0, edit_cache: None,
         listing_band_rect: None, mods_band_rect: None,
         compare_open_seq: 0,
         mouse_leave: MouseLeaveTracker::default(),
@@ -14573,6 +15050,28 @@ mod embedded_icon_tests {
         assert!(!pending.contains("win32_show"));
     }
 
+    #[test] fn hybrid_row_and_inventory_marker_wired() {
+        let src = include_str!("main.rs");
+        let hybrid = src.split("fn hybrid_mod_row(").nth(1).unwrap()
+            .split("/// .mod grid").next().unwrap();
+        assert!(hybrid.contains("HYBRID_MOD_ROW_H"));
+        assert!(hybrid.contains("\"Fixed\""));
+        assert!(hybrid.contains("visible_members"));
+        let marker = src.split("fn render_inventory_marker(")
+            .nth(1).unwrap().split("fn render_ready_toast(")
+            .next().unwrap();
+        assert!(marker.contains("vaal-inventory-marker"));
+        assert!(marker.contains("with_transparent(true)"));
+        assert!(marker.contains("with_mouse_passthrough(true)"));
+        assert!(marker.contains("with_taskbar(false)"));
+        assert!(marker.contains("with_active(false)"));
+        assert!(marker.contains("INVENTORY_VEIL_ALPHA"));
+        assert!(marker.contains("circle_filled"));
+        assert!(!marker.contains("circle_stroke"),
+            "gold dot only, no ring");
+        assert!(src.contains("set_inventory_marker_from_cursor();"));
+        assert!(src.contains("clear_inventory_marker();"));
+    }
     #[test] fn background_window_has_no_taskbar_button() {
         // Toolwindow on, appwindow off, other bits untouched.
         let style = super::background_exstyle(0x0008_0000 | super::WS_EX_APPWINDOW);

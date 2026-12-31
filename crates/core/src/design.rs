@@ -395,6 +395,9 @@ pub const FIRST_MOD_TOP_GAP: f32 = 6.0;
 /// and below plus the low Min/Max inputs sum to this height;
 /// the inputs were too tall at 24px (Leonardo screenshot).
 pub const MOD_ROW_H: f32 = MOD_PADDING_Y * 2.0 + MOD_INPUT_HEIGHT;
+/// Approved hybrid option B refined: one 52px row for
+/// the whole affix, shared checkbox, stacked mins.
+pub const HYBRID_MOD_ROW_H: f32 = 52.0;
 /// Range text ("range 33 to 40") sits after Prefix/Suffix, whose
 /// colors stay as agreed; the range itself is white-ish, never
 /// yellow (Leonardo v0.1.23, Divine value area).
@@ -1001,6 +1004,7 @@ mod tests {
         assert!(!mod_hover_expands(false, true));
         assert!(!mod_hover_expands(true, false));
         assert_eq!(MOD_ROW_H, 42.0);
+        assert_eq!(HYBRID_MOD_ROW_H, 52.0);
     }
     #[test] fn rarity_name_colors() {
         assert_eq!(rarity_name_color("Magic"), MAGIC_NAME_COLOR);

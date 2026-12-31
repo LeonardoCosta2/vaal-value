@@ -568,7 +568,7 @@ fn parse_brace_header(line: &str, group: u32) -> Option<BraceHeader> {
     // material icon, never plain fractured yellow (Leonardo).
     if lower.contains("bloodmark") || lower.contains("bloodforged") { origins.push(Origin::Bloodmark); }
     if lower.contains("forgemark") || lower.contains("reforged") { origins.push(Origin::Forgemark); }
-    if lower.contains("breach") && lower.contains("fractured") { origins.push(Origin::Breach); }
+    if lower.contains("breach") { origins.push(Origin::Breach); }
     if lower.contains("fractured") { origins.push(Origin::Fractured); }
     if lower.contains("essence") { origins.push(Origin::Essence); }
     if lower.contains("crafted") { origins.push(Origin::Crafted); }
@@ -972,6 +972,7 @@ pub fn parse_item(text: &str) -> Item {
                         item.fractured_item = true;
                     }
                 }
+                pending = None;
                 continue;
             }
             if header_displaced && si == 1 {
@@ -1017,6 +1018,7 @@ pub fn parse_item(text: &str) -> Item {
                 if item.grants_skill.is_none() {
                     item.grants_skill = Some(line.to_string());
                 }
+                pending = None;
                 continue;
             }
             {
@@ -1134,6 +1136,8 @@ pub fn parse_item(text: &str) -> Item {
             // +20 Maximum Quality is Essence of the Breach mod,
             // often Fractured+Crafted in header. Essence wins
             // over Crafted so its icon shows beside Fractured.
+            let clean_lower = clean.to_lowercase();
+            let header_affix = header.as_ref().and_then(|h| h.affix.as_deref());
             let affix_essence = header.as_ref().and_then(|h| h.affix.as_deref())
                 .map(|a| a.to_lowercase().contains("essence")).unwrap_or(false);
             if affix_essence && !origins.contains(&Origin::Essence) {
@@ -1141,7 +1145,15 @@ pub fn parse_item(text: &str) -> Item {
             }
             // Essence guaranteed mod under Crafted header (Fate
             // Nail crafted lightning resistance): essence art.
-            if origins.contains(&Origin::Crafted)
+            // Alloy hybrids are Crafted, never an essence
+            // inferred per component (Transcendent Gain Cold
+            // plus Cast Speed, Celestial Mana plus Spell
+            // level). A crafted singleton guarantee keeps
+            // the old essence art rule.
+            let alloy_text = clean_lower.contains("extra cold damage")
+                || clean_lower.contains("level of all spell skills")
+                || header_affix == Some("of the Stars");
+            if origins.contains(&Origin::Crafted) && !alloy_text
                 && header.as_ref().and_then(|h| h.affix.as_deref()).is_some()
                 && crate::essences::essence_for_mod(&clean).is_some()
                 && !origins.contains(&Origin::Essence) {
@@ -1168,8 +1180,6 @@ pub fn parse_item(text: &str) -> Item {
             // "{ Fractured Suffix Modifier ... }" plus
             // "Fractured Item", identical to a Fracturing Orb
             // mod, so naming the orb was a guess.
-            let clean_lower = clean.to_lowercase();
-            let header_affix = header.as_ref().and_then(|h| h.affix.as_deref());
             if clean_lower.starts_with("bloodmarked by")
                 || header_affix == Some("of Blood") {
                 origins.retain(|o| *o != Origin::Fractured);
@@ -1203,7 +1213,12 @@ pub fn parse_item(text: &str) -> Item {
                 Origin::Forgemark | Origin::Bloodmark => 0,
                 Origin::Desecrated => 1, Origin::Essence | Origin::Breach => 2,
                 Origin::Fractured => 3, _ => 4 });
-            let mut origin = origins[0].clone();
+            let mut origin = if origins.contains(&Origin::Breach)
+                && !origins.contains(&Origin::Fractured) {
+                origins.iter().find(|o| matches!(o,
+                    Origin::Implicit | Origin::Prefix | Origin::Suffix))
+                    .cloned().unwrap_or_else(|| origins[0].clone())
+            } else { origins[0].clone() };
             let known = KNOWN.iter().any(|k| clean.contains(k));
             // Only plain-copy lines get the known-word guess. A brace
             // header already told us the origin; Unknown there (unique
@@ -1252,10 +1267,10 @@ pub fn parse_item(text: &str) -> Item {
             // Mana; rune chaos stays optional.
             let is_chaos_resistance = clean.contains("Chaos Resistance")
                 && !origins.contains(&Origin::Rune);
-            let special_off = !is_flat_mana && !is_chaos_resistance
+            let special_off = (clean.contains("Maximum Quality") && !origins.contains(&Origin::Implicit)) || !is_flat_mana && !is_chaos_resistance
                 && origins.iter().any(|o| matches!(o,
                 Origin::Crafted | Origin::Essence | Origin::Forgemark
-                | Origin::Bloodmark | Origin::Breach | Origin::Fractured
+                | Origin::Bloodmark | Origin::Fractured
                 | Origin::Rune));
             let is_resistance = clean.contains("Resistance") && !special_off;
             // Bramble Claw gloves (Leonardo v0.1.43): Withered
@@ -1405,6 +1420,7 @@ pub fn parse_item(text: &str) -> Item {
                 format!("{:.0} uses remaining (Tablets)",
                     value.unwrap_or(0.0))
             } else { clean.clone() };
+            if clean.starts_with("Allocates ") { pending = None; }
             item.modifiers.push(Modifier {
                 raw: line.to_string(), value, name: display_name,
                 origin, origins,
@@ -2220,6 +2236,34 @@ pub fn is_socket_count_mod(name: &str) -> bool {
     socket_count_mod_value(name).is_some()
 }
 
+/// Hybrid group entry invariant: if selection chose any
+/// searchable member, every searchable member of that
+/// advanced-description group is enabled. Allocates, rune,
+/// socketable and grants never ride along. Property total
+/// components stay represented by their total row.
+pub fn sync_hybrid_group_defaults(item: &mut Item) {
+    let property_filters = item.property_filters.clone();
+    let mut groups: Vec<u32> = Vec::new();
+    for m in &item.modifiers {
+        if m.group != 0 && m.enabled && !groups.contains(&m.group) {
+            groups.push(m.group);
+        }
+    }
+    for m in &mut item.modifiers {
+        if groups.contains(&m.group)
+            && m.socketable.is_none()
+            && !m.all_origins().contains(&Origin::Rune)
+            && !m.all_origins().contains(&Origin::Implicit)
+            && !m.name.starts_with("Allocates ")
+            && !m.name.starts_with("Grants ")
+            && !m.name.contains("Maximum Quality")
+            && !is_property_component(m, &property_filters) {
+            m.enabled = true;
+            if m.min.is_none() { m.min = m.value; }
+        }
+    }
+}
+
 pub fn apply_entry_filter_defaults(item: &mut Item) {
     // Unidentified gear can carry socket identity only as
     // the Has N Sockets implicit, with no Sockets line for
@@ -2297,6 +2341,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
                 if is_tablet_uses_mod(m) { m.enabled = true; }
             }
         }
+        sync_hybrid_group_defaults(item);
         return;
     }
     // Guia do Exilado entry mechanism (Leonardo 2026-12-26,
@@ -2341,6 +2386,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
             // always checked, never the generic magic set
             // that left uses unchecked.
             apply_tablet_entry_defaults(item);
+            sync_hybrid_group_defaults(item);
             return;
         }
         for m in &mut item.modifiers {
@@ -2365,6 +2411,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         if item.item_class == "Charms" {
             apply_charm_entry_defaults(item);
         }
+        sync_hybrid_group_defaults(item);
         crate::anointment::apply_anointment_defaults(item, None);
         return;
     }
@@ -2384,6 +2431,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
         if item.item_class == "Charms" && item.rarity != "Unique" {
             apply_charm_entry_defaults(item);
         }
+        sync_hybrid_group_defaults(item);
         return;
     }
     if matches!(item.item_class.as_str(), "Relics" | "Tablets" | "Coins" | "Coin") {
@@ -2399,6 +2447,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
                 m.enabled = m.value.is_some();
             }
         }
+        sync_hybrid_group_defaults(item);
         return;
     }
     item.pseudo_resistance_enabled = true;
@@ -2406,6 +2455,7 @@ pub fn apply_entry_filter_defaults(item: &mut Item) {
     item.pseudo_chaos_enabled = true;
     item.pseudo_movement_enabled = true;
     crate::value::apply_value_core_defaults(item);
+    sync_hybrid_group_defaults(item);
     // Anointment outside the value cap: expensive liquid
     // recipe, pair identity or unmodifiable marks Allocates.
     crate::anointment::apply_anointment_defaults(item, None);
@@ -2830,6 +2880,20 @@ mod fresh_validation_tests {
             assert!(f.status().starts_with(title), "{}", f.status());
             assert!(!f.label().is_empty());
         }
+    }
+    #[test] fn hybrid_plain_copy_never_invents_group() {
+        let plain = parse_item("Item Class: Staves\nRarity: Rare\nX\nChiming Staff\n--------\nItem Level: 81\n--------\nGain 11% of Elemental Damage as Extra Cold Damage (crafted)\n46% increased Cast Speed (crafted)");
+        assert!(plain.modifiers.iter().all(|m| m.group == 0),
+            "plain copy cannot prove one affix: {:?}", plain.modifiers);
+        let celestial = parse_item("Item Class: Staves\nRarity: Rare\nX\nChiming Staff\n--------\nItem Level: 81\n--------\n{ Crafted Suffix Modifier \"of the Stars\" (Tier: 1) }\n+165(142-188) to maximum Mana\n+1(1-1) to Level of all Spell Skills (crafted)");
+        assert_eq!(celestial.modifiers.len(), 2);
+        assert!(celestial.modifiers[0]
+            .same_modifier_group(&celestial.modifiers[1]));
+        assert!(celestial.modifiers.iter().all(|m|
+            m.has_origin(&Origin::Crafted)
+            && !m.has_origin(&Origin::Essence)),
+            "Celestial alloy is Crafted once: {:?}", celestial.modifiers);
+        assert_eq!(celestial.modifiers[1].range, Some((1.0, 1.0)));
     }
     #[test] fn mnemonic_breach_ring_mods_searchable() {
         let t = "Item Class: Rings\nRarity: Rare\nBehemoth Gyre\nMnemonic Ring\n--------\nItem Level: 80\n--------\n{ Breach Implicit Modifier }\n6(4-6)% increased maximum Mana (implicit)\n--------\n{ Breach Prefix Modifier \"Passionate\" (Tier: 1) }\n36(33-40)% increased Chaos Damage\n{ Suffix Modifier \"of the Essence\" (Tier: 1) }\n20(17-20)% increased Cast Speed (essence)";

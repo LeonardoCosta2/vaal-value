@@ -163,6 +163,57 @@ fn mod_tags(m: &Modifier) -> Vec<String> {
     tags.into_iter().map(String::from).collect()
 }
 
+/// Known short tier ladders by family text. The clipboard
+/// only prints the tier, not how many tiers the family has.
+/// Treating every T2 as a long ladder made +1 Elemental
+/// Infusions (T2 of 2) outrank Gain 46% Extra Chaos on
+/// Brood Song. Unknown families return None and keep the
+/// 8 tier fallback in mod_score.
+fn tier_ladder_len(item: &Item, m: &Modifier) -> Option<u8> {
+    let n = m.name.to_lowercase();
+    let has = |s: &str| n.contains(s);
+    // Two tier caster suffix families.
+    if has("maximum number of elemental infusions")
+        || has("decay")
+        || has("increased withered magnitude")
+        || has("increased curse magnitudes")
+        || has("increased exposure effect")
+        || has("additional projectiles")
+        || has("gain an additional power charge") {
+        return Some(if has("gain an additional power charge") { 1 } else { 2 });
+    }
+    if has("increased flammability magnitude")
+        || has("increased freeze buildup")
+        || has("chance to shock")
+        || has("reduced attribute requirements") {
+        return Some(5);
+    }
+    if item.item_class == "Amulets" {
+        if has("to level of all") && has("skills") { return Some(3); }
+        if has("rarity of items")
+            || has("increased maximum life")
+            || has("increased maximum mana") { return Some(3); }
+        if has("to spirit") || has("recouped as") { return Some(5); }
+        if has("to all elemental resistances")
+            || has("chaos resistance")
+            || has("critical hit chance")
+            || has("cast speed")
+            || has("spell damage")
+            || has("mana regeneration rate") { return Some(6); }
+        if has("increased armour") || has("increased evasion")
+            || has("increased maximum energy shield") { return Some(7); }
+        if has("accuracy rating") || has("fire resistance")
+            || has("cold resistance") || has("lightning resistance")
+            || has("to strength") || has("to dexterity")
+            || has("to intelligence") { return Some(8); }
+    }
+    if has("rarity of items") { return Some(3); }
+    if has("increased maximum life")
+        || has("increased maximum mana") { return Some(3); }
+    if has("to spirit") { return Some(5); }
+    None
+}
+
 /// Mod score: tier points (up to 2), roll position (up to
 /// 0.5), the three heaviest header tags at 0.75 / 0.5 /
 /// 0.25, a single-heavy-tag bonus, and text bonuses.
@@ -188,10 +239,13 @@ pub fn mod_score(item: &Item, m: &Modifier) -> f64 {
         score += 0.5;
     }
     score += match m.tier {
-        // Tier ladder length is not in the clipboard; an
-        // unknown ladder counts as at least 8 tiers.
+        // Real family ladder when known (Brood Song: +1
+        // Elemental Infusions is T2 of only 2, never a
+        // long-ladder T2). Unknown families keep the old
+        // conservative 8 tier fallback.
         Some(t) => {
-            let n = (t as f64).max(8.0);
+            let ladder = tier_ladder_len(item, m).unwrap_or(8);
+            let n = (ladder.max(t)) as f64;
             2.0 * (n - t as f64 + 1.0) / n
         }
         None => 1.0,
@@ -381,7 +435,30 @@ pub fn apply_value_core_defaults(item: &mut Item) {
     }
     for (score, i) in explicit {
         if keep.contains(&i) {
-            candidates.push((score, Candidate::Explicit(i)));
+            // Hybrid group score: best line, a quarter
+            // point per extra competing component, and
+            // companion penalties the best line hides
+            // (Radiance Accuracy must carry Light Radius).
+            let group = item.modifiers[i].group;
+            let mut group_score = score;
+            if group != 0 {
+                for (j, m) in item.modifiers.iter().enumerate() {
+                    if j == i || m.group != group { continue; }
+                    if competing_mod(item, m) {
+                        group_score += 0.25;
+                    }
+                    let n = m.name.to_lowercase();
+                    if n.contains("light radius") { group_score -= 4.0; }
+                    if n.contains("leech") && n.contains("mana") {
+                        group_score -= 2.0;
+                    }
+                    if n.contains("per enemy") { group_score -= 2.0; }
+                    if n.contains("life regeneration per second") {
+                        group_score -= 2.0;
+                    }
+                }
+            }
+            candidates.push((group_score, Candidate::Explicit(i)));
         }
     }
 
@@ -408,11 +485,26 @@ pub fn apply_value_core_defaults(item: &mut Item) {
         if let Candidate::Explicit(i) = candidate {
             let template = crate::stats::normalize_template(
                 &item.modifiers[i].name);
+            let group = item.modifiers[i].group;
             let competing: Vec<usize> = item.modifiers.iter()
                 .enumerate()
-                .filter(|(_, m)| competing_mod(item, m)
-                    && crate::stats::normalize_template(&m.name)
-                        == template)
+                .filter(|(_, m)| {
+                    // Hybrid object: winning candidate enables
+                    // every searchable line of its group, not
+                    // only the best template. Fixed and
+                    // no-number companions still enter by
+                    // presence. Rune, socketable, grants and
+                    // allocates never ride along.
+                    let same_group = group != 0 && m.group == group
+                        && m.socketable.is_none()
+                        && !m.all_origins().contains(&Origin::Rune)
+                        && !m.name.starts_with("Allocates ")
+                        && !m.name.starts_with("Grants ")
+            && !m.name.contains("Maximum Quality");
+                    same_group || (competing_mod(item, m)
+                        && crate::stats::normalize_template(&m.name)
+                            == template)
+                })
                 .map(|(j, _)| j).collect();
             for j in competing {
                 item.modifiers[j].enabled = true;
@@ -482,6 +574,27 @@ mod tests {
     const F19: &str = "Item Class: One Hand Maces\nRarity: Rare\nRage Maul\nWar Mace\n--------\nPhysical Damage: 70-150 (augmented)\nCritical Hit Chance: 5.00%\nAttacks per Second: 1.30\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Damage, Physical, Attack }\n95(85-105)% increased Physical Damage\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Fire, Attack }\nAdds 25(20-30) to 65(55-75) Fire Damage\n{ Suffix Modifier (Tier: 1) — Attack, Speed }\n20(18-23)% increased Attack Speed\n{ Suffix Modifier (Tier: 2) — Attribute }\n+25(21-27) to Strength";
     const F20: &str = "Item Class: Spears\nRarity: Rare\nStorm Pike\nWar Spear\n--------\nPhysical Damage: 80-170 (augmented)\nCritical Hit Chance: 6.50%\nAttacks per Second: 1.60\n--------\nItem Level: 80\n--------\n{ Prefix Modifier (Tier: 1) — Damage, Physical, Attack }\n105(95-115)% increased Physical Damage\n{ Prefix Modifier (Tier: 1) — Damage, Elemental, Lightning, Attack }\nGain 38(33-43)% of Damage as Extra Lightning Damage\n{ Suffix Modifier (Tier: 1) — Critical, Attack }\n+36(32-40)% to Critical Damage Bonus\n{ Suffix Modifier (Tier: 1) — Attack, Speed }\n22(20-25)% increased Attack Speed";
 
+    #[test]
+    fn brood_song_real_ladder_and_hybrid_group() {
+        // Leonardo photo 2026-12-31: Gain 46 Extra Chaos
+        // enters, +1 Elemental Infusions (T2 of 2) leaves,
+        // Transcendent Gain Cold plus Cast Speed check
+        // together as one hybrid candidate.
+        let it = entry("Item Class: Staves\nRarity: Rare\nBrood Song\nChiming Staff\n--------\nItem Level: 81\n--------\n{ Fractured Prefix Modifier (Tier: 1) — Damage, Caster }\n90(88-100)% more Spell Damage (fractured)\n{ Prefix Modifier (Tier: 1) — Gem, Chaos, Caster }\n+5(5-5) to Level of all Chaos Spell Skills\n{ Desecrated Prefix Modifier (Tier: 1) — Damage, Chaos }\nGain 46(42-50)% of Damage as Extra Chaos Damage (desecrated)\n{ Suffix Modifier (Tier: 2) }\n36(30-40)% increased Decay inflicted\n{ Suffix Modifier (Tier: 2) }\n+1 to Maximum number of Elemental Infusions\n{ Crafted Suffix Modifier (Tier: 1) — Damage, Elemental, Cold, Caster, Speed }\nGain 11(11-16)% of Elemental Damage as Extra Cold Damage\n46(39-47)% increased Cast Speed (crafted)");
+        let on = checked(&it);
+        assert!(on.iter().any(|n| n.contains("Extra Chaos")), "{on:?}");
+        assert!(!on.iter().any(|n| n.contains("Elemental Infusions")), "{on:?}");
+        assert!(on.iter().any(|n| n.contains("Extra Cold")), "{on:?}");
+        assert!(on.iter().any(|n| n.contains("Cast Speed")), "{on:?}");
+        let hybrid: Vec<_> = it.modifiers.iter()
+            .filter(|m| m.name.contains("Extra Cold")
+                || m.name.contains("Cast Speed")).collect();
+        assert_eq!(hybrid.len(), 2);
+        assert_ne!(hybrid[0].group, 0);
+        assert_eq!(hybrid[0].group, hybrid[1].group);
+        assert!(hybrid.iter().all(|m| !m.has_origin(&Origin::Essence)),
+            "alloy is Crafted, never essence per component: {hybrid:?}");
+    }
     #[test]
     fn staff_ghoul_chant_matches_guia() {
         let it = entry(F01);
