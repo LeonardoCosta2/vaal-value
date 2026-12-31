@@ -1,14 +1,17 @@
-name: Release Windows installer
+name: CI and Release Windows installer
 on:
+  pull_request:
   push:
     branches: ["main"] # warms the cargo cache on the default branch, tag runs restore it
     tags: ["v*"]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer PR head may cancel the older PR run. Main and tag runs never cancel,
+  # so a release build cannot be killed by a later push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
@@ -23,9 +26,9 @@ jobs:
         with:
           shared-key: vaal-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # All unit tests live in vaal-core; the Windows job proves cfg(windows) compiles.
-      - run: cargo test --locked -p vaal-core
-  build:
+      # Whole workspace, not just vaal-core: the app crate carries its own tests.
+      - run: cargo test --locked --workspace
+  windows:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -35,8 +38,13 @@ jobs:
         with:
           shared-key: vaal-windows
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Compiles and runs the cfg(windows) code on real Windows. This is the
+      # gate that was missing when PR #1 merged: no pull_request trigger meant
+      # the Windows build only ran after the tag, and v0.4.189 never released.
+      - run: cargo test --locked --workspace
       - run: cargo build --release --locked -p vaal-value
       - name: Build installer (Inno Setup is preinstalled on windows-latest)
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
@@ -52,22 +60,34 @@ jobs:
           Write-Host "Using $iscc"
           & $iscc "/DMyAppVersion=$($env:GITHUB_REF_NAME.TrimStart('v'))" installer\vaal-value.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Get-ChildItem installer\Output\*.exe
+          if (-not $setup -or $setup.Length -le 0) { Write-Error "installer missing or empty"; exit 1 }
+          Write-Host "Installer $($setup.Name) $($setup.Length) bytes"
       - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: VaalValue-Setup
           path: installer/Output/*.exe
+          if-no-files-found: error
           compression-level: 0
           retention-days: 1
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build]
+    needs: [test, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: VaalValue-Setup
+      - name: Refuse to publish a release without the installer
+        run: |
+          ls -la
+          test -n "$(find . -maxdepth 1 -name 'VaalValue-Setup-*.exe' -size +0c -print -quit)"
       - uses: softprops/action-gh-release@v2
         with:
-          files: "*.exe"
+          files: "VaalValue-Setup-*.exe"
+          fail_on_unmatched_files: true
           generate_release_notes: true
