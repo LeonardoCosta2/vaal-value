@@ -1373,7 +1373,7 @@ fn spawn_ritual_panel_watcher(settings_shared: Arc<Mutex<Settings>>,
             let click_edge = left_down && !prev_left_down;
             prev_left_down = left_down;
             if click_edge && debounce.is_open() {
-                if let (Some(panel), Some(rect)) = (panel, game_rect) {
+                if let (Some(panel_rect), Some(rect)) = (panel, game_rect) {
                     let (exe, title, pid) = foreground_snapshot();
                     let in_game = hotkeys::classify_foreground(
                         exe.as_deref(), title.as_deref(), pid,
@@ -1385,7 +1385,7 @@ fn spawn_ritual_panel_watcher(settings_shared: Arc<Mutex<Settings>>,
                                 vaal_core::ritual::relative_position(
                                     cursor, rect) {
                                 match vaal_core::ritual::panel_zone(
-                                    panel, x, y) {
+                                    panel_rect, x, y) {
                                     vaal_core::ritual::PanelZone::Reroll => {
                                         // The board is about to
                                         // be replaced: old trash
