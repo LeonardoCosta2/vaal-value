@@ -11031,7 +11031,16 @@ impl eframe::App for App {
     /// resize, clears to the app background instead of a
     /// black screen (Leonardo 2026-12-25).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        BG.to_normalized_gamma_f32()
+        // Marker viewport must clear transparent or the
+        // veil becomes an opaque full monitor panel. Root,
+        // toast and quick view paint their full rects, so
+        // transparent clear while a marker lives is safe.
+        if INVENTORY_MARKER.lock().ok()
+            .is_some_and(|m| m.is_some()) {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            BG.to_normalized_gamma_f32()
+        }
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Frame pacing by input kind (Leonardo 2026-12-25, log
