@@ -1031,14 +1031,17 @@ pub fn centered_position(work: RectI, width: i32, height: i32) -> (i32, i32) {
 }
 /// Inventory marker approved 2026-12-31: white veil at
 /// 5 percent over the game monitor, clean spotlight at
-/// the Ctrl+D cursor, one gold dot, no ring. Geometry is
+/// the Ctrl+D cursor, one magenta dot only, no outline
+/// and no ring. Geometry is
 /// logical points for the egui viewport, from physical
 /// monitor rect, physical cursor and DPI scale. The
 /// spotlight is an approximate cell around the cursor,
 /// never a claim about exact item bounds.
 pub const INVENTORY_VEIL_ALPHA: u8 = 13;
-pub const INVENTORY_SPOT_HALF: f32 = 90.0;
+pub const INVENTORY_SPOT_INNER: f32 = 70.0;
+pub const INVENTORY_SPOT_OUTER: f32 = 190.0;
 pub const INVENTORY_DOT_RADIUS: f32 = 10.0;
+pub const INVENTORY_DOT_RGB: [u8; 3] = [0xff, 0x2b, 0xd6];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InventoryMarkerGeometry {
     pub position: [f32; 2],
@@ -1065,16 +1068,23 @@ pub fn inventory_marker_fade_alpha(elapsed_ms: u64) -> u8 {
 }
 /// Premultiplied ARGB pixels for the native Windows
 /// layered marker window. Veil pixels are white at alpha
-/// 13 of 255, so premultiplied rgb is also 13. Spotlight
-/// pixels are fully zero, real transparency, the game
-/// pixel passes unchanged. The gold dot is opaque in the
-/// middle with one pixel of antialiasing at its edge.
-/// This buffer is what UpdateLayeredWindow composites,
-/// so no GL framebuffer alpha is involved at all. The
-/// egui viewport version showed an opaque gray veil and
-/// a black spotlight square on Leonardo PC because the
-/// layered style winit adds for mouse passthrough made
-/// DWM ignore the framebuffer alpha channel.
+/// 13 of 255, so premultiplied rgb is also 13. The
+/// spotlight is circular: alpha zero at the center,
+/// rising to the full veil alpha over a wide smoothstep
+/// band, so no straight edge can read as a black box
+/// around the item (Leonardo photo 2026-12-31, the hard
+/// 180 by 180 rectangle of v0.4.197 did exactly that).
+/// The magenta dot keeps the photo size, radius 10,
+/// pure magenta with one pixel of antialiasing at its
+/// edge, no dark outline and no ring. Magenta was
+/// Leonardo choice over gold, which vanished on golden
+/// waystones. This buffer is what UpdateLayeredWindow
+/// composites, so no GL framebuffer alpha is involved at
+/// all. The egui viewport version showed an opaque gray
+/// veil and a black spotlight square on Leonardo PC
+/// because the layered style winit adds for mouse
+/// passthrough made DWM ignore the framebuffer alpha
+/// channel.
 pub fn inventory_marker_pixels(width: i32, height: i32,
                                center: (i32, i32),
                                scale: f32) -> Vec<u32> {
@@ -1085,14 +1095,25 @@ pub fn inventory_marker_pixels(width: i32, height: i32,
     let mut pixels = vec![veil; w * h];
     if w == 0 || h == 0 { return pixels; }
     let scale = if scale > 0.0 { scale } else { 1.0 };
-    let half = (INVENTORY_SPOT_HALF * scale).round() as i32;
-    let x0 = (center.0 - half).clamp(0, width);
-    let x1 = (center.0 + half).clamp(0, width);
-    let y0 = (center.1 - half).clamp(0, height);
-    let y1 = (center.1 + half).clamp(0, height);
-    for y in y0..y1 {
-        let row = y as usize * w;
-        pixels[row + x0 as usize..row + x1 as usize].fill(0);
+    let inner = INVENTORY_SPOT_INNER * scale;
+    let outer = INVENTORY_SPOT_OUTER * scale;
+    let reach = outer.ceil() as i32 + 1;
+    for y in (center.1 - reach)..=(center.1 + reach) {
+        if y < 0 || y >= height { continue; }
+        for x in (center.0 - reach)..=(center.0 + reach) {
+            if x < 0 || x >= width { continue; }
+            let dx = x as f32 + 0.5 - center.0 as f32;
+            let dy = y as f32 + 0.5 - center.1 as f32;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist >= outer { continue; }
+            let t = ((dist - inner) / (outer - inner))
+                .clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            let alpha = (smooth * a as f32).round() as u32;
+            pixels[y as usize * w + x as usize] =
+                (alpha << 24) | (alpha << 16)
+                    | (alpha << 8) | alpha;
+        }
     }
     let radius = INVENTORY_DOT_RADIUS * scale;
     let reach = radius.ceil() as i32 + 1;
@@ -1106,11 +1127,12 @@ pub fn inventory_marker_pixels(width: i32, height: i32,
             let cover = (radius + 0.5 - dist).clamp(0.0, 1.0);
             if cover <= 0.0 { continue; }
             let alpha = (cover * 255.0).round() as u32;
-            let r = 0xd9 * alpha / 255;
-            let g = 0xb6 * alpha / 255;
-            let b = 0x5a * alpha / 255;
+            let channel = |i: usize| {
+                INVENTORY_DOT_RGB[i] as u32 * alpha / 255
+            };
             pixels[y as usize * w + x as usize] =
-                (alpha << 24) | (r << 16) | (g << 8) | b;
+                (alpha << 24) | (channel(0) << 16)
+                    | (channel(1) << 8) | channel(2);
         }
     }
     pixels
@@ -1392,9 +1414,37 @@ mod inventory_marker_tests {
         // transparent zero, never black opaque.
         assert_eq!(px[100 * 400 + 150], 0);
         assert_eq!(px[150 * 400 + 280], 0);
-        // Dot center is opaque gold, no ring around it.
-        assert_eq!(px[150 * 400 + 200], 0xffd9_b65a);
+        // Dot is pure opaque magenta to its edge, no
+        // dark outline and no ring around it.
+        assert_eq!(px[150 * 400 + 200], 0xffff_2bd6);
+        assert_eq!(px[150 * 400 + 208], 0xffff_2bd6);
+        // Edge pixel is antialiased magenta, never dark.
+        let edge = px[150 * 400 + 209];
+        assert!(edge >> 24 > 200 && (edge >> 16) as u8 > 200);
         assert_eq!(px[150 * 400 + 215], 0);
+        // Spotlight ramp: alpha zero at the center, full
+        // veil far away, monotonic with no step above one
+        // level between neighbours, along the row and the
+        // diagonal, so no black box edge can appear.
+        let alpha_at = |x: usize, y: usize| px[y * 400 + x] >> 24;
+        assert_eq!(alpha_at(215, 150), 0);
+        assert_eq!(alpha_at(399, 150), 13);
+        assert_eq!(alpha_at(399, 299), 13);
+        let mut prev = 0;
+        for x in 215..400 {
+            let a = alpha_at(x, 150);
+            assert!(a >= prev && a - prev <= 1,
+                "row ramp step at {x}: {prev} to {a}");
+            prev = a;
+        }
+        assert_eq!(prev, 13);
+        let mut prev = 0;
+        for d in 15..140 {
+            let a = alpha_at(200 + d, 150 + d);
+            assert!(a >= prev && a - prev <= 1,
+                "diagonal ramp step at {d}: {prev} to {a}");
+            prev = a;
+        }
         // Fade: starts invisible, ends full at 180ms,
         // monotonic, ease out past half by the midpoint.
         assert_eq!(inventory_marker_fade_alpha(0), 0);

@@ -7402,7 +7402,8 @@ impl App {
     /// 2026-12-27).
     /// Inventory marker: white veil at 5 percent over
     /// the game monitor, clean transparent spotlight at
-    /// the Ctrl+D cursor, one gold dot, no ring, short
+    /// the Ctrl+D cursor, one magenta dot only, no
+    /// outline, no ring, circular smooth spotlight, short
     /// smooth fade in. On Windows this is a native
     /// layered window composited by DWM from a
     /// premultiplied bitmap, click through, no focus, no
@@ -7709,15 +7710,17 @@ impl App {
                 let center = egui::pos2(
                     rect.min.x + g.center[0],
                     rect.min.y + g.center[1]);
-                let half = vaal_core::overlay::INVENTORY_SPOT_HALF;
-                let spot = egui::Rect::from_center_size(
-                    center, egui::vec2(half * 2.0, half * 2.0))
-                    .intersect(rect);
+                let inner = vaal_core::overlay::INVENTORY_SPOT_INNER;
+                let outer = vaal_core::overlay::INVENTORY_SPOT_OUTER;
                 let veil_alpha = (vaal_core::overlay::INVENTORY_VEIL_ALPHA
                     as u32 * fade as u32 / 255) as u8;
                 let veil = egui::Color32::from_rgba_unmultiplied(
                     255, 255, 255, veil_alpha);
+                let clear = egui::Color32::TRANSPARENT;
                 let painter = ui.painter();
+                // Veil outside the spotlight bounding square.
+                let spot = egui::Rect::from_center_size(
+                    center, egui::vec2(outer * 2.0, outer * 2.0));
                 painter.rect_filled(egui::Rect::from_min_max(
                     rect.min, egui::pos2(rect.max.x, spot.min.y)),
                     0.0, veil);
@@ -7730,9 +7733,65 @@ impl App {
                 painter.rect_filled(egui::Rect::from_min_max(
                     egui::pos2(spot.max.x, spot.min.y),
                     egui::pos2(rect.max.x, spot.max.y)), 0.0, veil);
+                // Circular spotlight mesh: alpha zero inside
+                // the inner radius, smoothstep rings up to
+                // the veil alpha at the outer radius, then
+                // veil out to the bounding square. No
+                // straight spotlight edge, no black box.
+                let mut mesh = egui::Mesh::default();
+                mesh.colored_vertex(center, clear);
+                let segments = 72u32;
+                let rings = 12u32;
+                for ring in 0..=rings {
+                    let t = ring as f32 / rings as f32;
+                    let smooth = t * t * (3.0 - 2.0 * t);
+                    let radius = inner + (outer - inner) * t;
+                    let alpha = (veil_alpha as f32 * smooth)
+                        .round() as u8;
+                    let color = egui::Color32::from_rgba_unmultiplied(
+                        255, 255, 255, alpha);
+                    for i in 0..segments {
+                        let a = i as f32 / segments as f32
+                            * std::f32::consts::TAU;
+                        mesh.colored_vertex(egui::pos2(
+                            center.x + radius * a.cos(),
+                            center.y + radius * a.sin()), color);
+                    }
+                }
+                for i in 0..segments {
+                    let a = i as f32 / segments as f32
+                        * std::f32::consts::TAU;
+                    let (sin, cos) = a.sin_cos();
+                    let t = outer / cos.abs().max(sin.abs());
+                    mesh.colored_vertex(egui::pos2(
+                        center.x + t * cos,
+                        center.y + t * sin), veil);
+                }
+                let ring_base = |ring: u32| 1 + ring * segments;
+                for i in 0..segments {
+                    let j = (i + 1) % segments;
+                    mesh.add_triangle(0, ring_base(0) + i,
+                        ring_base(0) + j);
+                    for ring in 0..rings {
+                        let (a0, b0) = (ring_base(ring) + i,
+                            ring_base(ring) + j);
+                        let (a1, b1) = (ring_base(ring + 1) + i,
+                            ring_base(ring + 1) + j);
+                        mesh.add_triangle(a0, a1, b1);
+                        mesh.add_triangle(a0, b1, b0);
+                    }
+                    let square = ring_base(rings + 1);
+                    mesh.add_triangle(ring_base(rings) + i,
+                        square + i, square + j);
+                    mesh.add_triangle(ring_base(rings) + i,
+                        square + j, ring_base(rings) + j);
+                }
+                painter.add(egui::Shape::mesh(mesh));
+                let rgb = vaal_core::overlay::INVENTORY_DOT_RGB;
                 painter.circle_filled(center,
                     vaal_core::overlay::INVENTORY_DOT_RADIUS,
-                    SETTINGS_GOLD.gamma_multiply(fade as f32 / 255.0));
+                    egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+                        .gamma_multiply(fade as f32 / 255.0));
             });
         });
     }
@@ -15332,7 +15391,7 @@ mod embedded_icon_tests {
         assert!(marker.contains("INVENTORY_VEIL_ALPHA"));
         assert!(marker.contains("circle_filled"));
         assert!(!marker.contains("circle_stroke"),
-            "gold dot only, no ring");
+            "magenta dot only, no outline, no ring");
         assert!(!src.contains(concat!("apply_marker", "_window_style")),
             "manual layered style on a GL viewport broke alpha");
         assert!(src.contains("set_inventory_marker_from_cursor();"));
