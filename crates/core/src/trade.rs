@@ -6455,6 +6455,19 @@ pub fn cached_liquid_prices(league: &str)
         && crate::ratelimit::now_ms().saturating_sub(*at_ms) < 15 * 60 * 1000
         && !prices.is_empty()).then(|| prices.clone())
 }
+/// Liquid prices already present in the prewarmed poe.ninja
+/// rates map. No network and no GGG request, so an automatic
+/// Ctrl+D search can apply live anointment defaults at once
+/// instead of waiting for the exchange refresh.
+pub fn cached_liquid_prices_from_rates(league: &str, ids: &[String])
+    -> std::collections::HashMap<String, f64> {
+    let Some((_, rates)) = cached_rates_map(league) else {
+        return std::collections::HashMap::new();
+    };
+    ids.iter().filter_map(|id| rates.get(id)
+        .filter(|price| **price > 0.0)
+        .map(|price| (id.clone(), *price))).collect()
+}
 pub fn fetch_liquid_prices(league: &str, ids: &[String],
     divine_in_exalted: f64) -> std::collections::HashMap<String, f64> {
     if ids.is_empty() { return std::collections::HashMap::new(); }

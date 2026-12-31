@@ -67,22 +67,22 @@ pub const SUGGESTED_FONT_SIZE: f32 = 25.0;
 /// (Leonardo 2026-12-25): big price, Quick/Fair below it on
 /// one line, and the item name/info can never break into it.
 pub const SUGGESTED_WIDTH: f32 = 118.0;
-/// Verisium redesign (Leonardo approved 2026-12-25): official
-/// Expedition/Verisium art beside the centered title, reward
+/// Verisium redesign (Leonardo approved 2026-12-31): official
+/// Expedition/Verisium art above the centered title, reward
 /// cards, best card with a dark-green BEST PICK pill overlapping
 /// its top edge, white text legible inside, price as currency
 /// image plus number only, both center-aligned on one height.
-pub const VERISIUM_TITLE_ICON: f32 = 42.0;
+pub const VERISIUM_TITLE_ICON: f32 = 64.0;
 pub const VERISIUM_TITLE_GAP: f32 = 12.0;
-pub const VERISIUM_ROW_ICON: f32 = 30.0;
-pub const VERISIUM_PRICE_ICON: f32 = 24.0;
+pub const VERISIUM_ROW_ICON: f32 = 34.0;
+pub const VERISIUM_PRICE_ICON: f32 = 26.0;
 pub const VERISIUM_PRICE_FONT: f32 = 22.0;
 pub const VERISIUM_PRICE_GAP: f32 = 8.0;
-pub const VERISIUM_CARD_BG: Rgb = (0x1b, 0x22, 0x30);
-pub const VERISIUM_CARD_RADIUS: f32 = 8.0;
+pub const VERISIUM_CARD_BG: Rgb = (0x18, 0x23, 0x31);
+pub const VERISIUM_CARD_RADIUS: f32 = 7.0;
 pub const VERISIUM_BEST_CARD_BG: Rgb = (0x1e, 0x2b, 0x3a);
-pub const VERISIUM_BEST_CARD_BORDER: Rgb = (0x2f, 0x6b, 0x45);
-pub const VERISIUM_BEST_CARD_RADIUS: f32 = 10.0;
+pub const VERISIUM_BEST_CARD_BORDER: Rgb = (0x3f, 0x8a, 0x5c);
+pub const VERISIUM_BEST_CARD_RADIUS: f32 = 7.0;
 pub const VERISIUM_BEST_PICK_BG: Rgb = (0x1f, 0x7a, 0x3a);
 pub const VERISIUM_BEST_PICK_H: f32 = 22.0;
 pub const VERISIUM_BEST_PICK_PAD_X: f32 = 14.0;
@@ -91,11 +91,11 @@ pub const VERISIUM_BEST_PICK_LEFT: f32 = 18.0;
 /// one Masterwork Rune card stretched the full overlay height).
 /// A card is one row only, icon plus vertical padding, never
 /// the scroll viewport height.
-pub const VERISIUM_CARD_PAD: f32 = 16.0;
-pub const VERISIUM_BEST_CARD_PAD: f32 = 20.0;
+pub const VERISIUM_CARD_PAD: f32 = 18.0;
+pub const VERISIUM_BEST_CARD_PAD: f32 = 18.0;
 pub const VERISIUM_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_CARD_PAD * 2.0;
 pub const VERISIUM_BEST_CARD_H: f32 = VERISIUM_ROW_ICON + VERISIUM_BEST_CARD_PAD * 2.0;
-pub const VERISIUM_LIST_GAP: f32 = 12.0;
+pub const VERISIUM_LIST_GAP: f32 = 10.0;
 pub const VERISIUM_PRICE_NAME_SIZE: f32 = 13.0;
 /// Equal list margins on both sides (Leonardo 2026-12-27:
 /// the card read decentralized and glued to the right edge).
@@ -109,7 +109,7 @@ pub const VERISIUM_STRIP_CENTER_X: f32 = VERISIUM_LIST_PAD_X / 2.0;
 pub const VERISIUM_BADGE_ROOM: f32 = VERISIUM_BEST_PICK_H / 2.0 + 4.0;
 pub const VERISIUM_NAME_ICON_GAP: f32 = 10.0;
 pub const VERISIUM_NAME_PRICE_GAP: f32 = 12.0;
-pub const VERISIUM_NAME_MAX_SIZE: f32 = 16.0;
+pub const VERISIUM_NAME_MAX_SIZE: f32 = 17.0;
 pub const VERISIUM_NAME_MIN_SIZE: f32 = 13.0;
 pub const VERISIUM_NAME_WRAP_SIZE: f32 = 14.0;
 /// Card geometry inside the overlay: left margin, card
@@ -1412,24 +1412,24 @@ mod tests {
     }
     #[test] fn verisium_redesign_values_pinned() {
         // Approved design: dark green pill, white text legible,
-        // title art 42, row art 30, price image 24 + number + name.
+        // title art 64, row art 34, price image 26 + number + name.
         assert_eq!(VERISIUM_BEST_PICK_BG, (0x1f, 0x7a, 0x3a));
         assert_eq!(VERISIUM_BEST_CARD_BG, (0x1e, 0x2b, 0x3a));
-        assert_eq!(VERISIUM_BEST_CARD_BORDER, (0x2f, 0x6b, 0x45));
-        assert_eq!(VERISIUM_CARD_BG, (0x1b, 0x22, 0x30));
-        assert_eq!(VERISIUM_TITLE_ICON, 42.0);
-        assert_eq!(VERISIUM_ROW_ICON, 30.0);
-        assert_eq!(VERISIUM_PRICE_ICON, 24.0);
+        assert_eq!(VERISIUM_BEST_CARD_BORDER, (0x3f, 0x8a, 0x5c));
+        assert_eq!(VERISIUM_CARD_BG, (0x18, 0x23, 0x31));
+        assert_eq!(VERISIUM_TITLE_ICON, 64.0);
+        assert_eq!(VERISIUM_ROW_ICON, 34.0);
+        assert_eq!(VERISIUM_PRICE_ICON, 26.0);
         assert!(VERISIUM_PRICE_FONT <= VERISIUM_PRICE_ICON);
         // One reward is one compact row, never full height.
-        assert_eq!(VERISIUM_CARD_H, 62.0);
+        assert_eq!(VERISIUM_CARD_H, 70.0);
         assert_eq!(VERISIUM_BEST_CARD_H, 70.0);
     }
     #[test] fn verisium_list_anchors_top_dynamic_height() {
         // One best reward: badge room + card + gap only,
         // far below a full overlay viewport.
         let one = verisium_content_height(&[true]);
-        assert_eq!(one, VERISIUM_BADGE_ROOM + 70.0 + 12.0);
+        assert_eq!(one, VERISIUM_BADGE_ROOM + 70.0 + 10.0);
         // Badge top sits 4px below the scroll clip top.
         assert_eq!(VERISIUM_BADGE_ROOM - VERISIUM_BEST_PICK_H / 2.0, 4.0);
         // Card margins equal, strip inside the left margin.

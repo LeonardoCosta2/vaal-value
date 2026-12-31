@@ -323,6 +323,13 @@ static SETTINGS_OPEN: std::sync::atomic::AtomicBool =
 /// by a fresh check so a fast reopen wins.
 static OVERLAY_FORCE_HIDE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Generation whose fresh clipboard text parsed as a real
+/// item and may show the overlay. Ctrl+D itself never shows
+/// anything: no item under the mouse means total silence.
+static PRICE_CHECK_ITEM_READY: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static PRICE_CHECK_PRESS_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 /// UI acknowledgement for a tray/Menu Settings wake: bumped
 /// when the UI frame actually processes the event. The wake
 /// retries until this moves, so a wake the invisible
@@ -816,6 +823,7 @@ struct App {
     unique_icons: std::collections::HashMap<String, egui::TextureHandle>,
     art_texture_hashes: std::collections::HashMap<String, u64>,
     filters_dirty: bool,
+    filters_dirty_generation: u64,
     /// Waystone explicit mods start collapsed behind the
     /// "N modifiers" row; expanding is per checked waystone, a
     /// new waystone starts collapsed again (Leonardo compact).
@@ -1484,6 +1492,19 @@ fn spawn_manual_ctrl_c_watch(state: Arc<Mutex<CheckState>>, settings: Settings) 
     });
 }
 
+fn close_price_check_silently(state: &Arc<Mutex<CheckState>>) {
+    PRICE_CHECK_ITEM_READY.store(0, std::sync::atomic::Ordering::SeqCst);
+    let _generation = begin_fresh_check(state);
+    {
+        let mut s = lock_state(state);
+        s.checking = false;
+        s.status.clear();
+    }
+    #[cfg(windows)]
+    win32_hide_clearing("ctrl+d no valid item");
+    wake_ui();
+}
+
 fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
     run_check_internal(state, settings, None);
 }
@@ -1503,13 +1524,14 @@ fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings, manual_
         log("price check dropped: two workers already in flight");
         return;
     };
-    // A close queued just before this press must never land
-    // in a UI frame now and clear the fresh check.
-    OVERLAY_FORCE_HIDE.store(false, std::sync::atomic::Ordering::SeqCst);
-    let generation = begin_fresh_check(&state);
+    PRICE_CHECK_ITEM_READY.store(0, std::sync::atomic::Ordering::SeqCst);
+    let press_seq = PRICE_CHECK_PRESS_SEQ.fetch_add(1,
+        std::sync::atomic::Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         let _permit = permit;
         let state2 = state.clone();
+        let item_shown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let item_shown2 = item_shown.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             // In the worker, never blocking the hotkey dispatch:
             // cursor and panel state at the press, then copy.
@@ -1525,21 +1547,37 @@ fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings, manual_
             } else {
                 copy_hovered_item()
             };
-            // Only now take foreground: copy needed PoE2 in front.
-            #[cfg(windows)] win32_show("ctrl+d after copy", OVERLAY_SIZE, true);
             let text = match copied {
                 Ok(text) => text,
                 Err(failure) => {
-                    if is_current(&state, generation) {
-                        let mut s = lock_state(&state);
-                        s.checking = false;
-                        s.status = failure.status().into();
+                    // Leonardo 2026-12-31: Ctrl+D with no item
+                    // under the mouse is total silence. No
+                    // overlay, status, toast or commands, and
+                    // an already open overlay closes. The
+                    // cause stays in the log only.
+                    if press_seq == PRICE_CHECK_PRESS_SEQ.load(
+                        std::sync::atomic::Ordering::SeqCst) {
+                        log(&format!(
+                            "ctrl+d silent close: no valid fresh item cause={}",
+                            failure.label()));
+                        close_price_check_silently(&state);
+                    } else {
+                        log("stale ctrl+d failure discarded, newer press owns surface");
                     }
                     return;
                 }
             };
-            if !is_current(&state, generation) { log("stale check discarded after clipboard"); return; }
             let mut item = parse_item(&text);
+            if item.item_class.trim().is_empty()
+                || (item.name.trim().is_empty()
+                    && item.base.trim().is_empty()) {
+                if press_seq == PRICE_CHECK_PRESS_SEQ.load(
+                    std::sync::atomic::Ordering::SeqCst) {
+                    log("ctrl+d silent close: fresh text did not parse as an item");
+                    close_price_check_silently(&state);
+                }
+                return;
+            }
             // Leonardo 2026-12-25: only pseudo elemental
             // resistance and pseudo Life start checked, like
             // EE2. User marks the rest, hovers Search.
@@ -1565,15 +1603,35 @@ fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings, manual_
                 item.modifiers.iter().map(|m| format!("{}:{}{}", m.all_origins().iter().map(|o| o.label()).collect::<Vec<_>>().join("+"), m.name,
                     if m.enabled { "" } else { " (off)" }))
                     .collect::<Vec<_>>().join(" | ")));
-            let auto_search = !vaal_core::parser::has_filter_checkboxes(&item)
-                || trade::is_currency_item(&item)
-                || uniques::needs_unique_choice(&item);
+            if press_seq != PRICE_CHECK_PRESS_SEQ.load(
+                std::sync::atomic::Ordering::SeqCst) {
+                log("stale ctrl+d item discarded, newer press owns surface");
+                return;
+            }
+            // Only a fresh valid item may clear the previous
+            // surface and show this one.
+            OVERLAY_FORCE_HIDE.store(false,
+                std::sync::atomic::Ordering::SeqCst);
+            let generation = begin_fresh_check(&state);
+            PRICE_CHECK_ITEM_READY.store(generation,
+                std::sync::atomic::Ordering::SeqCst);
+            item_shown.store(true, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(windows)]
+            win32_show("ctrl+d valid item", OVERLAY_SIZE, true);
+            wake_ui();
+            let auto_search =
+                vaal_core::parser::auto_search_on_entry(&item);
             search_item(state, settings, item, generation, auto_search);
         }));
         if result.is_err() {
             log("price check thread panicked, recovered");
-            let mut s = lock_state(&state2); s.checking = false;
-            s.status = "Check failed internally, see log. Try Ctrl+D again.".into();
+            if item_shown2.load(std::sync::atomic::Ordering::SeqCst) {
+                let mut s = lock_state(&state2); s.checking = false;
+                s.status = "Check failed internally, see log. Try Ctrl+D again.".into();
+                wake_ui();
+            } else {
+                close_price_check_silently(&state2);
+            }
         }
     });
 }
@@ -2381,7 +2439,8 @@ fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) -
 /// identifies itself and searches at once. Zero candidates
 /// (brand new unique) falls through to the old base search.
 fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
-                      mut item: Item, generation: u64) -> bool {
+                      mut item: Item, generation: u64,
+                      auto_search: bool) -> bool {
     if !uniques::needs_unique_choice(&item) { return false; }
     {
         // While candidates load, show the real base, never
@@ -2446,7 +2505,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
         }
         });
         log(&format!("unique chooser single candidate auto base={} name={}", item.base, item.name));
-        search_item(state, settings, item, generation, true);
+        search_item(state, settings, item, generation, auto_search);
         return true;
     }
     if candidates.is_empty() { return false; }
@@ -2500,7 +2559,7 @@ fn run_unique_chooser(state: Arc<Mutex<CheckState>>, settings: Settings,
 }
 
 fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item, generation: u64, auto_search: bool) {
-        if run_unique_chooser(state.clone(), settings.clone(), item.clone(), generation) {
+        if run_unique_chooser(state.clone(), settings.clone(), item.clone(), generation, auto_search) {
             return;
         }
         let _live_search_guard = LiveSearchGuard::new(auto_search);
@@ -2512,9 +2571,16 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let ids = vaal_core::anointment::price_liquid_ids(&item);
             if !ids.is_empty() {
                 let cached = trade::cached_liquid_prices(&settings.league);
-                if let Some(prices) = &cached {
+                let mut immediate = cached.as_ref()
+                    .map(|prices| (**prices).clone())
+                    .unwrap_or_default();
+                for (id, price) in trade::cached_liquid_prices_from_rates(
+                    &settings.league, &ids) {
+                    immediate.entry(id).or_insert(price);
+                }
+                if !immediate.is_empty() {
                     vaal_core::anointment::apply_anointment_defaults(
-                        &mut item, Some(prices));
+                        &mut item, Some(&immediate));
                 }
                 let complete = cached.as_ref().map(|p|
                     ids.iter().all(|id| p.contains_key(id))).unwrap_or(false);
@@ -3643,6 +3709,26 @@ fn lucide_icon_at(ui: &egui::Ui, kind: &str, center: egui::Pos2, size: f32, colo
             line(&[(5.0,13.0),(2.0,13.0)]); line(&[(22.0,13.0),(19.0,13.0)]);
             line(&[(5.0,8.0),(3.0,6.0)]); line(&[(19.0,8.0),(21.0,6.0)]);
         }
+        "book-open" => {
+            line(&[(12.0,7.0),(12.0,21.0)]);
+            line(&[(3.0,5.0),(7.0,4.0),(12.0,7.0),(17.0,4.0),(21.0,5.0),(21.0,19.0),(17.0,18.0),(12.0,21.0),(7.0,18.0),(3.0,19.0),(3.0,5.0)]);
+        }
+        "database" => {
+            p.add(egui::Shape::ellipse_stroke(pt(12.0,5.0),
+                egui::vec2(9.0*k,3.0*k), stroke));
+            line(&[(3.0,5.0),(3.0,19.0),(7.0,21.0),(17.0,21.0),(21.0,19.0),(21.0,5.0)]);
+            line(&[(3.0,12.0),(7.0,14.0),(17.0,14.0),(21.0,12.0)]);
+        }
+        "hammer" => {
+            line(&[(15.0,12.0),(8.0,19.0),(5.0,16.0),(12.0,9.0)]);
+            line(&[(13.0,7.0),(17.0,3.0),(21.0,7.0),(17.0,11.0),(13.0,7.0)]);
+            line(&[(11.0,5.0),(14.0,2.0),(17.0,5.0)]);
+        }
+        "circle-help" => {
+            p.circle_stroke(center, 10.0*k, stroke);
+            line(&[(9.5,9.0),(10.5,7.0),(13.5,7.0),(15.0,9.0),(12.0,12.0),(12.0,14.0)]);
+            p.circle_filled(pt(12.0,17.0), 1.1*k, color);
+        }
         "plus" => {
             line(&[(5.0,12.0),(19.0,12.0)]);
             line(&[(12.0,5.0),(12.0,19.0)]);
@@ -4194,7 +4280,7 @@ impl App {
         // Wiki/PoEDB/Why fixed at the bottom with padding, never
         // glued to the edge and never scrolling away; the old
         // hotkey footer text under them is gone (Leonardo).
-        let bottom_h = 52.0; // mockup footer band
+        let bottom_h = 56.0; // mockup footer band
         let body_h = (ui.available_height() - bottom_h).max(120.0);
         // No scrollbar on the overlay itself (Leonardo): header,
         // item, mods and bottom bar stay fixed; only the price
@@ -4237,13 +4323,30 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 for (i, label) in labels.iter().enumerate() {
                     if i > 0 { ui.add_space(8.0); }
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 30.0), egui::Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(bw, 34.0), egui::Sense::click());
                     let resp = pointer(resp);
-                    ui.painter().rect_filled(rect, d::BUTTON_RADIUS, col(d::SURFACE_SECONDARY));
-                    ui.painter().rect_stroke(rect, d::BUTTON_RADIUS, egui::Stroke::new(1.0_f32, col(d::PANEL_BORDER)));
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label,
-                        inter(if labels.len() > 3 { 12.0 } else { 13.0 }),
-                        egui::Color32::WHITE);
+                    ui.painter().rect_filled(rect, 6.0,
+                        if resp.hovered() { col(d::MOD_HOVER_BG) }
+                        else { col(d::VERISIUM_CARD_BG) });
+                    ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32,
+                        if resp.hovered() { col(d::MOD_HOVER_BORDER) }
+                        else { col(d::PANEL_BORDER) }));
+                    let font = inter(if labels.len() > 3 { 12.0 } else { 13.0 });
+                    let galley = ui.painter().layout_no_wrap(
+                        label.to_string(), font, col(d::APP_TEXT));
+                    let icon = match *label {
+                        "Wiki" => "book-open",
+                        "PoEDB" => "database",
+                        "Craft of Exile" => "hammer",
+                        _ => "circle-help",
+                    };
+                    let content_w = 16.0 + 7.0 + galley.size().x;
+                    let x = rect.center().x - content_w / 2.0;
+                    lucide_icon_at(ui, icon,
+                        egui::pos2(x + 8.0, rect.center().y), 16.0,
+                        col(d::APP_TEXT));
+                    paint_galley_centered_y(ui, x + 23.0,
+                        rect.center().y, galley, col(d::APP_TEXT));
                     if resp.clicked() && !base.is_empty() {
                         match *label {
                             "Wiki" => open_url(&hotkeys::wiki_url(&base)),
@@ -4256,66 +4359,61 @@ impl App {
             });
         });
     }
-    /// Expedition pillar view, Leonardo approved redesign:
-    /// official Expedition/Verisium art beside the centered
-    /// title, live reward cards sorted best first, best card
-    /// with a dark-green BEST PICK pill overlapping its top
-    /// edge, price as currency image, number and short
-    /// currency name, all center-aligned.
+    /// Expedition pillar view, Leonardo approved redesign
+    /// 2026-12-31: official art above the centered gold
+    /// title, capture stage controls, live reward cards
+    /// sorted best first, best card with a green BEST
+    /// VISIBLE or BEST PICK pill overlapping its top edge.
     fn expedition_ui(&mut self, ui: &mut egui::Ui, state: &CheckState, total: f32) {
         let Some(exp) = &state.expedition else { return };
-        band(ui, col(d::ITEM_BG), d::ITEM_PADDING, d::ITEM_PADDING, None, |ui| {
-            ui.set_width(total - d::ITEM_PADDING * 2.0);
-            // Centered title row: official Expedition art,
-            // gap, title, all on one center line.
-            let galley = ui.painter().layout_no_wrap(
-                "Verisium Pillar".to_string(), inter_bold(28.0),
-                col(d::ITEM_NAME_COLOR));
-            let row_w = d::VERISIUM_TITLE_ICON + d::VERISIUM_TITLE_GAP
-                + galley.size().x;
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(
-                total - d::ITEM_PADDING * 2.0, d::VERISIUM_TITLE_ICON),
-                egui::Sense::hover());
-            let x = rect.center().x - row_w / 2.0;
-            if let Some(tex) = self.currency_tex("verisium") {
-                draw_image_fit(ui, egui::Rect::from_min_size(
-                    egui::pos2(x, rect.top()),
-                    egui::vec2(d::VERISIUM_TITLE_ICON, d::VERISIUM_TITLE_ICON)), tex);
-            }
-            paint_galley_centered_y(ui,
-                x + d::VERISIUM_TITLE_ICON + d::VERISIUM_TITLE_GAP,
-                rect.center().y, galley, col(d::ITEM_NAME_COLOR));
-            ui.add_space(6.0);
+        band(ui, col(d::APP_BG), 18.0, 16.0, None, |ui| {
+            ui.set_width(total - 36.0);
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                ui.label(txt("Expedition reward · live prices", 13.0, col(d::ITEM_SUB_COLOR)));
-                ui.add_space(6.0);
-                ui.label(txt(&exp.status, 12.0, col(d::TOP_TEXT)));
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(d::VERISIUM_TITLE_ICON,
+                        d::VERISIUM_TITLE_ICON), egui::Sense::hover());
+                if let Some(tex) = self.currency_tex("verisium") {
+                    draw_image_fit(ui, rect, tex);
+                }
                 ui.add_space(8.0);
-                // Stage pill row: Photo, OCR, Second read,
+                ui.label(bold("Verisium Pillar", 30.0,
+                    col(d::LEAGUE_COLOR)));
+                ui.add_space(4.0);
+                ui.label(txt("Expedition Reward · Live Prices",
+                    13.0, col(d::TOP_TEXT)));
+                ui.add_space(14.0);
+                let (rule, _) = ui.allocate_exact_size(
+                    egui::vec2(total - 36.0, 1.0), egui::Sense::hover());
+                ui.painter().rect_filled(rule, 0.0,
+                    col(d::PANEL_BORDER));
+                ui.add_space(14.0);
+                // Stage controls: Photo, OCR, Second Read,
                 // Prices, plus Scroll on a partial list.
+                // Visual state only, capture logic unchanged.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     let pills = vaal_core::expedition::stage_pills(
                         exp.stage, exp.partial);
                     let widths: Vec<f32> = pills.iter().map(|(label, _)| {
                         ui.painter().layout_no_wrap(
-                            label.to_string(), inter(11.0),
-                            egui::Color32::WHITE).size().x + 18.0
+                            label.to_string(), inter(11.5),
+                            egui::Color32::WHITE).size().x + 22.0
                     }).collect();
                     let total_w: f32 = widths.iter().sum::<f32>()
-                        + (pills.len().saturating_sub(1) as f32) * 6.0;
-                    let avail = total - d::ITEM_PADDING * 2.0;
+                        + (pills.len().saturating_sub(1) as f32) * 7.0;
+                    let avail = total - 36.0;
                     ui.add_space(((avail - total_w) / 2.0).max(0.0));
                     for (i, (label, state)) in pills.iter().enumerate() {
-                        if i > 0 { ui.add_space(6.0); }
+                        if i > 0 { ui.add_space(7.0); }
                         let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(widths[i], 20.0),
+                            egui::vec2(widths[i], 26.0),
                             egui::Sense::hover());
                         let (fill, border, text_col) = match state {
                             vaal_core::expedition::PillState::Active =>
-                                (col(d::VERISIUM_BEST_CARD_BG),
-                                 col(d::LEAGUE_COLOR), col(d::APP_TEXT)),
+                                (col(d::VERISIUM_CARD_BG),
+                                 col(d::LEAGUE_COLOR),
+                                 col(d::LEAGUE_COLOR)),
                             vaal_core::expedition::PillState::Done =>
                                 (col(d::VERISIUM_CARD_BG),
                                  col(d::VERISIUM_BEST_CARD_BORDER), GREEN),
@@ -4323,22 +4421,26 @@ impl App {
                                 (col(d::VERISIUM_CARD_BG),
                                  col(d::PANEL_BORDER), col(d::TOP_TEXT)),
                         };
-                        ui.painter().rect_filled(rect, 10.0, fill);
-                        ui.painter().rect_stroke(rect, 10.0,
+                        ui.painter().rect_filled(rect, 5.0, fill);
+                        ui.painter().rect_stroke(rect, 5.0,
                             egui::Stroke::new(1.0_f32, border));
                         let galley = ui.painter().layout_no_wrap(
-                            label.to_string(), inter(11.0), text_col);
+                            label.to_string(), inter(11.5), text_col);
                         ui.painter().galley(egui::pos2(
                             rect.center().x - galley.size().x / 2.0,
                             rect.center().y - galley.size().y / 2.0),
                             galley, text_col);
                     }
                 });
+                if !exp.status.trim().is_empty() {
+                    ui.add_space(9.0);
+                    ui.label(txt(&exp.status, 12.0, col(d::TOP_TEXT)));
+                }
             });
         });
         if exp.checking && exp.rewards.is_empty() {
-            band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
-                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+            band(ui, col(d::APP_BG), 18.0, 14.0, None, |ui| {
+                ui.set_width(total - 36.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     ui.label(xbold("...", 14.0, col(d::LEAGUE_COLOR)));
@@ -4349,8 +4451,8 @@ impl App {
             return;
         }
         if exp.rewards.is_empty() {
-            band(ui, col(d::PANEL_BG), d::PANEL_PADDING_X, d::PANEL_PADDING_Y, None, |ui| {
-                ui.set_width(total - d::PANEL_PADDING_X * 2.0);
+            band(ui, col(d::APP_BG), 18.0, 14.0, None, |ui| {
+                ui.set_width(total - 36.0);
                 ui.label(txt("Open the pillar choices in game, then press Alt+E.", 13.0, col(d::APP_TEXT)));
             });
             return;
@@ -4418,12 +4520,12 @@ impl App {
                     }
                     None if reward.is_boon() => {
                         (ui.fonts(|f| f.layout_job(mixed_number_job(
-                            "permanent, take it",
+                            "Permanent, take it",
                             inter(12.0), GREEN, 0.0))), None)
                     }
                     None => {
                         (ui.fonts(|f| f.layout_job(mixed_number_job(
-                            "price unavailable",
+                            "Price Unavailable",
                             inter(12.0), col(d::TOP_TEXT), 0.0))), None)
                     }
                 } };
@@ -5187,6 +5289,11 @@ impl App {
             });
         }
         let state = lock_state(&self.state).ui_snapshot();
+        if self.filters_dirty_generation != state.generation {
+            self.filters_dirty_generation = state.generation;
+            self.filters_dirty = false;
+            self.search_hover.reset();
+        }
         if let Some(market) = &state.market {
             if let Some(banner) = market.banner() {
                 band(ui, egui::Color32::from_rgb(58, 38, 38),
@@ -5327,7 +5434,17 @@ impl App {
                     }
                 }
                 log(&format!("unique chooser picked base={} name={}", chosen.base, chosen.name));
-                if !run_research(self.state.clone(), self.settings.clone(), chosen) {
+                if vaal_core::parser::manual_entry_item(&chosen) {
+                    let mut st = lock_state(&self.state);
+                    st.item = Some(Arc::new(chosen));
+                    st.unique_candidates = Arc::new(Vec::new());
+                    st.checking = false;
+                    st.search_attempted = false;
+                    st.checked_at_unix = 0;
+                    st.status = "Check what you want, then hover Search.".into();
+                    self.filters_dirty = false;
+                    self.search_hover.reset();
+                } else if !run_research(self.state.clone(), self.settings.clone(), chosen) {
                     lock_state(&self.state).status =
                         "Busy, pick the unique again in a moment.".into();
                 }
@@ -8795,11 +8912,6 @@ fn waystone_stat_card(ui: &mut egui::Ui, width: f32,
     ui.painter().rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32,
         if card_hovered { col(d::MOD_HOVER_BORDER) }
         else { egui::Color32::from_rgb(0x46,0x53,0x6a) }));
-    if card_hovered {
-        ui.painter().rect_filled(egui::Rect::from_min_size(
-            rect.min, egui::vec2(3.0, rect.height())),
-            0.0, col(d::SELECTION_PURPLE));
-    }
     let inner = rect.shrink2(egui::vec2(8.0, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner)
         .layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -9177,12 +9289,9 @@ fn mod_row(ui: &mut egui::Ui, total: f32,
     let row_hovered = pointer_pos.is_some_and(|pos|
         row_rect.contains(pos) && !inputs_rect.contains(pos));
     if row_hovered {
-        ui.painter().rect_filled(row_rect, 0.0, col(d::MOD_HOVER_BG));
-        ui.painter().rect_stroke(row_rect, 0.0,
+        ui.painter().rect_filled(row_rect, 6.0, col(d::MOD_HOVER_BG));
+        ui.painter().rect_stroke(row_rect, 6.0,
             egui::Stroke::new(1.0_f32, col(d::MOD_HOVER_BORDER)));
-        ui.painter().rect_filled(egui::Rect::from_min_size(
-            row_rect.min, egui::vec2(3.0, row_rect.height())),
-            0.0, col(d::SELECTION_PURPLE));
     } else if m.enabled {
         ui.painter().rect_filled(row_rect, 0.0,
             egui::Color32::from_rgb(0x21, 0x2c, 0x3c));
@@ -10998,6 +11107,25 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         } // end overlay-only texture work
+        // Ctrl+D shows only after the worker proves a fresh
+        // valid item. The press event below never shows.
+        let ready_generation = PRICE_CHECK_ITEM_READY.swap(
+            0, std::sync::atomic::Ordering::SeqCst);
+        if ready_generation > 0
+            && lock_state(&self.state).generation == ready_generation {
+            self.settings_show_pending = 0;
+            self.clear_frame_pending = 0;
+            self.show_settings = false;
+            self.toast.dismiss();
+            self.overlay.settings_open = false;
+            SETTINGS_OPEN.store(false,
+                std::sync::atomic::Ordering::SeqCst);
+            self.overlay.show(now_ms());
+            self.mouse_leave.reset();
+            #[cfg(not(windows))]
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            log("price check overlay shown for valid fresh item");
+        }
         // Hotkey and tray events arrive from the background pump
         // thread, which wakes us with request_repaint even while the
         // window is hidden in the tray.
@@ -11019,23 +11147,12 @@ impl eframe::App for App {
             log("ui received event from input thread");
             match event {
                 AppEvent::Action(Action::PriceCheck) => {
-                    log("hotkey price check");
-                    self.settings_show_pending = 0;
-                    self.clear_frame_pending = 0;
-                    self.show_settings = false;
-                    self.toast.dismiss();
-                    self.overlay.settings_open = false;
-                    SETTINGS_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-                    self.overlay.show(now_ms());
-                    self.mouse_leave.reset();
-                    // Windows: check thread copies first with PoE2
-                    // foreground, then Win32-shows beside inventory.
-                    // UI must not show or resize here or Ctrl+C goes
-                    // to our window and clipboard stays stale.
+                    // Press alone shows nothing. Worker copies
+                    // with PoE2 foreground and signals only a
+                    // fresh valid item, or closes silently.
+                    log("hotkey price check: waiting for valid fresh item");
                     #[cfg(not(windows))]
-                    { self.show_overlay(ctx);
-                      lock_state(&self.state).status = "Checking...".into();
-                      run_check(self.state.clone(), self.settings.clone()); }
+                    run_check(self.state.clone(), self.settings.clone());
                     ctx.request_repaint();
                 }
                 AppEvent::Action(Action::Expedition) => {
@@ -12169,7 +12286,7 @@ fn win32_show(reason: &str, logical_size: [f32; 2], anchor_to_foreground: bool) 
         // (Leonardo 2026-12-25): cursor captured at the press
         // over the merchant/stash opens beside that panel,
         // over the inventory opens beside the inventory.
-        let pos_cursor = if reason == "ctrl+d after copy" {
+        let pos_cursor = if reason == "ctrl+d valid item" {
             ctrl_d_cursor()
         } else { None };
         let (mut x, mut y) = if logical_size == SETTINGS_SIZE {
@@ -13987,7 +14104,7 @@ fn main() -> eframe::Result {
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
         hotkey_status, settings_shared, visuals_set: false,
-        texture_failures: Default::default(), filters_dirty: false, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(), last_frame_start_ms: 0,
+        texture_failures: Default::default(), filters_dirty: false, filters_dirty_generation: 0, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(), last_frame_start_ms: 0,
         compare: None, compare_panel_hovered: false, compare_pinned: false,
         compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], edit_cache: None,
         listing_band_rect: None, mods_band_rect: None,
@@ -15513,6 +15630,28 @@ mod embedded_icon_tests {
         assert!(!body.contains("MOD_INPUT_BG"));
         assert!(!body.contains("MOD_INPUT_BORDER"));
         assert!(!body.contains("ORIGIN_COLOR"));
+    }
+    #[test] fn pack_2026_12_31_wiring() {
+        let src = include_str!("main.rs");
+        // Ctrl+D press alone never shows. Only fresh valid
+        // item signals ready, failure closes silently.
+        assert!(src.contains("hotkey price check: waiting for valid fresh item"));
+        assert!(src.contains("ctrl+d silent close: no valid fresh item"));
+        assert!(src.contains("win32_show(\"ctrl+d valid item\""));
+        assert!(!src.contains(concat!("win32_show(\"ctrl+d after ", "copy\"")));
+        assert!(src.contains("auto_search_on_entry(&item)"));
+        assert!(src.contains("manual_entry_item(&chosen)"));
+        assert!(src.contains("filters_dirty_generation"));
+        // Hover clean, purple only in checked checkbox.
+        assert!(!src.contains(concat!("vec2(3.0, row_rect", ".height())")));
+        assert!(!src.contains(concat!("vec2(3.0, rect", ".height())\n            0.0, col(d::SELECTION_PURPLE)")));
+        // Verisium approved composition, no Why in expedition.
+        assert!(src.contains("Expedition Reward · Live Prices"));
+        assert!(src.contains("Price Unavailable"));
+        assert!(src.contains("&[\"Wiki\", \"PoEDB\", \"Craft of Exile\"]"));
+        assert!(src.contains("book-open"));
+        assert!(src.contains("database"));
+        assert!(src.contains("hammer"));
     }
     #[test] fn origin_icons_decode() {
         for (name, bytes) in [

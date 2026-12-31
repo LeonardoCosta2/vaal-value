@@ -2420,6 +2420,28 @@ pub fn has_filter_checkboxes(item: &Item) -> bool {
         || item.grants_skill.is_some())
 }
 
+/// Leonardo 2026-12-31 entry rule: every item searches on
+/// Ctrl+D except Waystones and Tablets, which keep their
+/// current manual marking and wait for Search hover. The
+/// base and tier fallbacks cover clipboard variants whose
+/// Item Class line is singular or abbreviated.
+pub fn manual_entry_item(item: &Item) -> bool {
+    let class = item.item_class.trim();
+    let base = item.base.trim();
+    matches!(class, "Waystones" | "Waystone")
+        || class.contains("Tablet")
+        || item.waystone_tier.is_some()
+        || base == "Waystone"
+        || base == "Tablet"
+        || base.ends_with(" Tablet")
+        || item.raw_text.contains("Item Class: Waystones")
+        || item.raw_text.contains("Item Class: Tablets")
+}
+
+pub fn auto_search_on_entry(item: &Item) -> bool {
+    !manual_entry_item(item)
+}
+
 /// True only for real PoE item clipboard text. A stray number like
 /// 681730 (Leonardo log, mouse off item) must never parse as an item.
 pub fn is_poe_item_text(text: &str) -> bool {
@@ -2951,6 +2973,29 @@ mod fresh_validation_tests {
         assert!(it.waystone_stats.iter().all(|w| !w.enabled));
         let bare = Item::default();
         assert!(!has_filter_checkboxes(&bare));
+    }
+    #[test] fn auto_search_all_except_waystone_and_tablet() {
+        for class in ["Rings", "Amulets", "Staves", "Flasks",
+            "Charms", "Relics", "Coins", "Jewels", "Stackable Currency",
+            "Skill Gems", "Support Gems", "Wombgifts", "Map Fragments"] {
+            let mut it = Item::default();
+            it.item_class = class.into();
+            it.base = "Test Base".into();
+            assert!(auto_search_on_entry(&it), "{class} must auto search");
+        }
+        for (class, base) in [("Waystones", "Waystone (Tier 15)"),
+            ("Waystone", "Waystone"), ("Tablets", "Ritual Tablet"),
+            ("Tablet", "Tablet"), ("Precursor Tablets", "Tablet")] {
+            let mut it = Item::default();
+            it.item_class = class.into();
+            it.base = base.into();
+            assert!(manual_entry_item(&it), "{class} {base} must stay manual");
+            assert!(!auto_search_on_entry(&it));
+        }
+        let mut tier = Item::default();
+        tier.item_class = "Maps".into();
+        tier.waystone_tier = Some(15);
+        assert!(manual_entry_item(&tier));
     }
 
     #[test] fn property_defaults_armour_defence_bow_dps_like_ee2() {
