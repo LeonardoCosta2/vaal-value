@@ -1038,12 +1038,20 @@ pub fn centered_position(work: RectI, width: i32, height: i32) -> (i32, i32) {
 /// never a claim about exact item bounds.
 pub const INVENTORY_VEIL_ALPHA: u8 = 13;
 pub const INVENTORY_SPOT_HALF: f32 = 90.0;
-pub const INVENTORY_DOT_RADIUS: f32 = 7.0;
+pub const INVENTORY_DOT_RADIUS: f32 = 10.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InventoryMarkerGeometry {
     pub position: [f32; 2],
     pub size: [f32; 2],
     pub center: [f32; 2],
+}
+/// White veil pixel composited over a game pixel.
+/// Alpha 13 of 255 is the approved 5 percent. The
+/// spotlight paints nothing, alpha zero, so the game
+/// pixel passes through unchanged.
+pub fn composite_white_veil(rgb: [u8; 3]) -> [u8; 3] {
+    let a = INVENTORY_VEIL_ALPHA as u32;
+    rgb.map(|c| ((255 * a + c as u32 * (255 - a)) / 255) as u8)
 }
 pub fn inventory_marker_geometry(monitor: RectI,
                                  cursor: (i32, i32),
@@ -1304,5 +1312,11 @@ mod inventory_marker_tests {
         assert_eq!(g.size, [1536.0, 864.0]);
         assert_eq!(g.center, [768.0, 432.0]);
         assert_eq!(INVENTORY_VEIL_ALPHA, 13);
+        // 5 percent white over dark game pixel stays
+        // near the game color, never gray opaque.
+        assert_eq!(composite_white_veil([20, 30, 40]),
+            [31, 41, 50]);
+        assert_eq!(composite_white_veil([0, 0, 0]),
+            [13, 13, 13]);
     }
 }

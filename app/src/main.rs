@@ -1604,15 +1604,15 @@ fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings, manual_
     PRICE_CHECK_ITEM_READY.store(0, std::sync::atomic::Ordering::SeqCst);
     let press_seq = PRICE_CHECK_PRESS_SEQ.fetch_add(1,
         std::sync::atomic::Ordering::SeqCst) + 1;
+    if manual_text.is_none() { capture_ctrl_d_cursor(); }
     std::thread::spawn(move || {
         let _permit = permit;
         let state2 = state.clone();
         let item_shown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let item_shown2 = item_shown.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            // In the worker, never blocking the hotkey dispatch:
-            // cursor and panel state at the press, then copy.
-            capture_ctrl_d_cursor();
+            // Cursor was captured at dispatch, before
+            // this worker spawned, at the exact press.
             // Switching items with the overlay already open:
             // clicking overlay controls made us foreground, so
             // hand foreground back to PoE2 first or the
@@ -1760,6 +1760,8 @@ fn reopen_expedition_surface(state: &Arc<Mutex<CheckState>>,
 }
 
 fn run_expedition(state: Arc<Mutex<CheckState>>, settings: Settings) {
+    // Marker must never enter the Verisium screenshot.
+    clear_inventory_marker();
     // A running scan wins before worker capacity: with the
     // scan plus one price worker in flight, the busy path
     // below would otherwise overwrite the running scan
@@ -7403,8 +7405,11 @@ impl App {
                 egui::ViewportCommand::OuterPosition(
                     egui::pos2(g.position[0], g.position[1])));
             self.marker_last_gen = marker.generation;
+            ctx.request_repaint_of(marker_id);
         }
-        ctx.show_viewport_immediate(marker_id, builder,
+        // Deferred: static marker paints once per
+        // generation, never with every overlay repaint.
+        ctx.show_viewport_deferred(marker_id, builder,
             move |ctx, _class| {
             egui::CentralPanel::default().frame(
                 egui::Frame::none().fill(egui::Color32::TRANSPARENT)
@@ -12343,8 +12348,13 @@ fn apply_marker_window_style() {
         let new = new & !0x0004_0000; // WS_EX_APPWINDOW
         if new != old {
             SetWindowLongPtrW(hwnd, -20, new);
-            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0,
-                0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
+            // Below overlay root, above game: veil must
+            // never wash the price panel itself.
+            let root = OVERLAY_HWND.load(
+                std::sync::atomic::Ordering::SeqCst)
+                as *mut c_void;
+            SetWindowPos(hwnd, root, 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0010 | 0x0020);
         }
     }
 }
@@ -14531,7 +14541,13 @@ fn main() -> eframe::Result {
         .with_position(startup_position(open_settings_first))
         .with_decorations(false)
         .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
-        .with_transparent(false)
+        // Transparent GL config is required for the
+        // inventory marker child viewport alpha. Root,
+        // Settings, toast and quick view paint opaque
+        // full rects, so only the marker shows through.
+        // Opaque root config made the veil gray and the
+        // spotlight black on Leonardo photo 2026-12-31.
+        .with_transparent(true)
         .with_always_on_top()
         // Background only: no taskbar button in any mode (overlay
         // and settings share this root window; the ready toast
@@ -15071,6 +15087,7 @@ mod embedded_icon_tests {
             .next().unwrap();
         assert!(marker.contains("vaal-inventory-marker"));
         assert!(marker.contains("with_transparent(true)"));
+        assert!(marker.contains("show_viewport_deferred"));
         assert!(marker.contains("with_mouse_passthrough(true)"));
         assert!(marker.contains("with_taskbar(false)"));
         assert!(marker.contains("with_active(false)"));
