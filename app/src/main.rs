@@ -1,12 +1,12 @@
 //! Vaal Value, Rust native price check overlay for Path of Exile 2.
 //! GUI: egui/eframe (native, no Electron, no web wrapper). Tray: tray-icon.
 //! Global hotkeys: WH_KEYBOARD_LL hook on a dedicated Win32 thread. Clipboard: arboard. Ctrl+C simulation on
-//! Windows: enigo. Autostart on Windows: HKCU Run key via winreg.
+//! Windows: one SendInput batch with scan codes. Autostart on Windows: HKCU Run key via winreg.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use eframe::egui;
 use std::sync::{Arc, Mutex};
-use vaal_core::parser::{clipboard_verdict, parse_item, ClipboardVerdict, Item, Origin};
+use vaal_core::parser::{clipboard_content_kind, copy_observation, parse_item, CopyFailure, CopyObservation, Item, Origin};
 use vaal_core::pricing::{conversion_text, currency_label, currency_name, estimate_comparable, format_amount, gem_headline, listing_conversion, Estimate, Listing};
 use vaal_core::settings::Settings;
 use vaal_core::trade::{self, MarketState};
@@ -995,91 +995,122 @@ fn physical_ctrl_held() -> bool {
 }
 #[cfg(not(windows))]
 fn physical_ctrl_held() -> bool { false }
-fn copy_hovered_item() -> Option<String> {
-    #[cfg(windows)]
-    {
-        let (exe, title, _) = foreground_snapshot();
-        log(&format!("clipboard copy start foreground={} ({})",
-            exe.as_deref().unwrap_or("?"), title.as_deref().unwrap_or("?")));
-    }
-    let sentinel = format!("VaalValue-copy-probe-{}", now_ms());
-    let wrote = arboard::Clipboard::new()
-        .and_then(|mut c| c.set_text(sentinel.clone())).is_ok();
-    log(&format!("clipboard sentinel written={wrote}"));
-    if !wrote {
-        // Without sentinel, old item text is indistinguishable
-        // from a fresh copy. Never price stale clipboard.
-        return None;
-    }
-    for attempt in 0..3 {
+fn copy_hovered_item() -> Result<String, CopyFailure> {
+    // Approved 2026-12-30: specific cause per failure, bounded
+    // retry in this worker only. No polling loop, hook never
+    // held, old clipboard text never priced.
+    let mut last_failure = CopyFailure::NoFresh;
+    for attempt in 0..3u32 {
         if attempt == 1 {
-            // Linked chat item fallback: if the first copy
-            // while Ctrl was held produced nothing, wait
-            // briefly for Leonardo to release Ctrl, then send
-            // one clean Ctrl+C. No Esc, no chat close, no
-            // extra game action.
+            // Short wait for the next game frame, then focus
+            // is confirmed again below before any Ctrl+C.
+            std::thread::sleep(std::time::Duration::from_millis(70));
+        }
+        if attempt == 2 {
+            // Final attempt waits for Ctrl release, the chat
+            // link case, then sends one clean Ctrl+C.
             for _ in 0..16 {
                 if !physical_ctrl_held() { break; }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            log("clipboard copy retry after ctrl release wait");
+            log("clipboard copy final retry after ctrl release wait");
         }
         #[cfg(windows)]
         {
-            use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
-            match Enigo::new(&EnigoSettings::default()) {
-                Ok(mut enigo) => {
-                    // Chat links: Leonardo already holds Ctrl
-                    // from Ctrl+D. Like EE2, do not toggle a
-                    // modifier already physically pressed, only
-                    // tap C. Synthetic Ctrl press and release
-                    // around C can make the game read a plain C
-                    // in chat input or lose the linked tooltip.
-let physical_ctrl = physical_ctrl_held();
-                    if !physical_ctrl {
-                        let _ = enigo.key(Key::Control, Direction::Press);
-                    }
-                    let _ = enigo.key(Key::Unicode('c'), Direction::Click);
-                    if !physical_ctrl {
-                        let _ = enigo.key(Key::Control, Direction::Release);
-                        send_key_batch(&[(VK_CONTROL, true)]);
-                    }
-                }
-                Err(e) => log(&format!("enigo init failed: {e:?}")),
+            return_foreground_to_poe();
+            let (class, process, title) = foreground_fast();
+            if class != hotkeys::Foreground::Poe2 {
+                last_failure = CopyFailure::PoeFocus;
+                log(&format!("clipboard copy attempt={attempt} cause=poe_focus foreground={} ({}) seq_before=0 seq_after=0 kind=none result=not_sent",
+                    process.as_deref().unwrap_or("?"),
+                    title.as_deref().unwrap_or("?")));
+                continue;
             }
         }
+        // Fresh sentinel per attempt: a chat text overwrite on
+        // attempt one must not mask the retry result.
+        let sentinel = format!("VaalValue-copy-probe-{}-{attempt}", now_ms());
+        let mut wrote = false;
+        for _ in 0..3 {
+            wrote = arboard::Clipboard::new()
+                .and_then(|mut c| c.set_text(sentinel.clone())).is_ok();
+            if wrote { break; }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        #[cfg(windows)]
+        let seq_before = clipboard_sequence_number();
+        #[cfg(not(windows))]
+        let seq_before = 0u32;
+        if !wrote {
+            last_failure = CopyFailure::ClipboardBusy;
+            log(&format!("clipboard copy attempt={attempt} cause=clipboard_busy foreground=poe2 seq_before={seq_before} seq_after={seq_before} kind=sentinel result=write_failed"));
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            // One clean SendInput batch with scan codes.
+            // Physical Ctrl already held from Ctrl+D: tap
+            // only C, never toggle his modifier. Not held:
+            // Ctrl down, C down, C up, Ctrl up in one batch.
+            const VK_C: u16 = 0x43;
+            let physical_ctrl = physical_ctrl_held();
+            let keys: &[(u16, bool)] = if physical_ctrl {
+                &[(VK_C, false), (VK_C, true)]
+            } else {
+                &[(VK_CONTROL, false), (VK_C, false),
+                  (VK_C, true), (VK_CONTROL, true)]
+            };
+            let sent = send_key_batch(keys);
+            log(&format!("clipboard copy attempt={attempt} ctrl_c_batch sent={sent}/{} physical_ctrl={physical_ctrl}",
+                keys.len()));
+            if sent as usize != keys.len() {
+                last_failure = CopyFailure::PoeFocus;
+                continue;
+            }
+        }
+        let mut observation = CopyObservation::NoFresh;
+        let mut kind = "sentinel";
+        let mut chars = 0usize;
+        #[cfg(windows)]
+        let mut seq_after = seq_before;
+        #[cfg(not(windows))]
+        let seq_after = seq_before;
         for poll in 0..6 {
-            std::thread::sleep(std::time::Duration::from_millis(if poll == 0 { 70 } else { 50 }));
-            if let Some(text) = clipboard_text() {
-                match clipboard_verdict(&sentinel, &text) {
-                    ClipboardVerdict::Fresh => {
-                        #[cfg(windows)]
-                        {
-                            let (exe, title, _) = foreground_snapshot();
-                            log(&format!("clipboard copy ok attempt={attempt} poll={poll} chars={} changed=true foreground={} ({})",
-                                text.len(), exe.as_deref().unwrap_or("?"), title.as_deref().unwrap_or("?")));
-                        }
-                        #[cfg(not(windows))]
-                        log(&format!("clipboard copy ok attempt={attempt} chars={} changed=true", text.len()));
-                        return Some(text);
-                    }
-                    ClipboardVerdict::Stale => {
-                        log(&format!("clipboard stale text rejected attempt={attempt} chars={} changed=false", text.len()));
-                        return None;
-                    }
-                    ClipboardVerdict::Invalid => {}
-                }
+            std::thread::sleep(std::time::Duration::from_millis(
+                if poll == 0 { 60 } else { 40 }));
+            #[cfg(windows)]
+            { seq_after = clipboard_sequence_number(); }
+            let text = clipboard_text();
+            kind = clipboard_content_kind(&sentinel, text.as_deref());
+            chars = text.as_deref().map(str::len).unwrap_or(0);
+            observation = copy_observation(&sentinel, text.as_deref(),
+                                           seq_before, seq_after);
+            if observation == CopyObservation::Fresh {
+                log(&format!("clipboard copy ok attempt={attempt} poll={poll} chars={chars} seq_before={seq_before} seq_after={seq_after} kind=item result=fresh"));
+                return Ok(text.unwrap());
             }
+            if observation == CopyObservation::ChatText { break; }
+            // Sequence unchanged and still sentinel: keep the
+            // short bounded wait for a slow game frame.
+            if seq_after != seq_before && kind != "sentinel" { break; }
         }
-        log(&format!("clipboard copy attempt={attempt} changed=false, retrying"));
+        last_failure = match observation {
+            CopyObservation::ChatText => CopyFailure::ChatText,
+            _ => CopyFailure::NoFresh,
+        };
+        #[cfg(windows)]
+        {
+            let (process, title, _) = foreground_snapshot();
+            log(&format!("clipboard copy attempt={attempt} cause={} foreground={} ({}) seq_before={seq_before} seq_after={seq_after} kind={kind} chars={chars} result=retry",
+                last_failure.label(), process.as_deref().unwrap_or("?"),
+                title.as_deref().unwrap_or("?")));
+        }
+        #[cfg(not(windows))]
+        log(&format!("clipboard copy attempt={attempt} cause={} seq_before={seq_before} seq_after={seq_after} kind={kind} chars={chars} result=retry",
+            last_failure.label()));
     }
-    #[cfg(windows)]
-    {
-        let (exe, title, _) = foreground_snapshot();
-        log(&format!("clipboard copy failed: no fresh item text, foreground={} ({}), mouse likely off item",
-            exe.as_deref().unwrap_or("?"), title.as_deref().unwrap_or("?")));
-    }
-    None
+    log(&format!("clipboard copy failed cause={} attempts=3", last_failure.label()));
+    Err(last_failure)
 }
 
 /// Cursor in physical screen pixels, captured at the Ctrl+E
@@ -1234,9 +1265,13 @@ fn run_ritual_mark(settings_shared: Arc<Mutex<Settings>>,
             Some((px, py)) => (px, py, true),
             None => (x, y, false),
         };
-        let Some(text) = copy_hovered_item() else {
-            log("ritual mark ignored: no item copied, mouse likely off item");
-            return;
+        let text = match copy_hovered_item() {
+            Ok(text) => text,
+            Err(failure) => {
+                log(&format!("ritual mark ignored: no item copied cause={}, mouse likely off item",
+                    failure.label()));
+                return;
+            }
         };
         let item = parse_item(&text);
         let label = if item.name.is_empty() { item.base.clone() }
@@ -2028,20 +2063,22 @@ fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings, manual_
             // clipboard never changes (Leonardo 2026-12-27).
             let copied = if let Some(text) = manual_text {
                 log("manual ctrl+c item copy accepted, no synthetic copy sent");
-                Some(text)
+                Ok(text)
             } else {
-                #[cfg(windows)] return_foreground_to_poe();
                 copy_hovered_item()
             };
             // Only now take foreground: copy needed PoE2 in front.
             #[cfg(windows)] win32_show("ctrl+d after copy", OVERLAY_SIZE, true);
-            let Some(text) = copied else {
-                if is_current(&state, generation) {
-                    let mut s = lock_state(&state);
-                    s.checking = false;
-                    s.status = "No item copied. Hover the item or chat link, close chat input, then Ctrl+D. Or press Ctrl+C on the link.".into();
+            let text = match copied {
+                Ok(text) => text,
+                Err(failure) => {
+                    if is_current(&state, generation) {
+                        let mut s = lock_state(&state);
+                        s.checking = false;
+                        s.status = failure.status().into();
+                    }
+                    return;
                 }
-                return;
             };
             if !is_current(&state, generation) { log("stale check discarded after clipboard"); return; }
             let mut item = parse_item(&text);
