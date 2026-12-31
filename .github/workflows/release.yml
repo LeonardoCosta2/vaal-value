@@ -27,7 +27,19 @@ jobs:
           shared-key: vaal-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Whole workspace, not just vaal-core: the app crate carries its own tests.
-      - run: cargo test --locked --workspace
+      # On failure, surface the failing lines as annotations so the reason is
+      # readable from the public API without admin log access.
+      - shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace 2>&1 | tee test-output.txt
+          code=$?
+          if [ $code -ne 0 ]; then
+            grep -E 'FAILED|panicked|error\[' test-output.txt | head -20 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+          fi
+          exit $code
   windows:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -41,7 +53,17 @@ jobs:
       # Compiles and runs the cfg(windows) code on real Windows. This is the
       # gate that was missing when PR #1 merged: no pull_request trigger meant
       # the Windows build only ran after the tag, and v0.4.189 never released.
-      - run: cargo test --locked --workspace
+      - shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace 2>&1 | tee test-output.txt
+          code=$?
+          if [ $code -ne 0 ]; then
+            grep -E 'FAILED|panicked|error\[' test-output.txt | head -20 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+          fi
+          exit $code
       - run: cargo build --release --locked -p vaal-value
       - name: Build installer (Inno Setup is preinstalled on windows-latest)
         if: startsWith(github.ref, 'refs/tags/v')
