@@ -4103,9 +4103,13 @@ impl App {
                 }
             }
         }
-        let pointer_on_close = drag.interact_pointer_pos()
+        let pointer_on_close = ui.input(|input| input.pointer.hover_pos())
+            .or_else(|| drag.interact_pointer_pos())
             .map(|pos| close_rect.contains(pos))
             .unwrap_or(false);
+        if pointer_on_close {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         if drag.drag_started() && !pointer_on_close {
             self.dragging_header = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -14402,6 +14406,18 @@ mod embedded_icon_tests {
         assert!(super::root_renders_blank(false, false));
         assert!(!super::root_renders_blank(true, false));
         assert!(!super::root_renders_blank(false, true));
+    }
+
+    #[test] fn header_close_hover_shows_pointer_above_drag_layer() {
+        // Leonardo 2026-12-30: the full width header drag
+        // layer sits above the X, so the X response alone
+        // cannot show the pointer cursor on hover.
+        let src = include_str!("main.rs");
+        let header = src.split("fn header(&mut self").nth(1).unwrap()
+            .split("fn currency_tex").next().unwrap();
+        assert!(header.contains("input.pointer.hover_pos()"));
+        assert!(header.contains("if pointer_on_close"));
+        assert!(header.contains("set_cursor_icon(egui::CursorIcon::PointingHand)"));
     }
 
     #[test] fn ready_toast_is_own_viewport_never_root_content() {
