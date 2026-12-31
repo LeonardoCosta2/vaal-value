@@ -46,10 +46,15 @@ fn now_ms() -> u64 {
 /// Events from the background pump thread (hotkeys + tray). The pump
 /// owns the OS event receivers and wakes the UI via request_repaint,
 /// so a hidden window can never starve hotkey/tray handling.
+#[cfg_attr(not(windows), allow(dead_code))]
 enum AppEvent {
     Action(Action),
     TraySettings,
     ReadyToast,
+    /// A Ctrl+E press finished copying/toggling on the input
+    /// worker: marks in settings_shared changed, the UI syncs
+    /// its copy and shows the mark layer.
+    RitualMarksChanged,
 }
 /// Coalescing mailbox, not a lossy bounded channel: duplicate
 /// state events collapse to the newest one, distinct actions
@@ -66,7 +71,9 @@ fn send_event(mailbox: &EventMailbox, event: AppEvent) {
         | (AppEvent::Action(Action::PriceCheck),
            AppEvent::Action(Action::PriceCheck))
         | (AppEvent::Action(Action::Expedition),
-           AppEvent::Action(Action::Expedition))));
+           AppEvent::Action(Action::Expedition))
+        | (AppEvent::RitualMarksChanged,
+           AppEvent::RitualMarksChanged)));
     if duplicate { return; }
     if queue.len() >= 64 {
         // Preserve the newest state event by evicting the
@@ -164,15 +171,20 @@ fn hotkey_action_label(action: &hotkeys::Action) -> String {
         hotkeys::Action::PinToggle => "Pin window".into(),
         hotkeys::Action::Wiki => "Wiki".into(),
         hotkeys::Action::Expedition => "Expedition pillar".into(),
+        hotkeys::Action::RitualMark => "Ritual trash mark".into(),
+        hotkeys::Action::RitualMarksToggle =>
+            "Show/hide ritual marks".into(),
         hotkeys::Action::Menu => "Menu".into(),
         hotkeys::Action::ChatCommand(text) => format!("Chat {text}"),
     }
 }
-const HOTKEY_FIELDS: [(&str, hotkeys::Action); 5] = [
+const HOTKEY_FIELDS: [(&str, hotkeys::Action); 7] = [
     ("Price check", hotkeys::Action::PriceCheck),
     ("Pin window", hotkeys::Action::PinToggle),
     ("Wiki", hotkeys::Action::Wiki),
     ("Expedition pillar", hotkeys::Action::Expedition),
+    ("Ritual trash mark", hotkeys::Action::RitualMark),
+    ("Show/hide ritual marks", hotkeys::Action::RitualMarksToggle),
     ("Menu", hotkeys::Action::Menu),
 ];
 fn hotkey_field_value(settings: &Settings, index: usize) -> &str {
@@ -181,6 +193,8 @@ fn hotkey_field_value(settings: &Settings, index: usize) -> &str {
         1 => &settings.hotkey_pin,
         2 => &settings.hotkey_wiki,
         3 => &settings.hotkey_expedition,
+        4 => &settings.hotkey_ritual_mark,
+        5 => &settings.hotkey_ritual_marks_toggle,
         _ => &settings.hotkey_menu,
     }
 }
@@ -191,6 +205,8 @@ fn set_hotkey_field_value(settings: &mut Settings, index: usize,
         1 => settings.hotkey_pin = value,
         2 => settings.hotkey_wiki = value,
         3 => settings.hotkey_expedition = value,
+        4 => settings.hotkey_ritual_mark = value,
+        5 => settings.hotkey_ritual_marks_toggle = value,
         _ => settings.hotkey_menu = value,
     }
 }
@@ -742,6 +758,18 @@ struct App {
     /// monitor, and neither state marks the overlay visible
     /// or resizes the overlay root surface.
     toast: ToastState,
+    /// Ritual trash mark layer: its own transparent
+    /// click-through viewport over the game window, like the
+    /// toast but covering the game rect. Starts hidden every
+    /// launch even with saved marks, so X's never float over
+    /// the map; Ctrl+E or Ctrl+Shift+E in game shows it.
+    ritual_marks_visible: bool,
+    /// Logical game-window rect [x, y, w, h] the layer covers,
+    /// refreshed while it shows so a moved/resized game window
+    /// keeps the X's on their cells.
+    ritual_marks_rect: Option<[f32; 4]>,
+    ritual_marks_last_pos: [f32; 2],
+    ritual_marks_last_size: [f32; 2],
     /// Settings show deferred until Settings itself has
     /// presented a warm frame at the final size off-screen:
     /// see settings_pending_next. Revealing earlier flashed
@@ -969,6 +997,147 @@ let physical_ctrl = physical_ctrl_held();
             exe.as_deref().unwrap_or("?"), title.as_deref().unwrap_or("?")));
     }
     None
+}
+
+/// Cursor in physical screen pixels, captured at the Ctrl+E
+/// press before the clipboard copy can take up to a second:
+/// the press position is the hovered Ritual cell, wherever
+/// the mouse wanders during the copy.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
+fn cursor_position() -> Option<(i32, i32)> {
+    #[link(name = "user32")]
+    extern "system" { fn GetCursorPos(pt: *mut [i32; 2]) -> i32; }
+    let mut pt = [0i32; 2];
+    if unsafe { GetCursorPos(&mut pt) } != 0 {
+        Some((pt[0], pt[1]))
+    } else { None }
+}
+#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(not(windows))]
+fn cursor_position() -> Option<(i32, i32)> { None }
+
+/// Physical rect and DPI scale of the PoE2 window, only while
+/// it is foreground. Ritual marks are stored as fractions of
+/// this rect and the mark layer covers exactly it, so the X's
+/// track the game window, never a monitor guess.
+#[cfg(windows)]
+fn poe_window_geometry() -> Option<((i32, i32, i32, i32), f32)> {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
+        fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
+    }
+    let (exe, title, pid) = foreground_snapshot();
+    if hotkeys::classify_foreground(exe.as_deref(), title.as_deref(),
+        pid, std::process::id()) != hotkeys::Foreground::Poe2 {
+        return None;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() { return None; }
+        let mut rect = WinRect::default();
+        if GetWindowRect(fg, &mut rect) == 0
+            || rect.right <= rect.left || rect.bottom <= rect.top {
+            return None;
+        }
+        if let Ok(mut c) = LAST_POE_RECT.lock() {
+            *c = Some((rect.left, rect.top, rect.right, rect.bottom));
+        }
+        LAST_POE_HWND.store(fg as isize,
+            std::sync::atomic::Ordering::SeqCst);
+        let dpi = { let d = GetDpiForWindow(fg);
+            if d == 0 { 96 } else { d } };
+        Some(((rect.left, rect.top, rect.right, rect.bottom),
+            dpi as f32 / 96.0))
+    }
+}
+#[cfg(not(windows))]
+fn poe_window_geometry() -> Option<((i32, i32, i32, i32), f32)> { None }
+
+/// Logical [x, y, w, h] for the mark layer viewport, the
+/// same physical-to-logical conversion the toast placement
+/// uses, so mixed-DPI second monitors land on the game.
+fn ritual_layer_rect() -> Option<[f32; 4]> {
+    let ((left, top, right, bottom), scale) = poe_window_geometry()?;
+    Some([left as f32 / scale, top as f32 / scale,
+        (right - left) as f32 / scale,
+        (bottom - top) as f32 / scale])
+}
+
+/// One ritual mark copy at a time: two Ctrl+E workers racing
+/// the clipboard sentinel would read each other's probe text
+/// and mark the wrong item. Extra presses while a copy runs
+/// drop, the next press toggles cleanly.
+#[cfg_attr(not(windows), allow(dead_code))]
+static RITUAL_MARK_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Ctrl+E in the Ritual Favours window: copy the hovered item
+/// exactly like the price check (PoE2 still foreground, no
+/// overlay opens), toggle its trash mark in the shared
+/// settings, save, then wake the UI to sync and show the
+/// layer. No item under the mouse means no mark, only a log.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn run_ritual_mark(settings_shared: Arc<Mutex<Settings>>,
+                   tx: EventMailbox) {
+    if RITUAL_MARK_RUNNING.swap(true,
+        std::sync::atomic::Ordering::SeqCst) {
+        log("ritual mark dropped: copy already in flight");
+        return;
+    }
+    if std::thread::Builder::new().spawn(move || {
+        let _guard = BoolGuard(&RITUAL_MARK_RUNNING);
+        // Press position and game rect first, copy second:
+        // the copy retries can take a second and the mouse
+        // may already be on the next favour by then.
+        let Some(cursor) = cursor_position() else {
+            log("ritual mark ignored: no cursor position");
+            return;
+        };
+        let Some((rect, _scale)) = poe_window_geometry() else {
+            log("ritual mark ignored: PoE2 window not foreground");
+            return;
+        };
+        let Some((x, y)) = vaal_core::ritual::relative_position(
+            cursor, rect) else {
+            log("ritual mark ignored: cursor outside game window");
+            return;
+        };
+        let Some(text) = copy_hovered_item() else {
+            log("ritual mark ignored: no item copied, mouse likely off item");
+            return;
+        };
+        let item = parse_item(&text);
+        let label = if item.name.is_empty() { item.base.clone() }
+            else { item.name.clone() };
+        let mark = vaal_core::ritual::RitualMark {
+            fingerprint: vaal_core::ritual::item_fingerprint(&text),
+            label: label.clone(), x, y };
+        let (outcome, count, to_save) = {
+            let mut settings = settings_shared.lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let outcome = vaal_core::ritual::toggle_mark(
+                &mut settings.ritual_marks, mark);
+            (outcome, settings.ritual_marks.len(),
+                settings.clone())
+        };
+        // Save outside the shared lock: disk work must never
+        // stall a Settings edit syncing through the same mutex.
+        if let Err(e) = to_save.save() {
+            log(&format!("ritual mark save failed: {e}"));
+        }
+        log(&format!(
+            "ritual mark {outcome:?} label={label} at={x:.3},{y:.3} marks={count}"));
+        send_event(&tx, AppEvent::RitualMarksChanged);
+        wake_ui();
+    }).is_err() {
+        RITUAL_MARK_RUNNING.store(false,
+            std::sync::atomic::Ordering::SeqCst);
+        log("ritual mark spawn failed");
+    }
 }
 
 fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
@@ -3815,6 +3984,7 @@ fn app_surface_visible(app: &App) -> bool {
     vaal_core::overlay::surface_visible(app.overlay.visible,
         app.show_settings, app.toast.is_showing(),
         app.toast.is_pending())
+        || app.ritual_marks_showing()
 }
 
 fn hotkey_warning_text(error: &str) -> String {
@@ -3899,6 +4069,9 @@ impl App {
     /// Shift+Space) funnels here: state, shared atomic, overlay
     /// exemptions and the Win32 resize all move together, logged.
     fn open_settings(&mut self, ctx: &egui::Context, reason: &str) {
+        // Freshest marks before the count renders and before
+        // any Settings save writes this copy back over them.
+        self.sync_ritual_marks_from_shared();
         log(&format!("settings open via {reason}: was={} visible={}",
             self.show_settings, self.overlay.visible));
         // Clear first, render Settings hidden, reveal after:
@@ -7136,6 +7309,162 @@ impl App {
         }
     }
 
+    /// The mark layer is on screen: toggled on, at least one
+    /// mark to draw, and Settings not covering the game. An
+    /// empty layer is never a surface, so unmarking the last
+    /// item lets the root hide to tray again.
+    fn ritual_marks_showing(&self) -> bool {
+        self.ritual_marks_visible
+            && !self.settings.ritual_marks.is_empty()
+            && !self.show_settings
+    }
+
+    /// Marks are written by the Ctrl+E worker through
+    /// settings_shared; the UI copy syncs from there so a
+    /// later Settings save can never revert a fresh mark.
+    fn sync_ritual_marks_from_shared(&mut self) {
+        let marks = self.settings_shared.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ritual_marks.clone();
+        if marks != self.settings.ritual_marks {
+            log(&format!("ritual marks synced count={}",
+                marks.len()));
+            self.settings.ritual_marks = marks;
+        }
+    }
+
+    /// Show or hide the mark layer without touching the
+    /// marks themselves. Showing parks the root off-screen
+    /// like the ready toast, so frames keep running while the
+    /// overlay stays hidden; hiding with no other surface up
+    /// hands the root back to the clear-frame hide.
+    fn set_ritual_marks_visible(&mut self, ctx: &egui::Context,
+                                visible: bool, reason: &str) {
+        self.ritual_marks_visible = visible;
+        if visible {
+            if let Some(rect) = ritual_layer_rect() {
+                self.ritual_marks_rect = Some(rect);
+            }
+            if !self.show_settings && !self.overlay.visible {
+                #[cfg(windows)]
+                win32_offscreen_for_settings(
+                    "ritual marks root parked");
+                #[cfg(not(windows))]
+                ctx.send_viewport_cmd(
+                    egui::ViewportCommand::Visible(true));
+            }
+        } else if !self.show_settings && !self.overlay.visible
+            && !self.toast.is_active() {
+            self.clear_frame_pending = 1;
+        }
+        log(&format!("ritual marks layer visible={visible} \
+            marks={} via {reason}",
+            self.settings.ritual_marks.len()));
+        ctx.request_repaint();
+    }
+
+    /// Ritual trash marks in their own immediate viewport:
+    /// transparent, click-through, no-activate, always on
+    /// top, no taskbar or Alt-Tab entry, covering exactly the
+    /// game window. One big red X with a dark outline per
+    /// judged-trash item; clicks and keys stay with the game.
+    fn render_ritual_marks(&mut self, ctx: &egui::Context) {
+        if !self.ritual_marks_showing() { return; }
+        // Alt-tabbed away: the X's belong to the game window,
+        // never float over another app. The layer stays
+        // toggled on and returns with PoE2 foreground; the
+        // 500ms repaint while showing re-checks this.
+        #[cfg(windows)]
+        {
+            let (exe, title, pid) = foreground_snapshot();
+            if hotkeys::classify_foreground(exe.as_deref(),
+                title.as_deref(), pid, std::process::id())
+                == hotkeys::Foreground::Other {
+                return;
+            }
+            if let Some(rect) = ritual_layer_rect() {
+                self.ritual_marks_rect = Some(rect);
+            }
+        }
+        let rect = self.ritual_marks_rect.unwrap_or_else(|| {
+            let monitor = ctx.input(|i| i.viewport().monitor_size)
+                .unwrap_or(egui::vec2(1920.0, 1080.0));
+            [0.0, 0.0, monitor.x, monitor.y]
+        });
+        let marks: Vec<(f32, f32)> = self.settings.ritual_marks
+            .iter().map(|m| (m.x, m.y)).collect();
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Vaal Value ritual marks")
+            .with_inner_size([rect[2], rect[3]])
+            .with_position([rect[0], rect[1]])
+            .with_decorations(false)
+            .with_resizable(true) // InnerSize sync below, like compare
+            .with_transparent(true)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_active(false)
+            .with_mouse_passthrough(true)
+            .with_close_button(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false);
+        let layer_id = egui::ViewportId::from_hash_of(
+            "vaal-ritual-marks");
+        // Builder geometry only applies at creation; a moved
+        // or resized game window syncs through commands, the
+        // same pattern as the quick view.
+        if self.ritual_marks_last_size != [rect[2], rect[3]] {
+            ctx.send_viewport_cmd_to(layer_id,
+                egui::ViewportCommand::InnerSize(
+                    egui::vec2(rect[2], rect[3])));
+            self.ritual_marks_last_size = [rect[2], rect[3]];
+        }
+        if self.ritual_marks_last_pos != [rect[0], rect[1]] {
+            ctx.send_viewport_cmd_to(layer_id,
+                egui::ViewportCommand::OuterPosition(
+                    egui::pos2(rect[0], rect[1])));
+            self.ritual_marks_last_pos = [rect[0], rect[1]];
+        }
+        ctx.show_viewport_immediate(layer_id, builder,
+            move |ctx, _class| {
+            egui::CentralPanel::default().frame(egui::Frame::none()
+                .fill(egui::Color32::TRANSPARENT)
+                .inner_margin(egui::Margin::ZERO))
+                .show(ctx, |ui| {
+                let area = ui.max_rect();
+                let painter = ui.painter();
+                // Big enough to read at a glance over item art,
+                // scaled with the game window height.
+                let arm = (area.height() * 0.028).clamp(18.0, 40.0);
+                let dark = egui::Stroke::new(arm * 0.42,
+                    egui::Color32::from_rgba_unmultiplied(
+                        10, 6, 6, 235));
+                let red = egui::Stroke::new(arm * 0.27,
+                    egui::Color32::from_rgb(232, 44, 36));
+                for (x, y) in &marks {
+                    let c = egui::pos2(area.min.x + x * area.width(),
+                        area.min.y + y * area.height());
+                    painter.circle_filled(c, arm * 1.18,
+                        egui::Color32::from_rgba_unmultiplied(
+                            0, 0, 0, 96));
+                    for stroke in [dark, red] {
+                        painter.line_segment(
+                            [egui::pos2(c.x - arm, c.y - arm),
+                             egui::pos2(c.x + arm, c.y + arm)],
+                            stroke);
+                        painter.line_segment(
+                            [egui::pos2(c.x - arm, c.y + arm),
+                             egui::pos2(c.x + arm, c.y - arm)],
+                            stroke);
+                    }
+                }
+            });
+        });
+        // Own HWND gets the background-only style too, so no
+        // taskbar button or Alt-Tab entry can appear for it.
+        #[cfg(windows)]
+        apply_ritual_marks_window_style();
+    }
+
     /// Ready toast in its own immediate viewport, like the
     /// quick view: own HWND, no-activate, always on top, no
     /// taskbar or Alt-Tab entry, mouse passthrough so clicks
@@ -7710,7 +8039,9 @@ impl App {
                                 }
                                 ui.ctx().request_repaint();
                             }
-                            ui.add_space(if tall { 30.0 } else { 18.0 });
+                            // Seven bindings now: tighter rows
+                            // keep the whole page in its column.
+                            ui.add_space(if tall { 14.0 } else { 10.0 });
                         }
                         if !app.hotkey_capture_error.is_empty() {
                             ui.label(txt(&app.hotkey_capture_error.clone(),
@@ -7718,19 +8049,46 @@ impl App {
                             ui.add_space(10.0);
                         }
                         settings_note(ui, "Click a binding, then press the new combination. Esc cancels. It saves on this PC and applies at once. Hotkeys only act inside Path of Exile 2.", 14.0);
+                        ui.add_space(18.0);
+                        settings_note(ui, &format!(
+                            "Ritual trash marks saved on this PC: {}. {} over a Ritual Favours item toggles its red X; {} shows or hides the marks.",
+                            app.settings.ritual_marks.len(),
+                            app.settings.hotkey_ritual_mark,
+                            app.settings.hotkey_ritual_marks_toggle), 14.0);
+                        if !app.settings.ritual_marks.is_empty() {
+                            ui.add_space(10.0);
+                            if settings_button(ui, "Clear ritual marks",
+                                None, None, false, true).clicked() {
+                                // Clear in the shared copy and
+                                // save that: it is the freshest
+                                // settings, a UI clone could
+                                // revert a newer field.
+                                let to_save = {
+                                    let mut shared = app
+                                        .settings_shared.lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    shared.ritual_marks.clear();
+                                    shared.clone()
+                                };
+                                app.settings.ritual_marks.clear();
+                                let _ = to_save.save();
+                                log("ritual marks cleared from settings");
+                                ui.ctx().request_repaint();
+                            }
+                        }
                     };
                     if wide {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(44.0, 0.0);
                             let left_w = 520.0;
                             let right_w = (ui.available_width() - left_w - 44.0).max(280.0);
-                            ui.allocate_ui_with_layout(egui::vec2(left_w, if tall { 660.0 } else { 470.0 }),
+                            ui.allocate_ui_with_layout(egui::vec2(left_w, if tall { 680.0 } else { 640.0 }),
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 ui.set_width(left_w);
                                 fields(self, ui);
                             });
-                            ui.allocate_ui_with_layout(egui::vec2(right_w, if tall { 660.0 } else { 470.0 }),
+                            ui.allocate_ui_with_layout(egui::vec2(right_w, if tall { 680.0 } else { 640.0 }),
                                 egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                 ui.set_width(right_w);
@@ -10458,7 +10816,19 @@ impl eframe::App for App {
     /// resize, clears to the app background instead of a
     /// black screen (Leonardo 2026-12-25).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        BG.to_normalized_gamma_f32()
+        // eframe clears every viewport with this one color,
+        // the ritual mark layer included: while it shows, the
+        // clear must be transparent or the layer is an opaque
+        // sheet over the game. The root and every other
+        // viewport paint their opaque background over the full
+        // rect each frame, so only the layer sees through.
+        // Settings open hides the layer and restores the BG
+        // clear, so the reveal can never flash black.
+        if self.ritual_marks_showing() {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            BG.to_normalized_gamma_f32()
+        }
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Frame pacing by input kind (Leonardo 2026-12-25, log
@@ -11064,6 +11434,28 @@ impl eframe::App for App {
                 AppEvent::Action(Action::ChatCommand(text)) => {
                     spawn_chat_command(text.clone());
                 }
+                AppEvent::Action(Action::RitualMark) => {
+                    // Windows dispatch copies and toggles on a
+                    // worker and queues RitualMarksChanged; the
+                    // action itself only reaches the UI on the
+                    // non-Windows dev build, where there is no
+                    // game window to mark over.
+                    log("ritual mark action on UI, no game copy here");
+                }
+                AppEvent::Action(Action::RitualMarksToggle) => {
+                    self.sync_ritual_marks_from_shared();
+                    let visible = !self.ritual_marks_visible;
+                    self.set_ritual_marks_visible(ctx, visible,
+                        "hotkey toggle");
+                }
+                AppEvent::RitualMarksChanged => {
+                    // Marking an item turns the layer on, so
+                    // the X the user just stamped is visible at
+                    // once; unmarking keeps it on for the rest.
+                    self.sync_ritual_marks_from_shared();
+                    self.set_ritual_marks_visible(ctx, true,
+                        "mark toggled");
+                }
                 AppEvent::TraySettings => {
                     SETTINGS_WAKE_ACK.fetch_add(1,
                         std::sync::atomic::Ordering::SeqCst);
@@ -11343,6 +11735,16 @@ impl eframe::App for App {
             }
         });
         self.render_ready_toast(ctx);
+        self.render_ritual_marks(ctx);
+        if self.ritual_marks_showing() {
+            // Twice a second while the layer is up, like the
+            // toast timer: re-checks game foreground and
+            // window geometry so X's follow a moved game and
+            // never float over another app. Hidden layer
+            // schedules nothing, idle CPU stays at zero.
+            ctx.request_repaint_after(
+                std::time::Duration::from_millis(500));
+        }
         if self.settings_show_pending > 0 && self.show_settings {
             // Advance 1 to 2 to 3, then hold at 3 rendering
             // warm frames until the reveal gate passes. No
@@ -11416,6 +11818,14 @@ impl eframe::App for App {
                 let poll_ms = if inside == Some(false) && self.mouse_leave.entered { 100 } else { 500 };
                 ctx.request_repaint_after(std::time::Duration::from_millis(poll_ms));
             }
+        } else {
+            // No overlay on screen (toast or ritual marks
+            // only): the mouse-leave watcher has nothing to
+            // watch and must not hide the parked root out from
+            // under the mark layer.
+            #[cfg(windows)]
+            OVERLAY_WATCH_ACTIVE.store(false,
+                std::sync::atomic::Ordering::SeqCst);
         }
         if !self.show_settings {
             let mut st = lock_state(&self.state);
@@ -11705,6 +12115,37 @@ fn apply_toast_window_style() {
     if !hwnd.is_null() && hwnd as isize != OVERLAY_HWND.load(Ordering::SeqCst) {
         if TOAST_HWND.swap(hwnd as isize, Ordering::SeqCst) != hwnd as isize {
             log(&format!("ready toast own HWND captured: {:#x}", hwnd as isize));
+        }
+        apply_background_window_style(hwnd as isize);
+    }
+}
+
+/// Ritual mark layer viewport HWND, captured by title once
+/// it exists. Its own window, never the overlay root HWND.
+#[cfg(windows)]
+static RITUAL_MARKS_HWND: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+/// Same background-only style as the toast, for the mark
+/// layer: no taskbar button, no Alt-Tab entry. Looked up by
+/// title every showing frame, a cached handle could be
+/// reused by Windows after the viewport closes.
+#[cfg(windows)]
+fn apply_ritual_marks_window_style() {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
+    }
+    let title: Vec<u16> = "Vaal Value ritual marks".encode_utf16()
+        .chain([0]).collect();
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+    if !hwnd.is_null() && hwnd as isize != OVERLAY_HWND.load(Ordering::SeqCst) {
+        if RITUAL_MARKS_HWND.swap(hwnd as isize, Ordering::SeqCst)
+            != hwnd as isize {
+            log(&format!("ritual marks own HWND captured: {:#x}",
+                hwnd as isize));
         }
         apply_background_window_style(hwnd as isize);
     }
@@ -12525,7 +12966,8 @@ fn win32_hide_for_capture(_reason: &str) -> bool { false }
 /// state is set first, Win32 show second, UI sync event last.
 #[cfg(windows)]
 fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
-                   settings_shared: &Arc<Mutex<Settings>>) {
+                   settings_shared: &Arc<Mutex<Settings>>,
+                   tx: &EventMailbox) {
     let settings = settings_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match action {
         Action::PriceCheck => {
@@ -12557,6 +12999,19 @@ fn dispatch_action(action: Action, state: &Arc<Mutex<CheckState>>,
         Action::Expedition => {
             log("dispatch expedition: capturing pillar before overlay shows");
             run_expedition(state.clone(), settings);
+        }
+        Action::RitualMark => {
+            // Copy and toggle on a worker, never the overlay:
+            // the Favours window stays exactly as it was, only
+            // the X layer changes. The worker sends the UI
+            // event itself once the mark is saved.
+            log("dispatch ritual mark: copying hovered item, no overlay");
+            run_ritual_mark(settings_shared.clone(), tx.clone());
+        }
+        Action::RitualMarksToggle => {
+            // Visibility lives in the UI; dispatch only logs,
+            // the queued UI event flips the layer.
+            log("dispatch ritual marks layer toggle");
         }
     }
 }
@@ -13001,10 +13456,15 @@ fn run_hook_job(job: HookJob) {
             // ChatCommand and Wiki are fully handled by
             // dispatch. Queueing them for the UI too made
             // F5 fire twice (Leonardo log 2026-12-25).
+            // RitualMark queues its own UI event from the copy
+            // worker once the toggle is saved; queueing the
+            // action too would show the layer before the mark
+            // exists.
             let needs_ui = !matches!(action,
-                Action::ChatCommand(_) | Action::Wiki);
+                Action::ChatCommand(_) | Action::Wiki
+                | Action::RitualMark);
             dispatch_action(action.clone(), &snap.state,
-                &snap.settings_shared);
+                &snap.settings_shared, &snap.tx);
             if needs_ui {
                 send_event(&snap.tx, AppEvent::Action(action));
                 wake_ui();
@@ -13945,7 +14405,7 @@ fn main() -> eframe::Result {
     overlay.shown_at_ms = now_ms();
     overlay.settings_open = open_settings_first;
     let app = App { settings, state, show_settings: open_settings_first,
-        toast: ToastState::pending(show_toast_first), settings_show_pending: 0, settings_expected_size: SETTINGS_SIZE, settings_pending_since_ms: 0, clear_frame_pending: 0, settings_tab: "General".into(), settings_save: Default::default(), hotkey_capture: None, hotkey_capture_error: String::new(),
+        toast: ToastState::pending(show_toast_first), ritual_marks_visible: false, ritual_marks_rect: None, ritual_marks_last_pos: [f32::NAN, f32::NAN], ritual_marks_last_size: [0.0, 0.0], settings_show_pending: 0, settings_expected_size: SETTINGS_SIZE, settings_pending_since_ms: 0, clear_frame_pending: 0, settings_tab: "General".into(), settings_save: Default::default(), hotkey_capture: None, hotkey_capture_error: String::new(),
         update_release: None, update_slot, update_rx: None, update_status: String::new(), update_progress: None, update_checking: false, last_update_check_ms: now_ms(), icon: None, skill_icon: None,
         events: event_rx, overlay, quit: false, hotkey_warning,
         divine_icon: None, exalted_icon: None, currency_icons: Default::default(), origin_icons: Default::default(), essence_icons: Default::default(), item_tex: None,
@@ -14012,6 +14472,26 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod embedded_icon_tests {
+    #[test] fn ritual_hotkey_fields_round_trip_by_index() {
+        // Settings rows 4 and 5 are the ritual bindings; the
+        // index mapping must read and write the same fields
+        // the hotkey engine resolves, Menu stays last.
+        let mut s = super::Settings::default();
+        assert_eq!(super::HOTKEY_FIELDS.len(), 7);
+        assert_eq!(super::HOTKEY_FIELDS[4].1,
+            super::hotkeys::Action::RitualMark);
+        assert_eq!(super::HOTKEY_FIELDS[5].1,
+            super::hotkeys::Action::RitualMarksToggle);
+        assert_eq!(super::hotkey_field_value(&s, 4), "Ctrl+E");
+        assert_eq!(super::hotkey_field_value(&s, 5),
+            "Ctrl+Shift+E");
+        super::set_hotkey_field_value(&mut s, 4, "Ctrl+R".into());
+        super::set_hotkey_field_value(&mut s, 5,
+            "Ctrl+Shift+R".into());
+        assert_eq!(s.hotkey_ritual_mark, "Ctrl+R");
+        assert_eq!(s.hotkey_ritual_marks_toggle, "Ctrl+Shift+R");
+        assert_eq!(super::hotkey_field_value(&s, 6), "Shift+Space");
+    }
     #[test] fn post_price_icons_capped_at_two_live_search_priority() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let current = std::sync::Arc::new(AtomicUsize::new(0));

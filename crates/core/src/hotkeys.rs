@@ -1,6 +1,8 @@
 //! Hotkey bindings and actions. Defaults match Exiled Exchange 2:
 //! Ctrl+D price check, Ctrl+Alt+D pin, Alt+W wiki, Alt+E
-//! Expedition pillar scan, Shift+Space menu.
+//! Expedition pillar scan, Shift+Space menu. Ctrl+E marks a
+//! Ritual Favours item as trash, Ctrl+Shift+E shows/hides the
+//! mark layer without erasing marks.
 //! Chat commands bind a key to a chat text that is sent only on that key.
 use crate::settings::Settings;
 
@@ -10,6 +12,8 @@ pub enum Action {
     PinToggle,
     Wiki,
     Expedition,
+    RitualMark,
+    RitualMarksToggle,
     Menu,
     ChatCommand(String),
 }
@@ -100,6 +104,9 @@ pub fn all_bindings(settings: &Settings) -> Vec<(Binding, Action)> {
     push(&settings.hotkey_pin, Action::PinToggle);
     push(&settings.hotkey_wiki, Action::Wiki);
     push(&settings.hotkey_expedition, Action::Expedition);
+    push(&settings.hotkey_ritual_mark, Action::RitualMark);
+    push(&settings.hotkey_ritual_marks_toggle,
+        Action::RitualMarksToggle);
     push(&settings.hotkey_menu, Action::Menu);
     for (key, text) in settings.chat_commands.iter().take(32) {
         if !text.trim().is_empty() {
@@ -317,6 +324,8 @@ pub fn action_bit(action: &Action) -> u32 {
         Action::Expedition => 1 << 3,
         Action::Menu => 1 << 4,
         Action::ChatCommand(_) => 1 << 5,
+        Action::RitualMark => 1 << 6,
+        Action::RitualMarksToggle => 1 << 7,
     }
 }
 
@@ -419,11 +428,12 @@ pub fn classify_foreground(process_name: Option<&str>, title: Option<&str>,
     }
 }
 
-/// Gate per action. Price check, wiki and chat commands act on the
-/// game (clipboard copy, chat paste), so they are PoE2 only, chat
-/// commands strictly so. Pin and menu (Shift+Space settings) also
-/// work while Vaal Value itself is foreground, so the user is never
-/// trapped in the overlay; from any other app they are ignored too,
+/// Gate per action. Price check, wiki, ritual marks and chat
+/// commands act on the game (clipboard copy, chat paste), so
+/// they are PoE2 only, chat commands strictly so. Pin and menu
+/// (Shift+Space settings) also work while Vaal Value itself is
+/// foreground, so the user is never trapped in the overlay;
+/// from any other app they are ignored too,
 /// settings stay reachable from the tray. Esc is a local egui key,
 /// only received while our window has focus, never global.
 pub fn is_allowed_foreground(action: &Action, process_name: Option<&str>,
@@ -498,6 +508,8 @@ mod tests {
         assert_eq!(action_for(&s, &parse_binding("Ctrl+Alt+D").unwrap()), Some(Action::PinToggle));
         assert_eq!(action_for(&s, &parse_binding("Alt+W").unwrap()), Some(Action::Wiki));
         assert_eq!(action_for(&s, &parse_binding("Alt+E").unwrap()), Some(Action::Expedition));
+        assert_eq!(action_for(&s, &parse_binding("Ctrl+E").unwrap()), Some(Action::RitualMark));
+        assert_eq!(action_for(&s, &parse_binding("Ctrl+Shift+E").unwrap()), Some(Action::RitualMarksToggle));
         assert_eq!(action_for(&s, &parse_binding("Shift+Space").unwrap()), Some(Action::Menu));
         assert_eq!(action_for(&s, &parse_binding("Ctrl+W").unwrap()), None);
     }
@@ -518,6 +530,15 @@ mod tests {
         assert_eq!(binding_conflict(&s, &Action::Wiki,
             &parse_binding("F5").unwrap()),
             Some(Action::ChatCommand("/hideout".into())));
+        // Capture can never steal the ritual bindings either.
+        assert_eq!(binding_conflict(&s, &Action::Wiki,
+            &parse_binding("Ctrl+E").unwrap()),
+            Some(Action::RitualMark));
+        assert_eq!(binding_conflict(&s, &Action::RitualMark,
+            &parse_binding("Ctrl+Shift+E").unwrap()),
+            Some(Action::RitualMarksToggle));
+        assert_eq!(binding_conflict(&s, &Action::RitualMark,
+            &parse_binding("Ctrl+E").unwrap()), None);
     }
 
     #[test] fn chat_command_binding_from_settings() {
@@ -540,6 +561,8 @@ mod tests {
         assert_eq!(match_pressed(&b, false, false, false, "D"), None); // movement key
         assert_eq!(match_pressed(&b, false, true, false, "W"), Some(Action::Wiki));
         assert_eq!(match_pressed(&b, false, true, false, "E"), Some(Action::Expedition));
+        assert_eq!(match_pressed(&b, true, false, false, "E"), Some(Action::RitualMark));
+        assert_eq!(match_pressed(&b, true, false, true, "E"), Some(Action::RitualMarksToggle));
         assert_eq!(match_pressed(&b, false, false, false, "E"), None); // movement key
         assert_eq!(match_pressed(&b, false, false, true, "Space"), Some(Action::Menu));
         // Plain Space is the dodge roll: never ours, with or
@@ -739,7 +762,9 @@ mod tests {
         // D plus Ctrl is not price check, Space plus Shift is
         // not menu.
         for action in [Action::Wiki, Action::Expedition,
-                       Action::PriceCheck, Action::Menu] {
+                       Action::PriceCheck, Action::Menu,
+                       Action::RitualMark,
+                       Action::RitualMarksToggle] {
             assert!(!repeat_may_fire(true, 0, &action));
             assert!(repeat_may_fire(false, 0, &action));
         }
@@ -789,6 +814,8 @@ mod tests {
                              ("Code.exe", "main.rs")] {
             for action in [Action::PriceCheck, Action::PinToggle, Action::Wiki,
                            Action::Expedition, Action::Menu,
+                           Action::RitualMark,
+                           Action::RitualMarksToggle,
                            Action::ChatCommand("/hideout".into())] {
                 assert!(!is_allowed_foreground(&action, Some(exe),
                     Some(title), Some(200), own), "{exe} {action:?}");
@@ -812,6 +839,21 @@ mod tests {
             Some(100), own));
         assert!(!is_allowed_foreground(&Action::ChatCommand("/hideout".into()),
             Some("Vaal Value.exe"), Some("Vaal Value"), Some(own), own));
+        // Ritual marks copy the hovered game item and toggle a
+        // layer over the game: PoE2 foreground only, even with
+        // the price overlay open on our own foreground.
+        for action in [Action::RitualMark,
+                       Action::RitualMarksToggle] {
+            assert!(is_allowed_foreground(&action,
+                Some("PathOfExile_x64Steam.exe"),
+                Some("Path of Exile 2"), Some(100), own));
+            assert!(!is_allowed_foreground(&action,
+                Some("Vaal Value.exe"), Some("Vaal Value"),
+                Some(own), own));
+            assert!(!is_allowed_foreground_overlay(&action,
+                Some("Vaal Value.exe"), Some("Vaal Value"),
+                Some(own), own, true));
+        }
         // Process query failed but exact game title present: allowed.
         assert!(is_allowed_foreground(&Action::PriceCheck, None,
             Some("Path of Exile 2"), Some(100), own));

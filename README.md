@@ -26,6 +26,8 @@ Every hotkey only works while Path of Exile 2 is in focus. Outside the game, not
 | Ctrl+Alt+D | Pin the overlay open |
 | Alt+W | Open the item wiki |
 | Alt+E | Read the Expedition Verisium pillar and price its rewards |
+| Ctrl+E | Mark or unmark the hovered Ritual Favours item as trash |
+| Ctrl+Shift+E | Show or hide the Ritual trash marks |
 | Shift+Space | Open Settings |
 | F5 | Return to your hideout, the `/hideout` command |
 | Esc | Close the overlay and quick preview |
@@ -84,6 +86,12 @@ Prices come from the live official exchange first. poe.ninja only steps in when 
 It recognizes Expedition rewards: currency and orbs of every tier, alloys, sagas, crests, starlit ore, fluxes including Thaumaturgic Flux by level, verisium, logbooks, triskelions, runes including Aldur and Warding runes, uncut skill, support, and spirit gems by level, and Kalguuran skills and lineage supports as items, priced by exact name on instant trade listings. A permanent Boon shows as permanent, take it. A row without a price shows price unavailable, never an invented number.
 
 If fewer than 2 choices are recognized, open the pillar fully and press Alt+E again.
+
+## Marking Ritual trash
+
+In the Ritual Favours window most items are trash, and it is easy to price check the same bad item twice. Hover an item you already judged and press Ctrl+E: a big red X is stamped over it, meaning trash, do not check again. Press Ctrl+E on the same item to remove the X. If you defer an item and it comes back in another slot, Ctrl+E on it moves the X to the new slot instead of removing it.
+
+Ctrl+Shift+E shows or hides the marks without deleting them, so the X's never float over the map outside the Ritual. Marking an item turns the marks on, and they start hidden every time the app opens. Marks are saved on this PC with your settings and survive restarting the app. Settings, Hotkeys shows how many marks are saved and can clear them all.
 
 ## Login and market
 

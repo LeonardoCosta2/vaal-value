@@ -9,6 +9,7 @@ pub mod overlay;
 pub mod parser;
 pub mod pricing;
 pub mod ratelimit;
+pub mod ritual;
 pub mod socketables;
 pub mod settings;
 pub mod skills;
