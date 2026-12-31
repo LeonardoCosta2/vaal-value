@@ -93,7 +93,7 @@ In the Ritual Favours window most items are trash, and it is easy to price check
 
 The marks follow the Favours window on their own: they appear when it opens, disappear when you close it, press Esc, offer tribute, or alt-tab away, and come back when you return. Rerolling replaces the board, so a click on the reroll button clears the marks and the new items start clean; buying or deferring an item never clears the rest. Marking an item also turns the marks on at once, and they start hidden every time the app opens. Marks are saved on this PC with your settings and survive restarting the app. Settings, Hotkeys shows how many marks are saved and can clear them all.
 
-Detection is visual: while marks exist, the app samples the game window in memory about twice a second and looks for the panel's gold banner, tribute bar and dark grid. Nothing is written to disk, and no sampling happens with no marks saved. At unusual resolutions or UI scales detection can miss; Ctrl+Shift+E then forces the marks on or off until the window next opens or closes. It is a fallback, not part of the normal flow.
+Detection is visual: while marks exist, the app samples the game window in memory about twice a second and looks for the panel's gold banner, tribute bar and dark grid, wherever the panel sits. Nothing is written to disk, and no sampling happens with no marks saved. Marks are anchored to the panel itself, so opening or closing your inventory, which shoves the Favours window sideways, carries every X with its item. At unusual resolutions or UI scales detection can miss; Ctrl+Shift+E then forces the marks on or off until the window next opens or closes. It is a fallback, not part of the normal flow.
 
 ## Login and market
 

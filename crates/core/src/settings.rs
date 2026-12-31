@@ -262,10 +262,23 @@ mod tests {
         // Marks round trip through settings.json untouched.
         let mut s = Settings::default();
         s.ritual_marks.push(RitualMark { fingerprint: 42,
-            label: "Behemoth Gyre".into(), x: 0.3, y: 0.4 });
+            label: "Behemoth Gyre".into(), x: 0.3, y: 0.4,
+            panel_anchored: true });
         let back: Settings = serde_json::from_str(
             &serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.ritual_marks, s.ritual_marks);
+        // Marks saved before panel anchoring have no
+        // panel_anchored field and window-space positions:
+        // settings still load, sanitize drops the marks,
+        // every other pref survives.
+        let mut legacy: Settings = serde_json::from_str(
+            r#"{"league":"Standard","ritual_marks":[
+                {"fingerprint":42,"label":"Behemoth Gyre",
+                 "x":0.3,"y":0.4}]}"#).unwrap();
+        assert_eq!(legacy.ritual_marks.len(), 1);
+        legacy.sanitize();
+        assert!(legacy.ritual_marks.is_empty());
+        assert_eq!(legacy.league, "Standard");
     }
     #[test] fn f5_hideout_is_default_chat_command() {
         assert_eq!(Settings::default().chat_commands,
@@ -288,7 +301,7 @@ mod tests {
         s.leagues_cache = (0..100).map(|i| format!("League {i}")).collect();
         s.ritual_marks = (0..300u64).map(|i| RitualMark {
             fingerprint: i + 1, label: "x".repeat(500),
-            x: 0.5, y: 0.5 }).collect();
+            x: 0.5, y: 0.5, panel_anchored: true }).collect();
         s.sanitize();
         assert_eq!(s.chat_commands.len(), 32);
         assert!(s.chat_commands.iter().all(|(_, t)| t.len() <= 512));
