@@ -31,6 +31,7 @@ jobs:
       # readable from the public API without admin log access.
       - shell: bash
         run: |
+          set +e
           set -o pipefail
           cargo test --locked --workspace 2>&1 | tee test-output.txt
           code=$?
@@ -55,6 +56,7 @@ jobs:
       # the Windows build only ran after the tag, and v0.4.189 never released.
       - shell: bash
         run: |
+          set +e
           set -o pipefail
           cargo test --locked --workspace 2>&1 | tee test-output.txt
           code=$?
