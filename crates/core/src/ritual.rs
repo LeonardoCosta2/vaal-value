@@ -560,6 +560,112 @@ impl MarkLayerVisibility {
     }
 }
 
+
+/// Rasterize the mark layer as premultiplied BGRA, the
+/// pixel format UpdateLayeredWindow composites with
+/// AC_SRC_ALPHA. The layer used to be a transparent egui
+/// viewport, but eframe picks its GL config from the ROOT
+/// viewport (opaque), so the child surface had no alpha
+/// channel and cleared to an opaque black sheet over the
+/// game (kz, v0.4.190). A native layered window fed this
+/// bitmap is transparent by construction: untouched pixels
+/// stay alpha 0. Positions are window fractions; the X arm
+/// scales with window height like the egui layer did.
+pub fn render_marks_bgra(width: usize, height: usize,
+                         positions: &[(f32, f32)]) -> Vec<u8> {
+    let mut pixels = vec![0u8; width.saturating_mul(height) * 4];
+    if width == 0 || height == 0 { return pixels; }
+    let arm = (height as f32 * 0.028).clamp(18.0, 40.0);
+    for &(fx, fy) in positions {
+        if !fx.is_finite() || !fy.is_finite() { continue; }
+        let cx = fx * width as f32;
+        let cy = fy * height as f32;
+        // Translucent dark disc behind the X, then the dark
+        // outline pass, then the red pass on top.
+        blend_disc(&mut pixels, width, height, cx, cy,
+            arm * 1.18, (0, 0, 0, 96));
+        for (half_width, rgba) in [
+            (arm * 0.21, (10u8, 6u8, 6u8, 235u8)),
+            (arm * 0.135, (232u8, 44u8, 36u8, 255u8)),
+        ] {
+            for (x0, y0, x1, y1) in [
+                (cx - arm, cy - arm, cx + arm, cy + arm),
+                (cx - arm, cy + arm, cx + arm, cy - arm),
+            ] {
+                blend_segment(&mut pixels, width, height,
+                    x0, y0, x1, y1, half_width, rgba);
+            }
+        }
+    }
+    pixels
+}
+
+/// Source-over blend one premultiplied BGRA pixel. `rgba`
+/// is straight (unpremultiplied) color plus coverage alpha.
+fn blend_pixel(pixels: &mut [u8], width: usize, x: i32, y: i32,
+               rgba: (u8, u8, u8, u8), coverage: f32) {
+    if x < 0 || y < 0 || x as usize >= width { return; }
+    let idx = (y as usize * width + x as usize) * 4;
+    if idx + 4 > pixels.len() { return; }
+    let a = (rgba.3 as f32 / 255.0) * coverage.clamp(0.0, 1.0);
+    if a <= 0.0 { return; }
+    let src = [rgba.2 as f32 * a, rgba.1 as f32 * a,
+               rgba.0 as f32 * a, 255.0 * a];
+    for c in 0..4 {
+        let dst = pixels[idx + c] as f32;
+        pixels[idx + c] = (src[c] + dst * (1.0 - a))
+            .round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+fn blend_disc(pixels: &mut [u8], width: usize, height: usize,
+              cx: f32, cy: f32, radius: f32,
+              rgba: (u8, u8, u8, u8)) {
+    let x0 = (cx - radius - 1.0).floor() as i32;
+    let x1 = (cx + radius + 1.0).ceil() as i32;
+    let y0 = (cy - radius - 1.0).floor() as i32;
+    let y1 = (cy + radius + 1.0).ceil() as i32;
+    for y in y0..=y1 {
+        if y < 0 || y as usize >= height { continue; }
+        for x in x0..=x1 {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let coverage = (radius + 0.5 - dist).clamp(0.0, 1.0);
+            blend_pixel(pixels, width, x, y, rgba, coverage);
+        }
+    }
+}
+
+fn blend_segment(pixels: &mut [u8], width: usize, height: usize,
+                 x0: f32, y0: f32, x1: f32, y1: f32,
+                 half_width: f32, rgba: (u8, u8, u8, u8)) {
+    let pad = half_width + 1.0;
+    let min_x = (x0.min(x1) - pad).floor() as i32;
+    let max_x = (x0.max(x1) + pad).ceil() as i32;
+    let min_y = (y0.min(y1) - pad).floor() as i32;
+    let max_y = (y0.max(y1) + pad).ceil() as i32;
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len_sq = dx * dx + dy * dy;
+    for y in min_y..=max_y {
+        if y < 0 || y as usize >= height { continue; }
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let t = if len_sq > 0.0 {
+                (((px - x0) * dx + (py - y0) * dy) / len_sq)
+                    .clamp(0.0, 1.0)
+            } else { 0.0 };
+            let qx = x0 + t * dx - px;
+            let qy = y0 + t * dy - py;
+            let dist = (qx * qx + qy * qy).sqrt();
+            let coverage =
+                (half_width + 0.5 - dist).clamp(0.0, 1.0);
+            blend_pixel(pixels, width, x, y, rgba, coverage);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -985,5 +1091,36 @@ mod tests {
         assert!(!layer.visible());
         layer.on_mark();
         assert!(layer.visible());
+    }
+
+    #[test] fn layer_bitmap_is_transparent_but_for_the_x() {
+        // The v0.4.190 bug in one assertion set: untouched
+        // pixels must stay alpha 0 (the egui layer cleared
+        // opaque black), the X center is opaque red, and the
+        // disc behind it is translucent, never opaque.
+        let (w, h) = (400usize, 300usize);
+        let px = render_marks_bgra(w, h, &[(0.5, 0.5)]);
+        assert_eq!(px.len(), w * h * 4);
+        let at = |x: usize, y: usize| {
+            let i = (y * w + x) * 4;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        assert_eq!(at(0, 0), [0, 0, 0, 0], "corner transparent");
+        assert_eq!(at(w - 1, h - 1), [0, 0, 0, 0]);
+        let center = at(w / 2, h / 2);
+        assert_eq!(center[3], 255, "X center opaque");
+        assert!(center[2] > 180 && center[0] < 80,
+            "X center red, got {center:?}");
+        // Inside the disc but off the strokes: dark, alpha
+        // strictly between the disc alpha and opaque.
+        let disc = at(w / 2, h / 2 - 14);
+        assert!(disc[3] > 0 && disc[3] < 200,
+            "disc translucent, got {disc:?}");
+        // No marks: fully transparent sheet.
+        let empty = render_marks_bgra(w, h, &[]);
+        assert!(empty.iter().all(|&b| b == 0));
+        // Degenerate sizes never panic.
+        assert!(render_marks_bgra(0, 10, &[(0.5, 0.5)]).is_empty());
+        assert_eq!(render_marks_bgra(10, 0, &[]).len(), 0);
     }
 }

@@ -1544,6 +1544,326 @@ fn spawn_ritual_panel_watcher(settings_shared: Arc<Mutex<Settings>>,
 fn spawn_ritual_panel_watcher(_settings_shared: Arc<Mutex<Settings>>,
                               _tx: EventMailbox) {}
 
+/// Native mark layer window (Windows): a layered,
+/// click-through, no-activate topmost window fed a
+/// premultiplied BGRA bitmap through UpdateLayeredWindow.
+///
+/// Why not the egui viewport this replaces: eframe picks
+/// its GL config from the ROOT viewport, which is opaque,
+/// so the transparent child viewport got a surface with no
+/// alpha channel. Its transparent clear landed as opaque
+/// black and the layer was a black sheet over the game with
+/// red X's on it (kz, v0.4.190). A layered window is
+/// transparent by construction: alpha-0 pixels composite
+/// away in DWM, no GL config involved.
+///
+/// The thread owns the HWND and polls shared state every
+/// 100ms, so marks repaint when they change even while the
+/// egui root is parked/hidden and no UI frame runs (the
+/// other half of the v0.4.190 report: the layer only
+/// updated when a price check woke the UI). It draws only
+/// while the UI-published SHOWING state is on, marks exist,
+/// and PoE2 is foreground; every other state hides it.
+#[cfg(windows)]
+fn spawn_ritual_layer_window(settings_shared: Arc<Mutex<Settings>>) {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+
+    #[repr(C)]
+    struct WndClassW {
+        style: u32,
+        wnd_proc: Option<unsafe extern "system" fn(
+            *mut c_void, u32, usize, isize) -> isize>,
+        cls_extra: i32,
+        wnd_extra: i32,
+        instance: *mut c_void,
+        icon: *mut c_void,
+        cursor: *mut c_void,
+        background: *mut c_void,
+        menu_name: *const u16,
+        class_name: *const u16,
+    }
+    #[repr(C)]
+    struct Msg {
+        hwnd: *mut c_void, message: u32, wparam: usize,
+        lparam: isize, time: u32, pt: [i32; 2], private: u32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point { x: i32, y: i32 }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Size { cx: i32, cy: i32 }
+    #[repr(C)]
+    struct BlendFunction {
+        blend_op: u8, blend_flags: u8,
+        source_constant_alpha: u8, alpha_format: u8,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct BitmapInfoHeader {
+        size: u32, width: i32, height: i32, planes: u16,
+        bit_count: u16, compression: u32, size_image: u32,
+        x_pels_per_meter: i32, y_pels_per_meter: i32,
+        clr_used: u32, clr_important: u32,
+    }
+    #[repr(C)]
+    struct BitmapInfo {
+        header: BitmapInfoHeader, colors: [u32; 1],
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn DefWindowProcW(hwnd: *mut c_void, msg: u32,
+                          wparam: usize, lparam: isize) -> isize;
+        fn RegisterClassW(class: *const WndClassW) -> u16;
+        fn CreateWindowExW(ex_style: u32, class: *const u16,
+                           title: *const u16, style: u32,
+                           x: i32, y: i32, w: i32, h: i32,
+                           parent: *mut c_void, menu: *mut c_void,
+                           instance: *mut c_void,
+                           param: *mut c_void) -> *mut c_void;
+        fn DestroyWindow(hwnd: *mut c_void) -> i32;
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void,
+                        x: i32, y: i32, cx: i32, cy: i32,
+                        flags: u32) -> i32;
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, dc: *mut c_void) -> i32;
+        fn UpdateLayeredWindow(hwnd: *mut c_void,
+                               dst_dc: *mut c_void,
+                               dst_pos: *mut Point,
+                               size: *mut Size,
+                               src_dc: *mut c_void,
+                               src_pos: *mut Point,
+                               key: u32,
+                               blend: *mut BlendFunction,
+                               flags: u32) -> i32;
+        fn PeekMessageW(msg: *mut Msg, hwnd: *mut c_void,
+                        min: u32, max: u32, remove: u32) -> i32;
+        fn TranslateMessage(msg: *const Msg) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(dc: *mut c_void) -> *mut c_void;
+        fn CreateDIBSection(dc: *mut c_void,
+                            info: *const BitmapInfo,
+                            usage: u32, bits: *mut *mut c_void,
+                            section: *mut c_void,
+                            offset: u32) -> *mut c_void;
+        fn SelectObject(dc: *mut c_void,
+                        obj: *mut c_void) -> *mut c_void;
+        fn DeleteObject(obj: *mut c_void) -> i32;
+        fn DeleteDC(dc: *mut c_void) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+    unsafe extern "system" fn layer_wnd_proc(
+        hwnd: *mut c_void, msg: u32, wparam: usize,
+        lparam: isize) -> isize {
+        // No input ever reaches this window (WS_EX_TRANSPARENT
+        // + WS_EX_NOACTIVATE); default handling is enough.
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    std::thread::spawn(move || {
+        // WS_EX_LAYERED | WS_EX_TRANSPARENT (clicks fall
+        // through to the game) | WS_EX_NOACTIVATE (never
+        // steals focus) | WS_EX_TOOLWINDOW (no taskbar or
+        // Alt-Tab entry) | WS_EX_TOPMOST.
+        const EX_STYLE: u32 =
+            0x0008_0000 | 0x0000_0020 | 0x0800_0000
+            | 0x0000_0080 | 0x0000_0008;
+        const WS_POPUP: u32 = 0x8000_0000;
+        let class_name: Vec<u16> =
+            "VaalValueRitualMarksLayer".encode_utf16()
+                .chain([0]).collect();
+        let title: Vec<u16> = "Vaal Value ritual marks"
+            .encode_utf16().chain([0]).collect();
+        let mut hwnd: *mut c_void = std::ptr::null_mut();
+        let mut visible = false;
+        let mut last_signature: u64 = 0;
+        let mut last_panel: Option<vaal_core::ritual::PanelRect> =
+            None;
+        loop {
+            std::thread::sleep(
+                std::time::Duration::from_millis(100));
+            if !hwnd.is_null() {
+                // Keep the window's queue drained so DWM and
+                // the shell never mark it hung.
+                unsafe {
+                    let mut msg = Msg {
+                        hwnd: std::ptr::null_mut(), message: 0,
+                        wparam: 0, lparam: 0, time: 0,
+                        pt: [0; 2], private: 0 };
+                    while PeekMessageW(&mut msg, hwnd, 0, 0, 1)
+                        != 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+            let marks: Vec<vaal_core::ritual::RitualMark> =
+                settings_shared.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .ritual_marks.clone();
+            if let Some(panel) = ritual_panel_rect() {
+                last_panel = Some(panel);
+            }
+            let geometry = poe_window_geometry()
+                .map(|(rect, _scale)| rect);
+            let positions: Vec<(f32, f32)> = marks.iter()
+                .filter_map(|m| vaal_core::ritual::
+                    mark_window_position(m, last_panel))
+                .collect();
+            let showing = RITUAL_LAYER_SHOWING
+                .load(Ordering::SeqCst)
+                && !positions.is_empty();
+            let Some((left, top, right, bottom)) =
+                geometry.filter(|_| showing) else {
+                if visible && !hwnd.is_null() {
+                    unsafe { ShowWindow(hwnd, 0) }; // SW_HIDE
+                    visible = false;
+                    log("ritual marks native layer hidden");
+                }
+                continue;
+            };
+            let (width, height) = (right - left, bottom - top);
+            if !(320..=7680).contains(&width)
+                || !(240..=4320).contains(&height) {
+                continue;
+            }
+            // Redraw only when something on screen changes:
+            // game rect, panel position, or the mark set.
+            let mut signature: u64 = 0xcbf2_9ce4_8422_2325;
+            let mut mix = |v: u64| {
+                signature ^= v;
+                signature = signature
+                    .wrapping_mul(0x0000_0100_0000_01b3);
+            };
+            for v in [left, top, right, bottom] {
+                mix(v as i64 as u64);
+            }
+            for &(x, y) in &positions {
+                mix(x.to_bits() as u64);
+                mix(y.to_bits() as u64);
+            }
+            if visible && signature == last_signature {
+                continue;
+            }
+            unsafe {
+                if hwnd.is_null() {
+                    let instance =
+                        GetModuleHandleW(std::ptr::null());
+                    let class = WndClassW {
+                        style: 0,
+                        wnd_proc: Some(layer_wnd_proc),
+                        cls_extra: 0, wnd_extra: 0,
+                        instance,
+                        icon: std::ptr::null_mut(),
+                        cursor: std::ptr::null_mut(),
+                        background: std::ptr::null_mut(),
+                        menu_name: std::ptr::null(),
+                        class_name: class_name.as_ptr(),
+                    };
+                    // A second registration of the same class
+                    // fails harmlessly; creation is the test.
+                    RegisterClassW(&class);
+                    hwnd = CreateWindowExW(
+                        EX_STYLE, class_name.as_ptr(),
+                        title.as_ptr(), WS_POPUP,
+                        left, top, width, height,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(), instance,
+                        std::ptr::null_mut());
+                    if hwnd.is_null() {
+                        log(&format!(
+                            "ritual marks native layer create \
+                             failed err={}", GetLastError()));
+                        continue;
+                    }
+                    log(&format!(
+                        "ritual marks native layer created \
+                         hwnd={:#x}", hwnd as isize));
+                }
+                let pixels = vaal_core::ritual::render_marks_bgra(
+                    width as usize, height as usize, &positions);
+                let screen_dc = GetDC(std::ptr::null_mut());
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                let info = BitmapInfo {
+                    header: BitmapInfoHeader {
+                        size: std::mem::size_of::<
+                            BitmapInfoHeader>() as u32,
+                        width, height: -height, // top-down
+                        planes: 1, bit_count: 32,
+                        ..Default::default()
+                    },
+                    colors: [0],
+                };
+                let mut bits: *mut c_void = std::ptr::null_mut();
+                let bitmap = CreateDIBSection(
+                    mem_dc, &info, 0, &mut bits,
+                    std::ptr::null_mut(), 0);
+                let mut ok = false;
+                if !bitmap.is_null() && !bits.is_null() {
+                    std::ptr::copy_nonoverlapping(
+                        pixels.as_ptr(), bits as *mut u8,
+                        pixels.len());
+                    let old = SelectObject(mem_dc, bitmap);
+                    let mut dst = Point { x: left, y: top };
+                    let mut size = Size { cx: width, cy: height };
+                    let mut src = Point { x: 0, y: 0 };
+                    let mut blend = BlendFunction {
+                        blend_op: 0, // AC_SRC_OVER
+                        blend_flags: 0,
+                        source_constant_alpha: 255,
+                        alpha_format: 1, // AC_SRC_ALPHA
+                    };
+                    // ULW_ALPHA: per-pixel alpha from the
+                    // premultiplied bitmap.
+                    ok = UpdateLayeredWindow(
+                        hwnd, screen_dc, &mut dst, &mut size,
+                        mem_dc, &mut src, 0, &mut blend, 2) != 0;
+                    SelectObject(mem_dc, old);
+                    DeleteObject(bitmap);
+                }
+                if !mem_dc.is_null() { DeleteDC(mem_dc); }
+                if !screen_dc.is_null() {
+                    ReleaseDC(std::ptr::null_mut(), screen_dc);
+                }
+                if !ok {
+                    log(&format!(
+                        "ritual marks native layer update \
+                         failed err={}", GetLastError()));
+                    DestroyWindow(hwnd);
+                    hwnd = std::ptr::null_mut();
+                    visible = false;
+                    continue;
+                }
+                // HWND_TOPMOST, SWP_NOACTIVATE: above the game,
+                // focus stays with the game.
+                SetWindowPos(hwnd, -1isize as *mut c_void,
+                    left, top, width, height, 0x0010);
+                if !visible {
+                    ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
+                    visible = true;
+                    log(&format!(
+                        "ritual marks native layer shown \
+                         marks={} rect={left},{top} {width}x{height}",
+                        positions.len()));
+                }
+                last_signature = signature;
+            }
+        }
+    });
+}
+#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(not(windows))]
+fn spawn_ritual_layer_window(_settings_shared: Arc<Mutex<Settings>>) {}
+
 fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     let mut s = lock_state(state);
     if let (Some(est), Some(item)) = (&s.estimate, &s.item) {
@@ -7813,6 +8133,14 @@ impl App {
     /// game window. One big red X with a dark outline per
     /// judged-trash item; clicks and keys stay with the game.
     fn render_ritual_marks(&mut self, ctx: &egui::Context) {
+        // Windows draws the marks in the native layered
+        // window (spawn_ritual_layer_window): the egui
+        // viewport surface has no alpha channel under the
+        // opaque root GL config and rendered as an opaque
+        // black sheet over the game (v0.4.190). This egui
+        // path remains for non-Windows dev builds only.
+        #[cfg(windows)]
+        { let _ = ctx; return; }
         if !self.ritual_marks_showing() { return; }
         // Alt-tabbed away: the X's belong to the game window,
         // never float over another app. The layer stays
@@ -14475,7 +14803,8 @@ fn spawn_windows_input(settings: Settings, status: Arc<Mutex<HotkeyStatus>>,
     apply_hotkey_bindings(&settings);
     spawn_hook_workers();
     spawn_mouse_leave_watcher();
-    spawn_ritual_panel_watcher(settings_shared, tx.clone());
+    spawn_ritual_panel_watcher(settings_shared.clone(), tx.clone());
+    spawn_ritual_layer_window(settings_shared);
     std::thread::spawn(move || {
         use std::ffi::c_void;
         #[repr(C)]
