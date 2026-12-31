@@ -16281,7 +16281,9 @@ mod embedded_icon_tests {
         // Leonardo log 2026-12-28, Alt+E opened, mouse
         // leave hid at 7s, four later Alt+E presses only
         // coalesced until the 33s scan ended.
-        let src = include_str!("main.rs");
+        // Normalize CRLF so a Windows checkout cannot break the
+        // literal newline match below.
+        let src = include_str!("main.rs").replace("\r\n", "\n");
         assert!(src.contains("expedition reopen running scan"));
         assert!(src.contains("expedition_alt_e("));
         assert!(src.contains(

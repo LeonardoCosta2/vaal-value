@@ -1,0 +1,4 @@
+# Keep LF everywhere, including Windows checkouts. Source assertions in tests
+# read main.rs with include_str and match literal newlines, and CRLF conversion
+# on windows-latest broke expedition_spam_coalesces_to_one_scan in CI.
+* text=auto eol=lf
