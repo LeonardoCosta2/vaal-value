@@ -20,8 +20,10 @@ pub struct Settings {
     /// Missing in old settings files: container default fills it.
     pub hotkey_expedition: String,
     /// Ritual Favours trash mark toggle (Ctrl+E) and the
-    /// mark layer show/hide (Ctrl+Shift+E). Missing in old
-    /// settings files: container default fills them.
+    /// mark layer manual override (Ctrl+Shift+E); the layer
+    /// otherwise follows the Favours window automatically.
+    /// Missing in old settings files: container default
+    /// fills them.
     pub hotkey_ritual_mark: String,
     pub hotkey_ritual_marks_toggle: String,
     pub hotkey_menu: String,

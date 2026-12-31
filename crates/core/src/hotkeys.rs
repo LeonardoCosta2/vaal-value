@@ -1,8 +1,9 @@
 //! Hotkey bindings and actions. Defaults match Exiled Exchange 2:
 //! Ctrl+D price check, Ctrl+Alt+D pin, Alt+W wiki, Alt+E
 //! Expedition pillar scan, Shift+Space menu. Ctrl+E marks a
-//! Ritual Favours item as trash, Ctrl+Shift+E shows/hides the
-//! mark layer without erasing marks.
+//! Ritual Favours item as trash; the mark layer follows the
+//! Favours window automatically, Ctrl+Shift+E only forces it
+//! on or off when visual detection misses.
 //! Chat commands bind a key to a chat text that is sent only on that key.
 use crate::settings::Settings;
 
