@@ -1053,6 +1053,68 @@ pub fn composite_white_veil(rgb: [u8; 3]) -> [u8; 3] {
     let a = INVENTORY_VEIL_ALPHA as u32;
     rgb.map(|c| ((255 * a + c as u32 * (255 - a)) / 255) as u8)
 }
+/// Short smooth entrance for the veil and dot, approved
+/// 2026-12-31. Ease out so most of the 5 percent veil is
+/// present quickly and the last step never pops.
+pub const INVENTORY_FADE_MS: u64 = 180;
+pub fn inventory_marker_fade_alpha(elapsed_ms: u64) -> u8 {
+    if elapsed_ms >= INVENTORY_FADE_MS { return 255; }
+    let t = elapsed_ms as f32 / INVENTORY_FADE_MS as f32;
+    let eased = 1.0 - (1.0 - t).powi(3);
+    (eased * 255.0).round() as u8
+}
+/// Premultiplied ARGB pixels for the native Windows
+/// layered marker window. Veil pixels are white at alpha
+/// 13 of 255, so premultiplied rgb is also 13. Spotlight
+/// pixels are fully zero, real transparency, the game
+/// pixel passes unchanged. The gold dot is opaque in the
+/// middle with one pixel of antialiasing at its edge.
+/// This buffer is what UpdateLayeredWindow composites,
+/// so no GL framebuffer alpha is involved at all. The
+/// egui viewport version showed an opaque gray veil and
+/// a black spotlight square on Leonardo PC because the
+/// layered style winit adds for mouse passthrough made
+/// DWM ignore the framebuffer alpha channel.
+pub fn inventory_marker_pixels(width: i32, height: i32,
+                               center: (i32, i32),
+                               scale: f32) -> Vec<u32> {
+    let w = width.max(0) as usize;
+    let h = height.max(0) as usize;
+    let a = INVENTORY_VEIL_ALPHA as u32;
+    let veil = (a << 24) | (a << 16) | (a << 8) | a;
+    let mut pixels = vec![veil; w * h];
+    if w == 0 || h == 0 { return pixels; }
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let half = (INVENTORY_SPOT_HALF * scale).round() as i32;
+    let x0 = (center.0 - half).clamp(0, width);
+    let x1 = (center.0 + half).clamp(0, width);
+    let y0 = (center.1 - half).clamp(0, height);
+    let y1 = (center.1 + half).clamp(0, height);
+    for y in y0..y1 {
+        let row = y as usize * w;
+        pixels[row + x0 as usize..row + x1 as usize].fill(0);
+    }
+    let radius = INVENTORY_DOT_RADIUS * scale;
+    let reach = radius.ceil() as i32 + 1;
+    for y in (center.1 - reach)..=(center.1 + reach) {
+        if y < 0 || y >= height { continue; }
+        for x in (center.0 - reach)..=(center.0 + reach) {
+            if x < 0 || x >= width { continue; }
+            let dx = x as f32 + 0.5 - center.0 as f32;
+            let dy = y as f32 + 0.5 - center.1 as f32;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let cover = (radius + 0.5 - dist).clamp(0.0, 1.0);
+            if cover <= 0.0 { continue; }
+            let alpha = (cover * 255.0).round() as u32;
+            let r = 0xd9 * alpha / 255;
+            let g = 0xb6 * alpha / 255;
+            let b = 0x5a * alpha / 255;
+            pixels[y as usize * w + x as usize] =
+                (alpha << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+    pixels
+}
 pub fn inventory_marker_geometry(monitor: RectI,
                                  cursor: (i32, i32),
                                  scale: f32)
@@ -1318,5 +1380,32 @@ mod inventory_marker_tests {
             [31, 41, 50]);
         assert_eq!(composite_white_veil([0, 0, 0]),
             [13, 13, 13]);
+    }
+    #[test]
+    fn marker_pixels_veil_spotlight_dot_and_fade() {
+        // 400x300 at scale 1, cursor in the middle.
+        let px = inventory_marker_pixels(400, 300, (200, 150), 1.0);
+        assert_eq!(px.len(), 400 * 300);
+        // Corner is premultiplied white at 5 percent.
+        assert_eq!(px[0], 0x0d0d_0d0d);
+        // Spotlight interior away from the dot is fully
+        // transparent zero, never black opaque.
+        assert_eq!(px[100 * 400 + 150], 0);
+        assert_eq!(px[150 * 400 + 280], 0);
+        // Dot center is opaque gold, no ring around it.
+        assert_eq!(px[150 * 400 + 200], 0xffd9_b65a);
+        assert_eq!(px[150 * 400 + 215], 0);
+        // Fade: starts invisible, ends full at 180ms,
+        // monotonic, ease out past half by the midpoint.
+        assert_eq!(inventory_marker_fade_alpha(0), 0);
+        assert_eq!(inventory_marker_fade_alpha(180), 255);
+        assert_eq!(inventory_marker_fade_alpha(10_000), 255);
+        assert!(inventory_marker_fade_alpha(90) > 200);
+        let mut prev = 0;
+        for ms in (0..=180).step_by(15) {
+            let a = inventory_marker_fade_alpha(ms);
+            assert!(a >= prev, "fade went backwards at {ms}");
+            prev = a;
+        }
     }
 }

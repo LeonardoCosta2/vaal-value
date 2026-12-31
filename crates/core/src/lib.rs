@@ -5,6 +5,7 @@ pub mod essences;
 pub mod expedition;
 pub mod hotkeys;
 pub mod log;
+pub mod mod_tiers;
 pub mod overlay;
 pub mod parser;
 pub mod pricing;

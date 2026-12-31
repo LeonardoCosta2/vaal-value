@@ -163,57 +163,6 @@ fn mod_tags(m: &Modifier) -> Vec<String> {
     tags.into_iter().map(String::from).collect()
 }
 
-/// Known short tier ladders by family text. The clipboard
-/// only prints the tier, not how many tiers the family has.
-/// Treating every T2 as a long ladder made +1 Elemental
-/// Infusions (T2 of 2) outrank Gain 46% Extra Chaos on
-/// Brood Song. Unknown families return None and keep the
-/// 8 tier fallback in mod_score.
-fn tier_ladder_len(item: &Item, m: &Modifier) -> Option<u8> {
-    let n = m.name.to_lowercase();
-    let has = |s: &str| n.contains(s);
-    // Two tier caster suffix families.
-    if has("maximum number of elemental infusions")
-        || has("decay")
-        || has("increased withered magnitude")
-        || has("increased curse magnitudes")
-        || has("increased exposure effect")
-        || has("additional projectiles")
-        || has("gain an additional power charge") {
-        return Some(if has("gain an additional power charge") { 1 } else { 2 });
-    }
-    if has("increased flammability magnitude")
-        || has("increased freeze buildup")
-        || has("chance to shock")
-        || has("reduced attribute requirements") {
-        return Some(5);
-    }
-    if item.item_class == "Amulets" {
-        if has("to level of all") && has("skills") { return Some(3); }
-        if has("rarity of items")
-            || has("increased maximum life")
-            || has("increased maximum mana") { return Some(3); }
-        if has("to spirit") || has("recouped as") { return Some(5); }
-        if has("to all elemental resistances")
-            || has("chaos resistance")
-            || has("critical hit chance")
-            || has("cast speed")
-            || has("spell damage")
-            || has("mana regeneration rate") { return Some(6); }
-        if has("increased armour") || has("increased evasion")
-            || has("increased maximum energy shield") { return Some(7); }
-        if has("accuracy rating") || has("fire resistance")
-            || has("cold resistance") || has("lightning resistance")
-            || has("to strength") || has("to dexterity")
-            || has("to intelligence") { return Some(8); }
-    }
-    if has("rarity of items") { return Some(3); }
-    if has("increased maximum life")
-        || has("increased maximum mana") { return Some(3); }
-    if has("to spirit") { return Some(5); }
-    None
-}
-
 /// Mod score: tier points (up to 2), roll position (up to
 /// 0.5), the three heaviest header tags at 0.75 / 0.5 /
 /// 0.25, a single-heavy-tag bonus, and text bonuses.
@@ -238,14 +187,20 @@ pub fn mod_score(item: &Item, m: &Modifier) -> f64 {
         .unwrap_or(0.0) >= 2.0 {
         score += 0.5;
     }
+    // Real family ladder from poe2db table (Brood Song:
+    // +1 Elemental Infusions is T2 of only 2, never a
+    // long-ladder T2). Unknown families keep the old
+    // conservative 8 tier fallback. Last tier of a
+    // ladder with at least 4 tiers scores zero whole,
+    // Guia behaviour.
+    let ladder = crate::mod_tiers::tier_count(item, m);
+    if let (Some(t), Some(n)) = (m.tier, ladder) {
+        if n >= 4 && t >= n { return 0.0; }
+    }
     score += match m.tier {
-        // Real family ladder when known (Brood Song: +1
-        // Elemental Infusions is T2 of only 2, never a
-        // long-ladder T2). Unknown families keep the old
-        // conservative 8 tier fallback.
         Some(t) => {
-            let ladder = tier_ladder_len(item, m).unwrap_or(8);
-            let n = (ladder.max(t)) as f64;
+            let n = ladder.filter(|n| *n >= t)
+                .unwrap_or(8).max(t) as f64;
             2.0 * (n - t as f64 + 1.0) / n
         }
         None => 1.0,

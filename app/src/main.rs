@@ -812,6 +812,16 @@ struct App {
     edit_cache: Option<(Arc<Item>, Item)>,
     compare_last_pos: [f32; 2],
     marker_last_gen: u64,
+    /// Native marker fade start and Win32 handles kept
+    /// for the fade steps and cleanup. Handles are isize
+    /// so the struct stays platform neutral, 0 is none.
+    marker_fade_start: Option<std::time::Instant>,
+    marker_native_hwnd: isize,
+    marker_native_dc: isize,
+    marker_native_bitmap: isize,
+    marker_native_old_bitmap: isize,
+    marker_native_pos: [i32; 2],
+    marker_native_size: [i32; 2],
     /// Price list band rect in overlay-local coordinates,
     /// measured every overlay frame. Quick view opens top
     /// aligned with this band at exactly its height.
@@ -1066,14 +1076,37 @@ static CTRL_D_CURSOR_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 struct InventoryMarker {
     generation: u64,
     geometry: vaal_core::overlay::InventoryMarkerGeometry,
+    monitor: vaal_core::overlay::RectI,
+    cursor: (i32, i32),
+    scale: f32,
 }
 static INVENTORY_MARKER: std::sync::Mutex<Option<InventoryMarker>> =
     std::sync::Mutex::new(None);
 static INVENTORY_MARKER_GEN: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+/// Native layered marker window handle, 0 when none.
+/// Written by the UI thread that creates it, read by any
+/// thread clearing the marker so it can hide the window
+/// at once, for example before a Verisium screenshot.
+static INVENTORY_MARKER_HWND: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
 fn clear_inventory_marker() {
     if let Ok(mut marker) = INVENTORY_MARKER.lock() {
         *marker = None;
+    }
+    #[cfg(windows)]
+    {
+        let hwnd = INVENTORY_MARKER_HWND.load(
+            std::sync::atomic::Ordering::SeqCst);
+        if hwnd != 0 {
+            #[link(name = "user32")]
+            extern "system" {
+                fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
+            }
+            // SW_HIDE, safe from worker threads. The UI
+            // thread destroys the window on its next sync.
+            unsafe { ShowWindowAsync(hwnd, 0); }
+        }
     }
 }
 #[cfg(windows)]
@@ -1119,7 +1152,8 @@ fn set_inventory_marker_from_cursor() {
         let generation = INVENTORY_MARKER_GEN.fetch_add(
             1, std::sync::atomic::Ordering::SeqCst) + 1;
         if let Ok(mut marker) = INVENTORY_MARKER.lock() {
-            *marker = Some(InventoryMarker { generation, geometry });
+            *marker = Some(InventoryMarker {
+                generation, geometry, monitor: rect, cursor, scale });
         }
         log(&format!(
             "inventory marker set cursor={},{} monitor={},{},{},{} dpi={dpi_x} veil=5% dot only",
@@ -7366,20 +7400,287 @@ impl App {
     /// dismisses the toast and opens the overlay on its own
     /// surface, never resizing this window (Leonardo
     /// 2026-12-27).
-    /// Inventory marker viewport: transparent, mouse
-    /// passthrough, no focus, no taskbar, always on top.
-    /// White veil at 5 percent with a clean spotlight
-    /// square at the Ctrl+D cursor and one gold dot, no
-    /// ring. It never tracks inventory scrolling or item
+    /// Inventory marker: white veil at 5 percent over
+    /// the game monitor, clean transparent spotlight at
+    /// the Ctrl+D cursor, one gold dot, no ring, short
+    /// smooth fade in. On Windows this is a native
+    /// layered window composited by DWM from a
+    /// premultiplied bitmap, click through, no focus, no
+    /// taskbar. The earlier egui viewport version showed
+    /// an opaque gray veil and a black spotlight square
+    /// on Leonardo PC in v0.4.194 to v0.4.196: winit adds
+    /// WS_EX_LAYERED for mouse passthrough, and a layered
+    /// OpenGL window without UpdateLayeredWindow makes
+    /// DWM ignore the framebuffer alpha, so the veil rgb
+    /// showed as gray and the transparent clear showed
+    /// as black. Root transparent config did not change
+    /// that. The bitmap path has no GL alpha to ignore.
+    /// It never tracks inventory scrolling or item
     /// movement; closing the overlay clears it and a new
     /// Ctrl+D recaptures the point.
     fn render_inventory_marker(&mut self, ctx: &egui::Context) {
-        if self.show_settings || !self.overlay.visible {
-            return;
+        let desired = if self.show_settings || !self.overlay.visible {
+            None
+        } else {
+            INVENTORY_MARKER.lock().ok().and_then(|m| *m)
+        };
+        #[cfg(windows)]
+        self.sync_native_marker(ctx, desired);
+        #[cfg(not(windows))]
+        self.render_marker_viewport(ctx, desired);
+    }
+
+    /// Fade progress for the current marker generation.
+    /// Returns constant alpha 0 to 255 and schedules the
+    /// next 16ms repaint only while the fade runs, so
+    /// idle CPU stays at zero after about 180ms.
+    fn marker_fade_alpha(&mut self, ctx: &egui::Context,
+                         generation: u64) -> u8 {
+        if self.marker_last_gen != generation {
+            self.marker_last_gen = generation;
+            self.marker_fade_start = Some(std::time::Instant::now());
         }
-        let marker = INVENTORY_MARKER.lock().ok()
-            .and_then(|m| *m);
-        let Some(marker) = marker else { return };
+        let elapsed = self.marker_fade_start
+            .map(|t| t.elapsed().as_millis() as u64)
+            .unwrap_or(vaal_core::overlay::INVENTORY_FADE_MS);
+        let alpha = vaal_core::overlay::inventory_marker_fade_alpha(elapsed);
+        if alpha < 255 {
+            ctx.request_repaint_after(
+                std::time::Duration::from_millis(16));
+        }
+        alpha
+    }
+
+    #[cfg(windows)]
+    fn destroy_native_marker(&mut self) {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        extern "system" {
+            fn DestroyWindow(hwnd: *mut c_void) -> i32;
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn SelectObject(dc: *mut c_void, obj: *mut c_void)
+                -> *mut c_void;
+            fn DeleteObject(obj: *mut c_void) -> i32;
+            fn DeleteDC(dc: *mut c_void) -> i32;
+        }
+        unsafe {
+            if self.marker_native_dc != 0 {
+                if self.marker_native_old_bitmap != 0 {
+                    SelectObject(self.marker_native_dc as *mut c_void,
+                        self.marker_native_old_bitmap as *mut c_void);
+                }
+                DeleteDC(self.marker_native_dc as *mut c_void);
+            }
+            if self.marker_native_bitmap != 0 {
+                DeleteObject(self.marker_native_bitmap as *mut c_void);
+            }
+            if self.marker_native_hwnd != 0 {
+                DestroyWindow(self.marker_native_hwnd as *mut c_void);
+            }
+        }
+        self.marker_native_hwnd = 0;
+        self.marker_native_dc = 0;
+        self.marker_native_bitmap = 0;
+        self.marker_native_old_bitmap = 0;
+        self.marker_fade_start = None;
+        INVENTORY_MARKER_HWND.store(0,
+            std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(windows)]
+    fn sync_native_marker(&mut self, ctx: &egui::Context,
+                          desired: Option<InventoryMarker>) {
+        use std::ffi::c_void;
+        #[repr(C)]
+        struct BlendFunction {
+            blend_op: u8, blend_flags: u8,
+            constant_alpha: u8, alpha_format: u8,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct BitmapInfoHeader {
+            size: u32, width: i32, height: i32, planes: u16,
+            bit_count: u16, compression: u32, size_image: u32,
+            x_pels: i32, y_pels: i32, clr_used: u32,
+            clr_important: u32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn RegisterClassW(cls: *const c_void) -> u16;
+            fn CreateWindowExW(ex_style: u32, class: *const u16,
+                title: *const u16, style: u32, x: i32, y: i32,
+                w: i32, h: i32, parent: *mut c_void,
+                menu: *mut c_void, instance: *mut c_void,
+                param: *mut c_void) -> *mut c_void;
+            fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+            fn ReleaseDC(hwnd: *mut c_void, dc: *mut c_void) -> i32;
+            fn UpdateLayeredWindow(hwnd: *mut c_void,
+                dc_dst: *mut c_void, ppt_dst: *const [i32; 2],
+                psize: *const [i32; 2], dc_src: *mut c_void,
+                ppt_src: *const [i32; 2], cr_key: u32,
+                pblend: *const BlendFunction, flags: u32) -> i32;
+            fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+            fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void,
+                x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+            fn DefWindowProcW(hwnd: *mut c_void, msg: u32,
+                w: usize, l: isize) -> isize;
+            fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn CreateCompatibleDC(dc: *mut c_void) -> *mut c_void;
+            fn CreateDIBSection(dc: *mut c_void,
+                info: *const BitmapInfoHeader, usage: u32,
+                bits: *mut *mut c_void, section: *mut c_void,
+                offset: u32) -> *mut c_void;
+            fn SelectObject(dc: *mut c_void, obj: *mut c_void)
+                -> *mut c_void;
+        }
+        let Some(marker) = desired else {
+            if self.marker_native_hwnd != 0 {
+                self.destroy_native_marker();
+            }
+            return;
+        };
+        let new_generation = self.marker_last_gen != marker.generation
+            || self.marker_native_hwnd == 0;
+        let alpha = self.marker_fade_alpha(ctx, marker.generation);
+        if new_generation {
+            self.destroy_native_marker();
+            self.marker_last_gen = marker.generation;
+            self.marker_fade_start = Some(std::time::Instant::now());
+            let width = marker.monitor.right - marker.monitor.left;
+            let height = marker.monitor.bottom - marker.monitor.top;
+            if width <= 0 || height <= 0 { return; }
+            let center = (marker.cursor.0 - marker.monitor.left,
+                          marker.cursor.1 - marker.monitor.top);
+            let pixels = vaal_core::overlay::inventory_marker_pixels(
+                width, height, center, marker.scale);
+            unsafe {
+                // Register once per process; a second call
+                // fails harmlessly with class exists.
+                #[repr(C)]
+                struct WndClassW {
+                    style: u32,
+                    wnd_proc: Option<unsafe extern "system" fn(
+                        *mut c_void, u32, usize, isize) -> isize>,
+                    cls_extra: i32, wnd_extra: i32,
+                    instance: *mut c_void, icon: *mut c_void,
+                    cursor: *mut c_void, background: *mut c_void,
+                    menu_name: *const u16, class_name: *const u16,
+                }
+                let class_name: Vec<u16> =
+                    "VaalValueInventoryMarker".encode_utf16()
+                        .chain([0]).collect();
+                let title: Vec<u16> =
+                    "Vaal Value inventory marker".encode_utf16()
+                        .chain([0]).collect();
+                let instance = GetModuleHandleW(std::ptr::null());
+                let cls = WndClassW {
+                    style: 0,
+                    wnd_proc: Some(DefWindowProcW),
+                    cls_extra: 0, wnd_extra: 0,
+                    instance, icon: std::ptr::null_mut(),
+                    cursor: std::ptr::null_mut(),
+                    background: std::ptr::null_mut(),
+                    menu_name: std::ptr::null(),
+                    class_name: class_name.as_ptr(),
+                };
+                RegisterClassW(&cls as *const WndClassW as *const c_void);
+                // WS_EX_LAYERED, WS_EX_TRANSPARENT,
+                // WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                // WS_EX_TOPMOST. WS_POPUP, never activated.
+                let hwnd = CreateWindowExW(
+                    0x0008_0000 | 0x0000_0020 | 0x0800_0000
+                        | 0x0000_0080 | 0x0000_0008,
+                    class_name.as_ptr(), title.as_ptr(),
+                    0x8000_0000,
+                    marker.monitor.left, marker.monitor.top,
+                    width, height,
+                    std::ptr::null_mut(), std::ptr::null_mut(),
+                    instance, std::ptr::null_mut());
+                if hwnd.is_null() {
+                    log("inventory marker native window failed");
+                    return;
+                }
+                let screen_dc = GetDC(std::ptr::null_mut());
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                let header = BitmapInfoHeader {
+                    size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    width, height: -height, planes: 1,
+                    bit_count: 32, compression: 0, size_image: 0,
+                    x_pels: 0, y_pels: 0, clr_used: 0,
+                    clr_important: 0,
+                };
+                let mut bits: *mut c_void = std::ptr::null_mut();
+                let bitmap = CreateDIBSection(screen_dc, &header, 0,
+                    &mut bits, std::ptr::null_mut(), 0);
+                if mem_dc.is_null() || bitmap.is_null() || bits.is_null() {
+                    log("inventory marker bitmap failed");
+                    ReleaseDC(std::ptr::null_mut(), screen_dc);
+                    self.marker_native_hwnd = hwnd as isize;
+                    self.destroy_native_marker();
+                    return;
+                }
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(),
+                    bits as *mut u32, pixels.len());
+                let old = SelectObject(mem_dc, bitmap);
+                self.marker_native_hwnd = hwnd as isize;
+                self.marker_native_dc = mem_dc as isize;
+                self.marker_native_bitmap = bitmap as isize;
+                self.marker_native_old_bitmap = old as isize;
+                self.marker_native_pos =
+                    [marker.monitor.left, marker.monitor.top];
+                self.marker_native_size = [width, height];
+                INVENTORY_MARKER_HWND.store(hwnd as isize,
+                    std::sync::atomic::Ordering::SeqCst);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                log(&format!(
+                    "inventory marker native layered {}x{} at {},{} veil=5% fade={}ms dot only",
+                    width, height, marker.monitor.left,
+                    marker.monitor.top,
+                    vaal_core::overlay::INVENTORY_FADE_MS));
+            }
+        }
+        if self.marker_native_hwnd == 0 { return; }
+        unsafe {
+            let blend = BlendFunction {
+                blend_op: 0, blend_flags: 0,
+                constant_alpha: alpha, alpha_format: 1,
+            };
+            let src = [0i32, 0];
+            // ULW_ALPHA = 2, per pixel alpha from the
+            // bitmap times the fade constant alpha.
+            UpdateLayeredWindow(
+                self.marker_native_hwnd as *mut c_void,
+                std::ptr::null_mut(),
+                &self.marker_native_pos,
+                &self.marker_native_size,
+                self.marker_native_dc as *mut c_void,
+                &src, 0, &blend, 2);
+            if new_generation {
+                // SW_SHOWNOACTIVATE, then below the overlay
+                // root so the veil never washes the panel,
+                // still above the game.
+                ShowWindow(self.marker_native_hwnd as *mut c_void, 4);
+                let root = OVERLAY_HWND.load(
+                    std::sync::atomic::Ordering::SeqCst) as *mut c_void;
+                if !root.is_null() {
+                    SetWindowPos(self.marker_native_hwnd as *mut c_void,
+                        root, 0, 0, 0, 0,
+                        0x0001 | 0x0002 | 0x0010);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn render_marker_viewport(&mut self, ctx: &egui::Context,
+                              desired: Option<InventoryMarker>) {
+        let Some(marker) = desired else { return };
+        let fade = self.marker_fade_alpha(ctx, marker.generation);
         let g = marker.geometry;
         let builder = egui::ViewportBuilder::default()
             .with_title("Vaal Value inventory marker")
@@ -7397,18 +7698,7 @@ impl App {
             .with_maximize_button(false);
         let marker_id = egui::ViewportId::from_hash_of(
             "vaal-inventory-marker");
-        if self.marker_last_gen != marker.generation {
-            ctx.send_viewport_cmd_to(marker_id,
-                egui::ViewportCommand::InnerSize(
-                    egui::vec2(g.size[0], g.size[1])));
-            ctx.send_viewport_cmd_to(marker_id,
-                egui::ViewportCommand::OuterPosition(
-                    egui::pos2(g.position[0], g.position[1])));
-            self.marker_last_gen = marker.generation;
-            ctx.request_repaint_of(marker_id);
-        }
-        // Deferred: static marker paints once per
-        // generation, never with every overlay repaint.
+        ctx.request_repaint_of(marker_id);
         ctx.show_viewport_deferred(marker_id, builder,
             move |ctx, _class| {
             egui::CentralPanel::default().frame(
@@ -7423,11 +7713,11 @@ impl App {
                 let spot = egui::Rect::from_center_size(
                     center, egui::vec2(half * 2.0, half * 2.0))
                     .intersect(rect);
+                let veil_alpha = (vaal_core::overlay::INVENTORY_VEIL_ALPHA
+                    as u32 * fade as u32 / 255) as u8;
                 let veil = egui::Color32::from_rgba_unmultiplied(
-                    255, 255, 255,
-                    vaal_core::overlay::INVENTORY_VEIL_ALPHA);
+                    255, 255, 255, veil_alpha);
                 let painter = ui.painter();
-                // Four veil rects leave the spotlight clean.
                 painter.rect_filled(egui::Rect::from_min_max(
                     rect.min, egui::pos2(rect.max.x, spot.min.y)),
                     0.0, veil);
@@ -7442,11 +7732,9 @@ impl App {
                     egui::pos2(rect.max.x, spot.max.y)), 0.0, veil);
                 painter.circle_filled(center,
                     vaal_core::overlay::INVENTORY_DOT_RADIUS,
-                    SETTINGS_GOLD);
+                    SETTINGS_GOLD.gamma_multiply(fade as f32 / 255.0));
             });
         });
-        #[cfg(windows)]
-        apply_marker_window_style();
     }
 
     fn render_ready_toast(&mut self, ctx: &egui::Context) {
@@ -11036,16 +11324,10 @@ impl eframe::App for App {
     /// resize, clears to the app background instead of a
     /// black screen (Leonardo 2026-12-25).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        // Marker viewport must clear transparent or the
-        // veil becomes an opaque full monitor panel. Root,
-        // toast and quick view paint their full rects, so
-        // transparent clear while a marker lives is safe.
-        if INVENTORY_MARKER.lock().ok()
-            .is_some_and(|m| m.is_some()) {
-            [0.0, 0.0, 0.0, 0.0]
-        } else {
-            BG.to_normalized_gamma_f32()
-        }
+        // The inventory marker is a native layered bitmap
+        // window on Windows, not an egui viewport, so the
+        // root always clears to the app background.
+        BG.to_normalized_gamma_f32()
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Frame pacing by input kind (Leonardo 2026-12-25, log
@@ -12314,50 +12596,6 @@ fn apply_toast_window_style() {
 }
 
 
-#[cfg(windows)]
-fn apply_marker_window_style() {
-    use std::ffi::c_void;
-    #[link(name = "user32")]
-    extern "system" {
-        fn FindWindowW(class: *const u16, title: *const u16)
-            -> *mut c_void;
-        fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
-        fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32,
-                             value: isize) -> isize;
-        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void,
-                        x: i32, y: i32, cx: i32, cy: i32,
-                        flags: u32) -> i32;
-    }
-    let title: Vec<u16> = "Vaal Value inventory marker"
-        .encode_utf16().chain([0]).collect();
-    let hwnd = unsafe {
-        FindWindowW(std::ptr::null(), title.as_ptr()) };
-    if hwnd.is_null()
-        || hwnd as isize == OVERLAY_HWND.load(
-            std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    apply_background_window_style(hwnd as isize);
-    unsafe {
-        let old = GetWindowLongPtrW(hwnd, -20);
-        // WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_NOACTIVATE,
-        // WS_EX_TOOLWINDOW: click-through, never focused,
-        // never in taskbar or Alt-Tab.
-        let new = old | 0x0008_0000 | 0x0000_0020
-            | 0x0800_0000 | 0x0000_0080;
-        let new = new & !0x0004_0000; // WS_EX_APPWINDOW
-        if new != old {
-            SetWindowLongPtrW(hwnd, -20, new);
-            // Below overlay root, above game: veil must
-            // never wash the price panel itself.
-            let root = OVERLAY_HWND.load(
-                std::sync::atomic::Ordering::SeqCst)
-                as *mut c_void;
-            SetWindowPos(hwnd, root, 0, 0, 0, 0,
-                0x0001 | 0x0002 | 0x0010 | 0x0020);
-        }
-    }
-}
 
 /// Logical bottom-center position for the toast viewport on
 /// the monitor PoE2 is foreground on, or None while the game
@@ -14541,13 +14779,10 @@ fn main() -> eframe::Result {
         .with_position(startup_position(open_settings_first))
         .with_decorations(false)
         .with_resizable(true) // resizable=false made winit restore 700 logical (887 physical) over the Win32 full-height rect
-        // Transparent GL config is required for the
-        // inventory marker child viewport alpha. Root,
-        // Settings, toast and quick view paint opaque
-        // full rects, so only the marker shows through.
-        // Opaque root config made the veil gray and the
-        // spotlight black on Leonardo photo 2026-12-31.
-        .with_transparent(true)
+        // Root stays opaque. The inventory marker is a
+        // native layered bitmap window, so no GL alpha
+        // config is needed anywhere in the app.
+        .with_transparent(false)
         .with_always_on_top()
         // Background only: no taskbar button in any mode (overlay
         // and settings share this root window; the ready toast
@@ -14621,7 +14856,7 @@ fn main() -> eframe::Result {
         hotkey_status, settings_shared, visuals_set: false,
         texture_failures: Default::default(), filters_dirty: false, filters_dirty_generation: 0, waystone_mods_expanded: false, waystone_mods_key: String::new(), travel_status: String::new(), travel_listing_id: String::new(), travel_rx: None, search_hover: HoverTrigger::default(), frame_count: 0, frame_window_start_ms: now_ms(), last_frame_start_ms: 0,
         compare: None, compare_panel_hovered: false, compare_pinned: false,
-        compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], marker_last_gen: 0, edit_cache: None,
+        compare_last_size: [0.0, 0.0], compare_last_pos: [f32::NAN, f32::NAN], marker_last_gen: 0, marker_fade_start: None, marker_native_hwnd: 0, marker_native_dc: 0, marker_native_bitmap: 0, marker_native_old_bitmap: 0, marker_native_pos: [0, 0], marker_native_size: [0, 0], edit_cache: None,
         listing_band_rect: None, mods_band_rect: None,
         compare_open_seq: 0,
         mouse_leave: MouseLeaveTracker::default(),
@@ -15085,16 +15320,21 @@ mod embedded_icon_tests {
         let marker = src.split("fn render_inventory_marker(")
             .nth(1).unwrap().split("fn render_ready_toast(")
             .next().unwrap();
+        // Windows marker is a native layered bitmap, the
+        // egui viewport remains only as non Windows
+        // fallback. Fade in is part of the wiring.
+        assert!(marker.contains("sync_native_marker"));
+        assert!(marker.contains("UpdateLayeredWindow"));
+        assert!(marker.contains("inventory_marker_pixels"));
+        assert!(marker.contains("marker_fade_alpha"));
         assert!(marker.contains("vaal-inventory-marker"));
-        assert!(marker.contains("with_transparent(true)"));
-        assert!(marker.contains("show_viewport_deferred"));
         assert!(marker.contains("with_mouse_passthrough(true)"));
-        assert!(marker.contains("with_taskbar(false)"));
-        assert!(marker.contains("with_active(false)"));
         assert!(marker.contains("INVENTORY_VEIL_ALPHA"));
         assert!(marker.contains("circle_filled"));
         assert!(!marker.contains("circle_stroke"),
             "gold dot only, no ring");
+        assert!(!src.contains(concat!("apply_marker", "_window_style")),
+            "manual layered style on a GL viewport broke alpha");
         assert!(src.contains("set_inventory_marker_from_cursor();"));
         assert!(src.contains("clear_inventory_marker();"));
     }
