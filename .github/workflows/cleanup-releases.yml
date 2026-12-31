@@ -2,19 +2,20 @@ name: Cleanup old releases
 
 # Manual cleanup: Actions tab, "Cleanup old releases", "Run workflow".
 # It can also be triggered without the GitHub UI by pushing a tag named
-# cleanup-releases-<anything>, for example cleanup-releases-2026-12-25.
-# That trigger tag deletes itself at the end of the run.
-# Only releases are deleted. Git tags stay unless delete_tags is checked.
+# cleanup-releases-<anything>. That trigger tag deletes itself at the end.
+# Exact keep list, never newest count: v0.4.188 is the safety backup and
+# v0.4.191 is current. A newest count rule would keep v0.4.190 instead of
+# the backup, because v0.4.189 never released.
 on:
   workflow_dispatch:
     inputs:
-      keep:
-        description: "How many of the newest releases to keep"
-        type: number
+      keep_tags:
+        description: "Comma separated exact release tags to keep"
+        type: string
         required: true
-        default: 1
+        default: "v0.4.188,v0.4.191"
       delete_tags:
-        description: "Also delete the git tags of the removed releases"
+        description: "Also delete every git tag not in the keep list"
         type: boolean
         required: true
         default: false
@@ -37,45 +38,63 @@ concurrency:
 jobs:
   cleanup:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
-      - name: Delete every release except the newest ones
+      - name: Delete every release and tag except the exact keep list
         env:
           GH_TOKEN: ${{ github.token }}
-          KEEP_INPUT: ${{ inputs.keep }}
+          KEEP_TAGS_INPUT: ${{ inputs.keep_tags }}
           DELETE_TAGS_INPUT: ${{ inputs.delete_tags }}
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
 
-          keep="${KEEP_INPUT:-1}"
-          delete_tags="${DELETE_TAGS_INPUT:-false}"
+          keep_tags="${KEEP_TAGS_INPUT:-v0.4.188,v0.4.191}"
           dry_run="${DRY_RUN_INPUT:-false}"
-
-          case "$keep" in
-            ''|*[!0-9]*)
-              echo "::error::keep must be a whole number, got: $keep"
-              exit 1
-              ;;
-          esac
-          if [ "$keep" -lt 1 ]; then
-            echo "::error::keep must be at least 1, the latest release is never deleted"
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            delete_tags="true"
+          else
+            delete_tags="${DELETE_TAGS_INPUT:-false}"
           fi
 
-          # All releases, newest first. --paginate prints one JSON array per
-          # page, so jq -s flattens the pages into a single sorted list.
+          keep_json="$(printf '%s' "$keep_tags" | jq -R 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))')"
+          if [ "$(printf '%s' "$keep_json" | jq 'length')" -lt 1 ]; then
+            echo "::error::keep_tags must name at least one exact tag"
+            exit 1
+          fi
+          echo "Keeping exact tags: $keep_tags, dry_run=$dry_run, delete_tags=$delete_tags"
+
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             | jq -s '[.[][]] | sort_by(.created_at) | reverse' > releases.json
+          gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags?per_page=100" \
+            | jq -s '[.[][] | .ref | sub("^refs/tags/"; "")]' > tags.json
 
           total="$(jq 'length' releases.json)"
-          echo "Found $total release(s), keeping the newest $keep, dry_run=$dry_run, delete_tags=$delete_tags"
-          echo "Keeping:"
-          jq -r --argjson keep "$keep" '.[:$keep][] | "  \(.tag_name)  \(.name // "")  \(.created_at)"' releases.json
+          total_tags="$(jq 'length' tags.json)"
+          echo "Found $total release(s) and $total_tags tag(s)"
+
+          # Safety gate: every protected tag must exist as a release and as
+          # a git tag before anything is deleted.
+          missing="$(jq -r --argjson keep "$keep_json" --slurpfile tags tags.json '
+            $keep[] as $tag
+            | select((map(.tag_name) | index($tag)) == null or ($tags[0] | index($tag)) == null)
+            | $tag' releases.json)"
+          if [ -n "$missing" ]; then
+            echo "::error::Protected tag missing as release or git tag, deleting nothing: $missing"
+            exit 1
+          fi
+          echo "Keeping releases:"
+          jq -r --argjson keep "$keep_json" '.[] | select(.tag_name as $tag | $keep | index($tag)) | "  \(.tag_name)  \(.name // "")  assets=\(.assets | length)"' releases.json
 
           deleted=0
           while IFS="$(printf '\t')" read -r id tag name; do
             [ -n "$id" ] || continue
+            case ",$keep_tags," in
+              *",$tag,"*)
+                echo "::error::Refusing to delete protected release $tag"
+                exit 1
+                ;;
+            esac
             if [ "$dry_run" = "true" ]; then
               echo "Would delete release $tag ($name)"
               continue
@@ -83,24 +102,35 @@ jobs:
             echo "Deleting release $tag ($name)"
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" --silent
             deleted=$((deleted + 1))
-            if [ "$delete_tags" = "true" ] && [ -n "$tag" ]; then
-              case "$tag" in
-                untagged-*) ;;
-                *)
-                  if gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" --silent; then
-                    echo "Deleted tag $tag"
-                  else
-                    echo "::warning::Could not delete tag $tag"
-                  fi
-                  ;;
-              esac
-            fi
           done <<EOF
-          $(jq -r --argjson keep "$keep" '.[$keep:][] | [.id, .tag_name, (.name // "")] | @tsv' releases.json)
+          $(jq -r --argjson keep "$keep_json" '.[] | select(.tag_name as $tag | ($keep | index($tag)) == null) | [.id, .tag_name, (.name // "")] | @tsv' releases.json)
           EOF
 
-          # A cleanup-releases-* trigger tag removes itself, so triggering a
-          # cleanup never leaves a stray tag behind.
+          deleted_tags=0
+          if [ "$delete_tags" = "true" ]; then
+            while IFS= read -r tag; do
+              [ -n "$tag" ] || continue
+              case ",$keep_tags," in
+                *",$tag,"*)
+                  echo "::error::Refusing to delete protected tag $tag"
+                  exit 1
+                  ;;
+              esac
+              if [ "$tag" = "$GITHUB_REF_NAME" ]; then
+                continue
+              fi
+              if [ "$dry_run" = "true" ]; then
+                echo "Would delete tag $tag"
+                continue
+              fi
+              echo "Deleting tag $tag"
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" --silent
+              deleted_tags=$((deleted_tags + 1))
+            done <<EOF
+          $(jq -r --argjson keep "$keep_json" '.[] | select(. as $tag | ($keep | index($tag)) == null)' tags.json)
+          EOF
+          fi
+
           case "$GITHUB_REF" in
             refs/tags/cleanup-releases-*)
               if [ "$dry_run" != "true" ]; then
@@ -114,8 +144,9 @@ jobs:
             echo "## Cleanup old releases"
             echo ""
             echo "- Releases found: $total"
-            echo "- Kept newest: $keep"
-            echo "- Deleted: $deleted"
+            echo "- Tags found: $total_tags"
+            echo "- Kept exact tags: $keep_tags"
+            echo "- Releases deleted: $deleted"
+            echo "- Tags deleted: $deleted_tags"
             echo "- Dry run: $dry_run"
-            echo "- Tags deleted too: $delete_tags"
           } >> "$GITHUB_STEP_SUMMARY"
