@@ -376,8 +376,11 @@ pub const TRADE_LINK_FONT_SIZE: f32 = 11.0; // weight 700
 pub const MOD_GRID_CHECK_COL: f32 = 20.0;
 pub const MOD_GRID_INPUT_COL: f32 = 44.0;
 pub const MOD_GRID_GAP: f32 = 6.0;
-/// Approved option A spacing: 8px between Min and Max.
-pub const MOD_INPUT_GAP: f32 = 8.0;
+/// Approved larger spacing: 16px between Min and Max.
+/// The text column gives up these 8 extra pixels, so long
+/// names truncate slightly earlier and hover completes them
+/// in the same row height.
+pub const MOD_INPUT_GAP: f32 = 16.0;
 /// Origin art keeps the size craft icons already use:
 /// 14px art inside an 18px slot before the origin label.
 pub const ORIGIN_ICON_SIZE: f32 = 14.0;
@@ -407,6 +410,23 @@ pub const HYBRID_MOD_ROW_H: f32 = 52.0;
 /// Stacked hybrid Min and Max boxes, 44 by 18 in the
 /// approved 52px row.
 pub const HYBRID_MOD_INPUT_HEIGHT: f32 = 18.0;
+/// Approved larger vertical breathing between stacked
+/// hybrid boxes. Two 18px boxes plus this 6px gap fill the
+/// 42px content band, leaving 5px above and below in the
+/// 52px row.
+pub const HYBRID_MOD_STACK_GAP: f32 = 6.0;
+pub const HYBRID_MOD_CONTENT_H: f32 =
+    HYBRID_MOD_INPUT_HEIGHT * 2.0 + HYBRID_MOD_STACK_GAP;
+/// Input height for a hybrid stack. One or two components
+/// keep the approved 18px boxes. Three or more shrink just
+/// enough to preserve the 6px gaps inside the same content
+/// band, never growing the 52px row.
+pub fn hybrid_mod_input_height(members: usize) -> f32 {
+    let n = members.max(1) as f32;
+    ((HYBRID_MOD_CONTENT_H - HYBRID_MOD_STACK_GAP * (n - 1.0)) / n)
+        .min(HYBRID_MOD_INPUT_HEIGHT)
+        .max(6.0)
+}
 /// Range text ("range 33 to 40") sits after Prefix/Suffix, whose
 /// colors stay as agreed; the range itself is white-ish, never
 /// yellow (Leonardo v0.1.23, Divine value area).
@@ -1184,9 +1204,23 @@ mod tests {
         // listings row 28px, header chips one 22px row.
         assert_eq!(MOD_INPUT_WIDTH, 44.0);
         assert_eq!(MOD_INPUT_HEIGHT, 26.0);
-        assert_eq!(MOD_INPUT_GAP, 8.0);
+        assert_eq!(MOD_INPUT_GAP, 16.0);
         assert_eq!(HYBRID_MOD_ROW_H, 52.0);
         assert_eq!(HYBRID_MOD_INPUT_HEIGHT, 18.0);
+        assert_eq!(HYBRID_MOD_STACK_GAP, 6.0);
+        assert_eq!(HYBRID_MOD_CONTENT_H, 42.0);
+        assert_eq!(hybrid_mod_input_height(1), 18.0);
+        assert_eq!(hybrid_mod_input_height(2), 18.0);
+        assert_eq!(hybrid_mod_input_height(3), 10.0);
+        // Narrow, design and wide overlays all solve exactly:
+        // the wider Min/Max gap comes out of the text column,
+        // never out of the row edge.
+        for w in [440.0, 500.0, 560.0, 750.0] {
+            assert_eq!(PANEL_PADDING_X * 2.0 + MOD_GRID_CHECK_COL
+                + mod_text_width(w) + MOD_TIER_COL
+                + MOD_GRID_INPUT_COL * 2.0 + MOD_GRID_GAP * 2.0
+                + MOD_INPUT_GAP, w, "width {w}");
+        }
         assert_eq!(ORIGIN_ICON_SIZE, 14.0);
         assert_eq!(ORIGIN_ICON_SLOT, 18.0);
         assert_eq!(MOD_PADDING_Y, 9.0);

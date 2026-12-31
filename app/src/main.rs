@@ -9827,7 +9827,8 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
                   origin_tex: Option<&egui::TextureHandle>,
                   extra_top: f32) {
     let row_h = d::HYBRID_MOD_ROW_H;
-    let content_h = row_h - 14.0;
+    let content_h = d::HYBRID_MOD_CONTENT_H;
+    let content_top = (row_h - content_h) / 2.0;
     let row_rect = egui::Rect::from_min_size(
         egui::pos2(ui.cursor().left() - 6.0, ui.cursor().top()),
         egui::vec2(total - d::PANEL_PADDING_X * 2.0 + 12.0,
@@ -9835,7 +9836,7 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
     let text_rect = egui::Rect::from_min_size(
         egui::pos2(ui.cursor().left() + d::MOD_GRID_CHECK_COL
             + d::MOD_GRID_GAP,
-            ui.cursor().top() + 7.0 + extra_top),
+            ui.cursor().top() + content_top + extra_top),
         egui::vec2(d::mod_text_width(total), content_h));
     let inputs_rect = egui::Rect::from_min_size(
         egui::pos2(text_rect.right() + d::MOD_GRID_GAP, text_rect.top()),
@@ -9879,8 +9880,8 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
     let origin_label = priority_origin.as_ref()
         .map(|o| o.label()).unwrap_or(first.origin.label()).to_string();
     let origin_color = col(d::origin_color(&origin_label));
-    ui.add_space(7.0);
-    let hr_y = ui.cursor().top() - 7.0 + 0.5;
+    ui.add_space(content_top);
+    let hr_y = ui.cursor().top() - content_top + 0.5;
     if extra_top > 0.0 { ui.add_space(extra_top); }
     let mut row_left = ui.cursor().left();
     let mut toggle = false;
@@ -9964,13 +9965,23 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
         if name_clicked { toggle = true; }
         ui.add_space(d::MOD_GRID_GAP);
         // Stacked Min then Max, same order as the text.
-        let n = members.len().max(1) as f32;
-        let slot_h = content_h / n;
+        // Approved larger spacing: 16px between the Min and
+        // Max columns and 6px between stacked boxes. Two
+        // 18px boxes plus the gap fill the 42px content band
+        // of the 52px row exactly.
+        let input_h = d::hybrid_mod_input_height(members.len());
+        let stack_h = input_h * members.len().max(1) as f32
+            + d::HYBRID_MOD_STACK_GAP
+                * members.len().saturating_sub(1) as f32;
         for is_min in [true, false] {
             cell(ui, d::MOD_INPUT_WIDTH, content_h,
                 egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                for &j in members {
+                ui.add_space(((content_h - stack_h) / 2.0).max(0.0));
+                for (member_idx, &j) in members.iter().enumerate() {
+                    let last = member_idx + 1 == members.len();
+                    let slot_h = input_h
+                        + if last { 0.0 } else { d::HYBRID_MOD_STACK_GAP };
                     let represented = !visible_members.contains(&j);
                     let fixed = item.modifiers[j].value.is_none()
                         || item.modifiers[j].range
@@ -9988,7 +9999,8 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
                                 col(d::ORIGIN_COLOR));
                             ui.painter().galley(
                                 egui::pos2(rect.center().x - g.size().x / 2.0,
-                                    rect.center().y - g.size().y / 2.0),
+                                    rect.top() + input_h / 2.0
+                                        - g.size().y / 2.0),
                                 g, col(d::ORIGIN_COLOR));
                         }
                         continue;
@@ -10015,11 +10027,11 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
                             .font(inter(10.0))
                             .color(col(d::ORIGIN_COLOR)));
                     mod_input_visuals(ui);
-                    let input_h = d::HYBRID_MOD_INPUT_HEIGHT.min(slot_h - 1.0).max(10.0);
-                    ui.add_space((slot_h - input_h) / 2.0);
                     let response = ui.add_sized(
                         [d::MOD_INPUT_WIDTH, input_h], edit);
-                    ui.add_space((slot_h - input_h) / 2.0);
+                    if !last {
+                        ui.add_space(d::HYBRID_MOD_STACK_GAP);
+                    }
                     if response.has_focus() { *editing = true; }
                     if response.changed() {
                         *value = text.trim().parse().ok();
@@ -10038,7 +10050,7 @@ fn hybrid_mod_row(ui: &mut egui::Ui, total: f32,
         *dirty = true;
         wake_interaction(ui);
     }
-    ui.add_space(7.0);
+    ui.add_space(content_top);
     if extra_top == 0.0 {
         ui.painter().hline(
             egui::Rangef::new(row_left,
@@ -15397,7 +15409,9 @@ mod embedded_icon_tests {
         assert!(hybrid.contains("visible_members"));
         assert!(hybrid.contains("ORIGIN_ICON_SLOT"));
         assert!(hybrid.contains("ORIGIN_ICON_SIZE"));
-        assert!(hybrid.contains("HYBRID_MOD_INPUT_HEIGHT"));
+        assert!(hybrid.contains("HYBRID_MOD_CONTENT_H"));
+        assert!(hybrid.contains("HYBRID_MOD_STACK_GAP"));
+        assert!(hybrid.contains("hybrid_mod_input_height"));
         assert!(hybrid.contains("MOD_INPUT_GAP"));
         assert!(src.contains("crafted_hybrid_icon_label"));
         assert!(src.contains("Transcendent Alloy"));
