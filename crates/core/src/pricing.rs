@@ -369,10 +369,31 @@ impl std::fmt::Debug for Listing {
             .finish_non_exhaustive()
     }
 }
+/// Order listings by converted value on one Divine scale,
+/// using the atomic rate snapshot already baked into
+/// price_divine at parse time. GGG sort price asc ranks by
+/// its own currency worth, which can disagree with our
+/// displayed conversion (Leonardo 2027-01-01: 4 Divine
+/// shown as 77.7 Chaos ahead of 62 Chaos). Rows without a
+/// reliable rate keep their GGG order after priced rows,
+/// never an invented conversion. Stable for equal values.
+pub fn sort_listings_by_converted_price(rows: &mut [Listing]) {
+    rows.sort_by(|a, b| {
+        let ap = if a.price_divine.is_finite() && a.price_divine > 0.0 {
+            a.price_divine } else { f64::INFINITY };
+        let bp = if b.price_divine.is_finite() && b.price_divine > 0.0 {
+            b.price_divine } else { f64::INFINITY };
+        ap.total_cmp(&bp)
+    });
+}
+
 /// Group listings like the comparable search: same seller
 /// at the same price anywhere, or at any price in one of
-/// the last two rows, is one row with a copy count.
-pub fn group_listings(rows: Vec<Listing>) -> Vec<Listing> {
+/// the last two rows, is one row with a copy count. Rows
+/// are converted-sorted first so grouping, display and
+/// the estimate sample all read cheapest first.
+pub fn group_listings(mut rows: Vec<Listing>) -> Vec<Listing> {
+    sort_listings_by_converted_price(&mut rows);
     let mut out: Vec<Listing> = Vec::new();
     for r in rows {
         let at = out.iter().enumerate()
@@ -387,6 +408,7 @@ pub fn group_listings(rows: Vec<Listing>) -> Vec<Listing> {
             None => { let mut r = r; r.count = r.count.max(1); out.push(r); }
         }
     }
+    sort_listings_by_converted_price(&mut out);
     out
 }
 
@@ -1076,6 +1098,30 @@ mod tests {
         assert_eq!(g[1].count, 2, "last two rows group at any price");
         assert!(need_more_pages(&counts, 20, 100));
         assert!(!need_more_pages(&counts, 100, 100));
+    }
+    #[test] fn listings_sort_by_converted_value_all_currencies() {
+        // Leonardo photo 2027-01-01 plus every common
+        // denomination on one Divine scale. Rates baked
+        // into price_divine at parse: chaos 19.425/divine,
+        // exalted 325/divine, chance 0.002 divine each.
+        let row = |price_divine: f64, amount: f64, cur: &str, seller: &str| {
+            let mut r = l(price_divine, 10.0, seller);
+            r.amount = amount; r.currency = cur.into(); r
+        };
+        let rows = vec![
+            row(4.0, 4.0, "divine", "divine4"),
+            row(62.0 / 19.425, 62.0, "chaos", "chaos62"),
+            row(68.0 / 19.425, 68.0, "chaos", "chaos68"),
+            row(1000.0 / 325.0, 1000.0, "exalted", "exalted1000"),
+            row(0.2, 100.0, "chance", "chance100"),
+            row(0.0, 1.0, "mirror", "unknown"),
+            row(0.0, 2.0, "unknown-orb", "unknown2"),
+        ];
+        let g = group_listings(rows);
+        let order: Vec<&str> = g.iter().map(|r| r.seller.as_str()).collect();
+        assert_eq!(order, vec!["chance100", "exalted1000", "chaos62",
+            "chaos68", "divine4", "unknown", "unknown2"],
+            "converted order, unpriced last in GGG order: {g:?}");
     }
     #[test] fn travel_only_securable_live_hideout_token() {
         // JWT payload {"tok":"hideout","exp":2000000000}.

@@ -1549,24 +1549,15 @@ pub fn parse_exchange_listings_rated(v: &Value, divine_in_exalted: f64, chaos_pe
                 hideout_token: String::new() });
         }
     }
-    // EE2 bulk tabs default to Divine offers. Bait 1 Chaos / 5
-    // Exalted offers for Auric Gold (1.7 Divine) must not lead.
-    // Cheapest converted offer first across denominations.
-    // Rank-first sorting hid cheaper Chaos and Exalted rows
-    // behind twenty Divine rows (full audit 2026-12-28).
-    // Unknown-rate rows keep denomination rank after priced.
-    fn cur_rank(c: &str) -> u8 { match c { "divine" => 0, "chaos" => 1, "exalted" => 2, _ => 3 } }
-    // Select the cheapest converted 20 first so truncation
-    // cannot hide a cheaper Chaos or Exalted row, then keep
-    // the approved Divine-first display so bait never leads.
-    out.sort_by(|a, b| {
-        let ap = if a.price_divine > 0.0 { a.price_divine } else { f64::INFINITY };
-        let bp = if b.price_divine > 0.0 { b.price_divine } else { f64::INFINITY };
-        ap.partial_cmp(&bp).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    // Cheapest converted offer first across denominations,
+    // same order the rows display. Rank-first sorting hid
+    // cheaper Chaos and Exalted rows behind Divine rows
+    // and put 4 Divine ahead of 62 Chaos (Leonardo
+    // 2027-01-01). Bait removal for the priced display
+    // happens in sort_bulk_offers before rows reach the
+    // overlay. Unknown-rate rows stay last, GGG order.
+    crate::pricing::sort_listings_by_converted_price(&mut out);
     out.truncate(20);
-    out.sort_by(|a, b| cur_rank(&a.currency).cmp(&cur_rank(&b.currency))
-        .then(a.amount.partial_cmp(&b.amount).unwrap_or(std::cmp::Ordering::Equal)));
     out
 }
 
@@ -3045,6 +3036,44 @@ fn fetch_page_rows(body: &Value) -> usize {
             && !r["listing"]["price"]["currency"].as_str()
                 .unwrap_or("").is_empty()).count()).unwrap_or(0)
 }
+/// GGG sort price asc ranks by its own currency worth,
+/// which can disagree with our atomic conversion. When
+/// the first sample mixes denominations and converted
+/// order diverges from fetch order, or a row has no
+/// reliable rate beside priced rows, one extra pair of
+/// pages makes the cheapest-20 sample sufficient instead
+/// of trusting the first 20 ids. Capped at 40 fetched,
+/// extra pages ride the rate limit pacing as fetch-extra.
+fn needs_converted_sample(bodies: &[Value], fetched: usize,
+    total_ids: usize, divine_in_exalted: f64,
+    chaos_per_divine: f64, rates: &CurrencyRates) -> bool {
+    if fetched >= FETCH_SAMPLE_IDS * 2 || fetched >= total_ids {
+        return false;
+    }
+    let mut currencies: Vec<String> = Vec::new();
+    let mut converted: Vec<Option<f64>> = Vec::new();
+    for body in bodies {
+        let Some(result) = body["result"].as_array() else { continue };
+        for r in result.iter().filter(|r| !r.is_null()) {
+            let listing = &r["listing"];
+            let amount = listing["price"]["amount"].as_f64().unwrap_or(0.0);
+            let currency = canonical_currency_id(
+                listing["price"]["currency"].as_str().unwrap_or(""));
+            if amount <= 0.0 || currency.is_empty() { continue; }
+            if !currencies.contains(&currency) {
+                currencies.push(currency.clone());
+            }
+            converted.push(currency_price_divine(&currency, amount,
+                divine_in_exalted, chaos_per_divine, rates)
+                .filter(|p| p.is_finite() && *p > 0.0));
+        }
+    }
+    if currencies.len() < 2 { return false; }
+    let priced: Vec<f64> = converted.iter().flatten().copied().collect();
+    if priced.is_empty() { return false; }
+    if priced.len() < converted.len() { return true; }
+    priced.windows(2).any(|w| w[0] > w[1] * 1.000_001)
+}
 fn comparable_usable(item: &Item, listings: &[Listing]) -> usize {
     crate::pricing::comparable_listings(item, listings).iter()
         .filter(|l| l.price_divine > 0.0).count()
@@ -3381,6 +3410,7 @@ fn search_with_progress_cancel_inner(league: &str, item: &Item,
     let mut fetched = 0usize;
     let mut failed_pages = 0usize;
     let mut first_pair = true;
+    let mut converted_sample_extra = false;
     loop {
         cancel_checkpoint(cancel)?;
         let want = if first_pair { first } else { FETCH_MAX_IDS * 2 };
@@ -3444,22 +3474,26 @@ fn search_with_progress_cancel_inner(league: &str, item: &Item,
         fetched = end;
         first_pair = false;
         if page_rows == 0 { break; }
-        let need_more = need_more_pages(
+        if rates_ready.is_none() {
+            if let Some(rx) = &rates_rx {
+                if let Ok(rates) = rx.try_recv() {
+                    rates_ready = Some(rates);
+                }
+            }
+        }
+        let empty_rates = CurrencyRates::new();
+        let partial_rates = rates_ready.as_deref()
+            .unwrap_or(&empty_rates);
+        let (partial_divine, partial_chaos) = rates_divine_chaos(
+            partial_rates, divine_in_exalted, chaos_per_divine);
+        let converted_need = needs_converted_sample(&bodies,
+            fetched, ids.len(), partial_divine, partial_chaos,
+            partial_rates);
+        if converted_need { converted_sample_extra = true; }
+        let need_more = converted_need || need_more_pages(
             &fetch_grouped_counts(&bodies), fetched, ids.len());
         if was_first_pair && should_publish_first_page(
             need_more, fetched, ids.len()) {
-            if rates_ready.is_none() {
-                if let Some(rx) = &rates_rx {
-                    if let Ok(rates) = rx.try_recv() {
-                        rates_ready = Some(rates);
-                    }
-                }
-            }
-            let empty_rates = CurrencyRates::new();
-            let partial_rates = rates_ready.as_deref()
-                .unwrap_or(&empty_rates);
-            let (partial_divine, partial_chaos) = rates_divine_chaos(
-                partial_rates, divine_in_exalted, chaos_per_divine);
             let mut raw: Vec<Listing> = Vec::new();
             for fv in &bodies {
                 raw.extend(parse_fetch_listings_rated(fv,
@@ -3497,7 +3531,15 @@ fn search_with_progress_cancel_inner(league: &str, item: &Item,
             fv, divine_in_exalted, chaos_per_divine, now, &rates);
         raw.extend(rows); skipped += skip;
     }
-    let listings = group_listings(raw);
+    let mut listings = group_listings(raw);
+    if converted_sample_extra && listings.len() > FETCH_SAMPLE_IDS {
+        // Extra pages only widened the candidate pool. The
+        // priced sample stays the cheapest 20 grouped rows
+        // by converted value, same size as before, so
+        // Suggested, Quick, Fair and denomination keep
+        // their sample shape with a truer cheapest set.
+        listings.truncate(FETCH_SAMPLE_IDS);
+    }
     crate::log::log(&format!("trade timing phase=fetch ms={} total_ms={} sample_rows={} fetched_ids={fetched}",
         t_fetch.elapsed().as_millis(), t0.elapsed().as_millis(), listings.len()));
     crate::log::log(&format!("trade fetch http={fstatus} rows={} skipped_currency={skipped}", listings.len()));
@@ -6491,11 +6533,12 @@ mod fetch_fixture_tests {
         let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
         let l = parse_exchange_listings(&v, 300.0, 24.0, now);
         assert_eq!(l.len(), 2);
-        // Divine offers lead the bulk table (EE2 tab default).
-        assert_eq!(l[0].currency, "divine"); assert_eq!(l[0].amount, 0.1);
-        assert_eq!(l[1].amount, 10.0); assert_eq!(l[1].currency, "exalted");
-        assert_eq!(l[1].seller, "bulk"); assert_eq!(l[1].id, "e1");
-        assert_eq!(l[1].age_minutes, 10.0);
+        // Converted order: 10 Exalted at 300/divine is
+        // 0.033 Divine, cheaper than 0.1 Divine per unit.
+        assert_eq!(l[0].currency, "exalted"); assert_eq!(l[0].amount, 10.0);
+        assert_eq!(l[0].seller, "bulk"); assert_eq!(l[0].id, "e1");
+        assert_eq!(l[0].age_minutes, 10.0);
+        assert_eq!(l[1].currency, "divine"); assert_eq!(l[1].amount, 0.1);
     }
     #[test] fn auric_gold_bait_offers_never_price_it() {
         // Leonardo v0.1.36: Auric Gold showed 5.1 Exalted from bait
@@ -6509,8 +6552,13 @@ mod fetch_fixture_tests {
             "c":offer("divine",1.0,1.0),"d":offer("divine",1.0,2.0),
             "e":offer("divine",2.0,1.0)}});
         let now = iso8601_to_unix("2026-12-24T15:00:00Z").unwrap();
-        let l = parse_exchange_listings(&v, 301.0, 24.0, now);
-        assert_eq!(l[0].currency, "divine", "bulk leads with Divine: {l:?}");
+        let mut l = parse_exchange_listings(&v, 301.0, 24.0, now);
+        // Parse order is converted value. The priced
+        // display removes isolated bait before showing.
+        assert_eq!(l[0].currency, "exalted", "converted first: {l:?}");
+        sort_bulk_offers(&mut l);
+        assert_eq!(l[0].currency, "divine",
+            "bait removed before display: {l:?}");
         assert_eq!(currency_unit_price(&l, Some(1.69), 301.0), Some((1.69, "divine".into())));
         assert_eq!(currency_unit_price(&l, None, 301.0), Some((2.0, "divine".into())),
             "third real offer after bait removal, never 5 Exalted bait");
@@ -6544,6 +6592,47 @@ mod fetch_fixture_tests {
         assert_eq!(cur, "exalted"); assert!((amt - 66.0).abs() < 0.2, "{amt}");
         let (amt2, cur2) = currency_unit_price(&l, None, 301.0).unwrap();
         assert_eq!(cur2, "exalted"); assert!(amt2 < 100.0, "never 1 Divine: {amt2}");
+    }
+    #[test] fn converted_sample_extra_page_only_on_divergence() {
+        let body = |rows: &[(&str, f64, &str)]| json!({"result":
+            rows.iter().map(|(id, amount, cur)| json!({"id": id,
+                "listing": {"price": {"amount": amount,
+                    "currency": cur},
+                    "account": {"name": id}}})).collect::<Vec<_>>()});
+        let rates = CurrencyRates::from([
+            ("chance".to_string(), 0.002)]);
+        // Leonardo photo: 4 Divine ahead of 62 Chaos at
+        // 19.425 chaos per divine diverges, fetch more.
+        let photo = vec![body(&[("a", 4.0, "divine"),
+            ("b", 62.0, "chaos"), ("c", 68.0, "chaos")])];
+        assert!(needs_converted_sample(&photo, 20, 100,
+            325.0, 19.425, &rates));
+        // Already converted order, no extra page.
+        let ordered = vec![body(&[("b", 62.0, "chaos"),
+            ("c", 68.0, "chaos"), ("a", 4.0, "divine")])];
+        assert!(!needs_converted_sample(&ordered, 20, 100,
+            325.0, 19.425, &rates));
+        // Single denomination never diverges.
+        let single = vec![body(&[("b", 62.0, "chaos"),
+            ("c", 68.0, "chaos")])];
+        assert!(!needs_converted_sample(&single, 20, 100,
+            325.0, 19.425, &rates));
+        // Chance priced from the rates map, exalted from
+        // the atomic pair, unknown beside priced fetches.
+        let chance = vec![body(&[("a", 100.0, "chance"),
+            ("b", 1000.0, "exalted")])];
+        assert!(!needs_converted_sample(&chance, 20, 100,
+            325.0, 19.425, &rates),
+            "0.2 divine before 3.07 divine is ordered");
+        let unknown = vec![body(&[("a", 1.0, "mirror"),
+            ("b", 62.0, "chaos")])];
+        assert!(needs_converted_sample(&unknown, 20, 100,
+            325.0, 19.425, &rates));
+        // Cap and exhausted ids stop the extra fetch.
+        assert!(!needs_converted_sample(&photo, 40, 100,
+            325.0, 19.425, &rates));
+        assert!(!needs_converted_sample(&photo, 20, 20,
+            325.0, 19.425, &rates));
     }
     #[test] fn never_retry_429_automatically() {
         for wait in [Some(600), Some(60), Some(3), None] {
