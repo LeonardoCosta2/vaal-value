@@ -490,7 +490,6 @@ struct CheckState {
     /// second into a GGG 429 (PC log 2026-12-25 23:40Z,
     /// Exceptional Barbed Bracers 400 x4 then 429 x8).
     search_attempted: bool,
-    last_known: Option<(Estimate, String, i64)>,
     currency_images: std::collections::HashMap<String, Vec<u8>>,
     /// Listing item icon bytes by URL for the compare panel, capped.
     listing_images: std::collections::HashMap<String, Vec<u8>>,
@@ -621,8 +620,45 @@ impl WorkPermit {
 impl Drop for WorkPermit {
     fn drop(&mut self) {
         WORK_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        run_pending_intent();
     }
 }
+/// Newest price-check intent while both workers are busy.
+/// The old behavior dropped the newest Ctrl+D or re-search
+/// and kept finishing work nobody wanted any more. One slot,
+/// newest replaces older, a freed worker runs it at once.
+struct PendingIntentSlot {
+    job: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+impl PendingIntentSlot {
+    const fn new() -> Self { Self { job: Mutex::new(None) } }
+    fn replace(&self, job: Box<dyn FnOnce() + Send>) -> bool {
+        let mut slot = self.job.lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let replaced = slot.is_some();
+        *slot = Some(job);
+        replaced
+    }
+    fn take(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        self.job.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+    fn clear(&self) {
+        *self.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+static PENDING_INTENT: PendingIntentSlot = PendingIntentSlot::new();
+fn queue_pending_intent(label: &str, job: Box<dyn FnOnce() + Send>) {
+    let replaced = PENDING_INTENT.replace(job);
+    log(&format!(
+        "pending intent queued label={label} replaced_older={replaced}"));
+}
+fn run_pending_intent() {
+    if let Some(job) = PENDING_INTENT.take() {
+        log("pending intent running, worker freed");
+        std::thread::spawn(job);
+    }
+}
+fn clear_pending_intent() { PENDING_INTENT.clear(); }
 /// One Expedition scan at a time. Spamming Alt+E used to start
 /// a second concurrent scan: it blanked the rewards back to
 /// checking, hid and re-showed the overlay for its capture
@@ -696,7 +732,6 @@ impl CheckState {
         self.skill_image_for.clear(); self.skill_image_pending = false;
         self.checking = false; self.checked_at_unix = 0;
         self.search_attempted = false;
-        self.last_known = None;
         self.listing_images.clear(); self.listing_images.shrink_to_fit();
         self.sample_fetched = 0; self.sample_incomplete = false; self.similar = false;
         self.currency_price = None;
@@ -1025,11 +1060,8 @@ fn copy_hovered_item() -> Result<String, CopyFailure> {
 
 fn begin_fresh_check(state: &Arc<Mutex<CheckState>>) -> u64 {
     let mut s = lock_state(state);
-    if let (Some(est), Some(item)) = (&s.estimate, &s.item) {
-        if s.checked_at_unix > 0 {
-            s.last_known = Some((est.clone(), item.name.clone(), s.checked_at_unix));
-        }
-    }
+    // No last known price survives an item change. An error
+    // on the new item must never paint the old Suggested.
     s.generation += 1;
     s.checking = true;
     s.checked_at_unix = 0;
@@ -1595,6 +1627,7 @@ fn spawn_manual_ctrl_c_watch(state: Arc<Mutex<CheckState>>, settings: Settings) 
 }
 
 fn close_price_check_silently(state: &Arc<Mutex<CheckState>>) {
+    clear_pending_intent();
     clear_inventory_marker();
     PRICE_CHECK_ITEM_READY.store(0, std::sync::atomic::Ordering::SeqCst);
     // Total silence when nothing is open: do not touch a
@@ -1615,28 +1648,41 @@ fn close_price_check_silently(state: &Arc<Mutex<CheckState>>) {
 }
 
 fn run_check(state: Arc<Mutex<CheckState>>, settings: Settings) {
-    run_check_internal(state, settings, None);
+    run_check_internal(state, settings, None, None);
 }
 fn run_check_manual_copy(state: Arc<Mutex<CheckState>>, settings: Settings, text: String) {
-    run_check_internal(state, settings, Some(text));
+    run_check_internal(state, settings, Some(text), None);
 }
-fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings, manual_text: Option<String>) {
+fn run_check_internal(state: Arc<Mutex<CheckState>>, settings: Settings,
+                      manual_text: Option<String>,
+                      queued_press_seq: Option<u64>) {
     // Debounce: mashing Ctrl+D is one check, not a burst of
-    // searches into the GGG rate limit.
-    let now = now_ms();
-    let last = LAST_CTRL_D_MS.swap(now, std::sync::atomic::Ordering::SeqCst);
-    if last > 0 && now.saturating_sub(last) < vaal_core::ratelimit::CTRL_D_DEBOUNCE_MS {
-        log("ctrl+d debounced, ignoring repeat press");
-        return;
-    }
+    // searches into the GGG rate limit. A queued intent keeps
+    // its original press sequence and cursor, it is the same
+    // press running late, not a new press.
+    let press_seq = if let Some(seq) = queued_press_seq {
+        seq
+    } else {
+        let now = now_ms();
+        let last = LAST_CTRL_D_MS.swap(now,
+            std::sync::atomic::Ordering::SeqCst);
+        if last > 0 && now.saturating_sub(last)
+            < vaal_core::ratelimit::CTRL_D_DEBOUNCE_MS {
+            log("ctrl+d debounced, ignoring repeat press");
+            return;
+        }
+        if manual_text.is_none() { capture_ctrl_d_cursor(); }
+        PRICE_CHECK_PRESS_SEQ.fetch_add(1,
+            std::sync::atomic::Ordering::SeqCst) + 1
+    };
     let Some(permit) = WorkPermit::try_acquire() else {
-        log("price check dropped: two workers already in flight");
+        queue_pending_intent("price-check", Box::new(move || {
+            run_check_internal(state, settings, manual_text,
+                Some(press_seq));
+        }));
         return;
     };
     PRICE_CHECK_ITEM_READY.store(0, std::sync::atomic::Ordering::SeqCst);
-    let press_seq = PRICE_CHECK_PRESS_SEQ.fetch_add(1,
-        std::sync::atomic::Ordering::SeqCst) + 1;
-    if manual_text.is_none() { capture_ctrl_d_cursor(); }
     std::thread::spawn(move || {
         let _permit = permit;
         let state2 = state.clone();
@@ -2505,14 +2551,28 @@ fn parse_ocr_output(text: &str)
     }).collect()
 }
 
+/// Filter edit: the old Suggested priced the old filters, so
+/// it leaves the header at once. Listings stay visible until
+/// the re-search lands, price does not.
+fn apply_filter_edit(state: &Arc<Mutex<CheckState>>, item: Arc<Item>) {
+    let mut s = lock_state(state);
+    s.item = Some(item);
+    s.estimate = None;
+    s.currency_price = None;
+    s.checked_at_unix = 0;
+    s.status = "Filters changed. Hover Search.".into();
+}
+
 /// Search with the current modifier enabled/Min/Max state. Used by Ctrl+D
 /// and by the re-search button after editing modifier filters.
 fn run_research(state: Arc<Mutex<CheckState>>, settings: Settings, item: Item) -> bool {
     log(&format!("re-search after filter edit item={} enabled={}/{}",
         item.name, item.modifiers.iter().filter(|m| m.enabled).count(), item.modifiers.len()));
     let Some(permit) = WorkPermit::try_acquire() else {
-        log("re-search dropped: two workers already in flight");
-        return false;
+        queue_pending_intent("re-search", Box::new(move || {
+            run_research(state, settings, item);
+        }));
+        return true;
     };
     let generation = {
         let mut s = lock_state(&state);
@@ -2696,7 +2756,12 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 }
                 let complete = cached.as_ref().map(|p|
                     ids.iter().all(|id| p.contains_key(id))).unwrap_or(false);
-                if !complete {
+                // Background liquid only while it can still
+                // apply: a manual item waiting for filters. In
+                // auto search the old thread waited for the live
+                // search, spent an exchange, then discarded the
+                // result because search_attempted was already true.
+                if !complete && !auto_search {
                     let snapshot: Vec<(bool, Option<u64>, Option<u64>)> =
                         item.modifiers.iter().map(|m| (m.enabled,
                             m.min.map(f64::to_bits),
@@ -2707,6 +2772,14 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     std::thread::spawn(move || {
                         if !wait_for_live_search_priority(&st, generation) {
                             return;
+                        }
+                        {
+                            let s = lock_state(&st);
+                            if s.generation != generation
+                                || s.search_attempted {
+                                log("anointment liquid skipped, no longer applicable");
+                                return;
+                            }
                         }
                         let prices = trade::fetch_liquid_prices(
                             &league, &ids, rate);
@@ -2732,12 +2805,17 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 }
             }
         }
-        // 7-day trend in parallel, never blocking the live search.
-        {
+        // 7-day trend only where a real series exists, after
+        // the live search. Waystone, tablet, rare and magic
+        // gear spawn no trend thread at all.
+        if uniques::trend_eligible(&item) {
             let st = state.clone();
             let league = settings.league.clone();
             let probe = item.clone();
             std::thread::spawn(move || {
+                if !wait_for_live_search_priority(&st, generation) {
+                    return;
+                }
                 if let Some(trend) = uniques::fetch_item_trend(&league, &probe) {
                     let mut s = lock_state(&st);
                     if s.generation == generation {
@@ -2796,6 +2874,14 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
         if let Some(skill) = item.grants_skill.clone() {
             let state_skill = state.clone();
             std::thread::spawn(move || {
+                if !wait_for_live_search_priority(&state_skill, generation) {
+                    let mut s = lock_state(&state_skill);
+                    if s.generation == generation
+                        && s.skill_image_for == skill {
+                        s.skill_image_pending = false;
+                    }
+                    return;
+                }
                 let skill_fetch = skill.clone();
                 let fetched = fetch_icon_singleflight(
                     &vaal_core::waystones::socketable_art_key("skill", &skill),
@@ -2823,6 +2909,12 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
             let item_icons = item.clone();
             std::thread::spawn(move || {
                 let t = std::time::Instant::now();
+                // Decoration after price: embedded and disk art
+                // already painted above, network art waits for
+                // the live search instead of competing with it.
+                if !wait_for_live_search_priority(&state_icons, generation) {
+                    return;
+                }
                 // Currency art FIRST: it used to queue behind the
                 // slow poe2db base-page fallback, so the currency
                 // image arrived late (Leonardo).
@@ -3011,7 +3103,6 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 s.estimate = est.clone();
                 s.checking = false;
                 s.checked_at_unix = now_unix();
-                s.last_known = None;
                 s.market = Some(if ninja_down { MarketState::NinjaDown } else { MarketState::Live });
                 s.status = if trade::is_gem_item(&item) && result_total == 0 {
                     if s.currency_price.is_some() {
@@ -3046,8 +3137,12 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     }
                     log("sample incomplete: failed page beside landed pages");
                 }
-                log(&format!("timing phase=price_ready ms={} total={result_total} sample_fetched={} suggested={:?} valid={} ignored={}",
+                log(&format!("timing phase=price_ready ms={} total={result_total} sample_fetched={} estimate_origin={} suggested={:?} valid={} ignored={}",
                     t_search.elapsed().as_millis(), s.sample_fetched,
+                    if est.is_some() { "live_search" }
+                    else if result_total == 0 { "none_zero" }
+                    else if s.currency_price.is_some() { "exchange_or_rates" }
+                    else { "none_no_estimate" },
                     est.as_ref().map(|e| e.suggested), est.as_ref().map(|e| e.valid).unwrap_or(0),
                     est.as_ref().map(|e| e.ignored).unwrap_or(0)));
                 drop(s);
@@ -3274,14 +3369,12 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                 // Exact failure kind (429 GGG limit on this
                 // connection vs 403 block vs 400 query vs
                 // network), never one generic unavailable.
-                if let Some((est, name, at)) = s.last_known.clone() {
-                    let age_min = ((now_unix() - at) / 60).max(0);
-                    s.estimate = Some(est);
-                    s.status = format!("{} Last known price for {name}, checked {age_min}m ago. Not live.",
-                        e.user_message());
-                } else {
-                    s.status = e.user_message();
-                }
+                s.estimate = None;
+                s.currency_price = None;
+                s.status = e.user_message();
+                log(&format!(
+                    "live trade search failed generation={generation} estimate_origin=none_error error={e:?} wait_secs={}",
+                    e.retry_after_secs()));
                 drop(s);
                 wake_ui();
             }
@@ -4110,6 +4203,7 @@ impl App {
         lock_state(&self.state).clear_search();
     }
     fn hide_overlay_reason(&mut self, ctx: &egui::Context, reason: &str) {
+        clear_pending_intent();
         clear_inventory_marker();
         PRICE_CHECK_PRESS_SEQ.fetch_add(1,
             std::sync::atomic::Ordering::SeqCst);
@@ -4918,7 +5012,7 @@ impl App {
             };
             log(&format!("currency min stock edit {:?}",
                 edited.currency_min_stock));
-            lock_state(&self.state).item = Some(Arc::new(edited));
+            apply_filter_edit(&self.state, Arc::new(edited));
             self.filters_dirty = true;
             wake_interaction(ui);
         }
@@ -5364,7 +5458,7 @@ impl App {
             log(&format!("gem filter edit level={:?} quality={:?} sockets={:?}",
                 edited.gem_level_filter, edited.gem_quality_filter,
                 edited.gem_sockets_filter));
-            lock_state(&self.state).item = Some(edited);
+            apply_filter_edit(&self.state, edited);
             self.filters_dirty = true;
             wake_interaction(ui);
         }
@@ -6190,7 +6284,7 @@ impl App {
             }
             log(&format!("socket filter edit input={:?} min={:?}",
                 self.socket_input, edited.socket_filter_min));
-            lock_state(&self.state).item = Some(edited);
+            apply_filter_edit(&self.state, edited);
             self.filters_dirty = true;
         }
         // .panel Item modifiers, single column full width.
@@ -6673,7 +6767,7 @@ impl App {
             self.filters_dirty = true;
             let arc = Arc::new(item_edit.clone());
             self.edit_cache = Some((arc.clone(), item_edit));
-            lock_state(&self.state).item = Some(arc);
+            apply_filter_edit(&self.state, arc);
         } else {
             self.edit_cache = Some((item.clone(), item_edit));
         }
@@ -15526,7 +15620,7 @@ mod embedded_icon_tests {
             && st.estimate.is_none() && st.listings.is_empty()
             && st.search_total == 0 && st.search_id.is_empty()
             && st.status.is_empty() && st.expedition.is_none()
-            && st.currency_price.is_none() && st.last_known.is_none());
+            && st.currency_price.is_none() && st.estimate.is_none());
         assert_eq!(st.leagues.len(), 1);
         assert_eq!(st.divine_rate_exalted, 318.0);
         assert_eq!(st.chaos_per_divine, 13.38);
@@ -15553,6 +15647,48 @@ mod embedded_icon_tests {
         assert!(!src.contains(concat!("win32_show(\"tray menu settings\"")));
         assert!(!src.contains(concat!("win32_show(\"menu\", SETTINGS_SIZE")));
         assert!(src.contains("settings reveal after hidden settings frame"));
+    }
+
+    #[test] fn pending_intent_newest_replaces_older() {
+        let slot = super::PendingIntentSlot::new();
+        let ran = std::sync::Arc::new(
+            std::sync::atomic::AtomicUsize::new(0));
+        let first = ran.clone();
+        assert!(!slot.replace(Box::new(move || {
+            first.store(1, std::sync::atomic::Ordering::SeqCst);
+        })));
+        let second = ran.clone();
+        assert!(slot.replace(Box::new(move || {
+            second.store(2, std::sync::atomic::Ordering::SeqCst);
+        })));
+        slot.take().unwrap()();
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(slot.take().is_none());
+    }
+
+    #[test] fn filter_edit_and_error_never_keep_old_price() {
+        let state = std::sync::Arc::new(super::Mutex::new(
+            super::CheckState::default()));
+        {
+            let mut s = super::lock_state(&state);
+            s.currency_price = Some((5.0, "chaos".into()));
+            s.checked_at_unix = 123;
+            s.status = "Live".into();
+        }
+        let item = vaal_core::parse_item(
+            "Item Class: Rings\nRarity: Rare\nTest Ring\nSapphire Ring\n--------\nItem Level: 80");
+        super::apply_filter_edit(&state, std::sync::Arc::new(item));
+        let s = super::lock_state(&state);
+        assert!(s.estimate.is_none() && s.currency_price.is_none());
+        assert_eq!(s.checked_at_unix, 0);
+        assert!(s.status.contains("Filters changed"));
+        drop(s);
+        let src = include_str!("main.rs");
+        assert!(!src.contains(concat!("last_", "known")));
+        assert!(!src.contains(concat!("Showing last known", " price")));
+        assert!(src.contains("estimate_origin=none_error"));
+        assert!(src.contains("uniques::trend_eligible(&item)"));
+        assert!(src.contains("if !complete && !auto_search"));
     }
 
     #[test] fn ctrl_d_side_uses_cursor_at_press_not_after_copy() {

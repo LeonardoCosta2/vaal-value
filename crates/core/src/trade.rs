@@ -12,10 +12,10 @@ impl MarketState {
     pub fn banner(&self) -> Option<&'static str> {
         match self {
             MarketState::Live => None,
-            MarketState::TradeDown => Some("Trade unavailable. Showing last known price."),
+            MarketState::TradeDown => Some("Trade unavailable. No price invented."),
             MarketState::NinjaDown => None, // rate only: header shows it discreetly, no banner
-            MarketState::BothDown => Some("Market unavailable. Showing last known price."),
-            MarketState::RateLimited => None, // no rate-limit banner (Leonardo)
+            MarketState::BothDown => Some("Market unavailable. No price invented."),
+            MarketState::RateLimited => None, // status line carries the exact wait
         }
     }
 }
@@ -89,158 +89,199 @@ pub fn read_response_json_limited(
 pub struct TradeResponse { pub status: u16, pub body: Value,
     pub retry_after_secs: Option<u64> }
 
-/// Retry decision for a real GGG 429, pure and tested: retry once
-/// only when the restriction is short (header <= 5s, wait exactly
-/// that) or unknown (one brief 5s retry, EE2 style). A long
-/// restriction (60/300/600s in Leonardo logs) must NOT be retried
-/// into after 5s: that spends another hit inside the restriction
-/// and can extend it, which is how the app stayed unavailable
-/// while the logged-in browser trade worked.
-pub fn retry_delay_secs(status: u16, retry_after_secs: Option<u64>,
-                        attempt: u32) -> Option<u64> {
-    if status != 429 || attempt > 0 { return None; }
-    match retry_after_secs {
-        Some(secs) if secs <= 5 => Some(secs.max(1)),
-        Some(_) => None,
-        None => None,
-    }
+/// No automatic retry on a real GGG 429 (Leonardo approved
+/// 2027-01-01). Retrying inside a restriction spends another
+/// hit and can extend it. The caller gets the wait and the
+/// user decides when to Ctrl+D again.
+pub fn retry_delay_secs(_status: u16, _retry_after_secs: Option<u64>,
+                        _attempt: u32) -> Option<u64> {
+    None
 }
 
-/// Serializes every trade request so two checks (or a check plus
-/// a data/static icon fetch) can never overlap on the wire and
-/// burn the shared IP bucket in parallel. One search + fetch 10.
-static TRADE_QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Priority queue for official trade requests. One request on
+/// the wire at a time, except necessary fetch pages which run
+/// in pairs like EE2. A waiting search jumps ahead of waiting
+/// data and background work, so decoration can never queue in
+/// front of the price the user just asked for. Pacing sleeps
+/// happen before a ticket is taken, never while holding it.
+struct TradeQueueState {
+    active: bool,
+    waiting: Vec<(crate::ratelimit::RequestKind, u64)>,
+}
+static TRADE_QUEUE: std::sync::Mutex<TradeQueueState> =
+    std::sync::Mutex::new(TradeQueueState { active: false, waiting: Vec::new() });
+static TRADE_QUEUE_READY: std::sync::Condvar = std::sync::Condvar::new();
+static TRADE_QUEUE_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn queue_ticket_wins(waiting: &[(crate::ratelimit::RequestKind, u64)],
+                     ticket: (crate::ratelimit::RequestKind, u64)) -> bool {
+    // Highest priority first, oldest ticket inside a priority.
+    waiting.iter().all(|other| {
+        ticket.0 < other.0 || (ticket.0 == other.0 && ticket.1 <= other.1)
+    })
+}
+
+struct TradeQueueGuard;
+impl TradeQueueGuard {
+    fn acquire(kind: crate::ratelimit::RequestKind) -> Self {
+        let seq = TRADE_QUEUE_SEQ.fetch_add(1,
+            std::sync::atomic::Ordering::SeqCst);
+        let ticket = (kind, seq);
+        let mut state = TRADE_QUEUE.lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.waiting.push(ticket);
+        loop {
+            if !state.active && queue_ticket_wins(&state.waiting, ticket) {
+                state.waiting.retain(|t| *t != ticket);
+                state.active = true;
+                return Self;
+            }
+            state = TRADE_QUEUE_READY.wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+impl Drop for TradeQueueGuard {
+    fn drop(&mut self) {
+        let mut state = TRADE_QUEUE.lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.active = false;
+        drop(state);
+        TRADE_QUEUE_READY.notify_all();
+    }
+}
 
 /// Every official trade request: honest VaalValue user agent, no
 /// browser UA spoof. When the user logged in once in Settings,
 /// the POESESSID session cookie (DPAPI local, never logged) is
 /// attached so GGG keys us on the account bucket instead of the
-/// stricter anonymous IP bucket. Status/headers are logged
-/// on EVERY response so 400 vs 403 vs 429 is provable from the
-/// log; set-cookie is never logged.
-pub fn trade_send_json(_kind: crate::ratelimit::RequestKind, label: &str,
+/// stricter anonymous IP bucket. Status and rate headers are
+/// logged on every response so 400 vs 403 vs 429 is provable
+/// from the log; set-cookie is never logged.
+pub fn trade_send_json(kind: crate::ratelimit::RequestKind, label: &str,
                        build: impl FnMut(&reqwest::blocking::Client)
                            -> reqwest::blocking::RequestBuilder)
     -> Result<TradeResponse, TradeError> {
-    trade_send_json_retry(label, build, true, true)
+    trade_send_json_retry(kind, label, build, true)
 }
-/// Same sender with no 429 retry: a travel command is one
-/// user click, one POST, never resent automatically.
+/// Same sender for a travel command: one user click, one POST.
 fn trade_send_json_once(label: &str,
                         build: impl FnMut(&reqwest::blocking::Client)
                             -> reqwest::blocking::RequestBuilder)
     -> Result<TradeResponse, TradeError> {
-    trade_send_json_retry(label, build, false, true)
+    trade_send_json_retry(crate::ratelimit::RequestKind::Search,
+        label, build, true)
 }
-fn trade_send_json_retry(label: &str,
+fn trade_send_json_retry(kind: crate::ratelimit::RequestKind, label: &str,
                          mut build: impl FnMut(&reqwest::blocking::Client)
                              -> reqwest::blocking::RequestBuilder,
-                         allow_retry: bool, queued: bool)
+                         queued: bool)
     -> Result<TradeResponse, TradeError> {
-    // Real GGG restriction gate: while Retry-After from an
-    // actual 429 is still running, send nothing. The 23:40Z
-    // hover loop sent 7 searches inside a 60s restriction,
-    // each one burning IP counters for a guaranteed 429.
-    // Outside a restriction this is always zero: no spacing,
-    // no invented cooldown (Leonardo, repeated).
-    // Fetch pages of one search may run two at a time like
-    // EE2 (same request count, one round trip less). Every
-    // other trade request stays serialized on the queue.
+    // Header driven pacing before the queue ticket: a paced
+    // background request sleeps here and never blocks a search
+    // behind it. An active restriction sends nothing at all.
+    loop {
+        match crate::ratelimit::reserve(kind, label) {
+            crate::ratelimit::RateDecision::Send { remaining } => {
+                crate::log::log(&format!(
+                    "rate decision label={label} kind={} action=send remaining={remaining:?}",
+                    kind.label()));
+                break;
+            }
+            crate::ratelimit::RateDecision::Pace { wait_ms, remaining } => {
+                crate::log::log(&format!(
+                    "rate decision label={label} kind={} action=pace wait_ms={wait_ms} remaining={remaining:?}",
+                    kind.label()));
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+            }
+            crate::ratelimit::RateDecision::Blocked { wait_secs, remaining } => {
+                crate::log::log(&format!(
+                    "trade request blocked locally label={label} kind={} wait_secs={wait_secs} remaining={remaining:?}, no network request sent",
+                    kind.label()));
+                return Err(TradeError::RateLimited {
+                    retry_after_secs: wait_secs });
+            }
+        }
+    }
     let queue_started = std::time::Instant::now();
     let _queue = if queued {
-        Some(TRADE_QUEUE.lock().unwrap_or_else(|e| e.into_inner()))
+        Some(TradeQueueGuard::acquire(kind))
     } else { None };
     let queue_wait_ms = queue_started.elapsed().as_millis();
-    // Local queue wait separate from GGG network time, so a
-    // slow search log proves which side waited (Leonardo).
     crate::log::log(&format!(
         "trade timing phase=queue label={label} queued={queued} wait_ms={queue_wait_ms}"));
-    let restricted = crate::ratelimit::real_429_remaining_secs();
+    // A parallel fetch may have learned a restriction while
+    // this request waited for the queue. Never send into it.
+    let restricted = crate::ratelimit::blocked_remaining_secs(label);
     if restricted > 0 {
         crate::log::log(&format!(
-            "trade request blocked locally label={label} real GGG cooldown={restricted}s, no network request sent"));
+            "trade request blocked locally label={label} restriction learned while queued wait_secs={restricted}, no network request sent"));
         return Err(TradeError::RateLimited {
             retry_after_secs: restricted });
     }
-    for attempt in 0..2 {
-        let client = agent();
-        let mut req = build(&client);
-        if let Some(cookie) = crate::auth::cookie_header() {
-            req = req.header("Cookie", cookie);
-        }
-        let network_started = std::time::Instant::now();
-        let resp = req
-            .header("Accept", "application/json")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .header("Referer", "https://www.pathofexile.com/trade2")
-            .send()
-            .map_err(|e| TradeError::Network(e.to_string()))?;
-        let status = resp.status().as_u16();
-        let http_version = format!("{:?}", resp.version());
-        let mut raw_headers: Vec<(String, String)> = Vec::new();
-        let mut retry_after = None;
-        for (name, value) in resp.headers() {
-            let name = name.as_str().to_lowercase();
-            let Ok(value) = value.to_str() else { continue };
-            if name == "retry-after" || name.starts_with("x-rate-limit")
-                || name == "cf-ray" || name == "content-type" {
-                raw_headers.push((name.clone(), value.to_string()));
-            }
-            if name == "retry-after" {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64).unwrap_or(0);
-                retry_after = crate::ratelimit::parse_retry_after(value, now);
-            }
-        }
-        crate::ratelimit::note_response(status, &raw_headers, retry_after);
-        // Body as text first: a 403 Cloudflare page is HTML, and
-        // resp.json() used to turn it into a generic network
-        // error with no status logged (Trade unavailable with no
-        // proof). Non-JSON becomes a labelled error body instead.
-        let text = read_response_text_limited(resp, MAX_TRADE_RESPONSE_BYTES)
-            .map_err(|e| TradeError::Network(e.to_string()))?;
-        let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({
-            "error": { "message": "non-JSON response from trade" } }));
-        // Hot path log stays compact: the old line flushed
-        // headers plus body through the global log mutex on
-        // every search and fetch. Success keeps timing, HTTP
-        // version, bytes and rate state; errors keep proof.
-        if (200..300).contains(&status) {
-            let rate_state = raw_headers.iter()
-                .filter(|(n, _)| n.contains("-state"))
-                .map(|(n, v)| format!("{n}={v}"))
-                .collect::<Vec<_>>().join(" ");
-            crate::log::log(&format!(
-                "trade response label={label} attempt={attempt} http={status} version={http_version} bytes={} queue_wait_ms={queue_wait_ms} network_ms={} retry_after={retry_after:?} {rate_state}",
-                text.len(), network_started.elapsed().as_millis()));
-        } else {
-            crate::log::log(&format!(
-                "trade response label={label} attempt={attempt} http={status} version={http_version} bytes={} queue_wait_ms={queue_wait_ms} network_ms={} retry_after={retry_after:?} headers={raw_headers:?} body={}",
-                text.len(), network_started.elapsed().as_millis(),
-                text.chars().take(200).collect::<String>()));
-        }
-        // Body wait text is a fallback only when no header came.
-        let effective_retry = retry_after.or_else(|| body_wait_secs(&v));
-        if status == 429 && retry_after.is_none() {
-            crate::ratelimit::note_real_429(
-                effective_retry, crate::ratelimit::now_ms());
-        }
-        if allow_retry {
-          if let Some(wait) = retry_delay_secs(status, effective_retry, attempt) {
-            crate::log::log(&format!("trade real GGG 429, one retry in {wait}s"));
-            std::thread::sleep(std::time::Duration::from_secs(wait));
-            let restricted = crate::ratelimit::real_429_remaining_secs();
-            if restricted > 0 {
-                return Err(TradeError::RateLimited {
-                    retry_after_secs: restricted });
-            }
-            continue;
-          }
-        }
-        return Ok(TradeResponse { status, body: v,
-            retry_after_secs: effective_retry });
+    let client = agent();
+    let mut req = build(&client);
+    if let Some(cookie) = crate::auth::cookie_header() {
+        req = req.header("Cookie", cookie);
     }
-    unreachable!()
+    let network_started = std::time::Instant::now();
+    let resp = req
+        .header("Accept", "application/json")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Referer", "https://www.pathofexile.com/trade2")
+        .send()
+        .map_err(|e| TradeError::Network(e.to_string()))?;
+    let status = resp.status().as_u16();
+    let http_version = format!("{:?}", resp.version());
+    let mut raw_headers: Vec<(String, String)> = Vec::new();
+    let mut retry_after = None;
+    for (name, value) in resp.headers() {
+        let name = name.as_str().to_lowercase();
+        let Ok(value) = value.to_str() else { continue };
+        if name == "retry-after" || name.starts_with("x-rate-limit")
+            || name == "cf-ray" || name == "content-type" {
+            raw_headers.push((name.clone(), value.to_string()));
+        }
+        if name == "retry-after" {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64).unwrap_or(0);
+            retry_after = crate::ratelimit::parse_retry_after(value, now);
+        }
+    }
+    // Body as text first: a 403 Cloudflare page is HTML, and
+    // resp.json() used to turn it into a generic network
+    // error with no status logged. Non-JSON becomes a labelled
+    // error body instead.
+    let text = read_response_text_limited(resp, MAX_TRADE_RESPONSE_BYTES)
+        .map_err(|e| TradeError::Network(e.to_string()))?;
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({
+        "error": { "message": "non-JSON response from trade" } }));
+    // Body wait text is a fallback only when no header came.
+    // note_response folds rules, states and restriction into
+    // the budget and returns the effective 429 wait, including
+    // endpoint backoff when GGG sent no wait at all.
+    let effective_retry = retry_after.or_else(|| body_wait_secs(&v));
+    let noted_wait = crate::ratelimit::note_response(
+        status, label, &raw_headers, effective_retry);
+    let effective_retry = noted_wait.or(effective_retry);
+    if (200..300).contains(&status) {
+        let rate_state = raw_headers.iter()
+            .filter(|(n, _)| n.contains("-state"))
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>().join(" ");
+        crate::log::log(&format!(
+            "trade response label={label} http={status} version={http_version} bytes={} queue_wait_ms={queue_wait_ms} network_ms={} retry_after={effective_retry:?} remaining={:?} {rate_state}",
+            text.len(), network_started.elapsed().as_millis(),
+            crate::ratelimit::min_remaining()));
+    } else {
+        crate::log::log(&format!(
+            "trade response label={label} http={status} version={http_version} bytes={} queue_wait_ms={queue_wait_ms} network_ms={} retry_after={effective_retry:?} headers={raw_headers:?} body={}",
+            text.len(), network_started.elapsed().as_millis(),
+            text.chars().take(200).collect::<String>()));
+    }
+    Ok(TradeResponse { status, body: v,
+        retry_after_secs: effective_retry })
 }
 
 /// "Rate limit exceeded, wait 60 seconds" -> 60. Only a number
@@ -258,27 +299,42 @@ fn trade_label(url: &str) -> &'static str {
     else if url.contains("/exchange/") { "exchange" }
     else if url.contains("/data/stats") { "data-stats" }
     else if url.contains("/data/static") { "data-static" }
+    else if url.contains("/data/items") { "data-items" }
     else if url.contains("/data/leagues") { "data-leagues" }
     else { "other" }
 }
 pub fn trade_get_json(url: &str) -> Result<TradeResponse, TradeError> {
-    trade_send_json(crate::ratelimit::RequestKind::Other, trade_label(url), |c| c.get(url))
+    let label = trade_label(url);
+    trade_send_json(crate::ratelimit::RequestKind::from_label(label),
+        label, |c| c.get(url))
 }
 /// Fetch page without the serial queue, for the first two
-/// pages of one search running in parallel like EE2. The
-/// real 429 gate still applies inside.
-fn trade_fetch_json_parallel(url: &str) -> Result<TradeResponse, TradeError> {
-    trade_send_json_retry("fetch", |c| c.get(url), true, false)
+/// pages of one search running in parallel like EE2. Extra
+/// pages are FetchExtra and reserve the last hit for search.
+fn trade_fetch_json_parallel(url: &str, extra: bool)
+    -> Result<TradeResponse, TradeError> {
+    let (kind, label) = if extra {
+        (crate::ratelimit::RequestKind::FetchExtra, "fetch-extra")
+    } else {
+        (crate::ratelimit::RequestKind::Fetch, "fetch")
+    };
+    trade_send_json_retry(kind, label, |c| c.get(url), false)
 }
 fn trade_post_json(url: &str, body: &Value) -> Result<TradeResponse, TradeError> {
-    trade_send_json(crate::ratelimit::RequestKind::Search, trade_label(url), |c| c.post(url).json(body))
+    let label = trade_label(url);
+    trade_send_json(crate::ratelimit::RequestKind::from_label(label),
+        label, |c| c.post(url).json(body))
+}
+fn trade_post_json_kind(url: &str, body: &Value,
+                        kind: crate::ratelimit::RequestKind, label: &str)
+    -> Result<TradeResponse, TradeError> {
+    trade_send_json(kind, label, |c| c.post(url).json(body))
 }
 /// Travel to Hideout, exactly the trade site button: one POST
 /// to /api/trade2/whisper with the listing hideout token, on
 /// the logged-in session. Human click only, called once per
-/// click, no retry, token never logged (the response log holds
-/// only the success body). Success false means the item is
-/// contested or already gone.
+/// click, no retry, token never logged. Success false means
+/// the item is contested or already gone.
 pub fn travel_to_hideout(token: &str) -> Result<bool, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -333,25 +389,58 @@ pub fn parse_leagues(v: &Value) -> Vec<String> {
 
 static LEAGUES_CACHE: std::sync::Mutex<Option<(u64, Vec<String>)>> =
     std::sync::Mutex::new(None);
+static LEAGUES_FLIGHT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static LEAGUES_FAILURE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 pub fn fetch_leagues() -> Result<Vec<String>, String> {
-    // Cached for an hour in memory: leagues change per league,
-    // not per price check, and data calls spend rate budget too.
+    // Cached for an hour, single-flight, short negative cache:
+    // leagues change per league, not per price check, and data
+    // calls spend rate budget too.
+    let cached = |cache: &Option<(u64, Vec<String>)>| {
+        cache.as_ref().and_then(|(at_ms, leagues)| {
+            (crate::ratelimit::now_ms().saturating_sub(*at_ms)
+                < 3600 * 1000).then(|| leagues.clone())
+        })
+    };
     if let Ok(cache) = LEAGUES_CACHE.lock() {
-        if let Some((at_ms, leagues)) = &*cache {
-            if crate::ratelimit::now_ms().saturating_sub(*at_ms) < 3600 * 1000 {
-                return Ok(leagues.clone());
+        if let Some(leagues) = cached(&cache) { return Ok(leagues); }
+    }
+    let _flight = LEAGUES_FLIGHT.lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Ok(cache) = LEAGUES_CACHE.lock() {
+        if let Some(leagues) = cached(&cache) { return Ok(leagues); }
+    }
+    let failed_at = LEAGUES_FAILURE_MS.load(
+        std::sync::atomic::Ordering::SeqCst);
+    if failed_at > 0 && crate::ratelimit::now_ms()
+        .saturating_sub(failed_at) < 60 * 1000 {
+        return Err("leagues recently failed, negative cache".into());
+    }
+    let fetched = trade_get_json(
+        &format!("{TRADE_BASE}/api/trade2/data/leagues"))
+        .map_err(|e| e.to_string())
+        .and_then(|TradeResponse { status, body: v, .. }| {
+            if status != 200 {
+                return Err(format!("leagues http {status}"));
             }
+            let leagues = parse_leagues(&v);
+            if leagues.is_empty() {
+                Err("empty league list".into())
+            } else { Ok(leagues) }
+        });
+    match fetched {
+        Ok(leagues) => {
+            if let Ok(mut cache) = LEAGUES_CACHE.lock() {
+                *cache = Some((crate::ratelimit::now_ms(), leagues.clone()));
+            }
+            Ok(leagues)
+        }
+        Err(e) => {
+            LEAGUES_FAILURE_MS.store(crate::ratelimit::now_ms(),
+                std::sync::atomic::Ordering::SeqCst);
+            Err(e)
         }
     }
-    let TradeResponse { status, body: v, .. } = trade_get_json(&format!("{TRADE_BASE}/api/trade2/data/leagues"))
-        .map_err(|e| e.to_string())?;
-    if status != 200 { return Err(format!("leagues http {status}")); }
-    let leagues = parse_leagues(&v);
-    if leagues.is_empty() { return Err("empty league list".into()); }
-    if let Ok(mut cache) = LEAGUES_CACHE.lock() {
-        *cache = Some((crate::ratelimit::now_ms(), leagues.clone()));
-    }
-    Ok(leagues)
 }
 
 /// Live leagues when reachable, else the cached list, else the built-in
@@ -833,6 +922,13 @@ pub fn needs_divine_page(ids: &[String], rates: &CurrencyRates) -> bool {
 pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
     divine_in_exalted: f64, rates: &CurrencyRates)
     -> std::collections::HashMap<String, MarketPrice> {
+    fetch_exchange_unit_prices_kind(league, ids, divine_in_exalted,
+        rates, crate::ratelimit::RequestKind::Exchange, "exchange")
+}
+fn fetch_exchange_unit_prices_kind(league: &str, ids: &[String],
+    divine_in_exalted: f64, rates: &CurrencyRates,
+    kind: crate::ratelimit::RequestKind, label: &str)
+    -> std::collections::HashMap<String, MarketPrice> {
     if ids.is_empty() { return std::collections::HashMap::new(); }
     let chaos_per_divine = rates.get("chaos").copied()
         .filter(|r| *r > 0.0).map(|r| 1.0 / r).unwrap_or(0.0);
@@ -846,7 +942,7 @@ pub fn fetch_exchange_unit_prices(league: &str, ids: &[String],
         let results: Vec<_> = std::thread::scope(|scope| {
             exchange_bodies_for(want, chaos, divine).into_iter().map(|body| {
                 let url = &url;
-                scope.spawn(move || trade_post_json(url, &body))
+                scope.spawn(move || trade_post_json_kind(url, &body, kind, label))
             }).collect::<Vec<_>>().into_iter()
                 .map(|h| h.join().unwrap_or_else(|_| Err(TradeError::Network("exchange thread".into()))))
                 .collect()
@@ -2725,6 +2821,7 @@ pub fn should_publish_first_page(need_more: bool, fetched: usize,
                                  available: usize) -> bool {
     need_more && fetched > 0 && fetched < available
 }
+#[derive(Clone)]
 pub struct SearchResult { pub simplified: bool, pub id: String, pub listings: Vec<Listing>, pub total: u64, pub unmapped: Vec<String>, pub relaxed: u8,
     /// Stage 2: exact base had zero, these are category similars
     /// with the SAME checked stats (Leonardo v0.1.26). Labelled
@@ -2896,7 +2993,7 @@ fn search_and_fetch(league: &str, body: &Value, divine_in_exalted: f64,
         std::thread::scope(|scope| {
             let handles: Vec<_> = pages.iter().map(|chunk| {
                 let url = fetch_url(chunk, &id);
-                scope.spawn(move || trade_fetch_json_parallel(&url))
+                scope.spawn(move || trade_fetch_json_parallel(&url, false))
             }).collect();
             handles.into_iter().map(|h| h.join()
                 .unwrap_or_else(|_| Err(TradeError::Network(
@@ -3001,7 +3098,158 @@ pub fn search_with_progress(league: &str, item: &Item,
     search_with_progress_cancel(league, item, divine_in_exalted,
         chaos_per_divine, progress, &|| false)
 }
+/// Identical query already in flight: the second Ctrl+D joins
+/// the first search instead of spending a second search plus
+/// fetch sample on the same item and filters. The flight is
+/// removed the moment it lands, so a later Ctrl+D is always a
+/// fresh live search. No result cache exists after completion.
+struct SearchFlight {
+    followers: std::sync::atomic::AtomicUsize,
+    latest_progress: std::sync::Mutex<Option<SearchProgress>>,
+    result: std::sync::Mutex<Option<Result<SearchResult, TradeError>>>,
+    ready: std::sync::Condvar,
+}
+impl SearchFlight {
+    fn new() -> Self {
+        Self {
+            followers: std::sync::atomic::AtomicUsize::new(0),
+            latest_progress: std::sync::Mutex::new(None),
+            result: std::sync::Mutex::new(None),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+}
+fn search_flights() -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, std::sync::Arc<SearchFlight>>> {
+    static FLIGHTS: std::sync::OnceLock<std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<SearchFlight>>>> =
+        std::sync::OnceLock::new();
+    FLIGHTS.get_or_init(|| std::sync::Mutex::new(
+        std::collections::HashMap::new()))
+}
+fn search_flight_key(league: &str, item: &Item) -> String {
+    // Full serialized item: name, base, rarity, every modifier
+    // enabled state and Min/Max, pseudo rows and filter fields.
+    // Same key means the same query inputs, never a hash guess.
+    format!("{league}\n{}", serde_json::to_string(item)
+        .unwrap_or_else(|_| format!("{}|{}", item.name, item.base)))
+}
+fn wait_search_flight(flight: &SearchFlight,
+                      progress: &mut dyn FnMut(SearchProgress),
+                      cancel: &dyn Fn() -> bool)
+    -> Result<SearchResult, TradeError> {
+    let mut sent: Option<(String, u64, usize, usize, bool)> = None;
+    loop {
+        if cancel() {
+            flight.followers.fetch_sub(1,
+                std::sync::atomic::Ordering::SeqCst);
+            return Err(TradeError::Cancelled);
+        }
+        {
+            let result_guard = flight.result.lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(result) = &*result_guard {
+                let result = result.clone();
+                drop(result_guard);
+                // Final progress may have landed beside the
+                // result. Replay it once before returning so
+                // the follower surface matches the leader.
+                let latest = flight.latest_progress.lock()
+                    .unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(latest) = latest {
+                    let mark = (latest.id.clone(), latest.total,
+                        latest.sample_fetched, latest.listings.len(),
+                        latest.complete_sample);
+                    if sent.as_ref() != Some(&mark) {
+                        progress(latest);
+                    }
+                }
+                flight.followers.fetch_sub(1,
+                    std::sync::atomic::Ordering::SeqCst);
+                return result;
+            }
+        }
+        let latest = flight.latest_progress.lock()
+            .unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(latest) = latest {
+            let mark = (latest.id.clone(), latest.total,
+                latest.sample_fetched, latest.listings.len(),
+                latest.complete_sample);
+            if sent.as_ref() != Some(&mark) {
+                sent = Some(mark);
+                progress(latest);
+            }
+        }
+        let result = flight.result.lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if result.is_none() {
+            let _ = flight.ready.wait_timeout(result,
+                std::time::Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
 pub fn search_with_progress_cancel(league: &str, item: &Item,
+    divine_in_exalted: f64, chaos_per_divine: f64,
+    progress: &mut dyn FnMut(SearchProgress),
+    cancel: &dyn Fn() -> bool)
+    -> Result<SearchResult, TradeError> {
+    cancel_checkpoint(cancel)?;
+    let key = search_flight_key(league, item);
+    let (flight, leader) = {
+        let mut flights = search_flights().lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = flights.get(&key) {
+            existing.followers.fetch_add(1,
+                std::sync::atomic::Ordering::SeqCst);
+            (existing.clone(), false)
+        } else {
+            let flight = std::sync::Arc::new(SearchFlight::new());
+            flights.insert(key.clone(), flight.clone());
+            (flight, true)
+        }
+    };
+    if !leader {
+        crate::log::log(&format!(
+            "trade search dedupe joined in-flight identical query item={} league={league}",
+            item.name));
+        return wait_search_flight(&flight, progress, cancel);
+    }
+    let flight_progress = flight.clone();
+    let mut leader_progress = |update: SearchProgress| {
+        *flight_progress.latest_progress.lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(update.clone());
+        flight_progress.ready.notify_all();
+        progress(update);
+    };
+    // The leader generation may be superseded by the follower
+    // Ctrl+D itself. While a follower still wants this exact
+    // result, the leader must not cancel it away.
+    let flight_cancel = flight.clone();
+    let leader_cancel = || cancel()
+        && flight_cancel.followers.load(
+            std::sync::atomic::Ordering::SeqCst) == 0;
+    let result = std::panic::catch_unwind(
+        std::panic::AssertUnwindSafe(|| {
+            search_with_progress_cancel_inner(league, item,
+                divine_in_exalted, chaos_per_divine,
+                &mut leader_progress, &leader_cancel)
+        }))
+        .unwrap_or_else(|_| Err(TradeError::Network(
+            "search worker panicked".into())));
+    {
+        let mut flights = search_flights().lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if flights.get(&key).is_some_and(|f| std::sync::Arc::ptr_eq(f, &flight)) {
+            flights.remove(&key);
+        }
+    }
+    *flight.result.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(result.clone());
+    flight.ready.notify_all();
+    result
+}
+fn search_with_progress_cancel_inner(league: &str, item: &Item,
     divine_in_exalted: f64, chaos_per_divine: f64,
     progress: &mut dyn FnMut(SearchProgress),
     cancel: &dyn Fn() -> bool)
@@ -3065,7 +3313,7 @@ pub fn search_with_progress_cancel(league: &str, item: &Item,
     // 3s type timeout, and joining here made the fetch wait
     // on it in series after the POST, the 5s search Leonardo
     // felt. Fetch needs no rates, only parsing does.
-    let mut join_rates = |rx: &mut Option<std::sync::mpsc::Receiver<std::sync::Arc<CurrencyRates>>>,
+    let join_rates = |rx: &mut Option<std::sync::mpsc::Receiver<std::sync::Arc<CurrencyRates>>>,
                           ready: &mut Option<std::sync::Arc<CurrencyRates>>| {
         if let Some(rates) = ready.take() {
             crate::log::log("trade timing phase=rates_wait ms=0");
@@ -3144,7 +3392,7 @@ pub fn search_with_progress_cancel(league: &str, item: &Item,
             std::thread::scope(|scope| {
                 let handles: Vec<_> = pages.iter().map(|chunk| {
                     let url = fetch_url(chunk, &id);
-                    scope.spawn(move || trade_fetch_json_parallel(&url))
+                    scope.spawn(move || trade_fetch_json_parallel(&url, !first_pair))
                 }).collect();
                 handles.into_iter().map(|h| h.join()
                     .unwrap_or_else(|_| Err(TradeError::Network(
@@ -6297,15 +6545,60 @@ mod fetch_fixture_tests {
         let (amt2, cur2) = currency_unit_price(&l, None, 301.0).unwrap();
         assert_eq!(cur2, "exalted"); assert!(amt2 < 100.0, "never 1 Divine: {amt2}");
     }
-    #[test] fn retry_only_short_429() {
-        // Long restriction: never retry into it after 5s.
-        assert_eq!(retry_delay_secs(429, Some(600), 0), None);
-        assert_eq!(retry_delay_secs(429, Some(60), 0), None);
-        assert_eq!(retry_delay_secs(429, Some(3), 0), Some(3));
-        assert_eq!(retry_delay_secs(429, None, 0), None);
-        assert_eq!(retry_delay_secs(429, Some(3), 1), None, "one retry only");
+    #[test] fn never_retry_429_automatically() {
+        for wait in [Some(600), Some(60), Some(3), None] {
+            assert_eq!(retry_delay_secs(429, wait, 0), None);
+        }
         assert_eq!(retry_delay_secs(403, Some(3), 0), None);
         assert_eq!(retry_delay_secs(200, None, 0), None);
+    }
+    #[test] fn trade_queue_search_jumps_waiting_background() {
+        use crate::ratelimit::RequestKind;
+        let waiting = vec![(RequestKind::Background, 1),
+            (RequestKind::Data, 2), (RequestKind::Search, 3)];
+        assert!(queue_ticket_wins(&waiting, (RequestKind::Search, 3)));
+        assert!(!queue_ticket_wins(&waiting, (RequestKind::Data, 2)));
+        assert!(!queue_ticket_wins(&waiting, (RequestKind::Background, 1)));
+        let fetches = vec![(RequestKind::FetchExtra, 1),
+            (RequestKind::Fetch, 2), (RequestKind::Exchange, 3)];
+        assert!(queue_ticket_wins(&fetches, (RequestKind::Fetch, 2)));
+    }
+    #[test] fn identical_query_flight_follower_gets_progress_and_result() {
+        let flight = std::sync::Arc::new(SearchFlight::new());
+        flight.followers.store(1, std::sync::atomic::Ordering::SeqCst);
+        let writer = flight.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            *writer.latest_progress.lock().unwrap() = Some(SearchProgress {
+                id: "q1".into(), total: 7, listings: vec![],
+                sample_fetched: 0, complete_sample: false,
+                divine_in_exalted: 300.0, chaos_per_divine: 25.0 });
+            writer.ready.notify_all();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            *writer.result.lock().unwrap() = Some(Ok(SearchResult {
+                simplified: false, id: "q1".into(), listings: vec![],
+                total: 7, unmapped: vec![], relaxed: 0, similar: false,
+                currency_price: None, currency_icon_url: None,
+                generic: false, sample_incomplete: false,
+                divine_in_exalted: 300.0, chaos_per_divine: 25.0 }));
+            writer.ready.notify_all();
+        });
+        let mut progress_totals = Vec::new();
+        let result = wait_search_flight(&flight,
+            &mut |p| progress_totals.push(p.total), &|| false).unwrap();
+        handle.join().unwrap();
+        assert_eq!(result.total, 7);
+        assert_eq!(progress_totals, vec![7]);
+        assert_eq!(flight.followers.load(
+            std::sync::atomic::Ordering::SeqCst), 0);
+    }
+    #[test] fn search_flight_key_changes_with_filter_edit() {
+        let mut item = crate::parser::parse_item(
+            "Item Class: Rings\nRarity: Rare\nTest Ring\nSapphire Ring\n--------\nItem Level: 80\n--------\n+40 to maximum Life");
+        let before = search_flight_key("League", &item);
+        if let Some(m) = item.modifiers.first_mut() { m.enabled = !m.enabled; }
+        assert_ne!(before, search_flight_key("League", &item));
+        assert_ne!(before, search_flight_key("Other", &item));
     }
     #[test] fn error_kinds_distinguished_in_ui() {
         let m429 = TradeError::RateLimited { retry_after_secs: 300 }.user_message();
@@ -6624,8 +6917,10 @@ pub fn fetch_liquid_prices(league: &str, ids: &[String],
         }
     }
     let rates = fetch_currency_rates_map(league);
-    let exchange = fetch_exchange_unit_prices(
-        league, ids, divine_in_exalted, &rates);
+    let exchange = fetch_exchange_unit_prices_kind(
+        league, ids, divine_in_exalted, &rates,
+        crate::ratelimit::RequestKind::Background,
+        "exchange-background");
     let mut prices: std::collections::HashMap<String, f64> =
         std::collections::HashMap::new();
     for id in ids.iter().take(13) {
@@ -6652,7 +6947,10 @@ pub fn fetch_liquid_prices(league: &str, ids: &[String],
     prices
 }
 type StaticCurrencyEntry = (String, String, String); // id, text, icon url
-static STATIC_CACHE: std::sync::Mutex<Option<std::sync::Arc<Vec<StaticCurrencyEntry>>>> =
+static STATIC_CACHE: std::sync::Mutex<Option<(
+    std::time::Instant, std::sync::Arc<Vec<StaticCurrencyEntry>>)>> =
+    std::sync::Mutex::new(None);
+static STATIC_FAILURE: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 
 fn static_currency_entries() -> Option<std::sync::Arc<Vec<StaticCurrencyEntry>>> {
@@ -6662,10 +6960,41 @@ fn static_currency_entries() -> Option<std::sync::Arc<Vec<StaticCurrencyEntry>>>
     // the cache lock across the one fetch; waiters then read the
     // finished entries. Only icon threads ever wait here.
     let mut cache = STATIC_CACHE.lock().ok()?;
-    if let Some(entries) = &*cache { return Some(entries.clone()); }
-    let TradeResponse { status, body: v, .. } = trade_get_json(
-        &format!("{TRADE_BASE}/api/trade2/data/static")).ok()?;
-    if status != 200 { return None; }
+    if let Some((at, entries)) = &*cache {
+        if at.elapsed() < std::time::Duration::from_secs(24 * 3600) {
+            return Some(entries.clone());
+        }
+    }
+    // Short negative cache: a blocked or failed static fetch
+    // must not repeat on every rare currency icon job.
+    if STATIC_FAILURE.lock().ok()
+        .and_then(|failure| *failure)
+        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60)) {
+        crate::log::log("data-static skipped, negative cache");
+        return cache.as_ref().map(|(_, entries)| entries.clone());
+    }
+    let fetched = trade_get_json(
+        &format!("{TRADE_BASE}/api/trade2/data/static"));
+    let TradeResponse { body: v, .. } = match fetched {
+        Ok(response) if response.status == 200 => response,
+        Ok(response) => {
+            crate::log::log(&format!(
+                "data-static failed http={}, negative cache 60s",
+                response.status));
+            if let Ok(mut failure) = STATIC_FAILURE.lock() {
+                *failure = Some(std::time::Instant::now());
+            }
+            return cache.as_ref().map(|(_, entries)| entries.clone());
+        }
+        Err(e) => {
+            crate::log::log(&format!(
+                "data-static failed {e:?}, negative cache 60s"));
+            if let Ok(mut failure) = STATIC_FAILURE.lock() {
+                *failure = Some(std::time::Instant::now());
+            }
+            return cache.as_ref().map(|(_, entries)| entries.clone());
+        }
+    };
     // Keep only the three short fields the app uses, capped, and
     // drop the full JSON tree as soon as this task ends.
     let mut entries = Vec::new();
@@ -6687,7 +7016,8 @@ fn static_currency_entries() -> Option<std::sync::Arc<Vec<StaticCurrencyEntry>>>
     }
     entries.shrink_to_fit();
     let shared = std::sync::Arc::new(entries);
-    *cache = Some(shared.clone());
+    *cache = Some((std::time::Instant::now(), shared.clone()));
+    if let Ok(mut failure) = STATIC_FAILURE.lock() { *failure = None; }
     Some(shared)
 }
 fn static_icon_lookup<'a>(entries: &'a [StaticCurrencyEntry],

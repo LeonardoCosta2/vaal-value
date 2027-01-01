@@ -48,3 +48,32 @@ on 429, and one generic "Trade unavailable" UI line for 400/403/
 body parsing, status + whitelisted headers logged on every
 response, distinct UI messages, serialized trade queue (one
 search + fetch 10), Accept-Language en-US. No UA spoof, no cookie.
+
+
+## v0.4.202 header driven pacing
+
+Leonardo approved testing pacing on 2027-01-01 after a Waystone
+photo showed Suggested beside 0 matched. That price was the
+last known estimate restored after a failed search, not a live
+price and not proof the market fell.
+
+Now response headers are grouped by policy and reconciled with
+our own sent timestamps. Ample budget sends immediately. Near
+the cap, search, necessary fetch and current exchange may spend
+the last hit, extra fetch and data reserve one hit, background
+liquid and static art reserve two. Pacing sleeps happen before
+the priority queue ticket, so background work never queues in
+front of a search. An active restriction sends nothing and is
+never retried automatically. A bare 429 with no wait from GGG
+backs off only that endpoint, 5s then 15s, 30s, 60s on repeats.
+
+Last known price restoration is gone. Error, rate limit, item
+change, filter edit and zero results never paint an old
+Suggested. Status carries the exact wait. Trend runs only for
+identified uniques and currency or stackable exchange items.
+Liquid refresh runs only while a manual item can still apply
+it. Data items, stats, static and leagues are single-flight
+with short negative caches. Identical in-flight queries join
+one search, with no result cache after it lands. The newest
+price-check intent replaces an older queued intent when both
+workers are busy. Fetch sample stays at the approved 20 ids.

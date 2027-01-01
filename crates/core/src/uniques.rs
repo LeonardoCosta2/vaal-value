@@ -202,12 +202,13 @@ static OFFICIAL_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);
 static NINJA_CACHE: Mutex<Option<(
     Instant, String, HashMap<String, Arc<Vec<NinjaUniqueLine>>>)>> =
     Mutex::new(None);
+static OFFICIAL_FLIGHT: Mutex<()> = Mutex::new(());
+static NINJA_FLIGHT: Mutex<()> = Mutex::new(());
 
 fn fetch_json(url: &str) -> Option<Value> {
-    if crate::ratelimit::real_429_remaining_secs() > 0 {
-        crate::log::log("unique data fetch skipped, known 429 gate");
-        return None;
-    }
+    // poe.ninja only. Official GGG data goes through the trade
+    // sender below so headers, pacing and restriction apply.
+    // A GGG restriction must not block poe.ninja trend either.
     let resp = http_client().get(url)
         .timeout(Duration::from_secs(6)).send().ok()?;
     if !resp.status().is_success() {
@@ -253,23 +254,43 @@ fn candidates_for_base(map: &CandidateCache, base: &str)
 }
 
 fn official_candidates(base: &str) -> Vec<UniqueCandidate> {
-    {
+    let cached = || {
         let cache = OFFICIAL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, map)) = &*cache {
-            if at.elapsed() < Duration::from_secs(24 * 3600) {
-                return candidates_for_base(map, base);
-            }
-        }
-    }
+        cache.as_ref().and_then(|(at, map)| {
+            (at.elapsed() < Duration::from_secs(24 * 3600))
+                .then(|| candidates_for_base(map, base))
+        })
+    };
+    if let Some(candidates) = cached() { return candidates; }
+    // Single-flight: two unidentified uniques in a row share
+    // one data/items fetch, followers read the finished map.
+    let _flight = OFFICIAL_FLIGHT.lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(candidates) = cached() { return candidates; }
     if OFFICIAL_FAILURE.lock().unwrap_or_else(|e| e.into_inner())
         .is_some_and(|at| at.elapsed() < Duration::from_secs(300)) {
+        crate::log::log("data-items skipped, negative cache");
         return Vec::new();
     }
-    let Some(v) = fetch_json("https://www.pathofexile.com/api/trade2/data/items")
-    else {
-        *OFFICIAL_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Instant::now());
-        return Vec::new();
+    let fetched = crate::trade::trade_get_json(
+        "https://www.pathofexile.com/api/trade2/data/items");
+    let v = match fetched {
+        Ok(crate::trade::TradeResponse { status: 200, body, .. }) => body,
+        Ok(response) => {
+            crate::log::log(&format!(
+                "data-items failed http={}, negative cache 300s",
+                response.status));
+            *OFFICIAL_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(Instant::now());
+            return Vec::new();
+        }
+        Err(e) => {
+            crate::log::log(&format!(
+                "data-items failed {e:?}, negative cache 300s"));
+            *OFFICIAL_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(Instant::now());
+            return Vec::new();
+        }
     };
     let map = official_candidate_map(&v);
     crate::log::log(&format!("official unique index bases={} uniques={}",
@@ -277,6 +298,7 @@ fn official_candidates(base: &str) -> Vec<UniqueCandidate> {
     let out = candidates_for_base(&map, base);
     *OFFICIAL_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
         Some((Instant::now(), map));
+    *OFFICIAL_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     out
 }
 
@@ -285,6 +307,17 @@ fn official_candidates(base: &str) -> Vec<UniqueCandidate> {
 fn ninja_overviews(
     league: &str, types: &[&str],
 ) -> Vec<Arc<Vec<NinjaUniqueLine>>> {
+    {
+        let cache = NINJA_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, cached_league, map)) = &*cache {
+            if cached_league == league && at.elapsed() < Duration::from_secs(3600)
+                && types.iter().all(|t| map.contains_key(*t)) {
+                return types.iter().filter_map(|t| map.get(*t).cloned()).collect();
+            }
+        }
+    }
+    let _flight = NINJA_FLIGHT.lock()
+        .unwrap_or_else(|e| e.into_inner());
     {
         let cache = NINJA_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, cached_league, map)) = &*cache {
@@ -514,6 +547,31 @@ mod tests {
     }
 
     #[test]
+    fn trend_only_unique_and_currency_stackable() {
+        let rare_staff = crate::parse_item(
+            "Item Class: Staves\nRarity: Rare\nBrood Song\nChiming Staff\n--------\nItem Level: 81");
+        assert!(!trend_eligible(&rare_staff));
+        let magic = crate::parse_item(
+            "Item Class: Rings\nRarity: Magic\nSapphire Ring of the Fox\n--------\nItem Level: 80");
+        assert!(!trend_eligible(&magic));
+        let waystone = crate::parse_item(
+            "Item Class: Waystones\nRarity: Rare\nBlasted Charge\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\n--------\nItem Level: 82");
+        assert!(!trend_eligible(&waystone));
+        let tablet = crate::parse_item(
+            "Item Class: Tablets\nRarity: Rare\nTest Tablet\nBreach Tablet\n--------\nItem Level: 80");
+        assert!(!trend_eligible(&tablet));
+        let currency = crate::parse_item(
+            "Item Class: Stackable Currency\nRarity: Currency\nDivine Orb\n--------\nStack Size: 1/10");
+        assert!(trend_eligible(&currency));
+        let unique = crate::parse_item(
+            "Item Class: Rings\nRarity: Unique\nCall of the Brotherhood\nTopaz Ring\n--------\nItem Level: 70");
+        assert!(trend_eligible(&unique));
+        let unidentified = crate::parse_item(
+            "Item Class: Rings\nRarity: Unique\nTopaz Ring\n--------\nItem Level: 70\n--------\nUnidentified");
+        assert!(!trend_eligible(&unidentified));
+    }
+
+    #[test]
     fn needs_choice_only_unidentified_unknown_unique() {
         let un = crate::parse_item(
             "Item Class: Rings\nRarity: Unique\nTopaz Ring\n--------\nItem Level: 70\n--------\nUnidentified");
@@ -530,8 +588,19 @@ mod tests {
 static EXCHANGE_CACHE: Mutex<Option<(
     Instant, String, Arc<HashMap<String, UniqueTrend>>)>> =
     Mutex::new(None);
+static EXCHANGE_FLIGHT: Mutex<()> = Mutex::new(());
 
 fn exchange_trends(league: &str) -> Arc<HashMap<String, UniqueTrend>> {
+    {
+        let cache = EXCHANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, cached_league, trends)) = &*cache {
+            if cached_league == league && at.elapsed() < Duration::from_secs(3600) {
+                return trends.clone();
+            }
+        }
+    }
+    let _flight = EXCHANGE_FLIGHT.lock()
+        .unwrap_or_else(|e| e.into_inner());
     {
         let cache = EXCHANGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, cached_league, trends)) = &*cache {
@@ -583,12 +652,18 @@ fn exchange_trends(league: &str) -> Arc<HashMap<String, UniqueTrend>> {
     trends
 }
 
-/// 7-day trend for every item kind with a real source: uniques
-/// from the stash overview, currency and stackables (runes,
-/// essences, omens, uncut/lineage gems, fragments...) from the
-/// exchange overview sparkline. Rare/magic gear has no market
-/// series, so no trend is invented for it.
+/// Trend only where a real series exists: identified unique
+/// from the stash overview, currency and stackable exchange
+/// items by real exchange id. Waystone, tablet, rare and magic
+/// gear have no market series. currency_id_for_item slugs any
+/// name, so without this gate a rare staff fired the thirteen
+/// poe.ninja exchange overviews for a trend that cannot exist.
+pub fn trend_eligible(item: &Item) -> bool {
+    (item.rarity == "Unique" && !needs_unique_choice(item))
+        || crate::trade::is_currency_item(item)
+}
 pub fn fetch_item_trend(league: &str, item: &Item) -> Option<UniqueTrend> {
+    if !trend_eligible(item) { return None; }
     if item.rarity == "Unique" {
         return fetch_unique_trend(league, item);
     }

@@ -975,26 +975,66 @@ pub fn cache_path() -> PathBuf {
 
 static INDEX_CACHE: std::sync::Mutex<Option<(std::time::Instant,
     std::sync::Arc<StatIndex>)>> = std::sync::Mutex::new(None);
+static INDEX_FLIGHT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static INDEX_FAILURE: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
+fn cached_stat_index() -> Option<std::sync::Arc<StatIndex>> {
+    INDEX_CACHE.lock().ok().and_then(|cache| {
+        cache.as_ref().and_then(|(at, idx)| {
+            (at.elapsed() < std::time::Duration::from_secs(24 * 3600))
+                .then(|| idx.clone())
+        })
+    })
+}
+fn stale_stat_index() -> Option<std::sync::Arc<StatIndex>> {
+    if let Ok(cache) = INDEX_CACHE.lock() {
+        if let Some((_, idx)) = &*cache { return Some(idx.clone()); }
+    }
+    let v = read_stats_cache(&cache_path())?;
+    let idx = StatIndex::from_stats_json(&v);
+    (!idx.is_empty()).then(|| std::sync::Arc::new(idx))
+}
 
 /// Fetch stats, cache to disk, fall back to the cache when offline.
-/// Cache is considered fresh for 24h so a new league's stats arrive alone.
-/// In memory after first load: every price check used to re-read and
-/// re-parse the whole stats file, and a stale file re-fetched
-/// data/stats on every check, spending trade rate budget.
+/// Cache is considered fresh for 24h so a new league's stats arrive
+/// alone. Single-flight with a five minute negative cache: two
+/// workers with a stale file used to fetch data/stats twice, and
+/// a failed fetch repeated on every Ctrl+D.
 pub fn load_stat_index() -> Option<std::sync::Arc<StatIndex>> {
-    if let Ok(cache) = INDEX_CACHE.lock() {
-        if let Some((at, idx)) = &*cache {
-            if at.elapsed() < std::time::Duration::from_secs(24 * 3600) {
-                return Some(idx.clone());
-            }
-        }
+    if let Some(idx) = cached_stat_index() { return Some(idx); }
+    let _flight = INDEX_FLIGHT.lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(idx) = cached_stat_index() { return Some(idx); }
+    if INDEX_FAILURE.lock().ok()
+        .and_then(|failure| *failure)
+        .is_some_and(|at| at.elapsed()
+            < std::time::Duration::from_secs(300)) {
+        crate::log::log("data-stats skipped, negative cache");
+        return stale_stat_index();
     }
-    // Arc sharing: a search borrows the one resident index, it
-    // never clones the whole map for every Ctrl+D.
-    let loaded = load_stat_index_uncached().map(std::sync::Arc::new);
+    let (loaded, network_failed) = load_stat_index_uncached();
+    let loaded = loaded.map(std::sync::Arc::new);
+    if network_failed {
+        if let Ok(mut failure) = INDEX_FAILURE.lock() {
+            *failure = Some(std::time::Instant::now());
+        }
+    } else if let Ok(mut failure) = INDEX_FAILURE.lock() {
+        *failure = None;
+    }
     if let Some(idx) = &loaded {
+        // A stale index served after a failed refresh keeps an
+        // expired memory timestamp, so the negative cache window
+        // is the only thing delaying the next real refresh.
+        let at = if network_failed {
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(24 * 3600))
+                .unwrap_or_else(std::time::Instant::now)
+        } else {
+            std::time::Instant::now()
+        };
         if let Ok(mut cache) = INDEX_CACHE.lock() {
-            *cache = Some((std::time::Instant::now(), idx.clone()));
+            *cache = Some((at, idx.clone()));
         }
     }
     loaded
@@ -1033,7 +1073,7 @@ fn read_stats_cache(path: &PathBuf) -> Option<Value> {
     if bytes.len() > crate::trade::MAX_TRADE_RESPONSE_BYTES { return None; }
     serde_json::from_slice(&bytes).ok()
 }
-fn load_stat_index_uncached() -> Option<StatIndex> {
+fn load_stat_index_uncached() -> (Option<StatIndex>, bool) {
     let path = cache_path();
     // Lazy disk cache: any existing cache is used as-is in the
     // search path. Refreshing data/stats right before the first
@@ -1048,7 +1088,7 @@ fn load_stat_index_uncached() -> Option<StatIndex> {
     if fresh {
         if let Some(v) = read_stats_cache(&path) {
             let idx = StatIndex::from_stats_json(&v);
-            if !idx.is_empty() { return Some(idx); }
+            if !idx.is_empty() { return (Some(idx), false); }
         }
     }
     // Through the rate budget queue; during cooldown this sends
@@ -1059,13 +1099,16 @@ fn load_stat_index_uncached() -> Option<StatIndex> {
         if !idx.is_empty() {
             if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
             let _ = std::fs::write(&path, v.to_string());
-            return Some(idx);
+            return (Some(idx), false);
         }
     }
-    // Offline: stale cache beats no mapping.
-    let v = read_stats_cache(&path)?;
+    // Offline: stale cache beats no mapping. The failure flag
+    // arms the negative cache in the caller.
+    let Some(v) = read_stats_cache(&path) else {
+        return (None, true);
+    };
     let idx = StatIndex::from_stats_json(&v);
-    if idx.is_empty() { None } else { Some(idx) }
+    if idx.is_empty() { (None, true) } else { (Some(idx), true) }
 }
 
 #[cfg(test)]
