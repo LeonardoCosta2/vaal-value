@@ -3947,6 +3947,96 @@ pub fn fetch_currency_rates(league: &str) -> Option<(f64, f64)> {
         || refresh_ninja_rates_locked(league).0);
     rates_pair_from_map(&rates)
 }
+/// Common listing currencies with embedded official art.
+/// Leonardo 2027-01-01: Chance listings showed text only
+/// because only Divine, Exalted, Chaos, Mirror and Vaal
+/// were embedded and every other price icon depended on a
+/// background download. Price icons never depend on network
+/// for these ids, in listings, header, Suggested, Quick,
+/// Fair or conversion. Ids and official names checked
+/// against the official PoE2 trade static index. Jewellers
+/// and Fusing are legacy ids kept in pricing, absent from
+/// the PoE2 static index, with official legacy art.
+pub const COMMON_CURRENCY_ICONS: &[(&str, &str, &[u8])] = &[
+    ("divine", "Divine Orb",
+        include_bytes!("../../../assets/currency/divine.webp")),
+    ("exalted", "Exalted Orb",
+        include_bytes!("../../../assets/currency/exalted.webp")),
+    ("chaos", "Chaos Orb",
+        include_bytes!("../../../assets/currency/chaos.webp")),
+    ("mirror", "Mirror of Kalandra",
+        include_bytes!("../../../assets/currency/mirror.webp")),
+    ("vaal", "Vaal Orb",
+        include_bytes!("../../../assets/currency/vaal.webp")),
+    ("chance", "Orb of Chance",
+        include_bytes!("../../../assets/currency/chance.webp")),
+    ("annul", "Orb of Annulment",
+        include_bytes!("../../../assets/currency/annul.webp")),
+    ("regal", "Regal Orb",
+        include_bytes!("../../../assets/currency/regal.webp")),
+    ("alch", "Orb of Alchemy",
+        include_bytes!("../../../assets/currency/alch.webp")),
+    ("aug", "Orb of Augmentation",
+        include_bytes!("../../../assets/currency/aug.webp")),
+    ("transmute", "Orb of Transmutation",
+        include_bytes!("../../../assets/currency/transmute.webp")),
+    ("jewellers", "Jeweller's Orb",
+        include_bytes!("../../../assets/currency/jewellers.webp")),
+    ("fusing", "Orb of Fusing",
+        include_bytes!("../../../assets/currency/fusing.webp")),
+];
+pub fn embedded_currency_icon(id: &str) -> Option<&'static [u8]> {
+    COMMON_CURRENCY_ICONS.iter()
+        .find(|(entry_id, _, _)| *entry_id == id)
+        .map(|(_, _, bytes)| *bytes)
+}
+/// Official display name for static index fallback. Rare
+/// currency outside the embedded set still passes its
+/// official name beside the id, like the Verisium path,
+/// so slug ids that differ from static ids resolve by
+/// exact name instead of missing art.
+pub fn official_currency_name(id: &str) -> Option<&'static str> {
+    if let Some((_, name, _)) = COMMON_CURRENCY_ICONS.iter()
+        .find(|(entry_id, _, _)| *entry_id == id) {
+        return Some(name);
+    }
+    Some(match id {
+        "orb-of-annulment" => "Orb of Annulment",
+        "orb-of-alchemy" => "Orb of Alchemy",
+        "orb-of-augmentation" => "Orb of Augmentation",
+        "orb-of-transmutation" => "Orb of Transmutation",
+        "orb-of-chance" => "Orb of Chance",
+        "orb-of-fusing" => "Orb of Fusing",
+        "regal-orb" => "Regal Orb",
+        "jewellers-orb" => "Jeweller's Orb",
+        "divine-orb" => "Divine Orb",
+        "exalted-orb" => "Exalted Orb",
+        "chaos-orb" => "Chaos Orb",
+        "vaal-orb" => "Vaal Orb",
+        "greater-regal-orb" => "Greater Regal Orb",
+        "perfect-regal-orb" => "Perfect Regal Orb",
+        "greater-exalted-orb" => "Greater Exalted Orb",
+        "perfect-exalted-orb" => "Perfect Exalted Orb",
+        "greater-chaos-orb" => "Greater Chaos Orb",
+        "perfect-chaos-orb" => "Perfect Chaos Orb",
+        "greater-orb-of-transmutation" => "Greater Orb of Transmutation",
+        "perfect-orb-of-transmutation" => "Perfect Orb of Transmutation",
+        "greater-orb-of-augmentation" => "Greater Orb of Augmentation",
+        "perfect-orb-of-augmentation" => "Perfect Orb of Augmentation",
+        "lesser-jewellers-orb" => "Lesser Jeweller's Orb",
+        "greater-jewellers-orb" => "Greater Jeweller's Orb",
+        "perfect-jewellers-orb" => "Perfect Jeweller's Orb",
+        "fracturing-orb" => "Fracturing Orb",
+        "artificers" => "Artificer's Orb",
+        "wisdom" => "Scroll of Wisdom",
+        "gcp" => "Gemcutter's Prism",
+        "scrap" => "Armourer's Scrap",
+        "whetstone" => "Blacksmith's Whetstone",
+        "etcher" => "Arcanist's Etcher",
+        "bauble" => "Glassblower's Bauble",
+        _ => return None,
+    })
+}
 /// Official currency art by trade currency id. Unknown id returns
 /// None so UI shows the name as text, never a wrong icon.
 pub fn currency_icon_url(id: &str) -> Option<&'static str> {
@@ -3956,6 +4046,14 @@ pub fn currency_icon_url(id: &str) -> Option<&'static str> {
         "chaos" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyrerollrare.webp",
         "mirror" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyduplicate.webp",
         "vaal" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyvaal.webp",
+        "chance" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyupgradetounique.webp",
+        "annul" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/annullorb.webp",
+        "regal" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyupgrademagictorare.webp",
+        "alch" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyupgradetorare.webp",
+        "aug" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyaddmodtomagic.webp",
+        "transmute" => "https://metabot.gg/web/path-of-exile-2/2ditems/currency/currencyupgradetomagic.webp",
+        "jewellers" => "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lSZXJvbGxTb2NrZXROdW1iZXJzIiwic2NhbGUiOjF9XQ/ba411ff58a/CurrencyRerollSocketNumbers.png",
+        "fusing" => "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lSZXJvbGxTb2NrZXRMaW5rcyIsInNjYWxlIjoxfV0/c5e1959880/CurrencyRerollSocketLinks.png",
         _ => return None,
     })
 }
@@ -5425,6 +5523,53 @@ mod waystone_currency_tests {
         assert!(currency_icon_url("chaos").is_some());
         assert!(currency_icon_url("unknown-thing").is_none());
     }
+    #[test] fn common_currency_icons_embedded_offline_matrix() {
+        // Leonardo 2027-01-01 photo: 1 Chance and 2 Chance
+        // rows had no icon, only 10 Exalted had art. Every
+        // common listing currency now carries embedded
+        // official art, real trade id and official name,
+        // so listings, header, Suggested, Quick, Fair and
+        // conversion never wait on network for a price icon.
+        let expected = [
+            ("divine", "Divine Orb"), ("exalted", "Exalted Orb"),
+            ("chaos", "Chaos Orb"), ("mirror", "Mirror of Kalandra"),
+            ("vaal", "Vaal Orb"), ("chance", "Orb of Chance"),
+            ("annul", "Orb of Annulment"), ("regal", "Regal Orb"),
+            ("alch", "Orb of Alchemy"),
+            ("aug", "Orb of Augmentation"),
+            ("transmute", "Orb of Transmutation"),
+            ("jewellers", "Jeweller's Orb"),
+            ("fusing", "Orb of Fusing"),
+        ];
+        assert_eq!(COMMON_CURRENCY_ICONS.len(), expected.len());
+        let mut seen: Vec<&[u8]> = Vec::new();
+        for (id, name) in expected {
+            let bytes = embedded_currency_icon(id)
+                .unwrap_or_else(|| panic!("no embedded icon {id}"));
+            assert!(bytes.len() > 1000, "{id} art too small");
+            assert_eq!(&bytes[..4], b"RIFF", "{id} not webp");
+            assert_eq!(&bytes[8..12], b"WEBP", "{id} not webp");
+            assert!(!seen.contains(&bytes), "{id} reuses another art");
+            seen.push(bytes);
+            assert_eq!(official_currency_name(id), Some(name));
+            assert!(currency_icon_url(id).is_some(), "{id} no url");
+            assert_eq!(currency_id_for_name(name).as_deref(), Some(id),
+                "{name} must round trip to {id}");
+            // fetch path returns embedded bytes, no network.
+            assert_eq!(fetch_currency_icon(id).as_deref(), Some(bytes));
+        }
+        // Wrong preload aliases from before never resolve.
+        for alias in ["annulment", "augmentation", "alchemy"] {
+            assert!(embedded_currency_icon(alias).is_none(), "{alias}");
+        }
+        // Rare fallback still carries official name by id.
+        assert_eq!(official_currency_name("orb-of-annulment"),
+            Some("Orb of Annulment"));
+        assert_eq!(official_currency_name("greater-regal-orb"),
+            Some("Greater Regal Orb"));
+        assert!(official_currency_name("unknown-thing").is_none());
+        assert!(embedded_currency_icon("unknown-thing").is_none());
+    }
 }
 #[cfg(test)]
 mod fetch_fixture_tests {
@@ -6573,7 +6718,11 @@ fn static_icon_lookup<'a>(entries: &'a [StaticCurrencyEntry],
     exact_name.first().copied()
 }
 pub fn fetch_currency_icon(id: &str) -> Option<Vec<u8>> {
-    fetch_reward_icon(id, "")
+    // Embedded common art first, zero network on Ctrl+D.
+    if let Some(bytes) = embedded_currency_icon(id) {
+        return Some(bytes.to_vec());
+    }
+    fetch_reward_icon(id, official_currency_name(id).unwrap_or(""))
 }
 /// Official art for one Verisium reward, by exact static id or
 /// exact display name. Never a generic or neighbouring tier

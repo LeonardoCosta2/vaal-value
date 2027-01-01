@@ -1551,14 +1551,12 @@ fn embedded_base_art(item: &Item) -> Option<&'static [u8]> {
     })
 }
 fn embedded_currency_art(name: &str) -> Option<&'static [u8]> {
-    Some(match name {
-        "Divine Orb" => include_bytes!("../../assets/currency/divine.webp").as_slice(),
-        "Exalted Orb" => include_bytes!("../../assets/currency/exalted.webp").as_slice(),
-        "Chaos Orb" => include_bytes!("../../assets/currency/chaos.webp").as_slice(),
-        "Mirror of Kalandra" => include_bytes!("../../assets/currency/mirror.webp").as_slice(),
-        "Vaal Orb" => include_bytes!("../../assets/currency/vaal.webp").as_slice(),
-        _ => return None,
-    })
+    // One registry in core, shared by item art, listing
+    // price icons, header, Suggested, Quick, Fair and
+    // conversion, so no surface can miss a common icon
+    // that another surface has.
+    let id = trade::currency_id_for_name(name)?;
+    trade::embedded_currency_icon(&id)
 }
 #[cfg(windows)]
 fn clipboard_sequence_number() -> u32 {
@@ -3129,6 +3127,12 @@ fn search_item(state: Arc<Mutex<CheckState>>, settings: Settings, mut item: Item
                     let mut uniq: Vec<String> = Vec::new();
                     for c in currencies { if !uniq.contains(&c) { uniq.push(c); } }
                     for cur in uniq {
+                        // Embedded common art is already a
+                        // texture, no download job, no network
+                        // after price for a price icon.
+                        if trade::embedded_currency_icon(&cur).is_some() {
+                            continue;
+                        }
                         let st = state.clone();
                         jobs.push(Box::new(move || {
                             if lock_state(&st).currency_images.contains_key(&cur) { return; }
@@ -11731,19 +11735,16 @@ impl eframe::App for App {
         }
         }
         // Embedded critical icons offline, never wait on network:
-        // Divine, Exalted, Chaos, Mirror, Vaal + origin orbs.
+        // every common currency in the core registry + origin orbs.
         if self.essence_icons.is_empty() {
-            for (id, bytes) in [
-                ("divine", include_bytes!("../../assets/currency/divine.webp").as_slice()),
-                ("exalted", include_bytes!("../../assets/currency/exalted.webp").as_slice()),
-                ("chaos", include_bytes!("../../assets/currency/chaos.webp").as_slice()),
-                ("mirror", include_bytes!("../../assets/currency/mirror.webp").as_slice()),
-                ("vaal", include_bytes!("../../assets/currency/vaal.webp").as_slice()),
+            for (id, bytes) in trade::COMMON_CURRENCY_ICONS.iter()
+                .map(|(id, _, bytes)| (*id, *bytes))
+                .chain([
                 // Official Expedition/Verisium art for the
                 // pillar title (Leonardo redesign), embedded
                 // offline like the other currency art.
                 ("verisium", include_bytes!("../../assets/expedition/verisium.webp").as_slice()),
-            ] { if let Some(t)=load_texture(ctx,id,bytes){ self.currency_icons.insert(id.into(),t);} }
+            ]) { if let Some(t)=load_texture(ctx,id,bytes){ self.currency_icons.insert(id.into(),t);} }
             for (label, bytes) in [
                 ("Desecrated", include_bytes!("../../assets/origin/desecrated.png").as_slice()),
                 ("Fractured", include_bytes!("../../assets/origin/fractured.png").as_slice()),
@@ -14902,7 +14903,7 @@ fn main() -> eframe::Result {
         std::thread::spawn(move || {
             let mut loaded = 0usize;
             let mut missing = 0usize;
-            for id in ["divine","exalted","chaos","regal","vaal","mirror","greater-regal-orb","perfect-regal-orb","greater-exalted-orb","perfect-exalted-orb","greater-chaos-orb","perfect-chaos-orb","annulment","transmute","augmentation","alchemy","chance","fracturing-orb"] {
+            for id in ["divine","exalted","chaos","regal","vaal","mirror","chance","annul","alch","aug","transmute","jewellers","fusing","greater-regal-orb","perfect-regal-orb","greater-exalted-orb","perfect-exalted-orb","greater-chaos-orb","perfect-chaos-orb","fracturing-orb"] {
                 match icon_cache_load(&vaal_core::waystones::currency_art_key(id)) {
                     Some(bytes) => {
                         let mut state = lock_state(&st);
