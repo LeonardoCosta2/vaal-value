@@ -669,24 +669,38 @@ pub const QUICK_ART_H: f32 = 150.0;
 pub const QUICK_ART_SMALL_H: f32 = 118.0;
 pub const QUICK_BODY_PAD_X: f32 = 18.0;
 pub const QUICK_SECTION_HEAD_H: f32 = 29.0;
-pub const QUICK_SOCKET_SIZE: f32 = 34.0;
-/// Approved v2 socket fit: centers are fractions of the
+pub const QUICK_SOCKET_SIZE: f32 = 38.0;
+/// Quick v3 approved by Leonardo 2027-01-01: header and
+/// footer use the overlay surface instead of near black,
+/// body stays APP_BG, plaque lifts one step with them.
+pub const QUICK_HEADER_BG: Rgb = (0x20, 0x2b, 0x39);
+pub const QUICK_HEADER_BORDER: Rgb = (0x34, 0x40, 0x52);
+pub const QUICK_BODY_BG: Rgb = (0x1d, 0x26, 0x33);
+pub const QUICK_PLAQUE_BG: Rgb = (0x1a, 0x26, 0x38);
+/// Go to Hideout is one continuous gold gradient, never
+/// two stacked bands whose join reads as a line through
+/// the button (Leonardo screenshot 2027-01-01).
+pub const QUICK_HIDEOUT_TOP: Rgb = (0xe8, 0xc8, 0x77);
+pub const QUICK_HIDEOUT_BOTTOM: Rgb = (0xc9, 0xa4, 0x4c);
+pub const QUICK_HIDEOUT_BORDER: Rgb = (0xf0, 0xce, 0x72);
+/// Approved v3 socket fit: centers are fractions of the
 /// final rendered art rect, never of the loose art box.
 /// One socket centers at 50 percent, two at 36 and 64,
-/// three at 27, 50 and 73. Diameter scales with rendered
-/// art height, staff panel two sockets read 34px, zoom
-/// diameters read 46, 44 and 38 at 184px art height.
+/// three at 27, 50 and 73. Diameter scales only with
+/// rendered art height and socket count, never with the
+/// narrow width of a staff, so the 138px panel art reads
+/// 44, 38 and 33px for one, two and three sockets.
 pub fn quick_socket_geometry(count: u32, art_w: f32, art_h: f32)
     -> Vec<(f32, f32, f32)> {
     if count == 0 || art_w <= 0.0 || art_h <= 0.0 { return Vec::new(); }
     let (fractions, ratio): (Vec<f32>, f32) = match count {
-        1 => (vec![0.50], 0.25),
-        2 => (vec![0.36, 0.64], 0.24),
-        3 => (vec![0.27, 0.50, 0.73], 0.207),
+        1 => (vec![0.50], 44.0 / 138.0),
+        2 => (vec![0.36, 0.64], 38.0 / 138.0),
+        3 => (vec![0.27, 0.50, 0.73], 33.0 / 138.0),
         n => ((0..n).map(|i| 0.18 + 0.64 * i as f32
-            / (n - 1) as f32).collect(), 0.16),
+            / (n - 1) as f32).collect(), 0.20),
     };
-    let diameter = (art_h * ratio).min(art_w * 0.46);
+    let diameter = art_h * ratio;
     fractions.into_iter().map(|y| (0.50, y, diameter)).collect()
 }
 pub fn quick_art_height(item_class: &str) -> f32 {
@@ -1349,20 +1363,29 @@ mod tests {
             3.0 * QUICK_MOD_ROW_H);
         assert!(few_h < staff_h - 100.0);
         // Approved socket fit on the final rendered art.
-        let one = quick_socket_geometry(1, 104.0, 184.0);
+        assert_eq!(QUICK_HEADER_BG, (0x20, 0x2b, 0x39));
+        assert_eq!(QUICK_HEADER_BORDER, (0x34, 0x40, 0x52));
+        assert_eq!(QUICK_BODY_BG, APP_BG);
+        assert_eq!(QUICK_PLAQUE_BG, (0x1a, 0x26, 0x38));
+        assert_eq!(QUICK_HIDEOUT_TOP, (0xe8, 0xc8, 0x77));
+        assert_eq!(QUICK_HIDEOUT_BOTTOM, (0xc9, 0xa4, 0x4c));
+        assert_eq!(QUICK_HIDEOUT_BORDER, (0xf0, 0xce, 0x72));
+        // Narrow staff art must not shrink sockets: panel
+        // art height 138 reads exactly 44, 38 and 33.
+        let one = quick_socket_geometry(1, 45.0, 138.0);
         assert_eq!(one.len(), 1);
         assert!((one[0].1 - 0.50).abs() < 0.001);
-        assert!((one[0].2 - 46.0).abs() < 0.01);
-        let two = quick_socket_geometry(2, 104.0, 184.0);
+        assert!((one[0].2 - 44.0).abs() < 0.01);
+        let two = quick_socket_geometry(2, 45.0, 138.0);
         assert!((two[0].1 - 0.36).abs() < 0.001);
         assert!((two[1].1 - 0.64).abs() < 0.001);
-        assert!((two[0].2 - 44.16).abs() < 0.01);
-        let staff = quick_socket_geometry(2, 104.0, 142.0);
-        assert!((staff[0].2 - 34.08).abs() < 0.01);
-        let three = quick_socket_geometry(3, 104.0, 184.0);
+        assert!((two[0].2 - 38.0).abs() < 0.01);
+        let staff = quick_socket_geometry(2, 104.0, 138.0);
+        assert!((staff[0].2 - 38.0).abs() < 0.01);
+        let three = quick_socket_geometry(3, 45.0, 138.0);
         assert_eq!(three.iter().map(|g| g.1).collect::<Vec<_>>(),
             vec![0.27, 0.50, 0.73]);
-        assert!((three[0].2 - 38.088).abs() < 0.01);
+        assert!((three[0].2 - 33.0).abs() < 0.01);
         assert!(quick_socket_geometry(0, 104.0, 184.0).is_empty());
         assert_eq!(quick_art_height("Staves"), QUICK_ART_H);
         assert_eq!(quick_art_height("Waystones"), QUICK_ART_SMALL_H);

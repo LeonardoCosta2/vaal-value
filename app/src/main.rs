@@ -7275,7 +7275,7 @@ impl App {
         ctx.show_viewport_immediate(
             compare_id, builder, move |ctx, _class| {
             egui::CentralPanel::default().frame(egui::Frame::none()
-                .fill(col(d::APP_BG))
+                .fill(col(d::QUICK_BODY_BG))
                 .stroke(egui::Stroke::new(1.0_f32, col(d::APP_BORDER)))
                 .inner_margin(egui::Margin::same(
                     0.0)))
@@ -10890,6 +10890,45 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
     }
     job
 }
+/// Continuous vertical gold gradient inside the rounded
+/// Go to Hideout button: one mesh, perimeter vertices
+/// colored by height, fan through the center. No stacked
+/// bands, so no seam line can cross the button.
+fn paint_quick_hideout_gradient(painter: &egui::Painter,
+                                rect: egui::Rect) {
+    let radius = 6.0f32.min(rect.height() / 2.0);
+    let color_at = |y: f32| {
+        let t = ((y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        let mix = |a: u8, b: u8| (a as f32
+            + (b as f32 - a as f32) * t).round() as u8;
+        egui::Color32::from_rgb(
+            mix(d::QUICK_HIDEOUT_TOP.0, d::QUICK_HIDEOUT_BOTTOM.0),
+            mix(d::QUICK_HIDEOUT_TOP.1, d::QUICK_HIDEOUT_BOTTOM.1),
+            mix(d::QUICK_HIDEOUT_TOP.2, d::QUICK_HIDEOUT_BOTTOM.2))
+    };
+    let mut points = Vec::new();
+    for (cx, cy, start) in [
+        (rect.right() - radius, rect.top() + radius, -90.0f32),
+        (rect.right() - radius, rect.bottom() - radius, 0.0),
+        (rect.left() + radius, rect.bottom() - radius, 90.0),
+        (rect.left() + radius, rect.top() + radius, 180.0)] {
+        for step in 0..=6 {
+            let a = (start + step as f32 * 15.0).to_radians();
+            points.push(egui::pos2(cx + radius * a.cos(),
+                cy + radius * a.sin()));
+        }
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.center(), color_at(rect.center().y));
+    for point in &points {
+        mesh.colored_vertex(*point, color_at(point.y));
+    }
+    for i in 0..points.len() {
+        let j = (i + 1) % points.len();
+        mesh.add_triangle(0, 1 + i as u32, 1 + j as u32);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
 fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                league: &str, divine_rate: f64,
                logo_tex: &Option<egui::TextureHandle>,
@@ -11263,9 +11302,9 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
     // Top bar reference: logo, Vaal Value, league, rate, X.
     {
         let rect = top_rect;
-        ui.painter().rect_filled(rect, 0.0, col((0x0b, 0x0f, 0x16)));
+        ui.painter().rect_filled(rect, 0.0, col(d::QUICK_HEADER_BG));
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5,
-            egui::Stroke::new(1.0_f32, col((0x26, 0x30, 0x3f))));
+            egui::Stroke::new(1.0_f32, col(d::QUICK_HEADER_BORDER)));
         let mut x = rect.left() + 12.0;
         if let Some(tex) = logo_tex {
             draw_image_fit(ui, egui::Rect::from_center_size(
@@ -11338,11 +11377,11 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
     // line ornaments, no convex polygons needed.
     {
         let outer = plaque_rect;
-        ui.painter().rect_filled(outer, 0.0, col(d::APP_BG));
+        ui.painter().rect_filled(outer, 0.0, col(d::QUICK_BODY_BG));
         let rect = egui::Rect::from_min_max(
             egui::pos2(outer.left() + 12.0, outer.top() + 12.0),
             egui::pos2(outer.right() - 12.0, outer.bottom() - 4.0));
-        ui.painter().rect_filled(rect, 0.0, col((0x10, 0x18, 0x26)));
+        ui.painter().rect_filled(rect, 0.0, col(d::QUICK_PLAQUE_BG));
         ui.painter().rect_stroke(rect.expand(3.0), 0.0,
             egui::Stroke::new(1.0_f32, col((0x3d, 0x34, 0x1f))));
         ui.painter().rect_stroke(rect, 0.0,
@@ -11382,9 +11421,9 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
     {
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(total_w, d::QUICK_FOOTER_H), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 0.0, col((0x0b, 0x0f, 0x16)));
+        ui.painter().rect_filled(rect, 0.0, col(d::QUICK_HEADER_BG));
         ui.painter().hline(rect.x_range(), rect.top() + 0.5,
-            egui::Stroke::new(1.0_f32, col((0x26, 0x30, 0x3f))));
+            egui::Stroke::new(1.0_f32, col(d::QUICK_HEADER_BORDER)));
         let seller = listing.seller.trim();
         let seller_label = if listing_is_own { "Seller \u{b7} Yours" }
             else { "Seller" };
@@ -11482,22 +11521,16 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             if enabled { egui::Sense::click() } else { egui::Sense::hover() });
         let resp = if enabled { pointer(resp) } else { resp };
         if enabled {
-            // Gold gradient button from the reference,
-            // two bands, light top into deeper gold.
-            let top_half = egui::Rect::from_min_max(
-                btn.min, egui::pos2(btn.right(), btn.center().y));
-            let bottom_half = egui::Rect::from_min_max(
-                egui::pos2(btn.left(), btn.center().y), btn.max);
-            ui.painter().rect_filled(top_half, 6.0,
-                col((0xe3, 0xc0, 0x6a)));
-            ui.painter().rect_filled(bottom_half, 6.0,
-                col((0xc9, 0xa4, 0x4c)));
+            // One continuous gold gradient mesh. The old
+            // two stacked bands joined at the center and
+            // read as a line through the button.
+            paint_quick_hideout_gradient(ui.painter(), btn);
         } else {
             ui.painter().rect_filled(btn, 6.0,
                 col((0x2c, 0x36, 0x48)));
         }
         ui.painter().rect_stroke(btn, 6.0,
-            egui::Stroke::new(1.0_f32, col((0xf0, 0xce, 0x72))));
+            egui::Stroke::new(1.0_f32, col(d::QUICK_HIDEOUT_BORDER)));
         ui.painter().text(btn.center(), egui::Align2::CENTER_CENTER,
             if travel_in_flight { "Traveling..." } else { "Go to Hideout" },
             inter_bold(13.0),
@@ -16288,6 +16321,12 @@ mod embedded_icon_tests {
         assert!(panel.contains("QUICK_SECTION_HEAD_H"));
         assert!(panel.contains("modifiers"));
         assert!(panel.contains("quick_socket_geometry"));
+        assert!(panel.contains("QUICK_HEADER_BG"));
+        assert!(panel.contains("QUICK_HEADER_BORDER"));
+        assert!(panel.contains("QUICK_PLAQUE_BG"));
+        assert!(panel.contains("paint_quick_hideout_gradient"));
+        assert!(!panel.contains(concat!("top", "_half")));
+        assert!(!panel.contains(concat!("bottom", "_half")));
         assert!(panel.contains("VAAL VALUE"));
         assert!(!super::quick_view_allowed(
             &vaal_core::parser::parse_item(
