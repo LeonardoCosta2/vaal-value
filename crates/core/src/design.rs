@@ -662,13 +662,42 @@ pub const COMPARE_TRAVEL_ROW_H: f32 = 48.0;
 /// green Desecrated a touch stronger than the overlay origin
 /// colors, everything else follows the overlay palette.
 pub const QUICK_WIDTH: f32 = 560.0;
-pub const QUICK_TOP_H: f32 = 26.0;
-pub const QUICK_PLAQUE_H: f32 = 58.0;
+pub const QUICK_TOP_H: f32 = 36.0;
+pub const QUICK_PLAQUE_H: f32 = 94.0;
 pub const QUICK_ART_W: f32 = 118.0;
-pub const QUICK_ART_H: f32 = 132.0;
-pub const QUICK_SOCKET_SIZE: f32 = 26.0;
+pub const QUICK_ART_H: f32 = 150.0;
+pub const QUICK_ART_SMALL_H: f32 = 118.0;
+pub const QUICK_BODY_PAD_X: f32 = 18.0;
+pub const QUICK_SECTION_HEAD_H: f32 = 29.0;
+pub const QUICK_SOCKET_SIZE: f32 = 34.0;
+/// Approved v2 socket fit: centers are fractions of the
+/// final rendered art rect, never of the loose art box.
+/// One socket centers at 50 percent, two at 36 and 64,
+/// three at 27, 50 and 73. Diameter scales with rendered
+/// art height, staff panel two sockets read 34px, zoom
+/// diameters read 46, 44 and 38 at 184px art height.
+pub fn quick_socket_geometry(count: u32, art_w: f32, art_h: f32)
+    -> Vec<(f32, f32, f32)> {
+    if count == 0 || art_w <= 0.0 || art_h <= 0.0 { return Vec::new(); }
+    let (fractions, ratio): (Vec<f32>, f32) = match count {
+        1 => (vec![0.50], 0.25),
+        2 => (vec![0.36, 0.64], 0.24),
+        3 => (vec![0.27, 0.50, 0.73], 0.207),
+        n => ((0..n).map(|i| 0.18 + 0.64 * i as f32
+            / (n - 1) as f32).collect(), 0.16),
+    };
+    let diameter = (art_h * ratio).min(art_w * 0.46);
+    fractions.into_iter().map(|y| (0.50, y, diameter)).collect()
+}
+pub fn quick_art_height(item_class: &str) -> f32 {
+    if matches!(item_class.trim(), "Waystones" | "Waystone"
+        | "Tablets" | "Tablet" | "Skill Gems" | "Support Gems"
+        | "Map Fragments" | "Map Fragment" | "Fragments" | "Fragment") {
+        QUICK_ART_SMALL_H
+    } else { QUICK_ART_H }
+}
 pub const QUICK_SKILL_ICON: f32 = 30.0;
-pub const QUICK_SIDE_COL: f32 = 72.0;
+pub const QUICK_SIDE_COL: f32 = 52.0;
 /// Compact PoE spacing approved by Leonardo 2026-12-27:
 /// mod lines sit close like the game tooltip, row just
 /// above the 18.8px text line, no big breathing gap.
@@ -801,8 +830,10 @@ pub fn quick_mod_style(origin: Option<&str>) -> QuickModStyle {
 /// Quick content height from real row heights, capped by the
 /// monitor in the app with scroll inside when it does not fit.
 pub fn quick_panel_height(cat_h: f32, rows_h: f32) -> f32 {
-    QUICK_TOP_H + QUICK_PLAQUE_H + 6.0 + QUICK_ART_H + 6.0
-        + cat_h + 12.0 + rows_h + 6.0 + QUICK_FOOTER_H
+    // cat_h is the measured body before mod rows: top body
+    // padding, art and meta row, chips and section heads.
+    QUICK_TOP_H + QUICK_PLAQUE_H + cat_h + rows_h + 14.0
+        + QUICK_FOOTER_H
 }
 /// Legacy fallback panel height from the price list band.
 /// Gear quick view no longer uses the full list height.
@@ -1258,7 +1289,7 @@ mod tests {
         assert!(QUICK_MOD_COLOR.2 > QUICK_MOD_COLOR.0
             && QUICK_MOD_COLOR.0 < 0x90,
             "default quick writing is darker blue");
-        assert_eq!(quick_panel_height(100.0, 300.0), 714.0);
+        assert_eq!(quick_panel_height(100.0, 300.0), 612.0);
         assert_eq!(quick_list_height(512.0, 900.0), 512.0);
         // Dynamic height, bottom aligned, top capped at
         // halfway through the mods band. Tall overlay,
@@ -1303,17 +1334,38 @@ mod tests {
             + quick_mod_row_height(
                 "Gain 13(11-16)% of Elemental Damage as Extra Cold Damage",
                 408.0);
-        let staff_cat = 19.0 + 19.0 + 17.0
-            + QUICK_SKILL_ICON + 4.0 + 30.0;
+        let staff_cat = 14.0 + QUICK_ART_H + 14.0 + 30.0
+            + 3.0 * QUICK_SECTION_HEAD_H;
         let staff_h = quick_panel_height(staff_cat, staff_rows);
-        assert!(staff_h <= 694.0,
-            "compact staff fits without scroll: {staff_h}");
+        assert!(staff_h <= 760.0,
+            "reference staff height: {staff_h}");
+        // Taller than the space under the top limit, the
+        // panel fills that space and mods scroll inside
+        // with plaque and footer fixed.
         assert_eq!(quick_dynamic_geometry(0.0, 1080.0,
             Some(quick_top_limit(290.0, 300.0)), staff_h),
-            (1080.0 - staff_h, staff_h));
+            (386.0, 694.0));
         let few_h = quick_panel_height(staff_cat,
             3.0 * QUICK_MOD_ROW_H);
         assert!(few_h < staff_h - 100.0);
+        // Approved socket fit on the final rendered art.
+        let one = quick_socket_geometry(1, 104.0, 184.0);
+        assert_eq!(one.len(), 1);
+        assert!((one[0].1 - 0.50).abs() < 0.001);
+        assert!((one[0].2 - 46.0).abs() < 0.01);
+        let two = quick_socket_geometry(2, 104.0, 184.0);
+        assert!((two[0].1 - 0.36).abs() < 0.001);
+        assert!((two[1].1 - 0.64).abs() < 0.001);
+        assert!((two[0].2 - 44.16).abs() < 0.01);
+        let staff = quick_socket_geometry(2, 104.0, 142.0);
+        assert!((staff[0].2 - 34.08).abs() < 0.01);
+        let three = quick_socket_geometry(3, 104.0, 184.0);
+        assert_eq!(three.iter().map(|g| g.1).collect::<Vec<_>>(),
+            vec![0.27, 0.50, 0.73]);
+        assert!((three[0].2 - 38.088).abs() < 0.01);
+        assert!(quick_socket_geometry(0, 104.0, 184.0).is_empty());
+        assert_eq!(quick_art_height("Staves"), QUICK_ART_H);
+        assert_eq!(quick_art_height("Waystones"), QUICK_ART_SMALL_H);
         // Section spacing stays light and compact.
         assert_eq!(quick_section_gap("Enchant", "Enchant"), 0.0);
         assert_eq!(quick_section_gap("Enchant", "Prefix"),

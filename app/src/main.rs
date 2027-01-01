@@ -6884,7 +6884,8 @@ impl App {
                             .map(|c| c.listing.id == l.id
                                 && c.generation == state.generation)
                             .unwrap_or(false);
-                        if self.listing_row(ui, total, l, idx, eye_active) {
+                        if self.listing_row(ui, total, l, idx, eye_active,
+                            quick_view_allowed(&item)) {
                             clicked_eye = Some(l.clone());
                         }
                     }
@@ -6936,7 +6937,8 @@ impl App {
         if self.compare.as_ref().map(|c| c.generation != state.generation).unwrap_or(false) {
             self.compare = None; self.compare_pinned = false;
         }
-        if let Some(listing) = clicked_eye {
+        if let Some(listing) = clicked_eye.filter(|_|
+            quick_view_allowed(&item)) {
             let same = self.compare.as_ref()
                 .map(|c| c.listing.id == listing.id && c.generation == state.generation)
                 .unwrap_or(false);
@@ -6997,7 +6999,7 @@ impl App {
     /// hover turns the eye white but never opens quick view
     /// (Leonardo 2026-12-27).
     fn listing_row(&self, ui: &mut egui::Ui, total: f32, l: &Listing, idx: usize,
-                   eye_active: bool) -> bool {
+                   eye_active: bool, quick_allowed: bool) -> bool {
         let mut eye_clicked = false;
         if idx % 2 == 0 {
             let r = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(total - d::LISTING_BOX_MARGIN_X * 2.0, d::LISTING_ICON_SIZE + d::LISTING_PADDING_Y * 2.0));
@@ -7016,8 +7018,17 @@ impl App {
                 d::LISTING_ICON_SIZE,
                 egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let eye = pointer(lucide_eye(ui, d::EYE_SIZE, eye_active));
-                if eye.clicked() { eye_clicked = true; }
+                if quick_allowed {
+                    let eye = pointer(lucide_eye(ui, d::EYE_SIZE, eye_active));
+                    if eye.clicked() { eye_clicked = true; }
+                } else {
+                    // Currency has no quick view: keep the
+                    // price column aligned, no eye to click.
+                    ui.allocate_exact_size(
+                        egui::vec2(d::EYE_SIZE + d::EYE_PADDING * 2.0,
+                            d::LISTING_ICON_SIZE),
+                        egui::Sense::hover());
+                }
                 ui.add_space(d::LISTING_PRICE_GAP);
                 self.listing_money(ui, l);
                 // Own listing label: seller is the logged-in
@@ -7083,14 +7094,18 @@ impl App {
     }
 
     /// Eye click quick view: separate frameless viewport left of
-    /// the overlay, centered PoE tooltip of the listing only for
-    /// every type, gear, tablet, waystone, currency, gem and
-    /// fragment. No legacy comparison fallback. Stays until the
-    /// eye is re-clicked.
+    /// the overlay, reference frame with current mods, listing
+    /// only for gear, tablet, waystone, gem and fragment.
+    /// Currency has no quick view. Stays until eye re-clicked.
     fn render_compare(&mut self, ctx: &egui::Context) {
         if self.compare.as_ref().map(|compare|
             compare.generation != lock_state(&self.state).generation)
             .unwrap_or(false) {
+            self.compare = None;
+            self.compare_pinned = false;
+        }
+        if self.compare.as_ref().map(|compare|
+            !quick_view_allowed(&compare.item)).unwrap_or(false) {
             self.compare = None;
             self.compare_pinned = false;
         }
@@ -7118,10 +7133,10 @@ impl App {
         // (Leonardo). Old eye-anchored 760 cap forced scrolling.
         let monitor_h = ctx.input(|i| i.viewport().monitor_size)
             .map(|m| m.y).unwrap_or(outer.height());
-        // One quick panel for every type (Leonardo
-        // 2026-12-27): gear, tablet, waystone, currency,
-        // gem and fragment all read as the centered PoE
-        // tooltip, listing only, no comparison panel.
+        // One quick panel for approved types (Leonardo
+        // 2027-01-01): gear, tablet, waystone, gem and
+        // fragment, reference frame, current mods, listing
+        // only. Currency never opens quick view.
         let content_height = {
             let lines = compare.listing.item
                 .quick_mod_lines_for_class(&compare.item.item_class);
@@ -7132,15 +7147,13 @@ impl App {
             // Enchant lines as wrapped and counted a skill
             // icon before its art existed, leaving empty
             // space below the mods (Leonardo 2026-12-27).
-            let mut q_rows_h = if lines.is_empty()
-                && !trade::is_currency_item(&compare.item) {
-                24.0
-            } else { 0.0 };
-            let mut previous_section = "";
+            let mut q_rows_h = if lines.is_empty() { 24.0 } else { 0.0 };
+            let mut previous_section = "\0";
             for line in &lines {
                 let section = line.section_label();
-                q_rows_h += d::quick_section_gap(
-                    previous_section, section);
+                if section != previous_section {
+                    q_rows_h += d::QUICK_SECTION_HEAD_H;
+                }
                 previous_section = section;
                 let formatted = vaal_core::pricing::format_mod_ranges(
                     &line.text, &line.ranges);
@@ -7158,19 +7171,11 @@ impl App {
                 q_rows_h += (galley.size().y + 2.0)
                     .max(d::QUICK_MOD_ROW_H);
             }
-            let li = &compare.listing.item;
-            let stat_lines = quick_stat_lines(&compare).len();
-            let has_skill_icon = li.grants.first().map(|grant| {
-                let skill_name = skills::granted_skill_name_from_line(grant)
-                    .unwrap_or_else(|| grant.clone());
-                self.socketable_icons.contains_key(&skill_name)
-            }).unwrap_or(false);
-            let cat_h = 19.0
-                + stat_lines as f32 * 19.0
-                + if li.requirements.is_empty() { 0.0 } else { 17.0 }
-                + if has_skill_icon { d::QUICK_SKILL_ICON + 4.0 }
-                  else { 0.0 }
-                + 30.0;
+            // Body before mods: padding, art and meta row,
+            // chips row. Section heads ride in q_rows_h.
+            let cat_h = 14.0
+                + d::quick_art_height(&compare.item.item_class)
+                + 14.0 + 30.0;
             // Real content height, dynamic panel: few
             // mods make a short panel, many mods fill to
             // the mods halfway cap and scroll inside.
@@ -7226,6 +7231,12 @@ impl App {
         let close_clicked = std::rc::Rc::new(std::cell::Cell::new(false));
         let close_clicked_inner = close_clicked.clone();
         let league = self.settings.league.clone();
+        let divine_rate = if lock_state(&self.state).divine_rate_exalted > 0.0 {
+            lock_state(&self.state).divine_rate_exalted
+        } else { self.settings.divine_rate_exalted };
+        let logo_tex = self.icon.clone();
+        let divine_tex = self.divine_icon.clone();
+        let exalted_tex = self.exalted_icon.clone();
         let conversion = listing_conversion(compare.listing.amount,
             &compare.listing.currency, compare.listing.price_divine,
             self.settings.divine_rate_exalted,
@@ -7271,7 +7282,8 @@ impl App {
                 .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 if ui.ui_contains_pointer() { hovered_inner.set(true); }
-                match quick_panel(ui, &compare, &league,
+                match quick_panel(ui, &compare, &league, divine_rate,
+                    &logo_tex, &divine_tex, &exalted_tex,
                     &listing_tex, &currency_tex, &socketable_texes,
                     &skill_descriptions, &conversion,
                     can_travel, travel_in_flight, &travel_status,
@@ -10676,6 +10688,17 @@ enum QuickAction { None, Travel, Close }
 /// never drift. Waystone map stats, gem level quality and
 /// sockets, currency stack, gear quality sockets total.
 /// Tablet uses remaining is the Implicit mod row itself.
+/// Quick view scope approved by Leonardo 2027-01-01:
+/// gear, waystone, tablet, gem and fragment only. Currency
+/// has no quick view and never opens one. Fragment keeps
+/// its panel even though it prices through exchange.
+fn quick_view_allowed(item: &vaal_core::parser::Item) -> bool {
+    if vaal_core::parser::is_fragment_key_class(&item.item_class) {
+        return true;
+    }
+    if item.is_gem() { return true; }
+    !trade::is_currency_item(item)
+}
 fn quick_stat_lines(compare: &CompareData) -> Vec<String> {
     let li = &compare.listing.item;
     let class = compare.item.item_class.trim();
@@ -10716,7 +10739,7 @@ fn quick_stat_lines(compare: &CompareData) -> Vec<String> {
         }
         return out;
     }
-    if trade::is_currency_item(&compare.item) {
+    if vaal_core::parser::is_fragment_key_class(&compare.item.item_class) {
         let mut out = Vec::new();
         if let Some(p) = prop(&["Stack Size"]) { out.push(p); }
         let stock = compare.listing.stock;
@@ -10740,8 +10763,7 @@ fn quick_stat_lines(compare: &CompareData) -> Vec<String> {
     if let Some(total) = li.total_info_line(class) {
         sub.push(total);
     }
-    if sub.is_empty() { Vec::new() }
-    else { vec![sub.join(" \u{b7} ")] }
+    sub
 }
 fn quick_category(item_class: &str) -> String {
     trade::category_label(item_class)
@@ -10869,7 +10891,10 @@ fn quick_mod_job_sized(text: &str, color: egui::Color32, width: f32,
     job
 }
 fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
-               league: &str,
+               league: &str, divine_rate: f64,
+               logo_tex: &Option<egui::TextureHandle>,
+               divine_tex: &Option<egui::TextureHandle>,
+               exalted_tex: &Option<egui::TextureHandle>,
                listing_tex: &Option<egui::TextureHandle>,
                currency_tex: &Option<egui::TextureHandle>,
                socketable_texes: &std::collections::HashMap<String, egui::TextureHandle>,
@@ -10924,142 +10949,159 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         .show(&mut middle, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let w = ui.available_width();
-        ui.add_space(6.0);
-        // Art in the center, compact like the PoE tooltip
-        // (Leonardo 2026-12-27), runes only inside the image.
+        ui.add_space(14.0);
+        // Reference frame body: art left, meta right, chips
+        // below. Sockets fit the final rendered art rect.
         {
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(w, d::QUICK_ART_H), egui::Sense::hover());
-            let art = egui::Rect::from_center_size(rect.center(),
-                egui::vec2(d::QUICK_ART_W, d::QUICK_ART_H));
-            ui.painter().rect_filled(art, 6.0, col((0x18, 0x23, 0x31)));
+            let art_h = d::quick_art_height(&compare.item.item_class);
+            let (row, _) = ui.allocate_exact_size(
+                egui::vec2(w, art_h), egui::Sense::hover());
+            let art = egui::Rect::from_min_size(
+                egui::pos2(row.left() + d::QUICK_BODY_PAD_X, row.top()),
+                egui::vec2(d::QUICK_ART_W, art_h));
+            ui.painter().rect_filled(art, 6.0, col((0x0a, 0x0e, 0x14)));
             ui.painter().rect_stroke(art, 6.0,
-                egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)));
-            if let Some(tex) = listing_tex {
-                draw_image_fit(ui, art.shrink(8.0), tex);
-            }
+                egui::Stroke::new(1.0_f32, col((0x2c, 0x36, 0x46))));
+            // Final rendered art rect after fit, the exact
+            // rect sockets are centered on.
+            let fitted = if let Some(tex) = listing_tex {
+                let box_rect = art.shrink2(egui::vec2(7.0, 6.0));
+                let [tw, th] = tex.size();
+                let scale = if tw > 0 && th > 0 {
+                    (box_rect.width() / tw as f32)
+                        .min(box_rect.height() / th as f32)
+                } else { 0.0 };
+                let rect = egui::Rect::from_center_size(
+                    box_rect.center(),
+                    egui::vec2(tw as f32 * scale, th as f32 * scale));
+                draw_image_fit(ui, box_rect, tex);
+                rect
+            } else { art.shrink2(egui::vec2(7.0, 6.0)) };
             let socket_count = li.physical_sockets().min(6);
-            if socket_count > 0 {
-                let size = d::QUICK_SOCKET_SIZE;
-                let gap = 10.0;
-                let total = socket_count as f32 * size
-                    + (socket_count - 1) as f32 * gap;
-                for idx in 0..socket_count {
-                    let center = egui::pos2(art.center().x,
-                        art.center().y - total / 2.0 + size / 2.0
-                            + idx as f32 * (size + gap));
-                    let circle = egui::Rect::from_center_size(
-                        center, egui::vec2(size, size));
-                    let rune = li.socketed.get(idx as usize);
-                    let border = rune.map(|n| col(
-                        socketables::socketable_color(n)))
-                        .unwrap_or(col((0x5b, 0x6b, 0x80)));
-                    ui.painter().circle_filled(center, size / 2.0,
-                        egui::Color32::from_rgba_unmultiplied(
-                            0x10, 0x17, 0x22, 224));
-                    ui.painter().circle_stroke(center, size / 2.0,
-                        egui::Stroke::new(2.0_f32, border));
-                    if let Some(name) = rune {
-                        if let Some(tex) = socketable_texes.get(
-                            &socketables::canonical_socketable_name(name)) {
-                            draw_image_fit(ui, circle.shrink(3.0), tex);
-                        } else {
-                            // Filled rune without resolved art:
-                            // solid colored disc, never the
-                            // hollow look of an empty socket.
-                            ui.painter().circle_filled(center,
-                                size / 2.0 - 3.0, border);
-                            ui.painter().circle_filled(center, 3.5,
-                                egui::Color32::from_rgba_unmultiplied(
-                                    0x10, 0x17, 0x22, 230));
-                        }
+            for (idx, (fx, fy, size)) in d::quick_socket_geometry(
+                socket_count, fitted.width(), fitted.height())
+                .into_iter().enumerate() {
+                let center = egui::pos2(
+                    fitted.left() + fx * fitted.width(),
+                    fitted.top() + fy * fitted.height());
+                let circle = egui::Rect::from_center_size(
+                    center, egui::vec2(size, size));
+                let rune = li.socketed.get(idx);
+                let border = if rune.is_some() {
+                    col((0xe8, 0xc1, 0x5a))
+                } else { col((0x9a, 0xa7, 0xba)) };
+                ui.painter().circle_filled(center, size / 2.0,
+                    egui::Color32::from_rgba_unmultiplied(
+                        0x11, 0x18, 0x27, 235));
+                ui.painter().circle_stroke(center, size / 2.0,
+                    egui::Stroke::new(2.0_f32, border));
+                if let Some(name) = rune {
+                    if let Some(tex) = socketable_texes.get(
+                        &socketables::canonical_socketable_name(name)) {
+                        draw_image_fit(ui, circle.shrink(2.0), tex);
                     } else {
-                        ui.painter().circle_stroke(center, 5.0,
-                            egui::Stroke::new(1.5_f32, border));
+                        // Filled rune without resolved art:
+                        // solid disc, never hollow empty look.
+                        let disc = col(socketables::socketable_color(name));
+                        ui.painter().circle_filled(center,
+                            size / 2.0 - 3.0, disc);
+                        ui.painter().circle_filled(center, 3.5,
+                            egui::Color32::from_rgba_unmultiplied(
+                                0x10, 0x17, 0x22, 230));
                     }
-                    let resp = ui.interact(circle,
-                        ui.id().with(("quick-rune", idx)),
-                        egui::Sense::hover());
-                    // Hover shows only the rune name, effect is
-                    // already the Enchant attribute below.
-                    quick_tooltip(resp,
-                        rune.map(String::as_str).unwrap_or("Empty Socket"),
-                        None);
+                }
+                let resp = ui.interact(circle,
+                    ui.id().with(("quick-rune", idx)),
+                    egui::Sense::hover());
+                quick_tooltip(resp,
+                    rune.map(String::as_str).unwrap_or("Empty Socket"),
+                    None);
+            }
+            // Meta right of the art.
+            let meta_x = art.right() + 18.0;
+            let meta_w = (row.right() - d::QUICK_BODY_PAD_X - meta_x)
+                .max(80.0);
+            let mut meta_lines: Vec<String> = Vec::new();
+            let category = quick_category(&compare.item.item_class);
+            let mut cat = category.clone();
+            if let Some(ilvl) = li.item_level.or(compare.item.item_level) {
+                cat = format!("{cat} \u{b7} Item Level {ilvl}");
+            }
+            meta_lines.push(cat);
+            meta_lines.extend(quick_stat_lines(compare));
+            if !li.requirements.is_empty() {
+                meta_lines.push(format!("Requires {}",
+                    li.requirements.join(", ")));
+            }
+            let mut y = row.top() + 16.0;
+            for line in &meta_lines {
+                let galley = ui.fonts(|f| f.layout_job(
+                    mixed_number_job(line, inter(15.0),
+                        col((0xc8, 0xcf, 0xda)), 0.5)));
+                let clip = egui::Rect::from_min_size(
+                    egui::pos2(meta_x, y - 10.0),
+                    egui::vec2(meta_w, 20.0));
+                ui.painter().with_clip_rect(clip).galley(
+                    egui::pos2(meta_x,
+                        y - galley.mesh_bounds.center().y),
+                    galley, col((0xc8, 0xcf, 0xda)));
+                y += 22.0;
+                if y > row.bottom() - 8.0 { break; }
+            }
+            // Grants Skill icon in the meta column, hover
+            // shows what the skill does. Official art only.
+            if let Some(grant) = li.grants.first() {
+                let skill_name = skills::granted_skill_name_from_line(grant)
+                    .unwrap_or_else(|| grant.clone());
+                let title = grant.strip_prefix("Grants Skill: ")
+                    .unwrap_or(grant).to_string();
+                if let Some(tex) = socketable_texes.get(&skill_name) {
+                    let icon_rect = egui::Rect::from_min_size(
+                        egui::pos2(meta_x, (y + 2.0)
+                            .min(row.bottom() - d::QUICK_SKILL_ICON)),
+                        egui::vec2(d::QUICK_SKILL_ICON,
+                            d::QUICK_SKILL_ICON));
+                    ui.painter().rect_filled(icon_rect, 6.0,
+                        col(d::FIELD_BG));
+                    ui.painter().rect_stroke(icon_rect, 6.0,
+                        egui::Stroke::new(1.0_f32,
+                            col((0x7a, 0xb8, 0xd9))));
+                    draw_image_fit(ui, icon_rect.shrink(3.0), tex);
+                    let resp = ui.interact(icon_rect,
+                        ui.id().with("quick-skill"), egui::Sense::hover());
+                    quick_tooltip(resp, &title,
+                        skill_descriptions.get(&skill_name)
+                            .map(String::as_str));
                 }
             }
         }
-        ui.add_space(6.0);
-        let category = quick_category(&compare.item.item_class);
-        let mut cat = category.clone();
-        if let Some(ilvl) = li.item_level.or(compare.item.item_level) {
-            cat = format!("{cat} \u{b7} Item Level {ilvl}");
-        }
-        quick_centered(ui, w, 19.0, &cat, inter(15.0), col(d::CHIP_COLOR));
-        for stat in quick_stat_lines(compare) {
-            quick_centered(ui, w, 19.0, &stat,
-                inter(14.0), col((0xdc, 0xe6, 0xf7)));
-        }
-        if !li.requirements.is_empty() {
-            quick_centered(ui, w, 17.0,
-                &format!("Requires {}", li.requirements.join(", ")),
-                inter(13.0), col(d::TOP_TEXT));
-        }
-        // Grants Skill: only the skill icon under item level,
-        // hover shows what the skill does.
-        if let Some(grant) = li.grants.first() {
-            let skill_name = skills::granted_skill_name_from_line(grant)
-                .unwrap_or_else(|| grant.clone());
-            let title = grant.strip_prefix("Grants Skill: ")
-                .unwrap_or(grant).to_string();
-            // Official skill icon or nothing: a letter
-            // placeholder read as a broken icon (Torment).
-            if let Some(tex) = socketable_texes.get(&skill_name) {
-            let (row, _) = ui.allocate_exact_size(
-                egui::vec2(w, d::QUICK_SKILL_ICON + 4.0),
-                egui::Sense::hover());
-            let icon_rect = egui::Rect::from_center_size(row.center(),
-                egui::vec2(d::QUICK_SKILL_ICON, d::QUICK_SKILL_ICON));
-            ui.painter().rect_filled(icon_rect, 6.0, col(d::FIELD_BG));
-            ui.painter().rect_stroke(icon_rect, 6.0,
-                egui::Stroke::new(1.0_f32, col((0x7a, 0xb8, 0xd9))));
-            draw_image_fit(ui, icon_rect.shrink(3.0), tex);
-            let resp = ui.interact(icon_rect,
-                ui.id().with("quick-skill"), egui::Sense::hover());
-            quick_tooltip(resp, &title,
-                skill_descriptions.get(&skill_name).map(String::as_str));
-            }
-        }
-        // Chips centered, rarity border only.
+        ui.add_space(14.0);
+        // Chips left aligned, rarity border only.
         {
-            // State chips only when the state is real for
-            // this type: currency and fragment listings send
-            // no identified or corrupted filter, so those
-            // chips would lie. Waystone, tablet, gem and
-            // gear keep corrupted state, gear and gem keep
-            // identified.
-            let exchange = trade::is_currency_item(&compare.item);
             let mut chips: Vec<(String, egui::Color32, egui::Color32)> =
                 Vec::new();
             if !rarity.is_empty() && rarity != "Currency" {
                 chips.push((rarity.clone(), name_color, name_color));
             }
-            if !exchange {
+            let fragment = vaal_core::parser::is_fragment_key_class(
+                &compare.item.item_class);
+            if !fragment {
                 chips.push((if li.identified { "Identified".into() }
                     else { "Unidentified".into() },
-                    col(d::COMPARE_CARD_BORDER), col(d::CHIP_COLOR)));
+                    col((0x3a, 0x46, 0x5a)), col((0xc8, 0xcf, 0xda))));
                 chips.push((if li.corrupted { "Corrupted".into() }
                     else { "Not Corrupted".into() },
-                    col(d::COMPARE_CARD_BORDER),
+                    col((0x3a, 0x46, 0x5a)),
                     if li.corrupted { col(d::CHIP_CORRUPT_COLOR) }
-                    else { col(d::CHIP_COLOR) }));
+                    else { col((0xc8, 0xcf, 0xda)) }));
             }
             if li.mirrored {
                 chips.push(("Mirrored".into(),
-                    col(d::COMPARE_CARD_BORDER), col(d::CHIP_COLOR)));
+                    col((0x3a, 0x46, 0x5a)), col((0xc8, 0xcf, 0xda))));
             }
             if li.sanctified {
                 chips.push(("Sanctified".into(),
-                    col(d::COMPARE_CARD_BORDER), col(d::CHIP_COLOR)));
+                    col((0x3a, 0x46, 0x5a)), col((0xc8, 0xcf, 0xda))));
             }
             let runes = li.socketed.len();
             if runes > 0 || li.physical_sockets() > 0 {
@@ -11068,80 +11110,85 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                 let label = if empty > 0 {
                     format!("{runes} Runes \u{b7} {empty} Empty")
                 } else { format!("{runes} Runes") };
-                chips.push((label, col((0x7a, 0xb8, 0xd9)),
+                chips.push((label, col((0x3f, 0x6d, 0x8a)),
                     col((0xbf, 0xe3, 0xff))));
             }
-            if chips.is_empty() {
-                // No real state to chip, no empty row.
-            } else {
-            let widths: Vec<f32> = chips.iter()
-                .map(|(label, _, _)| label.chars().count() as f32 * 7.4 + 18.0)
-                .collect();
-            let total: f32 = widths.iter().sum::<f32>()
-                + (chips.len() - 1) as f32 * 7.0;
             let (row, _) = ui.allocate_exact_size(
                 egui::vec2(w, 30.0), egui::Sense::hover());
-            let mut x = row.center().x - total / 2.0;
-            for ((label, border, color), cw) in chips.iter().zip(&widths) {
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(x, row.center().y - 11.0),
-                    egui::vec2(*cw, 22.0));
-                ui.painter().rect_filled(rect, 4.0, col((0x18, 0x21, 0x2d)));
-                ui.painter().rect_stroke(rect, 4.0,
-                    egui::Stroke::new(1.0_f32, *border));
+            let mut x = row.left() + d::QUICK_BODY_PAD_X;
+            for (label, border, color) in &chips {
                 let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
-                    label, inter(12.0), *color, 0.7)));
+                    label, inter(12.5), *color, 0.7)));
+                let cw = galley.size().x + 26.0;
+                if x + cw > row.right() - d::QUICK_BODY_PAD_X { break; }
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(x, row.center().y - 12.0),
+                    egui::vec2(cw, 24.0));
+                ui.painter().rect_filled(rect, 5.0, col((0x13, 0x1b, 0x27)));
+                ui.painter().rect_stroke(rect, 5.0,
+                    egui::Stroke::new(1.0_f32, *border));
                 paint_galley_centered_y(ui,
                     rect.center().x - galley.size().x / 2.0,
                     rect.center().y, galley, *color);
-                x += cw + 7.0;
-            }
+                x += cw + 8.0;
             }
         }
-        // Gold separator with diamond.
-        {
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(w, 12.0), egui::Sense::hover());
-            let y = rect.center().y;
-            let stroke = egui::Stroke::new(1.0_f32, col((0x6b, 0x58, 0x30)));
-            ui.painter().hline(egui::Rangef::new(
-                rect.left() + 30.0, rect.center().x - 12.0), y, stroke);
-            ui.painter().hline(egui::Rangef::new(
-                rect.center().x + 12.0, rect.right() - 30.0), y, stroke);
-            let c = rect.center();
-            ui.painter().add(egui::Shape::convex_polygon(
-                vec![c + egui::vec2(0.0, -5.0), c + egui::vec2(5.0, 0.0),
-                     c + egui::vec2(0.0, 5.0), c + egui::vec2(-5.0, 0.0)],
-                col(d::LEAGUE_COLOR), egui::Stroke::NONE));
-        }
-        // Mods centered, Prefix Suffix sides, origin panels.
+        // Mods current format: centered blue violet, white
+        // number, roll range, plain tier right, origin color,
+        // hybrid two lines. Section heads from the reference.
         let lines = li.quick_mod_lines_for_class(
             &compare.item.item_class);
-        if lines.is_empty()
-            && !trade::is_currency_item(&compare.item) {
+        if lines.is_empty() {
             quick_centered(ui, w, 24.0,
                 "No modifier data in this listing.",
                 inter(13.0), col(d::TOP_TEXT));
         }
-        let mut last_label = String::new();
-        let mut previous_section = "";
+        let mut previous_section = "\0";
         for (idx, line) in lines.iter().enumerate() {
-            // Light section breathing only: Enchant block
-            // separates from Prefix mods, Prefix from
-            // Suffix, rows inside a section stay compact.
             let section = line.section_label();
-            let gap = d::quick_section_gap(previous_section, section);
-            if gap > 0.0 { ui.add_space(gap); }
-            previous_section = section;
+            if section != previous_section {
+                let count = lines.iter()
+                    .filter(|l| l.section_label() == section).count();
+                let title = if section.is_empty() { "Modifiers" }
+                    else { section };
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(w, d::QUICK_SECTION_HEAD_H),
+                    egui::Sense::hover());
+                let gold = col((0xe8, 0xc8, 0x77));
+                if matches!(section, "Enchant" | "Implicit") {
+                    let galley = ui.painter().layout_no_wrap(
+                        title.to_uppercase(), inter_bold(15.0), gold);
+                    paint_galley_centered_y(ui,
+                        rect.center().x - galley.size().x / 2.0,
+                        rect.center().y + 3.0, galley, gold);
+                } else {
+                    let galley = ui.painter().layout_no_wrap(
+                        title.to_uppercase(), inter_bold(15.0), gold);
+                    let title_x = rect.left() + d::QUICK_BODY_PAD_X;
+                    paint_galley_centered_y(ui, title_x,
+                        rect.center().y + 3.0, galley.clone(), gold);
+                    let count_text = format!("{count} modifiers");
+                    let cg = ui.fonts(|f| f.layout_job(
+                        mixed_number_job(&count_text, inter(11.5),
+                            col((0x8b, 0x95, 0xa5)), 0.5)));
+                    let count_x = rect.right()
+                        - d::QUICK_BODY_PAD_X - cg.size().x;
+                    ui.painter().hline(egui::Rangef::new(
+                        title_x + galley.size().x + 12.0,
+                        count_x - 12.0),
+                        rect.center().y + 3.0,
+                        egui::Stroke::new(1.0_f32,
+                            col((0x6b, 0x58, 0x30))));
+                    paint_galley_centered_y(ui, count_x,
+                        rect.center().y + 3.0, cg,
+                        col((0x8b, 0x95, 0xa5)));
+                }
+                previous_section = section;
+            }
             let formatted = vaal_core::pricing::format_mod_ranges(
                 &line.text, &line.ranges);
             let center_w = (w - d::QUICK_SIDE_COL * 2.0).max(160.0);
             let style = d::quick_mod_style(line.origin.as_deref());
-            // Measure the real galley first: wrap inside the
-            // center column, shrink a step if a long word
-            // still overflows, row height from measured text.
-            // Never paint a centered galley wider than its
-            // column, that clipped the left edge (Torment).
             let mut scale = 1.0f32;
             let galley = loop {
                 let job = quick_mod_job_sized(&formatted,
@@ -11158,8 +11205,6 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                     col(d::SURFACE_SECONDARY));
             }
             if let Some(panel) = style.panel {
-                // Translucent side panels, stronger red and
-                // green, fading into the row, no hard box.
                 for side in 0..2 {
                     for strip in 0..24 {
                         let t = strip as f32 / 24.0;
@@ -11187,53 +11232,26 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
                                 panel.0, panel.1, panel.2, 150)));
                 }
             }
-            let label = line.section_label().to_string();
-            if !label.is_empty() && label != last_label {
-                // Side label fits its own column, measured,
-                // never under the centered mod text.
-                let mut size = 9.0f32;
-                let galley = loop {
-                    let g = ui.painter().layout_no_wrap(
-                        label.to_uppercase(), inter_bold(size),
-                        col(d::ITEM_SUB_COLOR));
-                    if g.size().x <= d::QUICK_SIDE_COL - 16.0
-                        || size <= 7.0 { break g; }
-                    size -= 0.5;
-                };
-                let clip = egui::Rect::from_min_size(rect.min,
-                    egui::vec2(d::QUICK_SIDE_COL, rect.height()));
-                ui.painter().with_clip_rect(clip).galley(
-                    egui::pos2(rect.left() + 8.0,
-                        rect.center().y - galley.size().y / 2.0),
-                    galley, col(d::ITEM_SUB_COLOR));
-                last_label = label;
-            }
             let pos = quick_galley_pos(rect, &galley);
             let center_clip = egui::Rect::from_center_size(
                 rect.center(), egui::vec2(center_w, rect.height()));
             ui.painter().with_clip_rect(center_clip).galley(
                 pos, galley, col(style.text));
-            // Right side: CoW red without tier, else plain
-            // tier text, no label box around it.
             if matches!(line.origin.as_deref(),
                 Some("Forgemark") | Some("Bloodmark")) {
                 let galley = ui.fonts(|f| f.layout_job(
                     mixed_number_job("CoW", inter_bold(12.0),
                         col(d::QUICK_RED), 0.6)));
                 paint_galley_centered_y(ui,
-                    rect.right() - 9.0 - galley.size().x,
+                    rect.right() - 10.0 - galley.size().x,
                     rect.center().y, galley, col(d::QUICK_RED));
             } else if style.show_tier {
                 if let Some(t) = line.tier {
-                    // T and digit painted as separate glyphs
-                    // centered on their own bounds, same
-                    // height, never digit hanging (Leonardo
-                    // 2026-12-27 quick footer image).
                     let (letter, digit, tw) =
                         tier_galleys(ui, t, 12.0,
                             col(style.tier), 0.6);
                     paint_tier_galleys(ui,
-                        rect.right() - 9.0 - tw,
+                        rect.right() - 10.0 - tw,
                         rect.center().y, letter, digit, 0.6,
                         col(style.tier));
                 }
@@ -11242,17 +11260,67 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         }
         ui.add_space(6.0);
     });
-    // Top bar: league left, X right.
+    // Top bar reference: logo, Vaal Value, league, rate, X.
     {
         let rect = top_rect;
-        ui.painter().rect_filled(rect, 0.0, col(d::FIELD_BG));
+        ui.painter().rect_filled(rect, 0.0, col((0x0b, 0x0f, 0x16)));
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5,
-            egui::Stroke::new(1.0_f32, col(d::TOP_BORDER_BOTTOM)));
-        let label = format!("League: {league}");
-        let galley = ui.fonts(|f| f.layout_job(mixed_number_job(
-            &label, inter(12.0), col(d::TOP_TEXT), 0.8)));
-        paint_galley_centered_y(ui, rect.left() + 13.0,
-            rect.center().y, galley, col(d::TOP_TEXT));
+            egui::Stroke::new(1.0_f32, col((0x26, 0x30, 0x3f))));
+        let mut x = rect.left() + 12.0;
+        if let Some(tex) = logo_tex {
+            draw_image_fit(ui, egui::Rect::from_center_size(
+                egui::pos2(x + 10.0, rect.center().y),
+                egui::vec2(20.0, 20.0)), tex);
+        }
+        x += 28.0;
+        let brand = ui.painter().layout_no_wrap(
+            "VAAL VALUE".into(), inter_bold(12.0),
+            col((0xc8, 0xcf, 0xda)));
+        paint_galley_centered_y(ui, x, rect.center().y,
+            brand.clone(), col((0xc8, 0xcf, 0xda)));
+        x += brand.size().x + 10.0;
+        ui.painter().vline(x,
+            egui::Rangef::new(rect.center().y - 9.0,
+                rect.center().y + 9.0),
+            egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)));
+        x += 10.0;
+        let league_label = ui.painter().layout_no_wrap(
+            "LEAGUE: ".into(), inter(11.5), col((0x8b, 0x95, 0xa5)));
+        paint_galley_centered_y(ui, x, rect.center().y,
+            league_label.clone(), col((0x8b, 0x95, 0xa5)));
+        x += league_label.size().x;
+        let league_galley = ui.painter().layout_no_wrap(
+            league.to_uppercase(), inter_bold(11.5),
+            col(d::LEAGUE_COLOR));
+        let league_clip = egui::Rect::from_min_size(
+            egui::pos2(x, rect.top()),
+            egui::vec2((rect.right() - 190.0 - x).max(40.0),
+                rect.height()));
+        ui.painter().with_clip_rect(league_clip).galley(
+            egui::pos2(x, rect.center().y
+                - league_galley.mesh_bounds.center().y),
+            league_galley, col(d::LEAGUE_COLOR));
+        // Rate right, before X: Divine 1 = rate Exalted.
+        if divine_rate > 0.0 {
+            let rate_text = format!("1 = {:.0}", divine_rate);
+            let rg = ui.fonts(|f| f.layout_job(mixed_number_job(
+                &rate_text, inter_bold(13.0), col(d::APP_TEXT), 0.4)));
+            let rate_right = rect.right() - 48.0;
+            if let Some(tex) = exalted_tex {
+                draw_image_fit(ui, egui::Rect::from_center_size(
+                    egui::pos2(rate_right - 9.5, rect.center().y),
+                    egui::vec2(19.0, 19.0)), tex);
+            }
+            let text_right = rate_right - 25.0;
+            paint_galley_centered_y(ui, text_right - rg.size().x,
+                rect.center().y, rg.clone(), col(d::APP_TEXT));
+            if let Some(tex) = divine_tex {
+                draw_image_fit(ui, egui::Rect::from_center_size(
+                    egui::pos2(text_right - rg.size().x - 15.5,
+                        rect.center().y),
+                    egui::vec2(19.0, 19.0)), tex);
+            }
+        }
         let close_rect = egui::Rect::from_center_size(
             egui::pos2(rect.right() - 22.0, rect.center().y),
             egui::vec2(30.0, 30.0));
@@ -11260,47 +11328,63 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
             ui.id().with("quick-close"), egui::Sense::click());
         let resp = pointer(resp);
         let c = if resp.hovered() { egui::Color32::WHITE }
-            else { col(d::CHIP_COLOR) };
+            else { col((0xae, 0xb9, 0xc8)) };
         ui.painter().text(close_rect.center(),
             egui::Align2::CENTER_CENTER, "\u{d7}", inter(20.0), c);
         if resp.clicked() { action = QuickAction::Close; }
     }
-    // Plaque: name and base centered, rarity color, diamonds.
-    // quick view plaque diamonds are the only convex polygons.
+    // Plaque reference: gold ornamented plate, name and
+    // base centered gold. quick view plaque corners are
+    // line ornaments, no convex polygons needed.
     {
-        let rect = plaque_rect;
-        ui.painter().rect_filled(rect, 0.0, col(d::SURFACE_SECONDARY));
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5,
-            egui::Stroke::new(1.0_f32, col((0x6b, 0x58, 0x30))));
-        for cx in [rect.left() + 22.0, rect.right() - 22.0] {
-            let center = egui::pos2(cx, rect.center().y);
-            let pts = vec![center + egui::vec2(0.0, -8.0),
-                center + egui::vec2(8.0, 0.0),
-                center + egui::vec2(0.0, 8.0),
-                center + egui::vec2(-8.0, 0.0)];
-            ui.painter().add(egui::Shape::convex_polygon(pts,
-                col((0x7e, 0x1f, 0x2d)),
-                egui::Stroke::new(2.0_f32, col((0xc9, 0xa4, 0x4c)))));
+        let outer = plaque_rect;
+        ui.painter().rect_filled(outer, 0.0, col(d::APP_BG));
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(outer.left() + 12.0, outer.top() + 12.0),
+            egui::pos2(outer.right() - 12.0, outer.bottom() - 4.0));
+        ui.painter().rect_filled(rect, 0.0, col((0x10, 0x18, 0x26)));
+        ui.painter().rect_stroke(rect.expand(3.0), 0.0,
+            egui::Stroke::new(1.0_f32, col((0x3d, 0x34, 0x1f))));
+        ui.painter().rect_stroke(rect, 0.0,
+            egui::Stroke::new(1.0_f32, col((0x8a, 0x6d, 0x2f))));
+        let corner = col((0xc9, 0xa4, 0x4c));
+        let stroke = egui::Stroke::new(1.6_f32, corner);
+        for (cx, cy, sx, sy) in [
+            (rect.left() + 3.0, rect.top() + 3.0, 1.0, 1.0),
+            (rect.right() - 3.0, rect.top() + 3.0, -1.0, 1.0),
+            (rect.left() + 3.0, rect.bottom() - 3.0, 1.0, -1.0),
+            (rect.right() - 3.0, rect.bottom() - 3.0, -1.0, -1.0)] {
+            let p = |dx: f32, dy: f32| egui::pos2(
+                cx + sx * dx, cy + sy * dy);
+            ui.painter().line_segment([p(0.0, 30.0), p(0.0, 10.0)], stroke);
+            ui.painter().line_segment([p(0.0, 10.0), p(10.0, 0.0)], stroke);
+            ui.painter().line_segment([p(10.0, 0.0), p(30.0, 0.0)], stroke);
+            ui.painter().line_segment([p(4.0, 30.0), p(4.0, 16.0)], stroke);
+            ui.painter().line_segment([p(4.0, 16.0), p(16.0, 4.0)], stroke);
+            ui.painter().line_segment([p(16.0, 4.0), p(30.0, 4.0)], stroke);
+            ui.painter().circle_filled(p(10.0, 10.0), 2.4, corner);
         }
         let mut child = ui.new_child(egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(46.0, 8.0)))
+            .max_rect(rect.shrink2(egui::vec2(44.0, 10.0)))
             .layout(egui::Layout::top_down(egui::Align::Center)));
         child.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        let w = rect.width() - 92.0;
-        quick_centered(&mut child, w, 30.0, &name,
-            inter_xbold(24.0), name_color);
+        let w = rect.width() - 88.0;
+        quick_centered(&mut child, w, 36.0,
+            &name.to_uppercase(), inter_xbold(28.0),
+            col((0xe8, 0xc8, 0x77)));
         if base != name {
-            quick_centered(&mut child, w, 20.0, &base,
-                inter_bold(14.0), name_color);
+            quick_centered(&mut child, w, 22.0,
+                &base.to_uppercase(), inter_bold(15.0),
+                col(d::LEAGUE_COLOR));
         }
     }
     // Footer: seller, price with conversion B, Go to Hideout.
     {
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(total_w, d::QUICK_FOOTER_H), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 0.0, col(d::FIELD_BG));
+        ui.painter().rect_filled(rect, 0.0, col((0x0b, 0x0f, 0x16)));
         ui.painter().hline(rect.x_range(), rect.top() + 0.5,
-            egui::Stroke::new(1.0_f32, col(d::COMPARE_CARD_BORDER)));
+            egui::Stroke::new(1.0_f32, col((0x26, 0x30, 0x3f))));
         let seller = listing.seller.trim();
         let seller_label = if listing_is_own { "Seller \u{b7} Yours" }
             else { "Seller" };
@@ -11397,10 +11481,22 @@ fn quick_panel(ui: &mut egui::Ui, compare: &CompareData,
         let resp = ui.interact(btn, ui.id().with("quick-hideout"),
             if enabled { egui::Sense::click() } else { egui::Sense::hover() });
         let resp = if enabled { pointer(resp) } else { resp };
-        ui.painter().rect_filled(btn, 4.0,
-            if enabled { col((0xd8, 0xb4, 0x5a)) }
-            else { col((0x2c, 0x36, 0x48)) });
-        ui.painter().rect_stroke(btn, 4.0,
+        if enabled {
+            // Gold gradient button from the reference,
+            // two bands, light top into deeper gold.
+            let top_half = egui::Rect::from_min_max(
+                btn.min, egui::pos2(btn.right(), btn.center().y));
+            let bottom_half = egui::Rect::from_min_max(
+                egui::pos2(btn.left(), btn.center().y), btn.max);
+            ui.painter().rect_filled(top_half, 6.0,
+                col((0xe3, 0xc0, 0x6a)));
+            ui.painter().rect_filled(bottom_half, 6.0,
+                col((0xc9, 0xa4, 0x4c)));
+        } else {
+            ui.painter().rect_filled(btn, 6.0,
+                col((0x2c, 0x36, 0x48)));
+        }
+        ui.painter().rect_stroke(btn, 6.0,
             egui::Stroke::new(1.0_f32, col((0xf0, 0xce, 0x72))));
         ui.painter().text(btn.center(), egui::Align2::CENTER_CENTER,
             if travel_in_flight { "Traveling..." } else { "Go to Hideout" },
@@ -16189,7 +16285,19 @@ mod embedded_icon_tests {
         assert!(panel.contains(
             "paint_galley_centered_y(ui, price_left, price_y"));
         assert!(panel.contains("conversion_center"));
-        assert!(panel.contains("quick_section_gap(previous_section, section)"));
+        assert!(panel.contains("QUICK_SECTION_HEAD_H"));
+        assert!(panel.contains("modifiers"));
+        assert!(panel.contains("quick_socket_geometry"));
+        assert!(panel.contains("VAAL VALUE"));
+        assert!(!super::quick_view_allowed(
+            &vaal_core::parser::parse_item(
+                "Item Class: Stackable Currency\nRarity: Currency\nDivine Orb")));
+        assert!(super::quick_view_allowed(
+            &vaal_core::parser::parse_item(
+                "Item Class: Map Fragments\nRarity: Normal\nKulemak's Invitation")));
+        assert!(super::quick_view_allowed(
+            &vaal_core::parser::parse_item(
+                "Item Class: Staves\nRarity: Rare\nBrood Song\nChiming Staff")));
         assert!(src.contains("Measure the same galleys the renderer paints"));
         assert!(src.contains("let cur_name = currency_name(&listing.currency);"));
         assert!(panel.contains("tier_galleys(ui, t, 12.0"));
@@ -16211,7 +16319,7 @@ mod embedded_icon_tests {
         let panel = src.split("fn quick_panel").nth(1).unwrap()
             .split("fn compare_diff").next().unwrap();
         let scroll = panel.find("ScrollArea::vertical()").unwrap();
-        let plaque = panel.find("let rect = plaque_rect;").unwrap();
+        let plaque = panel.find("let outer = plaque_rect;").unwrap();
         let footer = panel.find("Footer: seller").unwrap();
         assert!(scroll < plaque && plaque < footer,
             "header plaque must paint after scroll middle");
