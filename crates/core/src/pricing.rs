@@ -40,9 +40,11 @@ pub struct ListingItem {
     /// Tier per modifier line from trade extended.mods, so the
     /// preview shows the listing tier beside ours.
     #[serde(default)] pub mod_tiers: Vec<(String, u8)>,
-    /// Fractured source per line from trade flags/hash/affix:
-    /// Fractured (no source proof), Breach, Forgemark or
-    /// Bloodmark.
+    /// Special origin per line occurrence from trade
+    /// flags, domain, hash, affix and legacy mod arrays:
+    /// Forgemark, Bloodmark, Breach, Desecrated, Essence,
+    /// Mutated, Fractured, Corrupted, Crafted, Enchant,
+    /// Rune or Veiled.
     #[serde(default)] pub mod_origins: Vec<(String, String)>,
     /// Prefix or Suffix per modifier line, from the P/S letter
     /// trade carries in tier strings like P1 and S3. Empty when
@@ -101,6 +103,24 @@ pub fn format_mod_ranges(text: &str, ranges: &[(f64, f64)]) -> String {
     }
     out
 }
+/// A crafted alloy hybrid component is Crafted, never an
+/// essence inferred from one half of the pair. The pair
+/// must both be present in the crafted lines: Transcendent
+/// Gain Extra Cold plus Cast Speed, Celestial maximum Mana
+/// plus Spell Skills. A crafted singleton guarantee keeps
+/// the essence identity rule.
+pub fn crafted_alloy_component(line: &str, crafted: &[String]) -> bool {
+    let has = |needle: &str| crafted.iter().any(|l|
+        l.to_lowercase().contains(needle));
+    let lower = line.to_lowercase();
+    (lower.contains("extra cold damage")
+        || lower.contains("increased cast speed"))
+        && has("extra cold damage") && has("increased cast speed")
+        || (lower.contains("maximum mana")
+            || lower.contains("level of all spell skills"))
+            && has("maximum mana")
+            && has("level of all spell skills")
+}
 impl ListingItem {
     /// Non-implicit modifier lines in display order.
     pub fn explicit_all(&self) -> Vec<String> {
@@ -134,7 +154,16 @@ impl ListingItem {
                 "Forgemark" => "Forgemark",
                 "Bloodmark" => "Bloodmark",
                 "Breach" => "Breach",
-                _ => "Fractured",
+                "Desecrated" => "Desecrated",
+                "Essence" => "Essence",
+                "Mutated" => "Mutated",
+                "Fractured" => "Fractured",
+                "Corrupted" => "Corrupted",
+                "Crafted" => "Crafted",
+                "Enchant" => "Enchant",
+                "Rune" => "Rune",
+                "Veiled" => "Veiled",
+                _ => return None,
             });
         }
         let lower = line.to_lowercase();
@@ -153,7 +182,8 @@ impl ListingItem {
             return Some("Mutated");
         }
         if self.crafted_mods.iter().any(|l| l == line)
-            && crate::essences::essence_for_mod(line).is_some() {
+            && crate::essences::essence_for_mod(line).is_some()
+            && !crafted_alloy_component(line, &self.crafted_mods) {
             return Some("Essence");
         }
         for (label, group) in [("Fractured", &self.fractured_mods),
@@ -208,13 +238,42 @@ impl ListingItem {
             out.push(make(line, Some("Enchant".into())));
         }
         let mut explicit: Vec<QuickModLine> = Vec::new();
-        for group in [&self.explicit_mods, &self.fractured_mods,
-                      &self.desecrated_mods, &self.crafted_mods,
-                      &self.mutated_mods] {
+        // Consume origin proof per occurrence, in fetch
+        // order, so two identical lines with different
+        // origins do not both inherit the first line color.
+        let mut origin_queue = self.mod_origins.clone();
+        for (group, group_origin) in [
+            (&self.explicit_mods, None),
+            (&self.fractured_mods, Some("Fractured")),
+            (&self.desecrated_mods, Some("Desecrated")),
+            (&self.crafted_mods, Some("Crafted")),
+            (&self.mutated_mods, Some("Mutated")),
+        ] {
             for line in group {
                 if line.to_lowercase().starts_with("grants skill") { continue; }
-                explicit.push(make(line,
-                    self.origin_of(line).map(str::to_string)));
+                let queued = origin_queue.iter()
+                    .position(|(l, _)| l == line)
+                    .map(|at| origin_queue.remove(at).1);
+                // With fetch origin proof present, a line
+                // whose occurrence consumed no proof is a
+                // plain explicit line. Falling back to a
+                // text search would repaint it with the
+                // first identical line origin. Legacy
+                // arrays without proof keep group origin,
+                // with essence inference on crafted lines.
+                let origin = queued.or_else(|| {
+                    if self.mod_origins.is_empty() {
+                        self.origin_of(line).map(str::to_string)
+                    } else if group_origin == Some("Crafted")
+                        && crate::essences::essence_for_mod(line).is_some()
+                        && !crafted_alloy_component(
+                            line, &self.crafted_mods) {
+                        Some("Essence".to_string())
+                    } else {
+                        group_origin.map(str::to_string)
+                    }
+                });
+                explicit.push(make(line, origin));
             }
         }
         // Stable sort keeps trade order inside each affix group.
@@ -1951,6 +2010,28 @@ mod currency_tests {
             l.origin.as_deref() == Some("Essence")));
         assert!(lines.iter().any(|l|
             l.origin.as_deref() == Some("Fractured")));
+    }
+    #[test] fn crafted_alloy_pair_is_not_two_essences() {
+        let mut li = ListingItem::default();
+        li.crafted_mods = vec![
+            "Gain 12% of Elemental Damage as Extra Cold Damage".into(),
+            "47% increased Cast Speed".into(),
+            "+42% to Fire Resistance".into()];
+        assert_eq!(li.origin_of(
+            "Gain 12% of Elemental Damage as Extra Cold Damage"),
+            Some("Crafted"));
+        assert_eq!(li.origin_of("47% increased Cast Speed"),
+            Some("Crafted"));
+        assert_eq!(li.origin_of("+42% to Fire Resistance"),
+            Some("Essence"));
+        let mut celestial = ListingItem::default();
+        celestial.crafted_mods = vec![
+            "+165 to maximum Mana".into(),
+            "+1 to Level of all Spell Skills".into()];
+        assert_eq!(celestial.origin_of("+165 to maximum Mana"),
+            Some("Crafted"));
+        assert_eq!(celestial.origin_of(
+            "+1 to Level of all Spell Skills"), Some("Crafted"));
     }
     #[test] fn quick_tablet_waystone_standard_origins() {
         // Tablet: generally 2 prefix and 2 suffix, uses

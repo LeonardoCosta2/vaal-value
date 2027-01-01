@@ -495,6 +495,8 @@ pub fn origin_color(origin: &str) -> Rgb {
         "Unique" => (0xf0, 0xd4, 0x8a),
         "Crafted" => (0x9f, 0xd8, 0xff),
         "Enchant" => (0xb4, 0x8a, 0xd9),
+        "Veiled" => (0x7e, 0xe7, 0x87),
+        "Mutated" => (0xd8, 0x7e, 0xe8),
         _ => ORIGIN_COLOR,
     }
 }
@@ -683,20 +685,22 @@ pub const QUICK_PLAQUE_BG: Rgb = (0x1a, 0x26, 0x38);
 pub const QUICK_HIDEOUT_TOP: Rgb = (0xe8, 0xc8, 0x77);
 pub const QUICK_HIDEOUT_BOTTOM: Rgb = (0xc9, 0xa4, 0x4c);
 pub const QUICK_HIDEOUT_BORDER: Rgb = (0xf0, 0xce, 0x72);
-/// Approved v3 socket fit: centers are fractions of the
-/// final rendered art rect, never of the loose art box.
-/// One socket centers at 50 percent, two at 36 and 64,
-/// three at 27, 50 and 73. Diameter scales only with
-/// rendered art height and socket count, never with the
-/// narrow width of a staff, so the 138px panel art reads
-/// 44, 38 and 33px for one, two and three sockets.
+/// Approved socket spacing option A: centers are
+/// fractions of the final rendered art rect, never of
+/// the loose art box. One socket centers at 50 percent,
+/// two at 30 and 70, three at 23, 50 and 77. Diameter
+/// scales only with rendered art height and socket
+/// count, never with the narrow width of a staff, so
+/// the 138px panel art reads 44, 36 and 30px for one,
+/// two and three sockets, with real breathing room
+/// between neighbouring runes.
 pub fn quick_socket_geometry(count: u32, art_w: f32, art_h: f32)
     -> Vec<(f32, f32, f32)> {
     if count == 0 || art_w <= 0.0 || art_h <= 0.0 { return Vec::new(); }
     let (fractions, ratio): (Vec<f32>, f32) = match count {
         1 => (vec![0.50], 44.0 / 138.0),
-        2 => (vec![0.36, 0.64], 38.0 / 138.0),
-        3 => (vec![0.27, 0.50, 0.73], 33.0 / 138.0),
+        2 => (vec![0.30, 0.70], 36.0 / 138.0),
+        3 => (vec![0.23, 0.50, 0.77], 30.0 / 138.0),
         n => ((0..n).map(|i| 0.18 + 0.64 * i as f32
             / (n - 1) as f32).collect(), 0.20),
     };
@@ -834,8 +838,17 @@ pub fn quick_mod_style(origin: Option<&str>) -> QuickModStyle {
             text: origin_color("Breach"), tier: QUICK_TIER_COLOR,
             panel: None, show_tier: true },
         Some("Mutated") => QuickModStyle {
-            text: (0xd8, 0x7e, 0xe8), tier: QUICK_TIER_COLOR,
+            text: origin_color("Mutated"), tier: QUICK_TIER_COLOR,
             panel: None, show_tier: true },
+        Some("Corrupted") => QuickModStyle {
+            text: origin_color("Corrupted"),
+            tier: QUICK_TIER_COLOR, panel: None, show_tier: false },
+        Some("Rune") => QuickModStyle {
+            text: origin_color("Rune"), tier: QUICK_TIER_COLOR,
+            panel: None, show_tier: false },
+        Some("Veiled") => QuickModStyle {
+            text: QUICK_GREEN, tier: QUICK_GREEN,
+            panel: Some(QUICK_GREEN_PANEL), show_tier: false },
         _ => QuickModStyle {
             text: QUICK_MOD_COLOR, tier: QUICK_TIER_COLOR,
             panel: None, show_tier: true },
@@ -1303,6 +1316,25 @@ mod tests {
         assert!(QUICK_MOD_COLOR.2 > QUICK_MOD_COLOR.0
             && QUICK_MOD_COLOR.0 < 0x90,
             "default quick writing is darker blue");
+        // Full origin matrix, not only CoW red: every
+        // special origin keeps its own quick color.
+        for (origin, color) in [
+            ("Forgemark", QUICK_RED), ("Bloodmark", QUICK_RED),
+            ("Desecrated", QUICK_GREEN),
+            ("Veiled", QUICK_GREEN),
+            ("Fractured", origin_color("Fractured")),
+            ("Essence", origin_color("Essence")),
+            ("Crafted", origin_color("Crafted")),
+            ("Breach", origin_color("Breach")),
+            ("Mutated", origin_color("Mutated")),
+            ("Corrupted", origin_color("Corrupted")),
+            ("Enchant", origin_color("Enchant")),
+            ("Rune", origin_color("Rune")),
+        ] {
+            assert_eq!(quick_mod_style(Some(origin)).text, color,
+                "{origin} quick color");
+            assert_ne!(color, QUICK_MOD_COLOR, "{origin} plain");
+        }
         assert_eq!(quick_panel_height(100.0, 300.0), 612.0);
         assert_eq!(quick_list_height(512.0, 900.0), 512.0);
         // Dynamic height, bottom aligned, top capped at
@@ -1371,21 +1403,27 @@ mod tests {
         assert_eq!(QUICK_HIDEOUT_BOTTOM, (0xc9, 0xa4, 0x4c));
         assert_eq!(QUICK_HIDEOUT_BORDER, (0xf0, 0xce, 0x72));
         // Narrow staff art must not shrink sockets: panel
-        // art height 138 reads exactly 44, 38 and 33.
+        // art height 138 reads exactly 44, 36 and 30 in
+        // approved spacing option A.
         let one = quick_socket_geometry(1, 45.0, 138.0);
         assert_eq!(one.len(), 1);
         assert!((one[0].1 - 0.50).abs() < 0.001);
         assert!((one[0].2 - 44.0).abs() < 0.01);
         let two = quick_socket_geometry(2, 45.0, 138.0);
-        assert!((two[0].1 - 0.36).abs() < 0.001);
-        assert!((two[1].1 - 0.64).abs() < 0.001);
-        assert!((two[0].2 - 38.0).abs() < 0.01);
+        assert!((two[0].1 - 0.30).abs() < 0.001);
+        assert!((two[1].1 - 0.70).abs() < 0.001);
+        assert!((two[0].2 - 36.0).abs() < 0.01);
+        // Neighbouring rune borders keep breathing room,
+        // never the old glued 0.6px gap.
+        assert!((two[1].1 - two[0].1) * 138.0 - two[0].2 > 19.0);
         let staff = quick_socket_geometry(2, 104.0, 138.0);
-        assert!((staff[0].2 - 38.0).abs() < 0.01);
+        assert!((staff[0].2 - 36.0).abs() < 0.01);
         let three = quick_socket_geometry(3, 45.0, 138.0);
         assert_eq!(three.iter().map(|g| g.1).collect::<Vec<_>>(),
-            vec![0.27, 0.50, 0.73]);
-        assert!((three[0].2 - 33.0).abs() < 0.01);
+            vec![0.23, 0.50, 0.77]);
+        assert!((three[0].2 - 30.0).abs() < 0.01);
+        assert!((three[1].1 - three[0].1) * 138.0
+            - three[0].2 > 7.0);
         assert!(quick_socket_geometry(0, 104.0, 184.0).is_empty());
         assert_eq!(quick_art_height("Staves"), QUICK_ART_H);
         assert_eq!(quick_art_height("Waystones"), QUICK_ART_SMALL_H);

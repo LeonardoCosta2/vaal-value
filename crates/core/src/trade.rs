@@ -1255,7 +1255,13 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
     let fractured_mods = parse_mod_array(&item["fracturedMods"]);
     let desecrated_mods = parse_mod_array(&item["desecratedMods"]);
     let crafted_mods = parse_mod_array(&item["craftedMods"]);
-    let enchant_mods = parse_mod_array(&item["enchantMods"]);
+    let mut enchant_mods = parse_mod_array(&item["enchantMods"]);
+    // Bonded lines are their own official array in the
+    // current fetch shape and read under Enchant in the
+    // quick view, exactly as the reference item shows.
+    for line in parse_mod_array(&item["bondedMods"]) {
+        if !enchant_mods.contains(&line) { enchant_mods.push(line); }
+    }
     let mutated_mods = parse_mod_array(&item["mutatedMods"]);
     // Listing tiers from extended.mods so preview compares tier
     // vs tier both sides. Trade tier strings carry the affix
@@ -1368,55 +1374,186 @@ pub fn parse_listing_item(item: &Value) -> ListingItem {
             }
         }
     }
-    // Fractured source from the official fetch object itself:
-    // flags.forgemark/forgemarked marks reforge results and
-    // placeholders, hash forgemarked|11..14 is Bloodmarked,
-    // affix "of Blood" is a Bloodforged result, +20 Maximum
-    // Quality fractured is Essence of the Breach, and a lone
-    // plain fractured mod with no flag/hash proof stays generic
-    // Fractured. Multiple plain
-    // fractured mods can only be one reforge batch, Forgemark.
-    let mut fractured_entries: Vec<(String, Option<&'static str>)> = Vec::new();
-    for key in ["explicitMods", "fracturedMods", "craftedMods"] {
-        if let Some(a) = item[key].as_array() {
+    // Special origin from the official fetch object itself.
+    // Current GGG shape removed the old fracturedMods,
+    // desecratedMods, craftedMods and mutatedMods arrays:
+    // every explicit line rides in explicitMods as an
+    // ItemMod whose flags carry fractured, mutated,
+    // crafted, veiled, breach, desecrated, forgemark and
+    // forgemarked. Reading only the fractured flags left
+    // CoW red as the only colored origin in quick view
+    // while desecrated, essence, crafted and plain
+    // fractured lines all read standard blue violet
+    // (Leonardo Behemoth Branch photo 2027-01-01).
+    // Domain, hash and the legacy arrays stay as proof
+    // for older fetch shapes. Priority mirrors the
+    // overlay: Forgemark and Bloodmark, Breach,
+    // Desecrated, Essence, Mutated, Fractured, Corrupted,
+    // Crafted, Enchant, Rune, Veiled.
+    let crafted_candidates: Vec<String> = {
+        let mut out = crafted_mods.clone();
+        if let Some(a) = item["explicitMods"].as_array() {
             for entry in a {
-                let Some(raw) = entry["description"].as_str()
-                    .or_else(|| entry["name"].as_str()) else { continue };
-                let line = strip_trade_markup(raw);
-                let lower = line.to_lowercase();
-                let hash = entry["hash"].as_str().unwrap_or("");
-                let affix = entry["mods"].as_array()
-                    .and_then(|m| m.first())
-                    .and_then(|m| m["name"].as_str()).unwrap_or("");
-                let is_fractured = entry["domain"].as_str() == Some("fractured")
-                    || entry["flags"]["fractured"].as_bool() == Some(true)
-                    || key == "fracturedMods";
-                if !is_fractured { continue; }
-                let source = if lower.starts_with("bloodmarked by")
-                    || affix == "of Blood"
-                    || ["|11", "|12", "|13", "|14"].iter()
-                        .any(|n| hash.ends_with(&format!("forgemarked{n}"))) {
-                    Some("Bloodmark")
-                } else if matches!(lower.as_str(), "forgemark"
-                    | "greater forgemark" | "perfect forgemark"
-                    | "upgrading forgemark")
-                    || entry["flags"]["forgemark"].as_bool() == Some(true)
-                    || entry["flags"]["forgemarked"].as_bool() == Some(true)
-                    || hash.contains("forgemarked|") {
-                    Some("Forgemark")
-                } else if lower.contains("maximum quality") {
-                    Some("Breach")
-                } else { None };
-                if !fractured_entries.iter().any(|(l, _)| *l == line) {
-                    fractured_entries.push((line, source));
+                let crafted = entry["flags"]["crafted"].as_bool() == Some(true)
+                    || entry["domain"].as_str() == Some("crafted")
+                    || entry["hash"].as_str().unwrap_or("")
+                        .contains("stat.crafted.");
+                if !crafted { continue; }
+                if let Some(raw) = entry["description"].as_str()
+                    .or_else(|| entry["name"].as_str()) {
+                    out.push(strip_trade_markup(raw));
                 }
             }
         }
+        out
+    };
+    let mut origin_entries: Vec<(String, Vec<&'static str>)> = Vec::new();
+    for key in ["implicitMods", "explicitMods", "veiledMods",
+                "fracturedMods", "desecratedMods", "craftedMods",
+                "enchantMods", "bondedMods", "mutatedMods",
+                "runeMods"] {
+        let Some(a) = item[key].as_array() else { continue };
+        for entry in a {
+            let Some(raw) = entry.as_str()
+                .or_else(|| entry["description"].as_str())
+                .or_else(|| entry["name"].as_str())
+                .or_else(|| entry["text"].as_str()) else { continue };
+            let line = strip_trade_markup(raw);
+            if line.is_empty() { continue; }
+            let lower = line.to_lowercase();
+            let hash = entry["hash"].as_str().unwrap_or("");
+            let domain = entry["domain"].as_str().unwrap_or("");
+            let affix = entry["mods"].as_array()
+                .and_then(|m| m.first())
+                .and_then(|m| m["name"].as_str()).unwrap_or("");
+            let flag = |name: &str|
+                entry["flags"][name].as_bool() == Some(true);
+            let mut labels: Vec<&'static str> = Vec::new();
+            let add = |label: &'static str, labels: &mut Vec<&'static str>| {
+                if !labels.contains(&label) { labels.push(label); }
+            };
+            if lower.starts_with("bloodmarked by")
+                || affix == "of Blood"
+                || ["|11", "|12", "|13", "|14"].iter().any(|n|
+                    hash.ends_with(&format!("forgemarked{n}"))) {
+                add("Bloodmark", &mut labels);
+            } else if matches!(lower.as_str(), "forgemark"
+                | "greater forgemark" | "perfect forgemark"
+                | "upgrading forgemark")
+                || flag("forgemark") || flag("forgemarked")
+                || hash.contains("forgemarked|") {
+                add("Forgemark", &mut labels);
+            }
+            if flag("breach") || domain == "breach"
+                || hash.contains("stat.breach.") {
+                add("Breach", &mut labels);
+            }
+            if flag("desecrated") || domain == "desecrated"
+                || hash.contains("stat.desecrated.")
+                || key == "desecratedMods" {
+                add("Desecrated", &mut labels);
+            }
+            let crafted = flag("crafted") || domain == "crafted"
+                || hash.contains("stat.crafted.")
+                || key == "craftedMods";
+            if crafted
+                && crate::essences::essence_for_mod(&line).is_some()
+                && !crate::pricing::crafted_alloy_component(
+                    &line, &crafted_candidates) {
+                add("Essence", &mut labels);
+            }
+            if flag("mutated") || domain == "mutated"
+                || hash.contains("stat.mutated.")
+                || key == "mutatedMods" {
+                add("Mutated", &mut labels);
+            }
+            if flag("fractured") || domain == "fractured"
+                || hash.contains("stat.fractured.")
+                || key == "fracturedMods" {
+                add("Fractured", &mut labels);
+            }
+            if domain == "corrupted"
+                || hash.contains("stat.corrupted.") {
+                add("Corrupted", &mut labels);
+            }
+            if crafted { add("Crafted", &mut labels); }
+            if domain == "enchant" || hash.contains("stat.enchant.")
+                || matches!(key, "enchantMods" | "bondedMods") {
+                add("Enchant", &mut labels);
+            }
+            if domain == "rune" || hash.contains("stat.rune.")
+                || key == "runeMods" {
+                add("Rune", &mut labels);
+            }
+            if flag("veiled") || domain == "veiled"
+                || hash.contains("stat.veiled.")
+                || key == "veiledMods" {
+                add("Veiled", &mut labels);
+            }
+            // +20 Maximum Quality fractured or crafted is
+            // the Essence of the Breach mod and reads Breach
+            // purple, never plain fractured gold.
+            if lower.contains("maximum quality")
+                && labels.iter().any(|l| matches!(*l,
+                    "Fractured" | "Essence" | "Crafted")) {
+                labels.retain(|l| !matches!(*l,
+                    "Fractured" | "Essence" | "Crafted"));
+                add("Breach", &mut labels);
+            }
+            if labels.is_empty() { continue; }
+            // Legacy arrays can repeat a line the explicit
+            // objects already proved. Keep one entry per
+            // occurrence in the explicit shape, and merge
+            // a legacy repeat into the same occurrence.
+            if key != "explicitMods" && key != "implicitMods" {
+                if let Some((_, existing)) = origin_entries.iter_mut()
+                    .find(|(l, _)| *l == line) {
+                    for label in labels {
+                        if !existing.contains(&label) {
+                            existing.push(label);
+                        }
+                    }
+                    continue;
+                }
+            }
+            origin_entries.push((line, labels));
+        }
     }
-    let mod_origins: Vec<(String, String)> = fractured_entries.iter()
-        .map(|(line, source)| (line.clone(), source.unwrap_or(
-            if fractured_entries.len() > 1 { "Forgemark" }
-            else { "Fractured" }).to_string())).collect();
+    // Multiple plain fractured mods can only be one
+    // reforge batch, Forgemark. A lone plain fractured
+    // mod with no flag or hash proof stays generic
+    // Fractured, never a guessed Fracturing Orb.
+    let plain_fractured = origin_entries.iter()
+        .filter(|(_, labels)| labels.contains(&"Fractured")
+            && !labels.iter().any(|l| matches!(*l,
+                "Forgemark" | "Bloodmark" | "Breach")))
+        .count();
+    let priority = |label: &str| match label {
+        "Forgemark" | "Bloodmark" => 0,
+        "Breach" => 1,
+        "Desecrated" => 2,
+        "Essence" => 3,
+        "Mutated" => 4,
+        "Fractured" => 5,
+        "Corrupted" => 6,
+        "Crafted" => 7,
+        "Enchant" => 8,
+        "Rune" => 9,
+        _ => 10,
+    };
+    let mod_origins: Vec<(String, String)> = origin_entries.iter()
+        .map(|(line, labels)| {
+            let mut labels = labels.clone();
+            if plain_fractured > 1
+                && labels.contains(&"Fractured")
+                && !labels.iter().any(|l| matches!(*l,
+                    "Forgemark" | "Bloodmark" | "Breach")) {
+                labels.retain(|l| *l != "Fractured");
+                labels.push("Forgemark");
+            }
+            labels.sort_by_key(|l| priority(l));
+            (line.clone(), labels[0].to_string())
+        }).collect();
     // Trade identity: baseType is the base, typeLine is the
     // display line. Magic items carry the full affixed name
     // in typeLine (Breeding Abyss Tablet of Treasures) with
@@ -6467,6 +6604,103 @@ mod fetch_fixture_tests {
             "fracturedMods":["Gain 38 Life per enemy killed"]}));
         assert_eq!(orb.origin_of("Gain 38 Life per enemy killed"),
             Some("Fractured"), "no flag proof, never guess the orb");
+    }
+    #[test] fn listing_origin_flags_current_fetch_shape() {
+        // Current GGG fetch shape: no fracturedMods,
+        // desecratedMods, craftedMods or mutatedMods
+        // arrays. Every explicit line is an ItemMod in
+        // explicitMods and origin proof rides in flags.
+        // Reading only fractured flags left CoW red as
+        // the only colored quick origin (Leonardo
+        // Behemoth Branch photo 2027-01-01).
+        let li = parse_listing_item(&json!({
+            "name":"Behemoth Branch","typeLine":"Chiming Staff",
+            "ilvl":81,
+            "enchantMods":["+1 to Level of all Spell Skills"],
+            "bondedMods":[
+                "Bonded: Archon recovery period expires 30% faster"],
+            "explicitMods":[
+              {"description":"98% more Spell Damage",
+               "domain":"explicit","flags":{"fractured":true},
+               "mods":[{"name":"x","tier":"P1"}]},
+              {"description":"+5 to Level of all Chaos Spell Skills",
+               "domain":"explicit",
+               "mods":[{"name":"x","tier":"P1"}]},
+              {"description":"Gain 46% of Damage as Extra Chaos Damage",
+               "domain":"explicit","flags":{"desecrated":true},
+               "mods":[{"name":"x","tier":"P1"}]},
+              {"description":"30% reduced Attribute Requirements",
+               "domain":"fractured",
+               "flags":{"fractured":true,"forgemarked":true},
+               "mods":[{"name":"x","tier":"S1"}]},
+              {"description":"+2 to Maximum number of Elemental Infusions",
+               "domain":"explicit",
+               "mods":[{"name":"x","tier":"S1"}]},
+              {"description":"Gain 12% of Elemental Damage as Extra Cold Damage",
+               "domain":"explicit","flags":{"crafted":true},
+               "mods":[{"name":"x","tier":"S1"}]},
+              {"description":"47% increased Cast Speed",
+               "domain":"explicit","flags":{"crafted":true},
+               "mods":[{"name":"x","tier":"S1"}]},
+              {"description":"+42% to Fire Resistance",
+               "domain":"explicit","flags":{"crafted":true},
+               "mods":[{"name":"x","tier":"S1"}]},
+              {"description":"20% increased maximum Energy Shield",
+               "domain":"explicit","flags":{"mutated":true},
+               "mods":[{"name":"x","tier":"P1"}]},
+              {"description":"+20% to Maximum Quality",
+               "domain":"explicit",
+               "flags":{"fractured":true,"crafted":true,"breach":true},
+               "mods":[{"name":"x","tier":"P1"}]},
+              {"description":"Desecrated Suffix",
+               "domain":"explicit","flags":{"veiled":true},
+               "mods":[{"name":"x","tier":"S1"}]},
+              {"description":"20% increased Evasion and Energy Shield",
+               "domain":"corrupted",
+               "mods":[{"name":"x","tier":"P1"}]}],
+            "runeMods":["+18% to Cold Resistance"]}));
+        let origin = |needle: &str| li.quick_mod_lines().into_iter()
+            .find(|l| l.text.contains(needle))
+            .and_then(|l| l.origin);
+        assert_eq!(origin("98% more").as_deref(), Some("Fractured"));
+        assert_eq!(origin("+5 to Level"), None);
+        assert_eq!(origin("Gain 46%").as_deref(), Some("Desecrated"));
+        assert_eq!(origin("reduced Attribute").as_deref(),
+            Some("Forgemark"));
+        assert_eq!(origin("+2 to Maximum"), None);
+        // Transcendent alloy pair is Crafted, never two
+        // essences inferred from each half.
+        assert_eq!(origin("Gain 12%").as_deref(), Some("Crafted"));
+        assert_eq!(origin("47% increased Cast").as_deref(),
+            Some("Crafted"));
+        // Crafted singleton guarantee is Essence.
+        assert_eq!(origin("Fire Resistance").as_deref(),
+            Some("Essence"));
+        assert_eq!(origin("maximum Energy Shield").as_deref(),
+            Some("Mutated"));
+        assert_eq!(origin("Maximum Quality").as_deref(),
+            Some("Breach"));
+        assert_eq!(origin("Desecrated Suffix").as_deref(),
+            Some("Veiled"));
+        assert_eq!(origin("Evasion and Energy").as_deref(),
+            Some("Corrupted"));
+        assert_eq!(origin("Bonded:").as_deref(), Some("Enchant"));
+        assert_eq!(li.origin_of("+18% to Cold Resistance"),
+            Some("Rune"));
+        // Identical text, different origins: occurrence
+        // order decides, first line never colors both.
+        let dup = parse_listing_item(&json!({
+            "name":"X","typeLine":"Topaz Ring",
+            "explicitMods":[
+              {"description":"20% increased Cast Speed",
+               "domain":"explicit","flags":{"crafted":true},
+               "mods":[{"name":"x","tier":"S1"}]},
+              {"description":"20% increased Cast Speed",
+               "domain":"explicit",
+               "mods":[{"name":"x","tier":"S1"}]}]}));
+        let origins: Vec<_> = dup.quick_mod_lines().into_iter()
+            .map(|l| l.origin).collect();
+        assert_eq!(origins, vec![Some("Essence".to_string()), None]);
     }
     #[test] fn listing_tiers_affix_letter_and_extended_covers_all() {
         // Screenshot v0.1.52: Pandemonium Grip listing side had
