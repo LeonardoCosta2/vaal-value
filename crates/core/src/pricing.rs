@@ -715,11 +715,19 @@ pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate
     // in every engine. Weight each listing price by item
     // uses over listing uses, capped at 1 so it never
     // inflates, labelled adjusted by uses on screen.
-    // Tablet at 10 uses is untouched. Listings with no
-    // readable uses leave the sample when known ones exist,
-    // never a guessed count.
-    let item_uses = if item.item_class == "Tablets"
-        || item.base.trim().ends_with(" Tablet") {
+    // Tablet at 10 uses is untouched. Unique tablets carry
+    // fixed uses intrinsic to the unique (The Grand Project
+    // always 1 use, Leonardo photo 2027-01-02): every
+    // comparable listing has the same count, so adjusting
+    // only mislabels the normal undercut. A normal spent
+    // tablet adjusts only when a listing with strictly
+    // more uses is proven in the sample; same or fewer
+    // uses never triggers the label or drops unknown-uses
+    // listings. When adjustment is proven, listings with
+    // no readable uses leave the sample, never a guess.
+    let item_uses = if item.rarity != "Unique"
+        && (item.item_class == "Tablets"
+            || item.base.trim().ends_with(" Tablet")) {
         item.tablet_uses()
     } else { None };
     if let Some(uses) = item_uses.filter(|u| *u > 0.0 && *u < 10.0) {
@@ -727,7 +735,9 @@ pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate
             .filter(|l| l.item.uses_remaining()
                 .map(|u| u > 0.0).unwrap_or(false))
             .cloned().collect();
-        if !known.is_empty() {
+        let proven_more = known.iter().any(|l| l.item
+            .uses_remaining().map(|u| u > uses).unwrap_or(false));
+        if proven_more {
             let weighted: Vec<Listing> = known.into_iter().map(|mut l| {
                 let listing_uses = l.item.uses_remaining()
                     .unwrap_or(uses);
@@ -740,7 +750,9 @@ pub fn estimate_comparable(item: &Item, listings: &[Listing]) -> Option<Estimate
             est.uses_adjusted = true;
             if est.note.is_empty() {
                 est.note = format!(
-                    "Adjusted by uses: {uses:.0} uses remaining, listing prices weighted by uses.");
+                    "Adjusted by uses: {uses:.0} {} remaining, listing prices weighted by uses.",
+                    if (uses - 1.0).abs() < f64::EPSILON {
+                        "use" } else { "uses" });
             }
             return Some(est);
         }
@@ -1960,9 +1972,28 @@ mod currency_tests {
         let full = estimate_comparable(&tablet(10), &rows(10)).unwrap();
         assert!(!full.uses_adjusted);
         assert!(full.suggested_amount > spent.suggested_amount);
-        // Listing with fewer uses never inflates the spent item.
+        // Listing with fewer uses never inflates the spent
+        // item, and same or fewer uses never adjusts: the
+        // label needs a proven listing with more uses.
         let fewer = estimate_comparable(&tablet(5), &rows(3)).unwrap();
+        assert!(!fewer.uses_adjusted);
         assert!(fewer.suggested_amount <= full.suggested_amount);
+        let same = estimate_comparable(&tablet(5), &rows(5)).unwrap();
+        assert!(!same.uses_adjusted);
+        assert!(!same.note.contains("Adjusted by uses"));
+        // Unique tablet uses are fixed by the unique itself:
+        // The Grand Project at 1 use beside 1-use listings
+        // never adjusts, and even a stray higher reading on
+        // a listing cannot trigger it.
+        let grand = crate::parser::parse_item(
+            "Item Class: Tablets\nRarity: Unique\nThe Grand Project\nIrradiated Tablet\n--------\nItem Level: 82\n--------\n{ Implicit Modifier }\nAdds Irradiated to a Map\n1 use remaining");
+        assert_eq!(grand.tablet_uses(), Some(1.0));
+        for listing_uses in [1u32, 10] {
+            let est = estimate_comparable(&grand,
+                &rows(listing_uses)).unwrap();
+            assert!(!est.uses_adjusted, "{listing_uses}: {est:?}");
+            assert!(!est.note.contains("Adjusted by uses"));
+        }
     }
     #[test] fn quick_mod_lines_origins_affix_ranges() {
         let mut li = ListingItem::default();

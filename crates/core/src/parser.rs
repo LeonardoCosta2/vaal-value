@@ -784,6 +784,15 @@ pub fn tablet_uses_value(line: &str) -> Option<f64> {
     None
 }
 
+/// Display label for the uses pseudo row, singular at 1:
+/// "1 use remaining (Tablets)", never "1 uses".
+pub fn tablet_uses_label(value: f64) -> String {
+    if (value - 1.0).abs() < f64::EPSILON {
+        "1 use remaining (Tablets)".into()
+    } else {
+        format!("{value:.0} uses remaining (Tablets)")
+    }
+}
 pub fn is_tablet_uses_mod(m: &Modifier) -> bool {
     tablet_uses_value(&m.name).is_some()
         && !m.name.to_lowercase().contains("additional")
@@ -1417,8 +1426,7 @@ pub fn parse_item(text: &str) -> Item {
             }
             let display_name = if tablet_uses {
                 // EE2 pseudo row label, official stat text.
-                format!("{:.0} uses remaining (Tablets)",
-                    value.unwrap_or(0.0))
+                tablet_uses_label(value.unwrap_or(0.0))
             } else { clean.clone() };
             if clean.starts_with("Allocates ") { pending = None; }
             item.modifiers.push(Modifier {
@@ -1604,7 +1612,7 @@ pub fn parse_item(text: &str) -> Item {
             if let Some(v) = tablet_uses_value(&m.name).or(m.value) {
                 m.value = Some(v);
                 m.min = Some(v);
-                m.name = format!("{v:.0} uses remaining (Tablets)");
+                m.name = tablet_uses_label(v);
             }
             m.affix = Some("Pseudo".into());
             m.enabled = true;
@@ -1617,7 +1625,7 @@ pub fn parse_item(text: &str) -> Item {
                     .map(|i| i + 1).unwrap_or(0);
                 item.modifiers.insert(at, Modifier {
                     raw, value: Some(value),
-                    name: format!("{value:.0} uses remaining (Tablets)"),
+                    name: tablet_uses_label(value),
                     origin: Origin::Implicit,
                     origins: vec![Origin::Implicit],
                     group: 0, tier: None, enabled: true,
@@ -3218,6 +3226,10 @@ mod fresh_validation_tests {
                 assert_eq!(uses.len(), 1, "{base} {shape}: {:?}", it.modifiers);
                 assert!(uses[0].enabled, "{base} {shape}");
                 assert_eq!(uses[0].min, uses[0].value);
+                if shape == "1 use remaining" {
+                    assert_eq!(uses[0].name,
+                        "1 use remaining (Tablets)");
+                }
             }
         }
         // Absent uses invents nothing, additional uses is a

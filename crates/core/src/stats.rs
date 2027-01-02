@@ -460,7 +460,11 @@ impl StatIndex {
                      "# prefix modifier allowed")
             .replace("# suffix modifiers allowed",
                      "# suffix modifier allowed")
-            .replace("has # charm slots", "has # charm slot");
+            .replace("has # charm slots", "has # charm slot")
+            // Display singular "1 use remaining (Tablets)"
+            // maps to the official plural pseudo stat text.
+            .replace("# use remaining (tablets)",
+                     "# uses remaining (tablets)");
         // Tablet implicit prints two lines, official text
         // carries the uses line: "Adds Ritual Altars to a
         // Map \n# use remaining".
@@ -840,8 +844,7 @@ impl StatIndex {
                     let (fmin, fmax) = if m.name.starts_with("Adds ")
                         && m.name.ends_with("to a Map") {
                         (mods.iter()
-                            .find(|u| u.name.to_lowercase()
-                                .contains("uses remaining"))
+                            .find(|u| crate::parser::is_tablet_uses_mod(u))
                             .and_then(|u| u.value), None)
                     } else if {
                         // Negate wording mapped through the
