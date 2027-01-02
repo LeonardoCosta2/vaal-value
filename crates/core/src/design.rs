@@ -666,6 +666,19 @@ pub const COMPARE_TRAVEL_ROW_H: f32 = 48.0;
 pub const QUICK_WIDTH: f32 = 560.0;
 pub const QUICK_TOP_H: f32 = 36.0;
 pub const QUICK_PLAQUE_H: f32 = 94.0;
+/// Plaque name and base stay on ONE line for every item
+/// type. The caller measures the unwrapped line at its
+/// base font size and this returns the exact shrink
+/// factor that fits the plaque inner width, with no
+/// artificial floor that would let a long name wrap
+/// onto the base line below it (Exceptional Engraved
+/// Bracers, Leonardo 2027-01-02). Short names keep
+/// scale 1. The 0.30 floor only guards degenerate
+/// widths, far below any real item name at 560px.
+pub fn quick_plaque_fit_scale(measured_w: f32, width: f32) -> f32 {
+    if measured_w <= 0.0 || width <= 0.0 { return 1.0; }
+    (width / measured_w).clamp(0.30, 1.0)
+}
 pub const QUICK_ART_W: f32 = 118.0;
 pub const QUICK_ART_H: f32 = 150.0;
 pub const QUICK_ART_SMALL_H: f32 = 118.0;
@@ -1425,6 +1438,17 @@ mod tests {
         assert!((three[1].1 - three[0].1) * 138.0
             - three[0].2 > 7.0);
         assert!(quick_socket_geometry(0, 104.0, 184.0).is_empty());
+        // Plaque one line fit: short names keep full size,
+        // long names of every quick type shrink by the
+        // exact factor instead of wrapping over the base.
+        // Inner width at the 560 panel is 448.
+        assert_eq!(quick_plaque_fit_scale(300.0, 448.0), 1.0);
+        for measured in [520.0, 640.0, 900.0] {
+            let s = quick_plaque_fit_scale(measured, 448.0);
+            assert!(s < 1.0 && measured * s <= 448.01,
+                "measured {measured} scale {s}");
+        }
+        assert_eq!(quick_plaque_fit_scale(0.0, 448.0), 1.0);
         assert_eq!(quick_art_height("Staves"), QUICK_ART_H);
         assert_eq!(quick_art_height("Waystones"), QUICK_ART_SMALL_H);
         // Section spacing stays light and compact.

@@ -10783,19 +10783,32 @@ fn quick_centered(ui: &mut egui::Ui, width: f32, height: f32,
                   text: &str, font: egui::FontId, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, height), egui::Sense::hover());
-    // Measure real glyphs and shrink until the line fits:
-    // a centered galley wider than its rect clips both
-    // sides, which read as not centered (Torment Spire).
-    let mut scale = 1.0f32;
-    let galley = loop {
+    // One line, always: measure the unwrapped glyphs and
+    // shrink the font by the exact fit factor. The old
+    // wrap width plus a 0.7 scale floor let a long plaque
+    // name wrap onto a second line inside its fixed band
+    // and paint over the base below it (Exceptional
+    // Engraved Bracers, Leonardo 2027-01-02). No wrap and
+    // no floor above the fit factor means name and base
+    // each stay in their own band for every item type.
+    let layout = |scale: f32| {
         let f = egui::FontId::new(font.size * scale, font.family.clone());
         let mut job = mixed_number_job(text, f, color, 0.6);
-        job.wrap.max_width = width;
+        job.wrap.max_width = f32::INFINITY;
         job.halign = egui::Align::Center;
-        let g = ui.fonts(|f| f.layout_job(job));
-        if g.size().x <= width || scale <= 0.7 { break g; }
-        scale -= 0.06;
+        ui.fonts(|f| f.layout_job(job))
     };
+    let mut galley = layout(1.0);
+    if galley.size().x > width {
+        let mut scale = d::quick_plaque_fit_scale(galley.size().x, width);
+        galley = layout(scale);
+        // Letter spacing does not shrink with the font, so
+        // a second exact pass closes any small remainder.
+        if galley.size().x > width {
+            scale *= d::quick_plaque_fit_scale(galley.size().x, width);
+            galley = layout(scale);
+        }
+    }
     let pos = quick_galley_pos(rect, &galley);
     ui.painter().with_clip_rect(rect).galley(pos, galley, color);
 }
