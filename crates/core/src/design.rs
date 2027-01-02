@@ -427,6 +427,25 @@ pub fn hybrid_mod_input_height(members: usize) -> f32 {
         .min(HYBRID_MOD_INPUT_HEIGHT)
         .max(6.0)
 }
+/// Compact option C approved 2027-01-02 for the Grand
+/// Project case only: one 48px line, truncated text, seals
+/// on the right. Scope is deliberately narrow because not
+/// every tablet is alike. Only a unique tablet hybrid group
+/// with long text qualifies, and only when it is the
+/// implicit uses group or a group whose members are all
+/// fixed. Normal, magic and rare tablets keep the hybrid
+/// row with editable Min and Max, and a unique tablet group
+/// with a variable roll keeps Min, Max, tier and origin.
+pub const COMPACT_MOD_ROW_H: f32 = 48.0;
+pub const COMPACT_MOD_MIN_CHARS: usize = 40;
+pub fn compact_tablet_mod_row(unique_tablet: bool,
+                              joined_chars: usize,
+                              all_fixed: bool,
+                              implicit_uses: bool) -> bool {
+    unique_tablet
+        && joined_chars >= COMPACT_MOD_MIN_CHARS
+        && (all_fixed || implicit_uses)
+}
 /// Range text ("range 33 to 40") sits after Prefix/Suffix, whose
 /// colors stay as agreed; the range itself is white-ish, never
 /// yellow (Leonardo v0.1.23, Divine value area).
@@ -1106,6 +1125,21 @@ mod tests {
         assert!(!mod_hover_expands(true, false));
         assert_eq!(MOD_ROW_H, 44.0);
         assert_eq!(HYBRID_MOD_ROW_H, 52.0);
+    }
+    #[test] fn compact_row_only_unique_tablet_long_fixed_or_uses() {
+        assert_eq!(COMPACT_MOD_ROW_H, 48.0);
+        // Grand Project: implicit uses group and the long
+        // all fixed Unique group both qualify.
+        assert!(compact_tablet_mod_row(true, 48, false, true));
+        assert!(compact_tablet_mod_row(true, 97, true, false));
+        // Normal, magic and rare tablets never compact, so
+        // their uses Min and Max stay editable.
+        assert!(!compact_tablet_mod_row(false, 97, true, true));
+        // A unique tablet group with a variable roll keeps
+        // the normal hybrid row with Min, Max and tier.
+        assert!(!compact_tablet_mod_row(true, 97, false, false));
+        // Short unique text already aligns, no compaction.
+        assert!(!compact_tablet_mod_row(true, 39, true, false));
     }
     #[test] fn rarity_name_colors() {
         assert_eq!(rarity_name_color("Magic"), MAGIC_NAME_COLOR);

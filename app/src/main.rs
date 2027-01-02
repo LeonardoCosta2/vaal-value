@@ -9840,9 +9840,36 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
                 let gap = if *first_mod_row {
                     *first_mod_row = false; d::FIRST_MOD_TOP_GAP
                 } else { 0.0 };
-                hybrid_mod_row(ui, total, item_edit, &members,
-                    &visible_members, dirty, editing_filter,
-                    tex, gap);
+                // Compact option C, Grand Project case only:
+                // unique tablet, long hybrid text, implicit
+                // uses group or all fixed group. Every other
+                // tablet and every variable roll keeps the
+                // hybrid row below with Min, Max and tier.
+                let joined_chars: usize = members.iter()
+                    .map(|&j| item_edit.modifiers[j].name.chars().count())
+                    .sum::<usize>() + members.len().saturating_sub(1) * 2;
+                let all_fixed = members.iter().all(|&j| {
+                    let m = &item_edit.modifiers[j];
+                    m.value.is_none()
+                        || m.range.map(|(lo, hi)| lo >= hi)
+                            .unwrap_or(false)
+                });
+                let implicit_uses = members.iter().any(|&j| {
+                    let m = &item_edit.modifiers[j];
+                    m.has_origin(&Origin::Implicit)
+                        && vaal_core::parser::is_tablet_uses_mod(m)
+                });
+                if d::compact_tablet_mod_row(
+                    item_edit.rarity == "Unique"
+                        && vaal_core::trade::is_tablet(item_edit),
+                    joined_chars, all_fixed, implicit_uses) {
+                    compact_mod_row(ui, total, item_edit, &members,
+                        &visible_members, dirty, gap);
+                } else {
+                    hybrid_mod_row(ui, total, item_edit, &members,
+                        &visible_members, dirty, editing_filter,
+                        tex, gap);
+                }
                 continue;
             }
         }
@@ -9920,6 +9947,201 @@ fn explicit_mod_rows(ui: &mut egui::Ui, total: f32, item_edit: &mut Item,
             item_edit.modifiers[i].max =
                 combined.max.map(|v| v - rest);
         }
+    }
+}
+/// Compact option C approved 2027-01-02 for the Grand
+/// Project case: one 48px line, checkbox centered, text
+/// truncated with ellipsis, seals aligned on the right,
+/// each seal once. Hover over truncated text completes it
+/// inside the same height while the seals hide, shrinking
+/// one step at a time only when two lines need it. Scope
+/// is decided by design::compact_tablet_mod_row, unique
+/// tablet long implicit uses or all fixed groups only, so
+/// normal rows keep Min, Max, tier and origin untouched.
+fn compact_mod_row(ui: &mut egui::Ui, total: f32,
+                   item: &mut Item, members: &[usize],
+                   visible_members: &[usize],
+                   dirty: &mut bool, extra_top: f32) {
+    let row_h = d::COMPACT_MOD_ROW_H;
+    let content_w = total - d::PANEL_PADDING_X * 2.0;
+    let row_rect = egui::Rect::from_min_size(
+        egui::pos2(ui.cursor().left() - 6.0, ui.cursor().top()),
+        egui::vec2(content_w + 12.0, row_h + extra_top));
+    let first = item.modifiers[members[0]].clone();
+    let joined = members.iter()
+        .map(|&j| item.modifiers[j].name.clone())
+        .collect::<Vec<_>>().join(", ");
+    let implicit_uses = members.iter().any(|&j| {
+        let m = &item.modifiers[j];
+        m.has_origin(&Origin::Implicit)
+            && vaal_core::parser::is_tablet_uses_mod(m)
+    });
+    // Seals once each, in mockup order: origin, then
+    // Total and Max for the uses group, or Fixed once for
+    // the all fixed group, never Fixed per member.
+    let muted = col(d::ORIGIN_COLOR);
+    let mut chips: Vec<Vec<(String, egui::Color32)>> = vec![
+        vec![(first.origin.label().to_string(),
+              col(d::origin_color(first.origin.label())))],
+    ];
+    if implicit_uses {
+        let uses = members.iter()
+            .find(|&&j| vaal_core::parser::is_tablet_uses_mod(
+                &item.modifiers[j]))
+            .and_then(|&j| item.modifiers[j].value);
+        let fmt = |v: f64| if v.fract() == 0.0 {
+            format!("{v:.0}")
+        } else {
+            format!("{v:.2}").trim_end_matches('0')
+                .trim_end_matches('.').to_string()
+        };
+        chips.push(vec![("Total ".to_string(), muted),
+            (uses.map(fmt).unwrap_or_default(),
+             col(d::MOD_VAL_COLOR))]);
+        let max = members.iter()
+            .find(|&&j| vaal_core::parser::is_tablet_uses_mod(
+                &item.modifiers[j]))
+            .and_then(|&j| item.modifiers[j].max);
+        chips.push(vec![(match max {
+            Some(v) => format!("Max {}", fmt(v)),
+            None => "Max".to_string(),
+        }, muted)]);
+    } else {
+        chips.push(vec![("Fixed".to_string(), muted)]);
+    }
+    let chip_pad_x = 11.0;
+    let chip_gap = 7.0;
+    let chip_h = 22.0;
+    let measured: Vec<(Vec<(String, egui::Color32)>, f32)> = chips
+        .into_iter().map(|segments| {
+            let text_w: f32 = segments.iter().map(|(text, color)| {
+                ui.painter().layout_no_wrap(text.clone(),
+                    inter(11.0), *color).size().x
+            }).sum();
+            (segments, text_w + chip_pad_x * 2.0)
+        }).collect();
+    let chips_w: f32 = measured.iter().map(|(_, w)| *w).sum::<f32>()
+        + chip_gap * measured.len().saturating_sub(1) as f32;
+    let text_x = ui.cursor().left() + d::MOD_GRID_CHECK_COL + 12.0;
+    let text_w = (content_w - d::MOD_GRID_CHECK_COL - 12.0
+        - chips_w - 12.0).max(80.0);
+    let text_rect = egui::Rect::from_min_size(
+        egui::pos2(text_x, ui.cursor().top() + extra_top),
+        egui::vec2(text_w, row_h));
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos())
+        .filter(|pos| ui.clip_rect().contains(*pos));
+    let name_hovered = pointer_pos.is_some_and(|pos| text_rect.contains(pos));
+    let row_hovered = pointer_pos.is_some_and(|pos| row_rect.contains(pos));
+    let all_enabled = visible_members.iter()
+        .all(|&j| item.modifiers[j].enabled);
+    if row_hovered {
+        ui.painter().rect_filled(row_rect, 6.0, col(d::MOD_HOVER_BG));
+        ui.painter().rect_stroke(row_rect, 6.0,
+            egui::Stroke::new(1.0_f32, col(d::MOD_HOVER_BORDER)));
+    } else if all_enabled {
+        ui.painter().rect_filled(row_rect, 6.0,
+            egui::Color32::from_rgb(0x21, 0x2c, 0x3c));
+    }
+    let rest = col(d::MOD_LINE_COLOR);
+    let full_w = ui.fonts(|f| f.layout_job(mod_line_job_sized(
+        &joined, col(d::MOD_VAL_COLOR), rest, d::MOD_FONT_SIZE)))
+        .size().x;
+    let expanded = d::mod_hover_expands(full_w > text_w, name_hovered);
+    let expanded_w = (content_w - d::MOD_GRID_CHECK_COL - 12.0)
+        .max(80.0);
+    // Hover completes the text in the same 48px: two lines
+    // at full size, one step smaller only when needed.
+    let galley = if expanded {
+        let mut chosen = None;
+        for size in [d::MOD_FONT_SIZE, 13.0, 12.0] {
+            let mut job = mod_line_job_sized(&joined,
+                col(d::MOD_VAL_COLOR), rest, size);
+            job.wrap.max_width = expanded_w;
+            job.wrap.max_rows = 2;
+            job.wrap.break_anywhere = false;
+            let g = ui.fonts(|f| f.layout_job(job));
+            let fits = g.rows.len() <= 2
+                && g.size().y <= row_h - 4.0;
+            chosen = Some(g);
+            if fits { break; }
+        }
+        chosen.unwrap()
+    } else {
+        let mut job = mod_line_job_sized(&joined,
+            col(d::MOD_VAL_COLOR), rest, d::MOD_FONT_SIZE);
+        job.wrap.max_width = text_w;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = false;
+        ui.fonts(|f| f.layout_job(job))
+    };
+    if extra_top > 0.0 { ui.add_space(extra_top); }
+    let mut row_left = ui.cursor().left();
+    let mut toggle = false;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        row_left = ui.cursor().left();
+        let mut checked = all_enabled;
+        cell(ui, d::MOD_GRID_CHECK_COL, row_h,
+            egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.add_space((row_h - d::CHECK_SIZE) / 2.0);
+            if mod_check(ui, &mut checked) { toggle = true; }
+        });
+        ui.add_space(12.0);
+        let paint_w = if expanded { expanded_w } else { text_w };
+        let name_clicked = cell(ui, paint_w, row_h,
+            egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            let (click_rect, name_resp) = ui.allocate_exact_size(
+                egui::vec2(paint_w, row_h), egui::Sense::click());
+            let name_resp = pointer(name_resp);
+            ui.painter().galley(
+                egui::pos2(click_rect.min.x,
+                    click_rect.center().y - galley.size().y / 2.0),
+                galley.clone(), rest);
+            pressed_down(ui, &name_resp)
+        });
+        if name_clicked { toggle = true; }
+        if !expanded {
+            ui.add_space(12.0);
+            let (chips_rect, _) = ui.allocate_exact_size(
+                egui::vec2(chips_w, row_h), egui::Sense::hover());
+            let mut x = chips_rect.min.x;
+            for (segments, w) in &measured {
+                let chip = egui::Rect::from_min_size(
+                    egui::pos2(x, chips_rect.center().y - chip_h / 2.0),
+                    egui::vec2(*w, chip_h));
+                ui.painter().rect_filled(chip, 999.0,
+                    egui::Color32::from_rgb(0x20, 0x2b, 0x39));
+                ui.painter().rect_stroke(chip, 999.0,
+                    egui::Stroke::new(1.0_f32,
+                        col(d::MOD_INPUT_BORDER)));
+                let mut sx = chip.min.x + chip_pad_x;
+                for (text, color) in segments {
+                    let g = ui.painter().layout_no_wrap(
+                        text.clone(), inter(11.0), *color);
+                    ui.painter().galley(
+                        egui::pos2(sx,
+                            chip.center().y - g.size().y / 2.0),
+                        g.clone(), *color);
+                    sx += g.size().x;
+                }
+                x += w + chip_gap;
+            }
+        }
+    });
+    if toggle {
+        let next = !all_enabled;
+        for &j in visible_members {
+            item.modifiers[j].enabled = next;
+        }
+        *dirty = true;
+        wake_interaction(ui);
+    }
+    if extra_top == 0.0 {
+        ui.painter().hline(
+            egui::Rangef::new(row_left, row_left + content_w),
+            row_rect.top() + 0.5,
+            egui::Stroke::new(1.0_f32, col(d::MOD_BORDER_TOP)));
     }
 }
 /// Hybrid affix as one object, option B refined approved
@@ -15652,6 +15874,15 @@ mod embedded_icon_tests {
         assert!(hybrid.contains("MOD_INPUT_GAP"));
         assert!(src.contains("crafted_hybrid_icon_label"));
         assert!(src.contains("Transcendent Alloy"));
+        // Compact option C wiring: scoped criterion, seals
+        // once, hover completes truncated text in place.
+        assert!(src.contains("compact_tablet_mod_row"));
+        let compact = src.split("fn compact_mod_row(").nth(1).unwrap()
+            .split("/// Hybrid affix").next().unwrap();
+        assert!(compact.contains("COMPACT_MOD_ROW_H"));
+        assert!(compact.contains("\"Fixed\""));
+        assert!(compact.contains("\"Total \""));
+        assert!(compact.contains("mod_hover_expands"));
         let marker = src.split("fn render_inventory_marker(")
             .nth(1).unwrap().split("fn render_ready_toast(")
             .next().unwrap();
